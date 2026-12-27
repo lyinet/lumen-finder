@@ -7,7 +7,7 @@
 //! kind:video  类型:视频  only one kind (also: doc, music, pdf, photo, ebook, zip…)
 //! ext:pdf               one extension
 //! in:Downloads          folder path contains (in:"Application Support" for spaces)
-//! >100mb  <2gb          size bounds (kb, mb, gb)
+//! >100mb  <=2gb         strict or inclusive size bounds (b, kb, mb, gb, tb)
 //! after:2024-03 before:2025   modified date bounds (YYYY, YYYY-MM, YYYY-MM-DD)
 //! "exact phrase"        quoted text kept together
 //! name:合同             match the name only, never the words inside files
@@ -113,7 +113,6 @@ pub(crate) fn parse(q: &str) -> Parsed {
                         continue;
                     }
                     "in" | "folder" | "在" | "資料夾" => {
-                        // keep original case for display, LIKE is case-insensitive anyway
                         p.folders.push(tok.split_once([':', '：']).map(|x| x.1).unwrap_or(val).to_string());
                         continue;
                     }
@@ -123,13 +122,13 @@ pub(crate) fn parse(q: &str) -> Parsed {
                     }
                     "after" | "since" | "之后" | "之後" => {
                         if let Some(t) = parse_date(val, false) {
-                            p.after = Some(t);
+                            p.after = Some(p.after.map_or(t, |old| old.max(t)));
                             continue;
                         }
                     }
                     "before" | "until" | "之前" => {
                         if let Some(t) = parse_date(val, true) {
-                            p.before = Some(t);
+                            p.before = Some(p.before.map_or(t, |old| old.min(t)));
                             continue;
                         }
                     }
@@ -137,15 +136,15 @@ pub(crate) fn parse(q: &str) -> Parsed {
                 }
             }
         }
-        if let Some(rest) = lower.strip_prefix('>') {
-            if let Some(n) = parse_size(rest) {
-                p.min_size = Some(n);
+        if let Some(rest) = lower.strip_prefix(['>', '＞']) {
+            if let Some(n) = size_bound(rest, true) {
+                p.min_size = Some(p.min_size.map_or(n, |old| old.max(n)));
                 continue;
             }
         }
-        if let Some(rest) = lower.strip_prefix('<') {
-            if let Some(n) = parse_size(rest) {
-                p.max_size = Some(n);
+        if let Some(rest) = lower.strip_prefix(['<', '＜']) {
+            if let Some(n) = size_bound(rest, false) {
+                p.max_size = Some(p.max_size.map_or(n, |old| old.min(n)));
                 continue;
             }
         }
@@ -195,8 +194,11 @@ fn tokenize(q: &str) -> Vec<Tok> {
     out
 }
 
-fn parse_size(s: &str) -> Option<i64> {
-    let s = s.trim().trim_start_matches('=');
+/// Convert to an inclusive integer range once. For example, <1.5 bytes
+/// permits one byte, while <1 byte permits only a zero-byte placeholder.
+fn size_bound(s: &str, lower: bool) -> Option<i64> {
+    let inclusive = s.strip_prefix(['=', '＝']);
+    let s = inclusive.unwrap_or(s);
     let idx = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
     let (num, unit) = s.split_at(idx);
     let n: f64 = num.parse().ok()?;
@@ -208,7 +210,16 @@ fn parse_size(s: &str) -> Option<i64> {
         "t" | "tb" => 1024.0f64.powi(4),
         _ => return None,
     };
-    Some((n * mul) as i64)
+    let bytes = n * mul;
+    if bytes >= i64::MAX as f64 {
+        return None;
+    }
+    Some(match (lower, inclusive.is_some()) {
+        (true, false) => bytes.floor() as i64 + 1,
+        (true, true) => bytes.ceil() as i64,
+        (false, false) => bytes.ceil() as i64 - 1,
+        (false, true) => bytes.floor() as i64,
+    })
 }
 
 /// YYYY, YYYY-MM or YYYY-MM-DD (also with / or .), local-agnostic UTC days.
@@ -216,12 +227,19 @@ fn parse_size(s: &str) -> Option<i64> {
 fn parse_date(s: &str, end: bool) -> Option<i64> {
     let parts: Vec<&str> = s.split(['-', '/', '.']).collect();
     let y: i64 = parts.first()?.parse().ok()?;
-    if !(1970..=2100).contains(&y) {
+    if parts.len() > 3 || !(1970..=2100).contains(&y) {
         return None;
     }
     let m: i64 = parts.get(1).map(|v| v.parse().ok()).unwrap_or(Some(1))?;
     let d: i64 = parts.get(2).map(|v| v.parse().ok()).unwrap_or(Some(1))?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    let days = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=days).contains(&d) {
         return None;
     }
     let start = days_from_civil(y, m, d) * 86_400;
@@ -354,52 +372,105 @@ struct Where {
     args: Vec<Value>,
 }
 
-fn build_where(
-    p: &Parsed,
-    extra_kinds: &[Kind],
-    with_kinds: bool,
-    content: bool,
-) -> Where {
-    let mut w = Where { sql: Vec::new(), args: Vec::new() };
-    let terms = p.terms.iter().map(|t| (t, content)).chain(p.name_terms.iter().map(|t| (t, false)));
-    for (t, content) in terms {
-        let mut ors: Vec<String> = Vec::new();
-        // A word with accents also matches as typed without them ("résumé"
-        // finds "resume.pdf"); names with accents carry their folded spelling
-        // in name_py, so "resume" finds "Résumé.png" (v0.9).
-        let folded = crate::fold(t);
-        let mut forms = vec![t.as_str()];
-        if crate::has_accents(t) {
-            forms.push(folded.as_str());
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Any,
+    Name,
+    Folder,
+}
+
+// SQLite LIKE only ignores ASCII case. At most two characters miss the
+// trigram index, so there are at most four upper/lower combinations.
+fn short_patterns(term: &str) -> Vec<String> {
+    let mut forms = vec![String::new()];
+    for c in term.chars() {
+        let upper = c.to_uppercase().to_string();
+        let lower = c.to_lowercase().to_string();
+        if !c.is_ascii() && upper != lower {
+            let n = forms.len();
+            forms.extend_from_within(..);
+            for s in &mut forms[..n] {
+                s.push_str(&upper);
+            }
+            for s in &mut forms[n..] {
+                s.push_str(&lower);
+            }
+        } else {
+            for s in &mut forms {
+                s.push(c);
+            }
         }
-        for t in forms {
-            let long = t.chars().count() >= 3;
-            // The trigram tokenizer needs three characters; shorter words (very
-            // common in Chinese: 简历, 合同) fall back to LIKE on the name.
-            if long {
+    }
+    forms.iter().map(|s| like_escape(s)).collect()
+}
+
+impl Where {
+    fn word(&mut self, term: &str, field: Field, content: bool) {
+        // SQLite text matching stops at NUL. Never turn a pasted NUL
+        // or a lone combining mark into a match-all pattern.
+        let folded = crate::fold(term);
+        if term.contains('\0') || folded.is_empty() {
+            self.sql.push("0".into());
+            return;
+        }
+        let mut ors: Vec<String> = Vec::new();
+        let alternate = (folded != term.to_lowercase() && field != Field::Folder)
+            .then_some(folded.as_str());
+        for t in std::iter::once(term).chain(alternate) {
+            if t.chars().count() >= 3 {
+                let columns = match field {
+                    Field::Any => "",
+                    Field::Name => "{name name_py} : ",
+                    Field::Folder => "parent : ",
+                };
                 ors.push("f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)".into());
-                w.args.push(Value::Text(fts_quote(t)));
-            } else {
-                // A word with 汉字 in it is never in name_py whole only when
-                // it has no Latin letters either: name_py holds pinyin and
-                // folded accented names. Skip the second scan for pure CJK.
-                let pat = like_escape(t);
-                if !t.chars().all(crate::cjk::is_cjk) {
-                    ors.push("f.name LIKE ? ESCAPE '\\' OR f.name_py LIKE ? ESCAPE '\\'".into());
-                    w.args.push(Value::Text(pat.clone()));
-                } else {
-                    ors.push("f.name LIKE ? ESCAPE '\\'".into());
+                self.args.push(Value::Text(format!("{columns}{}", fts_quote(t))));
+            } else if t.chars().all(crate::cjk::is_cjk) {
+                // Short CJK queries don't need LIKE wildcard or case handling.
+                // The separate parent check keeps name: strict.
+                if field != Field::Folder {
+                    ors.push("instr(f.name, ?) > 0".into());
+                    self.args.push(Value::Text(t.into()));
                 }
-                w.args.push(Value::Text(pat));
+                if field != Field::Name {
+                    ors.push("instr(f.parent, ?) > 0".into());
+                    self.args.push(Value::Text(t.into()));
+                }
+            } else {
+                for pat in short_patterns(t) {
+                    if field != Field::Folder {
+                        ors.push("f.name LIKE ? ESCAPE '\\'".into());
+                        self.args.push(Value::Text(pat.clone()));
+                        ors.push("f.name_py LIKE ? ESCAPE '\\'".into());
+                        self.args.push(Value::Text(pat.clone()));
+                    }
+                    if field != Field::Name {
+                        ors.push("f.parent LIKE ? ESCAPE '\\'".into());
+                        self.args.push(Value::Text(pat));
+                    }
+                }
             }
         }
         if content {
-            if let Some(expr) = crate::cjk::match_expr(t) {
+            if let Some(expr) = crate::cjk::match_expr(term) {
                 ors.push("f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)".into());
-                w.args.push(Value::Text(expr));
+                self.args.push(Value::Text(expr));
             }
         }
-        w.sql.push(format!("({})", ors.join(" OR ")));
+        self.sql.push(format!("({})", ors.join(" OR ")));
+    }
+}
+
+fn build_where(p: &Parsed, extra_kinds: &[Kind], with_kinds: bool, content: bool) -> Where {
+    let mut w = Where { sql: Vec::new(), args: Vec::new() };
+    for t in &p.terms {
+        w.word(t, Field::Any, content);
+    }
+    for t in &p.name_terms {
+        w.word(t, Field::Name, false);
+    }
+    for folder in &p.folders {
+        w.word(folder, Field::Folder, false);
     }
     if with_kinds {
         let mut kinds: Vec<Kind> = p.kinds.clone();
@@ -421,10 +492,6 @@ fn build_where(
         let (sql, args) = cloud_where(c);
         w.sql.push(sql);
         w.args.extend(args);
-    }
-    for folder in &p.folders {
-        w.sql.push("f.parent LIKE ? ESCAPE '\\'".into());
-        w.args.push(Value::Text(like_escape(folder)));
     }
     if let Some(n) = p.min_size {
         w.sql.push("f.size >= ?".into());
@@ -461,7 +528,9 @@ impl Index {
         let mut guard = self.conn();
         let conn = guard.transaction()?;
         let has_words = !p.terms.is_empty() || !p.name_terms.is_empty();
-        let (mut hits, total, kind_counts) = if has_words {
+        // SQLite NOCASE only folds ASCII. Use the same Unicode name sort
+        // whether or not the query contains free text.
+        let (mut hits, total, kind_counts) = if has_words || req.sort == Sort::Name {
             ranked(&conn, &p, &kinds, req.sort, limit, req.offset, content)?
         } else {
             browse(&conn, &p, &kinds, req.sort, limit, req.offset)?
@@ -480,6 +549,84 @@ fn kind_map(counts: impl IntoIterator<Item = (i64, i64)>) -> BTreeMap<String, i6
         .into_iter()
         .filter_map(|(k, n)| Kind::from_i64(k).map(|k| (k.slug().to_string(), n)))
         .collect()
+}
+
+/// Apply the very same hard constraints to semantic candidates. Only the
+/// free text goes to the model. Do this before top-k, in the same snapshot.
+pub(crate) fn semantic_filter(
+    conn: &rusqlite::Connection,
+    filters: &Parsed,
+    kinds: &[Kind],
+) -> Result<Option<std::collections::HashSet<i64>>> {
+    debug_assert!(filters.terms.is_empty());
+    let w = build_where(filters, kinds, true, false);
+    if w.sql.is_empty() {
+        return Ok(None);
+    }
+    let sql = format!("SELECT f.id FROM files f WHERE {}", w.sql.join(" AND "));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(w.args.iter()), |r| r.get(0))?;
+    Ok(Some(rows.collect::<rusqlite::Result<_>>()?))
+}
+
+/// Score the weakest term first, then the rest of the evidence. A word
+/// found only inside the file must not promote a partial title above a
+/// complete title just because the user typed the title word first.
+pub(crate) struct Relevance {
+    terms: Vec<String>,
+    phrase: String,
+    cjk_only: bool,
+}
+
+impl Relevance {
+    pub(crate) fn new(p: &Parsed) -> Self {
+        let terms: Vec<_> = p.terms.iter().chain(&p.name_terms).map(|word| crate::fold(word)).collect();
+        let phrase = terms.join(" ");
+        let cjk_only = terms.iter().all(|word| word.chars().all(crate::cjk::is_cjk));
+        Self { terms, phrase, cjk_only }
+    }
+
+    pub(crate) fn rank(&self, name: &str, key: &str, parent: &str) -> (u8, usize) {
+        let (folded, py) = key.split_once('\t').unwrap_or(("", key));
+        let lower;
+        let title = if self.cjk_only {
+            name
+        } else if folded.is_empty() {
+            lower = name.to_lowercase();
+            lower.as_str()
+        } else {
+            folded
+        };
+        let stem = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
+        if title == self.phrase || stem == self.phrase {
+            return (0, 0);
+        }
+        let mut folder = None;
+        let mut worst = 0;
+        let mut sum = 0;
+        for word in &self.terms {
+            let tier = if title.starts_with(word) {
+                1
+            } else if title.contains(word) {
+                2
+            } else if self.cjk_only {
+                if parent.contains(word) { 6 } else { 7 }
+            } else if py.split_ascii_whitespace().any(|part| part == word) {
+                3
+            } else if py.split_ascii_whitespace().any(|part| part.starts_with(word)) {
+                4
+            } else if py.contains(word) {
+                5
+            } else if folder.get_or_insert_with(|| parent.to_lowercase()).contains(word) {
+                6
+            } else {
+                7
+            };
+            worst = worst.max(tier);
+            sum += tier as usize;
+        }
+        (worst, sum)
+    }
 }
 
 /// Searches with words. Matching a word means scanning names (or the
@@ -506,54 +653,19 @@ fn ranked(
     let w_sql: Vec<String> =
         w.sql.iter().map(|c| c.replace("f.mtime ", "+f.mtime ").replace("f.size ", "+f.size ")).collect();
     let where_sql = if w_sql.is_empty() { "1".to_string() } else { w_sql.join(" AND ") };
-    // The ranking expressions sit in the SELECT list, so their values bind
-    // before the WHERE clause's.
-    let mut args: Vec<Value> = Vec::new();
-
-    // Relevance: exact name > name starts with > name contains > pinyin
-    // > folder-only match > words inside. Within each tier, files the user
-    // opened from Lumen in the last 30 days come first (most opened, then
-    // most recent), then the newest.
-    let all: Vec<String> = p.terms.iter().chain(p.name_terms.iter()).cloned().collect();
-    // `%` and `_` in the word are literal: escaped, not deleted (deleting
-    // them made "report_final" rank as "reportfinal", which no name matches).
-    let contains = like_escape(&all[0]);
-    let starts = format!("{}%", &contains[1..contains.len() - 1]);
-    // The word without accents, against names without them: the folded
-    // name is name_py's part before its tab (see `crate::name_key`), so
-    // "resume" ranks "Résumé.png" as a name match, not a pinyin one.
-    let folded = like_lit(&crate::fold(&all[0]));
-    let tier = if matches!(sort, Sort::Relevance) {
-        args.push(Value::Text(all.join(" ")));
-        args.push(Value::Text(starts));
-        args.push(Value::Text(format!("{folded}%\t%")));
-        args.push(Value::Text(contains.clone()));
-        args.push(Value::Text(format!("%{folded}%\t%")));
-        args.push(Value::Text(format!("%{folded}%")));
-        args.push(Value::Text(contains.clone()));
-        args.push(Value::Text(contains));
-        args.push(Value::Integer(crate::index::now() - 30 * 86_400));
-        // A name or folder hit always outranks a match inside the text.
-        "CASE
-            WHEN lower(substr(f.name, 1, length(f.name) - length(f.ext) - 1)) = lower(?) THEN 0
-            WHEN f.name LIKE ? ESCAPE '\\' OR f.name_py LIKE ? ESCAPE '\\' THEN 1
-            WHEN f.name LIKE ? ESCAPE '\\' OR f.name_py LIKE ? ESCAPE '\\' OR f.name LIKE ? ESCAPE '\\' THEN 2
-            WHEN f.name_py LIKE ? ESCAPE '\\' THEN 3
-            WHEN f.parent LIKE ? ESCAPE '\\' THEN 4
-            ELSE 5 END,
-         CASE WHEN o.last >= ? THEN o.count ELSE 0 END, coalesce(o.last, 0)"
-    } else {
-        "0, 0, 0"
+    let relevance = matches!(sort, Sort::Relevance).then(|| Relevance::new(p));
+    // Rank in Rust: SQLite lower() only handles ASCII. Read the already
+    // indexed folded name and pinyin, never transliterate each candidate.
+    let (fields, join) = match sort {
+        Sort::Relevance => ("f.name, f.name_py, f.parent, coalesce(o.count, 0), coalesce(o.last, 0)", "LEFT JOIN opens o ON o.id = f.id"),
+        Sort::Name => ("f.name", ""),
+        _ => ("NULL", ""),
     };
-    args.extend(w.args.iter().cloned());
-    let name = if matches!(sort, Sort::Name) { "f.name" } else { "''" };
-    let sql = format!(
-        "SELECT f.id, f.kind, {tier}, f.mtime, f.size, {name}
-         FROM files f LEFT JOIN opens o ON o.id = f.id WHERE {where_sql}"
-    );
+    let sql = format!("SELECT f.id, f.kind, f.mtime, f.size, {fields} FROM files f {join} WHERE {where_sql}");
+    let cutoff = crate::index::now() - 30 * 86_400;
     struct Row {
         id: i64,
-        tier: i64,
+        tier: (u8, usize),
         opened: i64,
         last: i64,
         mtime: i64,
@@ -564,21 +676,28 @@ fn ranked(
     let mut rows: Vec<Row> = Vec::new();
     {
         let mut stmt = conn.prepare_cached(&sql)?;
-        let mut q = stmt.query(rusqlite::params_from_iter(args.iter()))?;
+        let mut q = stmt.query(rusqlite::params_from_iter(w.args.iter()))?;
         while let Some(r) = q.next()? {
             let kind: i64 = r.get(1)?;
             *counts.entry(kind).or_default() += 1;
             if !kinds.is_empty() && !kinds.iter().any(|k| k.as_i64() == kind) {
                 continue;
             }
+            let (tier, opened, last) = if let Some(words) = &relevance {
+                let tier = words.rank(&r.get::<_, String>(4)?, &r.get::<_, String>(5)?, &r.get::<_, String>(6)?);
+                let last: i64 = r.get(8)?;
+                if last >= cutoff { (tier, r.get(7)?, last) } else { (tier, 0, 0) }
+            } else {
+                ((0, 0), 0, 0)
+            };
             rows.push(Row {
                 id: r.get(0)?,
-                tier: r.get(2)?,
-                opened: r.get(3)?,
-                last: r.get(4)?,
-                mtime: r.get(5)?,
-                size: r.get(6)?,
-                name: if matches!(sort, Sort::Name) { r.get::<_, String>(7)?.to_lowercase() } else { String::new() },
+                tier,
+                opened,
+                last,
+                mtime: r.get(2)?,
+                size: r.get(3)?,
+                name: if matches!(sort, Sort::Name) { r.get::<_, String>(4)?.to_lowercase() } else { String::new() },
             });
         }
     }
@@ -620,12 +739,12 @@ fn browse(conn: &rusqlite::Connection, p: &Parsed, kinds: &[Kind], sort: Sort, l
         Sort::Relevance | Sort::Recent => "f.mtime DESC",
         Sort::Oldest => "f.mtime ASC",
         Sort::Largest => "f.size DESC",
-        Sort::Name => "f.name COLLATE NOCASE ASC",
+        Sort::Name => unreachable!("Unicode name ordering uses ranked"),
     };
     // SQLite's LIMIT/OFFSET are i64: a larger usize would not parse.
     let (limit, offset) = (limit.min(i64::MAX as usize), offset.min(i64::MAX as usize));
     let sql = format!(
-        "SELECT {} FROM files f WHERE {where_sql} ORDER BY {order} LIMIT {limit} OFFSET {offset}",
+        "SELECT {} FROM files f WHERE {where_sql} ORDER BY {order}, f.id ASC LIMIT {limit} OFFSET {offset}",
         FileRecord::COLS
     );
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -691,7 +810,7 @@ mod tests {
         let p = parse("合同 kind:pdf >10mb in:Downloads after:2024-03 \"q3 report\"");
         assert_eq!(p.terms, vec!["合同".to_string(), "q3 report".to_string()]);
         assert_eq!(p.kinds, vec![Kind::Pdf]);
-        assert_eq!(p.min_size, Some(10 * 1024 * 1024));
+        assert_eq!(p.min_size, Some(10 * 1024 * 1024 + 1));
         assert_eq!(p.folders, vec!["Downloads".to_string()]);
         assert_eq!(p.after, Some(days_from_civil(2024, 3, 1) * 86_400));
         let p = parse("类型:视频 before:2023");

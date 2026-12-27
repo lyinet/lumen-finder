@@ -43,6 +43,9 @@ impl UiLanguage {
 pub struct Config {
     /// Folders to scan, recursively.
     pub roots: Vec<PathBuf>,
+    /// Never authorize reconciliation from a missing or damaged scope.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scope_needs_review: bool,
     /// Absolute folders never entered (user choice, on top of the built-ins).
     pub excluded_paths: Vec<PathBuf>,
     /// Folder names never entered, anywhere. An entry like "*.log" (v0.8)
@@ -237,6 +240,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             roots: default_roots(),
+            scope_needs_review: false,
             excluded_paths: Vec::new(),
             excluded_names: DEFAULT_EXCLUDED_NAMES.iter().map(|s| s.to_string()).collect(),
             min_size: 1,
@@ -384,44 +388,111 @@ pub(crate) fn provider_alias(v: &str) -> String {
 }
 
 impl Config {
-    /// Never fails: a missing or unreadable file means defaults, and a file
-    /// with one bad value (a null, a wrong type from an older or hand-edited
-    /// config) keeps every other setting. Before, one bad field threw the whole
-    /// file away, roots and exclusions included.
+    /// Never fails: absence is a first run. Unreadable or malformed settings
+    /// must not opt a returning user into a full-home scan or cached text.
     pub fn load(path: &Path) -> Config {
-        let Ok(text) = std::fs::read_to_string(path) else { return Config::default() };
-        let text = text.trim_start_matches('\u{feff}');
-        if let Ok(c) = serde_json::from_str::<Config>(text) {
-            return c;
-        }
-        let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(text) else {
-            return Config::default();
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(_) => return Self::default().unconfirmed(),
         };
-        let mut good = serde_json::Map::new();
-        for (key, value) in fields {
-            let mut one = serde_json::Map::new();
-            one.insert(key.clone(), value.clone());
-            if serde_json::from_value::<Config>(serde_json::Value::Object(one)).is_ok() {
-                good.insert(key, value);
-            } else {
-                log::warn!("config: ignoring bad value for {key:?}");
-            }
+        let text = text.trim_start_matches('\u{feff}');
+        // Serde also accepts positional arrays for structs. Require an
+        // object even on the fast path. Old configs omit newer fields.
+        if !text.trim_start().starts_with('{') {
+            return Self::default().unconfirmed();
         }
-        serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default()
+        let mut cfg = match serde_json::from_str::<Self>(text) {
+            Ok(cfg) => cfg,
+            Err(_) => {
+                let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(text) else {
+                    return Self::default().unconfirmed();
+                };
+                let mut review = false;
+                fields.retain(|key, value| {
+                    let mut one = serde_json::Map::new();
+                    one.insert(key.clone(), value.clone());
+                    if serde_json::from_value::<Self>(serde_json::Value::Object(one)).is_ok() {
+                        return true;
+                    }
+                    log::warn!("config: ignoring bad value for {key:?}");
+                    match key.as_str() {
+                        "roots" | "excluded_paths" | "excluded_names" | "scope_needs_review" => review = true,
+                        "include_external" | "include_icloud" | "include_cloud_storage" | "content_search"
+                        | "ocr" | "semantic" => {
+                            *value = false.into();
+                            return true;
+                        }
+                        _ => {}
+                    }
+                    false
+                });
+                let Ok(mut cfg) = serde_json::from_value::<Self>(serde_json::Value::Object(fields)) else {
+                    return Self::default().unconfirmed();
+                };
+                cfg.scope_needs_review |= review;
+                cfg
+            }
+        };
+        if !matches!(cfg.theme.as_str(), "light" | "dark" | "auto") {
+            cfg.theme = "auto".into();
+        }
+        // Drop malformed exclusions as well, so choosing a valid root
+        // actually resolves recovery on the next launch.
+        let before = cfg.excluded_paths.len();
+        cfg.excluded_paths.retain(|p| Self::valid_scope_path(p));
+        if cfg.scope_needs_review || cfg.excluded_paths.len() != before || cfg.roots.iter().any(|p| !Self::valid_scope_path(p)) {
+            return cfg.unconfirmed();
+        }
+        cfg
+    }
+
+    fn valid_scope_path(p: &Path) -> bool {
+        p.is_absolute()
+            && !p.as_os_str().as_encoded_bytes().contains(&0)
+            && !p.components().any(|c| c == std::path::Component::ParentDir)
+    }
+
+    // Saving a language or theme alone must not release the scan guard.
+    fn unconfirmed(self) -> Self {
+        Self {
+            scope_needs_review: true,
+            roots: Vec::new(),
+            include_external: false,
+            include_icloud: false,
+            include_cloud_storage: false,
+            content_search: false,
+            ocr: false,
+            semantic: false,
+            ..self
+        }
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Use the same validation for both directions. A rejected change
+        // must leave the last usable settings file and runtime scope intact.
+        if self.roots.iter().chain(&self.excluded_paths).any(|p| !Self::valid_scope_path(p)) {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // A CLI command may open the settings while the app saves them.
-        // Never let it see a truncated file and fall back to indexing the
-        // default roots with full-text search enabled.
+        // Readers see the last complete file or the new one. A leftover
+        // temporary file after a crash shouldn't block future saves.
         let json = serde_json::to_string_pretty(self)?;
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = std::fs::File::create_new(&tmp)?;
-        use std::io::Write;
-        let saved = file.write_all(json.as_bytes()).and_then(|_| std::fs::rename(&tmp, path));
+        let (tmp, mut file) = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
+            match std::fs::File::create_new(&tmp) {
+                Ok(file) => break (tmp, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let saved = file.write_all(json.as_bytes()).and_then(|_| file.sync_all()).and_then(|_| std::fs::rename(&tmp, path));
         if saved.is_err() {
             let _ = std::fs::remove_file(tmp);
         }

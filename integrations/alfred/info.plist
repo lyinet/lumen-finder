@@ -88,7 +88,7 @@
 				<string>Searching…</string>
 				<key>script</key>
 				<string>LUMEN="${LUMEN:-/Applications/Lumen.app/Contents/MacOS/lumen}"
-"$LUMEN" --alfred search "$1"</string>
+"$LUMEN" --alfred search -- "$1"</string>
 				<key>scriptargtype</key>
 				<integer>1</integer>
 				<key>scriptfile</key>
@@ -134,7 +134,7 @@
 				<string>Searching…</string>
 				<key>script</key>
 				<string>LUMEN="${LUMEN:-/Applications/Lumen.app/Contents/MacOS/lumen}"
-"$LUMEN" --alfred ask "$1"</string>
+"$LUMEN" --alfred ask -- "$1"</string>
 				<key>scriptargtype</key>
 				<integer>1</integer>
 				<key>scriptfile</key>

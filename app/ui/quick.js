@@ -1,6 +1,7 @@
 // The quick panel: a Spotlight-style search box the shortcut pops up in the
 // middle of the screen. Return opens, ⌘Return reveals, ⌘O / Tab shows every
 // result in the main window, Esc (or clicking away) hides it.
+import { keywordRequest } from './search.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, cloudPath } from './common.js'
@@ -55,7 +56,7 @@ async function run() {
       if (my !== seq) return
       hits = r; total = r.length; $('#qtook').textContent = ''
     } else {
-      const r = await api.search({ query, kinds: [], sort: 'relevance', limit: ROWS, offset: 0 })
+      const r = await api.search(keywordRequest(query, ROWS))
       if (my !== seq) return
       hits = r.hits; total = r.total; $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
     }
@@ -77,7 +78,7 @@ async function openSel(reveal) {
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
-q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 40) })
+q.addEventListener('input', () => { seq++; clearTimeout(timer); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
   if (e.key === 'Escape') { e.preventDefault(); q.value ? (q.value = '', run()) : hide() }
   else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); sel = Math.max(0, Math.min(hits.length - 1, sel + 1)); draw() }
@@ -97,7 +98,7 @@ function summon() {
 
 ;(async () => {
   // Subscribe first so a change during startup wins over an older snapshot.
-  let snap, preference
+  let snap, preference, theme
   function localize() {
     setLanguage(preference ?? snap.config.language, snap.systemLanguage)
     q.placeholder = T.quick_ph
@@ -110,12 +111,15 @@ function summon() {
   await api.on('app://content-search', () => {
     hits = []; total = 0; sel = 0; draw(); run()
   })
+  await api.on('app://theme', value => {
+    theme = value
+    if (snap) applyTheme(theme)
+  })
   snap = await api.snapshot()
-  home = snap.home; applyTheme(snap.config.theme); localize()
+  home = snap.home; applyTheme(theme ?? snap.config.theme); localize()
   await api.on('quick://show', summon)
   // lumen://quick?q=…
   await api.on('app://query', v => { q.value = v; run() })
-  await api.on('app://theme', applyTheme)
   const hash = decodeURIComponent(location.hash.slice(1))
   if (hash.startsWith('q=')) q.value = hash.slice(2)
   summon()

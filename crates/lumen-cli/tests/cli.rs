@@ -256,3 +256,116 @@ fn partial_scan_and_search_follow_desktop_settings_across_processes() {
     assert_eq!(configured(&d, &["search", "cloudonly"])["total"], 1);
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[cfg(unix)]
+fn desktop_data(d: &std::path::Path) -> PathBuf {
+    let root = if cfg!(target_os = "macos") { d.join("home/Library/Application Support") } else { d.join("data") };
+    root.join("app.lumen.desktop")
+}
+
+#[cfg(unix)]
+#[test]
+fn desktop_quick_cli_raycast_and_alfred_agree_on_order() {
+    use lumen_core::{Config, Index, SearchRequest};
+    let d = scratch("order");
+    let docs = d.join("home/Work papers");
+    let data = desktop_data(&d);
+    std::fs::create_dir_all(docs.join("nzzj")).unwrap();
+    for name in [
+        "年终总结.txt", "年终总结-草稿.txt", "nzzj/folder.txt", "Résumé.txt", "resume-old.txt", "my resume.txt",
+        "budget plan.txt", "budget.txt", "article.txt", "--db.txt", "--json.txt", "--alfred.txt",
+    ] {
+        let file = docs.join(name);
+        std::fs::write(&file, "budget plan hiddenphrase").unwrap();
+        std::fs::File::open(&file).unwrap().sync_all().unwrap();
+    }
+    let mut cfg = Config {
+        roots: vec![docs],
+        include_cloud_storage: false,
+        include_external: false,
+        include_icloud: false,
+        ocr: false,
+        ..Default::default()
+    };
+    let settings = data.join("config.json");
+    cfg.save(&settings).unwrap();
+    assert_eq!(configured(&d, &["scan"])["files"], 12);
+    let desktop = Index::open(data.join("index.db")).unwrap();
+    for content in [true, false] {
+        cfg.content_search = content;
+        cfg.save(&settings).unwrap();
+        desktop.set_content_search(content);
+        for query in [
+            "nzzj", "名：nzzj", "年终", "nianzhong", "Re\u{301}sume\u{301}", "RESUME", "budget plan",
+            r#"in:"Work papers" 類型:文件 副檔名:.txt >=10b 之後:1970 之前:2100"#,
+            "--db", "--json", "--alfred",
+        ] {
+            let search = |limit| {
+                let req = SearchRequest { query: query.into(), limit, ..Default::default() };
+                desktop.search(&req).unwrap().hits.into_iter().map(|h| h.path).collect::<Vec<_>>()
+            };
+            let expected = search(80);
+            assert!(!expected.is_empty(), "{query}");
+            assert_eq!(search(8), expected[..expected.len().min(8)]);
+            for cmd in ["search", "s"] {
+                let json = configured(&d, &[cmd, "--", query]);
+                let hits = json["hits"].as_array().unwrap();
+                assert_eq!(json["total"], expected.len());
+                assert_eq!(hits.iter().map(|f| f["path"].as_str().unwrap()).collect::<Vec<_>>(), expected, "{query}");
+                if !content {
+                    assert!(hits.iter().all(|f| f["snippet"].is_null()));
+                }
+            }
+            let alfred = configured(&d, &["--alfred", "search", "--", query]);
+            assert_eq!(alfred["skipknowledge"], true);
+            let items = alfred["items"].as_array().unwrap();
+            assert_eq!(items.iter().map(|f| f["arg"].as_str().unwrap()).collect::<Vec<_>>(), expected, "{query}");
+            if !content {
+                assert!(items.iter().all(|f| !f["subtitle"].as_str().unwrap().contains("hiddenphrase")));
+            }
+        }
+    }
+    drop(desktop);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_meaning_and_damaged_config_are_respected_by_new_processes() {
+    use lumen_core::{config::UiLanguage, Config};
+    let d = scratch("recovery");
+    let data = desktop_data(&d);
+    let settings = data.join("config.json");
+    let mut cfg = Config {
+        roots: vec![d.join("home")],
+        include_cloud_storage: false,
+        include_external: false,
+        include_icloud: false,
+        semantic: false,
+        ..Default::default()
+    };
+    std::fs::write(d.join("home/notes.txt"), "searchinside").unwrap();
+    cfg.save(&settings).unwrap();
+    assert_eq!(configured(&d, &["scan"])["files"], 1);
+    assert_eq!(configured(&d, &["search", "searchinside"])["total"], 1);
+    for (language, message) in [
+        (UiLanguage::English, "Search by meaning is off"),
+        (UiLanguage::Simplified, "语义搜索已关闭"),
+        (UiLanguage::Traditional, "語意搜尋已關閉"),
+    ] {
+        cfg.language = language;
+        cfg.save(&settings).unwrap();
+        let alfred = configured(&d, &["--alfred", "ask", "--", "winter"]);
+        assert_eq!(alfred["items"][0]["valid"], false);
+        assert!(alfred["items"][0]["subtitle"].as_str().unwrap().contains(message));
+    }
+    std::fs::write(&settings, "{broken").unwrap();
+    std::fs::remove_file(d.join("home/notes.txt")).unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_lumen")).env("HOME", d.join("home"))
+        .env("XDG_DATA_HOME", d.join("data")).arg("scan").output().unwrap();
+    assert!(!scan.status.success());
+    assert_eq!(configured(&d, &["search", "notes"])["total"], 1);
+    assert_eq!(configured(&d, &["search", "searchinside"])["total"], 0);
+    assert_eq!(std::fs::read_to_string(settings).unwrap(), "{broken");
+    let _ = std::fs::remove_dir_all(d);
+}

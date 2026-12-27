@@ -55,15 +55,15 @@ export function LumenSearch({ mode }: { mode: "search" | "ask" }) {
   const { lumenPath } = getPreferenceValues<{ lumenPath?: string }>();
   const bin = lumenPath?.trim() || "/Applications/Lumen.app/Contents/MacOS/lumen";
   const [query, setQuery] = useState("");
-  const { data, isLoading, error } = useExec(bin, ["--json", mode, query], {
+  const { data, isLoading, error } = useExec(bin, ["--json", mode, "--", query.trim()], {
     execute: query.trim().length > 0,
-    keepPreviousData: true,
+    keepPreviousData: false,
     parseOutput: ({ stdout }) => (stdout.trim() ? (JSON.parse(stdout).hits as Hit[]) : []),
   });
 
   const placeholder = mode === "ask" ? "Describe the file: 北海道的雪景视频, the lease I signed…" : "Name, pinyin (nzzj), folder or words inside…";
   return (
-    <List isLoading={isLoading} onSearchTextChange={setQuery} searchBarPlaceholder={placeholder} throttle>
+    <List filtering={false} isLoading={isLoading} onSearchTextChange={setQuery} searchBarPlaceholder={placeholder} throttle>
       {error ? (
         <List.EmptyView
           icon={Icon.ExclamationMark}

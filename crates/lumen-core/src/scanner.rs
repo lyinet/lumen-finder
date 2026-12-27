@@ -163,7 +163,14 @@ fn scan_locked(
         on_progress(&snapshot(&Counters::default(), ScanPhase::Cancelled, Instant::now()));
         return Ok(ScanReport { cancelled: true, ..Default::default() });
     }
-    scan_inner(index, &load(), partial, cancel, on_progress)
+    let cfg = load();
+    // Re-check after waiting for other processes. An empty recovery scope
+    // must never be mistaken for an intentional removal of every root.
+    if cfg.scope_needs_review && !partial {
+        on_progress(&snapshot(&Counters::default(), ScanPhase::Cancelled, Instant::now()));
+        return Ok(ScanReport { cancelled: true, ..Default::default() });
+    }
+    scan_inner(index, &cfg, partial, cancel, on_progress)
 }
 
 fn scan_inner(

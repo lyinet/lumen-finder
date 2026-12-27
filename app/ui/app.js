@@ -1,3 +1,4 @@
+import { externalSearch, keywordRequest } from './search.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
@@ -38,7 +39,7 @@ const state = {
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, seq: 0,
   semantic: false, learning: null,
 }
-const semReady = () => !!state.snapshot?.semanticReady
+const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
 
 // ------------------------------------------------------------ nav --------
 const NAV = [
@@ -127,10 +128,15 @@ function bindRows(container, getList) {
 const SPARK = '<svg viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>'
 const searchPh = () => state.semantic ? T.sem_ph : state.snapshot?.config?.content_search === false ? T.search_ph : T.search_ph2
 function viewSearch(v) {
+  if (!semReady()) state.semantic = false
   v.classList.toggle('semantic', state.semantic)
   // Full Disk Access missing (or taken back later): say what it costs, offer the fix.
   const snap = state.snapshot
-  if (snap && !snap.fullDiskAccess && !snap.firstRun && !sessionStorage.getItem('fda-later')) {
+  if (snap?.config.scope_needs_review) {
+    const b = h(`<div class="notice" role="alert"><span>${esc(T.scope_warning)}</span><button class="btn small primary">${esc(T.settings_title)}</button></div>`)
+    $('.primary', b).onclick = () => go('settings')
+    v.append(b)
+  } else if (snap && !snap.fullDiskAccess && !snap.firstRun && !sessionStorage.getItem('fda-later')) {
     const b = h(`<div class="notice">${ICON.shield}<span>${T.fda_banner}</span><button class="btn small primary">${T.fda_fix}</button><button class="btn small" data-a="later">${T.later}</button></div>`)
     $('.primary', b).onclick = () => grantFda()
     $('[data-a="later"]', b).onclick = () => { sessionStorage.setItem('fda-later', '1'); b.remove() }
@@ -139,7 +145,7 @@ function viewSearch(v) {
   v.append(h(`<div class="searchbar ${state.query ? 'has-q' : ''}">${state.semantic ? SPARK : ICON.search}
       <input id="q" spellcheck="false" autocomplete="off" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
       <span class="meta" id="meta"></span><button class="clear" id="clear">${ICON.x}</button>
-      ${state.semantic ? '' : `<button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>`}
+      <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
   const chips = h('<div class="chips" id="chips"></div>'); v.append(chips)
   v.append(h(`<div class="toolbar"><span id="count"></span><div class="seg" id="seg"><div class="seg-pill"></div>${
@@ -150,6 +156,7 @@ function viewSearch(v) {
   const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length)
   let deb
   q.addEventListener('input', () => {
+    state.seq++; state.more = false
     state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value)
     clearTimeout(deb); deb = setTimeout(() => runSearch(true), 60)
   })
@@ -209,7 +216,7 @@ async function runSearch(reset) {
   }
 }
 async function fetchResults(reset, seq) {
-  if (reset) { state.offset = 0; state.sel = 0 }
+  if (reset) { state.offset = 0; state.sel = 0; state.more = false }
   if (state.semantic) {
     if (!reset) return
     const q = state.query.trim()
@@ -222,7 +229,7 @@ async function fetchResults(reset, seq) {
     state.hits = res.hits; state.total = res.hits.length; state.took = res.took_us; state.more = false
     renderChips(); renderRows(0); return
   }
-  const res = await api.search({ query: state.query, kinds: [...state.kinds], sort: state.sort, limit: 80, offset: state.offset })
+  const res = await api.search(keywordRequest(state.query, 80, state))
   if (seq !== state.seq || state.view !== 'search') return
   state.counts = res.kind_counts; state.total = res.total; state.took = res.took_us
   state.hits = reset ? res.hits : state.hits.concat(res.hits)
@@ -595,6 +602,7 @@ async function viewSettings(v) {
   v.append(h(`<div class="head"><div><h1>${T.settings_title}</h1><p>${T.settings_sub}</p></div></div>`))
   const sc = h('<div class="scroll"><div class="form"></div></div>'); v.append(sc)
   const form = $('.form', sc)
+  const reviewingScope = !!snap.config.scope_needs_review
   const pathList = (title, p, items, addLabel, save) => {
     const f = h(`<div class="field"><h3>${title}</h3><p>${p}</p><div class="paths"></div><button class="btn">${ICON.plus}${addLabel}</button></div>`)
     const update = async next => {
@@ -604,6 +612,7 @@ async function viewSettings(v) {
         state.snapshot.config = await save(next)
         items = next; draw()
         await syncStatus()
+        if (reviewingScope && !state.snapshot.config.scope_needs_review && state.view === 'settings') await render()
       } catch { toast(T.settings_error) }
       finally { f.inert = false }
     }
@@ -619,7 +628,7 @@ async function viewSettings(v) {
     }
     draw(); return f
   }
-  form.append(pathList(T.set_roots, T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items)))
+  form.append(pathList(T.set_roots, reviewingScope ? T.scope_warning : T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items)))
   form.append(pathList(T.set_excl, T.set_excl_p, [...snap.config.excluded_paths], T.set_add_excl, items => api.setExcluded(items)))
   if (!snap.fullDiskAccess) form.prepend(fdaCard())
   const feats = h(`<div class="field"><h3>${T.set_features}</h3>
@@ -629,6 +638,7 @@ async function viewSettings(v) {
     ${toggleRow('icloud', T.set_icloud, T.set_icloud_p, snap.config.include_icloud !== false)}
     ${toggleRow('cloudstorage', T.set_cloud_storage, T.set_cloud_storage_p, snap.config.include_cloud_storage !== false)}
     ${toggleRow('external', T.set_external, T.set_external_p, snap.config.include_external !== false)}</div>`)
+  if (reviewingScope) feats.querySelectorAll('button').forEach(b => { b.disabled = true })
   form.append(feats)
   form.append(bgField(snap))
   form.append(skipField([...(snap.config.excluded_names || [])]))
@@ -670,14 +680,18 @@ async function viewSettings(v) {
     state.snapshot.config = { ...state.snapshot.config, ...cfg }
   })
   gen.querySelectorAll('#theme button').forEach(b => b.onclick = async () => {
-    gen.querySelectorAll('#theme button').forEach(x => x.classList.toggle('on', x === b))
+    const buttons = gen.querySelectorAll('#theme button')
+    buttons.forEach(x => { x.disabled = true; x.classList.toggle('on', x === b) })
     applyTheme(b.dataset.t)
-    try { state.snapshot.config = await api.setOptions({ theme: b.dataset.t }) }
+    try {
+      const saved = await api.setOptions({ theme: b.dataset.t })
+      state.snapshot.config.theme = saved.theme
+    }
     catch {
       applyTheme(state.snapshot.config.theme)
       gen.querySelectorAll('#theme button').forEach(x => x.classList.toggle('on', x.dataset.t === state.snapshot.config.theme))
       toast(T.settings_error)
-    }
+    } finally { buttons.forEach(x => { x.disabled = false }) }
   })
   feats.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
     const on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
@@ -830,7 +844,7 @@ function recordHotkey(btn) {
       const code = e.code.replace(/^Key/, '').replace(/^Digit/, '')
       const acc = [...mods, code].join('+')
       try { const cfg = await api.setHotkey(acc); state.snapshot.config = { ...state.snapshot.config, ...cfg }; toast(T.set_hotkey_ok(acc.split('+').map(k => KEYNAMES[k] || k).join(' '))); done(acc) }
-      catch { toast(T.set_hotkey_taken); btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); done(state.snapshot.config.hotkey) }
+      catch (e) { toast(e === 'taken' ? T.set_hotkey_taken : T.settings_error); btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); done(state.snapshot.config.hotkey) }
     }
     const done = acc => { removeEventListener('keydown', onKey, true); btn.classList.remove('rec'); btn.innerHTML = keycaps(acc || 'Alt+Space') }
     addEventListener('keydown', onKey, true)
@@ -1026,6 +1040,7 @@ async function stopWork(e) {
   }
 }
 async function startScan() {
+  if (state.snapshot?.config.scope_needs_review) { go('settings'); toast(T.scope_warning); return }
   try { await api.startScan(); await syncStatus() }
   catch { toast(T.scan_err, { label: T.retry, run: startScan }) }
 }
@@ -1090,7 +1105,7 @@ function onboarding() {
   const el = h(`<div class="wrap"><div class="hero-orb"><div class="ring"></div><div class="ring"></div><div class="core"></div></div>
     <h1>${T.ob_title}</h1><p class="lede">${T.ob_lede}</p>
     <div class="scope">${yes}${no}</div>
-    <p class="locations"><b>${T.set_roots}</b> · ${esc(locations.join(' · '))}</p>
+    <p class="locations"><b>${T.set_roots}</b> · ${esc(config.scope_needs_review ? T.scope_warning : locations.join(' · '))}</p>
     ${!fullDiskAccess ? `<button class="fda-pill" id="ob-fda" title="${esc(T.fda_p)}">${ICON.shield}<span>${T.ob_fda}</span></button>` : ''}
     <div class="scan-actions"><button class="btn primary big" id="ob-go">${T.ob_start}</button>
       <button class="btn big" id="ob-choose">${T.ob_choose}</button></div>
@@ -1265,6 +1280,7 @@ function applyLanguage(snap) {
 }
 
 async function rebuild() {
+  if (state.snapshot?.config.scope_needs_review) { go('settings'); toast(T.scope_warning); return }
   try { await api.rebuildIndex(); toast(T.rebuild_started); await syncStatus() }
   catch { toast(T.action_error) }
 }
@@ -1291,15 +1307,19 @@ async function boot() {
   // ⌘J flips between keyword and meaning search.
   addEventListener('keydown', e => { if (e.metaKey && e.key.toLowerCase() === 'j' && state.view === 'search') { e.preventDefault(); toggleSemantic() } })
   await api.on('app://summon', () => { if (state.view !== 'search') go('search'); setTimeout(() => $('#q')?.select(), 30) })
-  // "See all in Lumen" from the quick panel.
-  await api.on('app://query', q => { state.query = q; state.kinds.clear(); state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30) })
-  // lumen://search?q=… and lumen://ask?q=… (Raycast, Alfred, Shortcuts, links).
-  const openLink = l => {
-    if (!l) return
-    state.semantic = l.mode === 'ask' && semReady(); state.query = l.query || ''; state.kinds.clear()
+  // Quick-panel handoff and deep links share the same fresh search state.
+  const openLink = link => {
+    if (!link) return
+    if (link.mode === 'ask' && !semReady()) { toast(T.sem_unavailable); return }
+    Object.assign(state, externalSearch(link))
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)
   }
-  await api.on('app://link', l => { api.takeLink().catch(() => toast(T.action_error)); openLink(l) })
+  await api.on('app://query', query => openLink({ query }))
+  await api.on('app://link', link => {
+    if (!state.ready) return // takeLink still holds it until the snapshot arrives
+    api.takeLink().catch(() => toast(T.action_error))
+    openLink(link)
+  })
   await api.on('app://theme', applyTheme)
   await api.on('update-available', updateBanner)
   if (!isApp && location.hash.includes('update')) setTimeout(async () => updateBanner(await api.checkUpdate()), 600)
@@ -1324,7 +1344,7 @@ async function boot() {
   if (!isApp && hash === 'scan') startFirstScan()
   if (!isApp && VIEWS[hash]) go(hash)
   if (!isApp && hash.startsWith('q=')) { state.query = decodeURIComponent(hash.slice(2)); render() }
-  if (!isApp && hash.startsWith('ask')) { state.semantic = true; state.query = decodeURIComponent(hash.slice(4)); render() }
+  if (!isApp && hash.startsWith('ask')) openLink({ mode: 'ask', query: decodeURIComponent(hash.slice(4)) })
 }
 boot().catch(() => {
   showStage(h(`<div class="wrap"><h1>${T.status_error}</h1><button class="btn primary" id="boot-retry">${T.retry}</button></div>`))

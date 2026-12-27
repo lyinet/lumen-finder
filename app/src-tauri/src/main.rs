@@ -205,6 +205,9 @@ fn cancel_scan(app: AppHandle) {
 
 fn schedule(app: &AppHandle, job: Job, fresh: bool, manual: bool) {
     let state = app.state::<AppState>();
+    if state.config.lock().unwrap().scope_needs_review {
+        return;
+    }
     let token = change_tasks(app, |tasks| {
         if state.rebuilding.load(Ordering::SeqCst)
             // A scan will schedule a pass over all newly committed rows.
@@ -330,6 +333,9 @@ fn save_config(state: &AppState, edit: impl FnOnce(&mut Config)) -> Res<Config> 
 fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: Option<bool>) -> Res<Config> {
     let cfg = save_config(&state, |cfg| {
         cfg.roots = roots.into_iter().map(PathBuf::from).collect();
+        if !cfg.roots.is_empty() {
+            cfg.scope_needs_review = false;
+        }
         if only == Some(true) {
             cfg.include_icloud = false;
             cfg.include_cloud_storage = false;
@@ -380,6 +386,9 @@ fn recently_opened(state: State<AppState>, limit: Option<usize>) -> Res<Vec<File
 /// Start the index over from nothing: stop all work, forget every row, scan.
 #[tauri::command]
 async fn rebuild_index(app: AppHandle) -> Res<()> {
+    if app.state::<AppState>().config.lock().unwrap().scope_needs_review {
+        return Err("scope_needs_review".into());
+    }
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
@@ -539,6 +548,11 @@ fn set_options(
     let cfg = {
         let mut running = state.config.lock().unwrap();
         let mut cfg = running.clone();
+        if cfg.scope_needs_review
+            && [content_search, ocr, semantic, include_external, include_icloud, include_cloud_storage].contains(&Some(true))
+        {
+            return Err("scope_needs_review".into());
+        }
         if let Some(v) = content_search {
             cfg.content_search = v;
         }
@@ -555,6 +569,9 @@ fn set_options(
             cfg.launch_at_login = v;
         }
         if let Some(v) = &theme {
+            if !matches!(v.as_str(), "auto" | "light" | "dark") {
+                return Err("invalid_theme".into());
+            }
             cfg.theme = v.clone();
         }
         if let Some(v) = language {
@@ -780,19 +797,27 @@ fn take_link() -> Option<Link> {
 #[tauri::command]
 fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Config> {
     let new: Shortcut = hotkey.parse().map_err(|_| "invalid".to_string())?;
-    let old = state.config.lock().unwrap().hotkey.clone();
+    let mut running = state.config.lock().unwrap();
     let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    if gs.register(new).is_err() {
-        if let Ok(o) = old.parse::<Shortcut>() {
+    let restore = || {
+        if let Ok(o) = running.hotkey.parse::<Shortcut>() {
             let _ = gs.register(o);
         }
+    };
+    gs.unregister_all().map_err(err)?;
+    if gs.register(new).is_err() {
+        restore();
         return Err("taken".into());
     }
-    let mut cfg = state.config.lock().unwrap();
+    let mut cfg = running.clone();
     cfg.hotkey = hotkey;
-    cfg.save(&state.config_path).map_err(err)?;
-    Ok(cfg.clone())
+    if let Err(e) = cfg.save(&state.config_path) {
+        let _ = gs.unregister_all();
+        restore();
+        return Err(err(e));
+    }
+    *running = cfg.clone();
+    Ok(cfg)
 }
 
 /// Serialize verification and Trash moves across all windows. The webview

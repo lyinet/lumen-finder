@@ -2,6 +2,7 @@
 // plain browser (design work, screenshots, demos) it runs on a mock index so
 // every screen can be previewed without a Mac build.
 
+import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 
 const tauri = window.__TAURI__
@@ -138,33 +139,51 @@ function mockBridge() {
     files.push({ id: files.length + 1, name: `${name}.${ext}`, parent, path: `${parent}/${name}.${ext}`, ext, kind, size: kind === 'video' ? 1.8e9 : kind === 'image' ? 5.2e6 : 2.1e5, mtime: now - 86400 * days })
   }
   let scanned = !location.hash.includes('first') && location.hash !== '#scan', scanning = false
-  let paused = location.hash.includes('paused')
+  const previewPaused = location.hash.includes('paused')
   let fdaChecks = 0
   let dupStop = false, dupRevision = 0, dupGroups = []
   const listeners = {}
   const COLS = [['invoices', /发票|invoice|收据/i], ['contracts', /合同|协议|contract/i], ['ids', /证件|护照|passport|身份证/i], ['screenshots', /^(Screenshot|截屏)/], ['resumes', /简历|resume/i]]
-  const opts = { excluded_names: ['node_modules', '.git', 'Caches', '*.log'], pause_on_battery: true, content_search: true, ocr: true, include_external: true, hotkey: 'Alt+Space', quick_panel: true, launch_at_login: false, theme: 'auto', semantic: true }
+  // Keep the preview preferences across reloads. The language and text
+  // keys are also read by older quick-panel tabs.
+  const storageKeys = { language: 'lumen.language', content_search: 'lumen.contentSearch' }
+  const storageKey = key => storageKeys[key] || 'lumen.preview.' + key
+  const opts = {
+    roots: [HOME], excluded_paths: [`${HOME}/Documents/虚拟机`], excluded_names: ['node_modules', '.git', 'Caches', '*.log'],
+    pause_on_battery: true, background_paused: false, content_search: true, ocr: true, include_external: true,
+    include_icloud: true, include_cloud_storage: true, hotkey: 'Alt+Space', quick_panel: true, launch_at_login: false,
+    language: languagePreference(), theme: 'auto', semantic: true, auto_update: true,
+  }
   const emit = (e, p) => (listeners[e] || []).forEach(cb => cb(p))
-  // Mirror the native preference and quick panel event across preview tabs.
-  const languageKey = 'lumen.language'
-  // Only keyword results may include an excerpt. Raw fixture text and
-  // extraction flags stay internal, including in the quick panel's recents.
   const metadata = ({ text, ocr, snippet, ...file }) => file
-  const contentKey = 'lumen.contentSearch'
-  opts.language = languagePreference()
-  try { opts.language = languagePreference(localStorage.getItem(languageKey)) } catch {}
-  try { opts.content_search = localStorage.getItem(contentKey) !== 'false' } catch {}
-  addEventListener('storage', e => {
-    if (e.key === contentKey) {
-      opts.content_search = e.newValue !== 'false'
-      emit('app://content-search', opts.content_search)
-      return
+  function restore(key, raw) {
+    if (raw == null) return
+    if (key === 'language') opts[key] = languagePreference(raw)
+    else if (key === 'theme') opts[key] = ['auto', 'dark', 'light'].includes(raw) ? raw : 'auto'
+    else if (key === 'hotkey') opts[key] = raw || 'Alt+Space'
+    else if (Array.isArray(opts[key])) {
+      const value = JSON.parse(raw)
+      if (Array.isArray(value) && value.every(v => typeof v === 'string')) opts[key] = value
+    } else opts[key] = raw === 'true'
+  }
+  for (const key of Object.keys(opts)) {
+    try { restore(key, localStorage.getItem(storageKey(key))) } catch {}
+  }
+  function save(values) {
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey(key), Array.isArray(value) ? JSON.stringify(value) : String(value))
+      opts[key] = value
     }
-    if (e.key !== languageKey) return
-    opts.language = languagePreference(e.newValue)
-    emit('app://language', opts.language)
+  }
+  addEventListener('storage', e => {
+    for (const [key, event] of [['language', 'language'], ['content_search', 'content-search'], ['theme', 'theme'], ['semantic', 'semantic']]) {
+      if (e.key === storageKey(key)) {
+        restore(key, e.newValue)
+        emit('app://' + event, opts[key])
+      }
+    }
   })
-  const ALIAS = { 文档: 'document', 音乐: 'audio', 视频: 'video', 图片: 'image', 照片: 'image', music: 'audio', doc: 'document', photo: 'image' }
+  let paused = previewPaused || opts.background_paused
 
   const idle = () => ({ id: 0, status: 'idle', progress: null, report: null })
   const tasks = { revision: 0, stopped: false, scan: idle(), content: idle(), semantic: idle() }
@@ -181,8 +200,7 @@ function mockBridge() {
   }
   let timer, indexed = scanned ? files.length : 0
   const visible = () => files.slice(0, indexed)
-  const config = () => ({ roots: [HOME], excluded_paths: [`${HOME}/Documents/虚拟机`], min_size: 1, include_hidden: false,
-    include_icloud: true, include_cloud_storage: true, ...opts, background_paused: paused })
+  const config = () => structuredClone({ min_size: 1, include_hidden: false, ...opts, background_paused: paused })
 
   function background(key) {
     if (tasks.stopped) return
@@ -240,22 +258,21 @@ function mockBridge() {
 
   function query(req) {
     const t0 = performance.now()
-    let terms = [], kinds = [...(req.kinds || [])]
-    for (const tok of (req.query || '').trim().split(/\s+/).filter(Boolean)) {
-      const m = tok.match(/^(kind|类型):(.+)$/i)
-      if (m) { const k = ALIAS[m[2]] || m[2]; if (KINDS.includes(k)) kinds.push(k); continue }
-      terms.push(tok.toLowerCase())
-    }
-    const inName = (f, t) => f.name.toLowerCase().includes(t) || f.parent.toLowerCase().includes(t)
+    const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
     const content = opts.content_search && !req.names_only
-    const base = visible().filter(f => terms.every(t => inName(f, t) || (content && (f.text || '').toLowerCase().includes(t))))
+    const base = visible().filter(f => matchFilters(f) && matchText(f, content))
     const kind_counts = {}
     base.forEach(f => kind_counts[f.kind] = (kind_counts[f.kind] || 0) + 1)
-    let hits = kinds.length ? base.filter(f => kinds.includes(f.kind)) : base
-    const s = req.sort || 'relevance'
-    const score = f => terms.length ? (f.name.toLowerCase().startsWith(terms[0]) ? 0 : f.name.toLowerCase().includes(terms[0]) ? 1 : inName(f, terms[0]) ? 2 : 3) : 0
-    hits = [...hits].sort((a, b) => s === 'largest' ? b.size - a.size : s === 'name' ? a.name.localeCompare(b.name) :
-      s === 'relevance' ? (score(a) - score(b)) || (b.mtime - a.mtime) : b.mtime - a.mtime)
+    const order = {
+      largest: (a, b) => b.size - a.size,
+      name: (a, b) => {
+        const x = a.name.toLowerCase(), y = b.name.toLowerCase()
+        return x === y ? 0 : x < y ? -1 : 1
+      },
+      recent: (a, b) => b.mtime - a.mtime,
+      oldest: (a, b) => a.mtime - b.mtime,
+    }[req.sort] || compare
+    const hits = base.filter(matchKind).sort((a, b) => order(a, b) || a.id - b.id)
     const off = req.offset || 0
     const snip = f => {
       if (!content || !f.text || terms.every(t => f.name.toLowerCase().includes(t))) return undefined
@@ -277,18 +294,22 @@ function mockBridge() {
   const DATES = { 2025: /DJI_0032|niseko|小樽|札幌|ski-rental/, 去年: /DJI_0032|niseko|小樽|札幌|ski-rental|冬季/ }
   const vec = t => CONCEPTS.map(([re, w]) => re.test(t) ? w : 0)
   function semantic(req) {
-    const t0 = performance.now(), qv = vec(req.query)
+    if (!opts.semantic) return { hits: [], indexed: 0, took_us: 0 }
+    const { terms, matchKind, matchFilters, compare } = previewSearch(req)
+    const query = terms.join(' ')
+    const t0 = performance.now(), qv = vec(query)
     const qn = Math.hypot(...qv) || 1
     const hits = []
     for (const f of visible()) {
+      if (!query || !matchKind(f) || !matchFilters(f)) continue
       const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext} ${opts.content_search ? f.text || '' : ''}`
       const v = vec(text), n = Math.hypot(...v)
       if (!n) continue
       let s = v.reduce((a, x, i) => a + x * qv[i], 0) / (n * qn)
-      for (const [w, re] of Object.entries(DATES)) if (req.query.includes(w) && re.test(f.name)) s += .08
-      if (s > .58 && (!req.kinds?.length || req.kinds.includes(f.kind))) hits.push({ ...f, text: undefined, ocr: undefined, score: Math.min(.97, s * .93) })
+      for (const [w, re] of Object.entries(DATES)) if (query.includes(w) && re.test(f.name)) s += .08
+      if (s > .58) hits.push({ ...f, text: undefined, ocr: undefined, score: Math.min(.97, s * .93) })
     }
-    hits.sort((a, b) => b.score - a.score || b.mtime - a.mtime)
+    hits.sort((a, b) => b.score - a.score || compare(a, b))
     return { hits: hits.slice(0, req.limit || 40), indexed: files.length, took_us: Math.round((performance.now() - t0) * 1000) + 9000 }
   }
 
@@ -298,7 +319,7 @@ function mockBridge() {
       status: { files: indexed, bytes: files.reduce((a, f) => a + f.size, 0), last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0 },
       config: config(), tasks: snapshotTasks(),
       scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: '0.9.0',
-      semanticReady: opts.semantic, semanticFiles: scanned ? indexed : 0,
+      semanticReady: opts.semantic, semanticFiles: scanned && opts.semantic ? indexed : 0,
       // #battery / #paused preview the background-work states (v0.8).
       hold: hold(),
       indexRebuilt: location.hash.includes('rebuilt'),
@@ -343,17 +364,14 @@ function mockBridge() {
       })
     },
     setOptions: async o => {
-      if (o.language !== undefined) {
-        const language = languagePreference(o.language)
-        localStorage.setItem(languageKey, language)
-        opts.language = language
-      }
       const map = { ocr: 'ocr', contentSearch: 'content_search', includeExternal: 'include_external', quickPanel: 'quick_panel', launchAtLogin: 'launch_at_login', theme: 'theme', autoUpdate: 'auto_update', semantic: 'semantic', includeIcloud: 'include_icloud', includeCloudStorage: 'include_cloud_storage', pauseOnBattery: 'pause_on_battery' }
-      for (const [k, v] of Object.entries(o)) if (map[k]) opts[map[k]] = v
-      if (o.contentSearch !== undefined) {
-        try { localStorage.setItem(contentKey, String(opts.content_search)) } catch {}
-        emit('app://content-search', opts.content_search)
-      }
+      const values = {}
+      if (o.language !== undefined) values.language = languagePreference(o.language)
+      for (const [k, v] of Object.entries(o)) if (map[k]) values[map[k]] = v
+      save(values)
+      if (o.theme !== undefined) emit('app://theme', opts.theme)
+      if (o.language !== undefined) emit('app://language', opts.language)
+      if (o.contentSearch !== undefined) emit('app://content-search', opts.content_search)
       if (o.pauseOnBattery !== undefined) emit('pace://hold', hold())
       if (o.contentSearch === false && tasks.content.status === 'running') {
         clearInterval(timer); finish('content', { cancelled: true }); background('semantic')
@@ -382,17 +400,16 @@ function mockBridge() {
     quickResize: async () => {}, quickHide: async () => {}, showInMain: async () => {},
     // #link=ask:北海道 previews a lumen:// link arriving.
     takeLink: async () => { const m = location.hash.match(/^#link=(search|ask):(.*)$/); return m ? { mode: m[1], query: decodeURIComponent(m[2]) } : null },
-    setHotkey: async k => { if (k === 'Cmd+Space') throw 'taken'; opts.hotkey = k; return opts },
+    setHotkey: async k => { if (k === 'Cmd+Space') throw 'taken'; save({ hotkey: k }); return config() },
     openFdaSettings: async () => {},
     setRoots: async (roots, only = false) => {
-      opts.roots = roots
-      if (only) opts.include_icloud = opts.include_cloud_storage = opts.include_external = false
+      save(only ? { roots, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots })
       startScan()
       return config()
     },
-    setExcluded: async p => { opts.excluded_paths = p; startScan(); return config() },
-    setExcludedNames: async names => { opts.excluded_names = names; startScan(); return config() },
-    setPaused: async on => { paused = on; emit('pace://hold', hold()); return hold() },
+    setExcluded: async p => { save({ excluded_paths: p }); startScan(); return config() },
+    setExcludedNames: async names => { save({ excluded_names: names }); startScan(); return config() },
+    setPaused: async on => { save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
     recentlyOpened: async n => files.slice(0, n || 20),
     rebuildIndex: async () => { cancelScan(); scanned = false; indexed = 0; startScan() },

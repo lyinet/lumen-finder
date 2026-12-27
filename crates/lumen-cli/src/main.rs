@@ -44,6 +44,9 @@ fn main() -> Result<()> {
 
 fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
     let db = take_opt(&mut args, "--db")?.map(PathBuf::from).unwrap_or_else(default_db);
+    if let Some(i) = args.iter().position(|a| a == "--") {
+        args.remove(i);
+    }
     let cmd = if args.is_empty() { "help".to_string() } else { args.remove(0) };
     if !matches!(cmd.as_str(), "scan" | "content" | "search" | "s" | "ask" | "stats" | "dupes") {
         // Help needs no index (and must not create an empty one).
@@ -60,6 +63,7 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
     let cfg = Config::load(&config_path());
     index.set_content_search(cfg.content_search);
     if cmd == "ask" {
+        require_semantic(&cfg)?;
         set_embed_helper(Some(helper_path()));
     } else if cfg.content_search && cfg.ocr && matches!(cmd.as_str(), "scan" | "content") {
         set_ocr_helper(Some(helper_path()));
@@ -93,11 +97,17 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
                     eprint!("\r\x1b[2K  {:>9} files · {:>7} folders · {}", p.files_found, p.dirs, human(p.bytes_found as i64));
                 }
             };
+            if roots.is_empty() && cfg.scope_needs_review {
+                anyhow::bail!("{}", scope_warning(cfg.language));
+            }
             let r = if roots.is_empty() {
                 scanner::scan_configured(&index, || Config::load(&config_path()), cancel, progress)?
             } else {
                 scan_roots(&index, &cfg, &roots, cancel, progress)?
             };
+            if r.cancelled && roots.is_empty() {
+                anyhow::bail!("{}", scope_warning(cfg.language));
+            }
             let scope = (!roots.is_empty()).then_some((&cfg, roots.as_slice(), r.generation));
             let read = !r.cancelled && cfg.content_search && Config::load(&config_path()).content_search;
             if json {
@@ -189,12 +199,17 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
                 eprintln!();
             }
             // The app may have turned off text search during a long model pass.
-            index.set_content_search(Config::load(&config_path()).content_search);
+            let current = Config::load(&config_path());
+            require_semantic(&current)?;
+            index.set_content_search(current.content_search);
             let req = SemanticRequest { query: args.join(" "), limit: 20, ..Default::default() };
             let mut r = semantic_search(&index, &req)?;
-            if index.content_search_enabled() && !Config::load(&config_path()).content_search {
+            let current = Config::load(&config_path());
+            require_semantic(&current)?;
+            if index.content_search_enabled() && !current.content_search {
                 index.set_content_search(false);
                 r = semantic_search(&index, &req)?;
+                require_semantic(&Config::load(&config_path()))?;
             }
             if alfred {
                 print_alfred(r.hits.iter().map(|h| (&h.file, None)))?;
@@ -237,13 +252,39 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
     Ok(())
 }
 
-fn content_disabled(language: config::UiLanguage) -> &'static str {
+fn resolved_language(language: config::UiLanguage) -> config::UiLanguage {
     use config::UiLanguage;
-    let language = match language {
+    match language {
         UiLanguage::Auto => UiLanguage::from_locale(&std::env::var("LANG").unwrap_or_default()),
         other => other,
-    };
-    match language {
+    }
+}
+
+fn scope_warning(language: config::UiLanguage) -> &'static str {
+    use config::UiLanguage;
+    match resolved_language(language) {
+        UiLanguage::Simplified => "无法读取扫描范围。请在 Lumen 设置中重新选择文件夹。",
+        UiLanguage::Traditional => "無法讀取掃描範圍。請在 Lumen 設定中重新選取資料夾。",
+        _ => "Could not read the scan scope. Choose a folder again in Lumen settings.",
+    }
+}
+
+fn require_semantic(cfg: &Config) -> Result<()> {
+    use config::UiLanguage;
+    if !cfg.semantic {
+        let msg = match resolved_language(cfg.language) {
+            UiLanguage::Simplified => "语义搜索已关闭。可在 Lumen 设置中重新开启。",
+            UiLanguage::Traditional => "語意搜尋已關閉。可在 Lumen 設定中重新開啟。",
+            _ => "Search by meaning is off. You can turn it back on in Lumen settings.",
+        };
+        anyhow::bail!("{msg}");
+    }
+    Ok(())
+}
+
+fn content_disabled(language: config::UiLanguage) -> &'static str {
+    use config::UiLanguage;
+    match resolved_language(language) {
         UiLanguage::Simplified => "正文搜索已关闭。可在 Lumen 设置中重新开启。",
         UiLanguage::Traditional => "正文搜尋已關閉。可在 Lumen 設定中重新開啟。",
         _ => "Full-text search is off. You can turn it back on in Lumen settings.",
@@ -283,7 +324,6 @@ fn print_alfred<'a>(hits: impl Iterator<Item = (&'a FileRecord, Option<&'a str>)
                 sub = format!("☁ {} · {sub}", f.provider.as_ref().map(|p| p.name.as_str()).unwrap_or("iCloud"));
             }
             serde_json::json!({
-                "uid": f.path,
                 "type": "file",
                 "title": f.name,
                 "subtitle": sub,
@@ -299,7 +339,8 @@ fn print_alfred<'a>(hits: impl Iterator<Item = (&'a FileRecord, Option<&'a str>)
     } else {
         items
     };
-    println!("{}", serde_json::json!({ "items": items }));
+    // Keep the engine's order even if Alfred has learned a past selection.
+    println!("{}", serde_json::json!({ "items": items, "skipknowledge": true }));
     Ok(())
 }
 
@@ -319,16 +360,20 @@ fn quiet_on_closed_pipe() {
 
 fn take_flag(args: &mut Vec<String>, f: &str) -> bool {
     let n = args.len();
-    args.retain(|a| a != f);
+    let mut literal = false;
+    args.retain(|a| {
+        literal |= a == "--";
+        literal || a != f
+    });
     n != args.len()
 }
 
 /// `--db PATH`. A flag with no value is an error: before, `lumen search x --db`
 /// quietly used the app's own index instead of the one asked for.
 fn take_opt(args: &mut Vec<String>, f: &str) -> Result<Option<String>> {
-    let Some(i) = args.iter().position(|a| a == f) else { return Ok(None) };
+    let Some(i) = args.iter().take_while(|a| *a != "--").position(|a| a == f) else { return Ok(None) };
     args.remove(i);
-    anyhow::ensure!(i < args.len(), "{f} needs a value");
+    anyhow::ensure!(i < args.len() && args[i] != "--", "{f} needs a value");
     Ok(Some(args.remove(i)))
 }
 

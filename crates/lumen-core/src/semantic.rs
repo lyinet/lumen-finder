@@ -552,7 +552,9 @@ const MIN_SCORE: f32 = 0.30;
 pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticResponse> {
     let started = Instant::now();
     let limit = if req.limit == 0 { 40 } else { req.limit.min(200) };
-    let query = req.query.trim();
+    let mut filters = crate::search::parse(&req.query);
+    let words = crate::search::Relevance::new(&filters);
+    let query = std::mem::take(&mut filters.terms).join(" ");
     let empty = |indexed| SemanticResponse { hits: vec![], indexed, took_us: started.elapsed().as_micros() as u64 };
     let Some(emb) = embedder() else { return Ok(empty(semantic_count(index)?)) };
     if query.is_empty() {
@@ -560,14 +562,14 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     }
     // Both models: a Chinese query can still match an English file name when
     // the English model knows the words, and vice versa.
-    let qv = emb.embed(&[(Model::Zh, query.to_string()), (Model::En, query.to_string())])?;
+    let qv = emb.embed(&[(Model::Zh, query.clone()), (Model::En, query.clone())])?;
     let mut qs: [Option<Vec<f32>>; 2] = [None, None];
     for (slot, v) in qs.iter_mut().zip(qv) {
         *slot = v.and_then(|mut v| normalize(&mut v).then_some(v));
     }
     // Querying the model of the query's own language counts fully; the other
     // model is a weaker signal.
-    let own = Model::for_text(query);
+    let own = Model::for_text(&query);
 
     // Read the cache key, vector rows and hit metadata from one WAL
     // snapshot. A deletion can otherwise reuse an id after scoring.
@@ -576,6 +578,7 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     let content = index.content_search_enabled();
     let table = vector_table(content);
     let indexed = vector_count(&conn, content)?;
+    let allowed = crate::search::semantic_filter(&conn, &filters, &req.kinds)?;
     let rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
     let key = (index.path().to_path_buf(), rev, indexed, content);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -592,28 +595,47 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     let mut scored: Vec<(f32, i64)> = rows
         .iter()
         .filter_map(|(id, m, blob)| {
+            if allowed.as_ref().is_some_and(|ids| !ids.contains(id)) {
+                return None;
+            }
             let q = qs[*m as usize].as_ref()?;
             let mut s = dequant_dot(blob, q);
             if *m != own {
                 s *= 0.85;
             }
-            (s >= MIN_SCORE).then_some((s, *id))
+            (s >= MIN_SCORE).then_some((s.min(1.0), *id))
         })
         .collect();
     drop(cache);
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    let mut hits = Vec::new();
-    let mut get = conn.prepare(&format!("SELECT {} FROM files f WHERE f.id = ?1", FileRecord::COLS))?;
-    for (score, id) in scored {
-        if hits.len() >= limit {
+    // Finish a tie even when it crosses the page boundary. Use the same
+    // title/pinyin/folder evidence as keyword search, then recency and id.
+    let mut top = Vec::new();
+    let mut get = conn.prepare("SELECT name, name_py, parent, mtime FROM files WHERE id = ?1")?;
+    for group in scored.chunk_by(|a, b| a.0 == b.0) {
+        if top.len() >= limit {
             break;
         }
-        let file = get.query_row([id], FileRecord::from_row)?;
-        if !req.kinds.is_empty() && !req.kinds.contains(&file.kind) {
+        if group.len() == 1 {
+            top.push(group[0]);
             continue;
         }
-        hits.push(SemanticHit { file, score: score.clamp(0.0, 1.0) });
+        let mut ties = Vec::with_capacity(group.len());
+        for &(_, id) in group {
+            ties.push(get.query_row([id], |row| {
+                let rank = words.rank(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?, &row.get::<_, String>(2)?);
+                Ok((rank, std::cmp::Reverse(row.get::<_, i64>(3)?), id))
+            })?);
+        }
+        ties.sort_unstable();
+        let remaining = limit - top.len();
+        top.extend(ties.into_iter().take(remaining).map(|(_, _, id)| (group[0].0, id)));
+    }
+    let mut get = conn.prepare(&format!("SELECT {} FROM files f WHERE f.id = ?1", FileRecord::COLS))?;
+    let mut hits = Vec::with_capacity(top.len());
+    for (score, id) in top {
+        hits.push(SemanticHit { file: get.query_row([id], FileRecord::from_row)?, score });
     }
     Ok(SemanticResponse { hits, indexed, took_us: started.elapsed().as_micros() as u64 })
 }
