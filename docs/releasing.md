@@ -2,6 +2,34 @@
 
 [Workflow · 工作流 · 工作流程](../.github/workflows/build.yml) · [Signing · 签名 · 簽署](../scripts/ci/bundle.sh) · [Assets · 发布资产 · 發佈檔案](../scripts/ci/release.py) · [Homebrew](../Casks/lumen-finder.rb)
 
+## Local rehearsal · 本地演练 · 本機演練
+
+Run the block below from the repository root with Python 3.11+ and Node.js 24 before building the release candidate. All three checks run offline. The tests use temporary files and simulate signing and GitHub calls. They never publish assets or edit the repository Cask.
+
+在构建候选版前，用 Python 3.11+ 和 Node.js 24 在仓库根目录运行下方命令。三项检查均离线执行。测试使用临时文件，模拟签名和 GitHub 调用，不会发布资产或修改仓库中的 Cask。
+
+建置候選版前，請使用 Python 3.11+ 和 Node.js 24 在儲存庫根目錄執行下方指令。三項檢查均離線執行。測試使用暫存檔，模擬簽署和 GitHub 呼叫，不會發佈檔案或修改儲存庫中的 Cask。
+
+```sh
+python3 scripts/ci/release.py check &&
+python3 -B -m unittest discover -s scripts/ci -p 'test_*.py' -q &&
+node scripts/check-release.mjs
+```
+
+Python checks versions, lockfiles and updater settings. The tests cover preview staging, manifest generation, tag guards, asset mismatches and Cask updates. CI runs the Node check for the **unreleased** candidate. It checks the Cask version, universal DMG URL, installation directives and all three staging disclosures. It checks **only the SHA-256 format**. The digest still belongs to the previous DMG.
+
+Python 核对版本、锁文件和更新配置。测试覆盖预览暂存、清单生成、标签保护、资产不一致和 Cask 更新。CI 会对**尚未发布**的候选版运行 Node 检查，核对 Cask 版本、通用 DMG 地址、安装指令和三语暂存说明。**SHA-256 只校验格式**，摘要仍属于上一版 DMG。
+
+Python 核對版本、鎖定檔和更新設定。測試涵蓋預覽暫存、清單產生、標籤保護、檔案不一致和 Cask 更新。CI 會對**尚未發佈**的候選版執行 Node 檢查，核對 Cask 版本、通用 DMG 位址、安裝指令和三語暫存說明。**SHA-256 只檢查格式**，摘要仍屬於上一版 DMG。
+
+After publication, run `ruby -c Casks/lumen-finder.rb` and compare the Cask digest with the verified DMG on a Mac. Proceed to `brew install --cask` only after they match. See [D1 and B1](qa-checklist.md#english). CI updates the digest but leaves the staging comment in place. Remove that comment and update the candidate check and all three release notes together once the assets are verified.
+
+发布后在 Mac 上运行 `ruby -c Casks/lumen-finder.rb`，核对 Cask 摘要与已验证的 DMG 一致后，再执行 `brew install --cask`。参见 [D1 和 B1](qa-checklist.md#简体中文)。CI 更新摘要时会保留暂存注释。验证资产后，移除该注释并同步更新候选版检查和三语发布说明。
+
+發佈後在 Mac 上執行 `ruby -c Casks/lumen-finder.rb`，核對 Cask 摘要與已驗證的 DMG 一致後，再執行 `brew install --cask`。參閱 [D1 和 B1](qa-checklist.md#繁體中文)。CI 更新摘要時會保留暫存註解。驗證檔案後，移除該註解並同步更新候選版檢查和三語發佈說明。
+
+## Signing settings · 签名设置 · 簽署設定
+
 | GitHub Actions secrets | English | 简体中文 | 繁體中文 |
 | --- | --- | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY` | Required for tags. Must match the updater public key in `tauri.conf.json`. | 发布标签必需，必须与 `tauri.conf.json` 中的更新公钥配对。 | 發佈標籤必需，必須與 `tauri.conf.json` 中的更新公鑰配對。 |
