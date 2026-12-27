@@ -1,5 +1,5 @@
 import { api, isApp } from './bridge.js'
-import { T } from './i18n.js'
+import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -8,7 +8,7 @@ if (!isApp) document.body.classList.add('browser')
 const $ = (s, el = document) => el.querySelector(s)
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild }
 const KINDS = ['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive']
-const fmt = n => Number(n).toLocaleString()
+const fmt = n => Number(n).toLocaleString(LANG)
 function shortPath(p) {
   if (!state.home || !p.startsWith(state.home)) return p
   const rest = p.slice(state.home.length)
@@ -82,7 +82,7 @@ function go(view) {
 const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: () => viewList('recent'), large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 function render() {
   const v = $('#view'); v.dataset.r = Number(v.dataset.r || 0) + 1; v.innerHTML = ''; v.classList.remove('view-enter', 'semantic'); void v.offsetWidth; v.classList.add('view-enter')
-  VIEWS[state.view](v)
+  return VIEWS[state.view](v)
 }
 
 const volName = p => (p.match(/^\/Volumes\/([^/]+)/) || [])[1]
@@ -140,7 +140,7 @@ function viewSearch(v) {
   v.append(h(`<div class="toolbar"><span id="count"></span><div class="seg" id="seg"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}">${l}</button>`).join('')}</div></div>`))
   const res = h('<div class="results" id="results"><div class="sel" id="sel"></div><div id="rows"></div></div>'); v.append(res)
-  v.append(h(`<div class="hint"><span><kbd>↵</kbd>${T.hint_open}</span><span><kbd>⌘↵</kbd>${T.hint_reveal}</span><span><kbd>Space</kbd>${T.hint_ql}</span><span><kbd>⌘C</kbd>${T.hint_copy}</span></div>`))
+  v.append(h(`<div class="hint"><span><kbd>↵</kbd>${T.hint_open}</span><span><kbd>⌘↵</kbd>${T.hint_reveal}</span><span><kbd>${T.key_space}</kbd>${T.hint_ql}</span><span><kbd>⌘C</kbd>${T.hint_copy}</span></div>`))
 
   const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length)
   let deb
@@ -405,7 +405,7 @@ async function openShare(ov, totalFiles, totalBytes) {
   m.onclick = e => { if (e.target === m || e.target.dataset.a === 'close') close() }
   $('[data-a="save"]', m).onclick = async () => {
     const blob = await new Promise(r => canvas.toBlob(r, 'image/png'))
-    try { await api.saveShareCard(new Uint8Array(await blob.arrayBuffer())); toast(T.share_saved); close() } catch (e) { toast(String(e)) }
+    try { await api.saveShareCard(new Uint8Array(await blob.arrayBuffer())); toast(T.share_saved); close() } catch { toast(T.share_error) }
   }
   document.body.append(m)
 }
@@ -560,11 +560,37 @@ async function viewSettings(v) {
   form.append(bgField(snap))
   form.append(skipField([...(snap.config.excluded_names || [])]))
   const gen = h(`<div class="field"><h3>${T.set_general}</h3>
+    <div class="toggle"><div><label for="language"><b>${T.set_language}</b></label></div>
+      <select id="language"><option value="auto">${T.language_auto}</option>
+        ${Object.entries(translations).map(([id, strings]) =>
+          `<option value="${id}" lang="${id}">${strings.language_name}</option>`).join('')}
+      </select></div>
     ${toggleRow('quick', T.set_quick, T.set_quick_p, snap.config.quick_panel !== false)}
     ${toggleRow('login', T.set_login, T.set_login_p, !!snap.config.launch_at_login)}
     <div class="toggle"><div><b>${T.set_theme}</b></div><div class="seg plain" id="theme">${['auto', 'light', 'dark'].map(t =>
       `<button data-t="${t}" class="${(snap.config.theme || 'auto') === t ? 'on' : ''}">${T['theme_' + t]}</button>`).join('')}</div></div></div>`)
   form.insertBefore(gen, form.querySelector('.field:not(.fda)'))
+  const language = $('#language', gen)
+  language.value = languagePreference(snap.config.language)
+  language.onchange = async () => {
+    language.disabled = true
+    try {
+      const cfg = await api.setOptions({ language: language.value })
+      state.snapshot.config.language = cfg.language
+    } catch {
+      language.value = languagePreference(snap.config.language)
+      language.disabled = false
+      toast(T.language_error)
+      return
+    }
+    applyLanguage(state.snapshot)
+    const scrollTop = sc.scrollTop
+    await render()
+    if (state.view === 'settings' && $('#language')) {
+      $('.scroll', v).scrollTop = scrollTop
+      $('#language').focus({ preventScroll: true })
+    }
+  }
   gen.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
     const on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
     const cfg = await setOption(sw, on, sw.dataset.k === 'quick' ? { quickPanel: on } : { launchAtLogin: on }); if (!cfg) return
@@ -694,7 +720,7 @@ function fdaCard() {
   $('.btn', c).onclick = () => grantFda()
   return c
 }
-const KEYNAMES = { Alt: '⌥', Option: '⌥', Cmd: '⌘', Command: '⌘', CmdOrCtrl: '⌘', Super: '⌘', Ctrl: '⌃', Control: '⌃', Shift: '⇧', Space: 'Space' }
+const KEYNAMES = { Alt: '⌥', Option: '⌥', Cmd: '⌘', Command: '⌘', CmdOrCtrl: '⌘', Super: '⌘', Ctrl: '⌃', Control: '⌃', Shift: '⇧', get Space() { return T.key_space } }
 const keycaps = acc => acc.split('+').map(k => `<kbd>${KEYNAMES[k] || k.replace(/^Key/, '')}</kbd>`).join('')
 function recordHotkey(btn) {
   btn.onclick = () => {
@@ -710,7 +736,7 @@ function recordHotkey(btn) {
       if (!mods.length) return
       const code = e.code.replace(/^Key/, '').replace(/^Digit/, '')
       const acc = [...mods, code].join('+')
-      try { const cfg = await api.setHotkey(acc); state.snapshot.config = { ...state.snapshot.config, ...cfg }; toast(T.set_hotkey_ok(acc.replace(/\+/g, ' '))); done(acc) }
+      try { const cfg = await api.setHotkey(acc); state.snapshot.config = { ...state.snapshot.config, ...cfg }; toast(T.set_hotkey_ok(acc.split('+').map(k => KEYNAMES[k] || k).join(' '))); done(acc) }
       catch { toast(T.set_hotkey_taken); btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); done(state.snapshot.config.hotkey) }
     }
     const done = acc => { removeEventListener('keydown', onKey, true); btn.classList.remove('rec'); btn.innerHTML = keycaps(acc || 'Alt+Space') }
@@ -720,15 +746,32 @@ function recordHotkey(btn) {
 
 // ------------------------------------------------------------ updates ----
 let updListening = false
+function localizeUpdate(b) {
+  $('.upd-txt b', b).textContent = T.upd_avail(b.dataset.version)
+  const later = $('[data-a="later"]', b)
+  if (later) later.textContent = T.upd_later
+  $('[data-a="go"]', b).textContent = T.upd_install
+  if (b.dataset.progress) $('.upd-txt span', b).textContent = T.upd_progress(b.dataset.progress)
+}
 function updateBanner(u) {
   if ($('.upd-banner')) return
-  const b = h(`<div class="upd-banner"><div class="upd-icon">${ICON.spark}</div><div class="upd-txt"><b>${T.upd_avail(esc(u.version))}</b><span></span></div>
-    <button class="btn" data-a="later">${T.upd_later}</button><button class="btn primary" data-a="go">${T.upd_install}</button></div>`)
+  const b = h(`<div class="upd-banner"><div class="upd-icon">${ICON.spark}</div><div class="upd-txt"><b></b><span></span></div>
+    <button class="btn" data-a="later"></button><button class="btn primary" data-a="go"></button></div>`)
+  b.dataset.version = u.version
+  localizeUpdate(b)
   $('[data-a="later"]', b).onclick = () => { b.classList.add('out'); setTimeout(() => b.remove(), 200) }
   $('[data-a="go"]', b).onclick = async e => {
     e.currentTarget.disabled = true; $('[data-a="later"]', b).remove()
     // One listener for the app's life: a retry used to add another each time.
-    if (!updListening) { updListening = true; api.on('update-progress', p => { const s = $('.upd-banner .upd-txt span'); if (s) s.textContent = T.upd_progress(Math.round(p * 100)) }) }
+    if (!updListening) {
+      updListening = true
+      api.on('update-progress', p => {
+        const banner = $('.upd-banner')
+        if (!banner) return
+        banner.dataset.progress = Math.round(p * 100)
+        $('.upd-txt span', banner).textContent = T.upd_progress(banner.dataset.progress)
+      })
+    }
     try { await api.installUpdate() } catch { b.remove(); toast(T.upd_fail, { label: T.retry, run: () => updateBanner(u) }) }
   }
   document.body.append(b)
@@ -741,7 +784,7 @@ async function act(what, path) {
     else if (what === 'reveal') await api.reveal(path)
     else if (what === 'ql') await api.quickLook(path)
     else if (what === 'copy') { await navigator.clipboard.writeText(path); toast(T.copied) }
-    else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.copied) }
+    else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.name_copied) }
   } catch (e) {
     if (String(e).includes('moved')) { toast(T.moved); if (state.view === 'search') runSearch(true) }
   }
@@ -750,7 +793,7 @@ function menu(x, y, path) {
   closeMenu()
   const m = h(`<div class="menu" id="menu">
     <button data-a="open">${T.menu_open}<kbd>↵</kbd></button><button data-a="reveal">${T.menu_reveal}<kbd>⌘↵</kbd></button>
-    <button data-a="ql">${T.menu_ql}<kbd>Space</kbd></button><button data-a="copy">${T.menu_copy}<kbd>⌘C</kbd></button>
+    <button data-a="ql">${T.menu_ql}<kbd>${T.key_space}</kbd></button><button data-a="copy">${T.menu_copy}<kbd>⌘C</kbd></button>
     <button data-a="copyname">${T.menu_copy_name}</button></div>`)
   document.body.append(m)
   const r = m.getBoundingClientRect()
@@ -888,7 +931,7 @@ async function onDone(r) {
   const folders = ov.kinds.reduce((a, k) => Math.max(a, k.folders), 0)
   const top = ov.kinds.slice(0, 5)
   const el = h(`<div class="wrap"><div class="hero-orb"><div class="ring"></div><div class="ring"></div><div class="core"></div></div>
-    <h1>${T.done_title(`<span id="dn">0</span>`)}</h1><p class="lede">${T.done_sub(fmt(r.dirs || folders))}</p>
+    <h1>${T.done_title(`<span id="dn">0</span>`, snap.status.files)}</h1><p class="lede">${T.done_sub(fmt(r.dirs || folders))}</p>
     <div class="donecards">${top.map((k, i) => `<div style="--c:${kc(k.kind)};animation-delay:${300 + i * 80}ms"><b>${fmt(k.files)}</b><span>${T.kind[k.kind]}</span></div>`).join('')}</div>
     <div class="try" id="dn-try"></div>
     <button class="btn primary big" id="dn-go">${T.done_go}</button><p class="fine">${T.done_hint}</p></div>`)
@@ -945,9 +988,16 @@ class Radar {
 }
 
 // ------------------------------------------------------------ boot -------
-async function boot() {
+function applyLanguage(snap) {
+  setLanguage(snap.config.language, snap.systemLanguage)
   renderNav()
   $('#rescan').title = T.set_rescan
+  setLive(snap)
+  const banner = $('.upd-banner')
+  if (banner) localizeUpdate(banner)
+}
+
+async function boot() {
   $('#rescan').onclick = () => api.startScan().then(scanStarted)
   await api.on('scan://progress', onProgress)
   await api.on('scan://done', onDone)
@@ -987,6 +1037,7 @@ async function boot() {
   await api.on('update-available', updateBanner)
   if (!isApp && location.hash.includes('update')) setTimeout(async () => updateBanner(await api.checkUpdate()), 600)
   const snap = await refreshSnapshot()
+  applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   if (snap.indexRebuilt) { state.scanning = true; setLive(snap); render(); toast(T.index_rebuilt) }
   else if (snap.firstRun) onboarding()

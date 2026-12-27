@@ -2,7 +2,7 @@
 // middle of the screen. Return opens, ⌘Return reveals, ⌘O / Tab shows every
 // result in the main window, Esc (or clicking away) hides it.
 import { api, isApp } from './bridge.js'
-import { T } from './i18n.js'
+import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, cloudPath } from './common.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -11,7 +11,6 @@ const q = $('#qq'), list = $('#ql'), foot = $('#qfoot')
 const ROWS = 8
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0
 
-q.placeholder = T.quick_ph
 const shortPath = p => !home || !p.startsWith(home) ? p
   : p.slice(home.length).startsWith('/Library/Mobile Documents/com~apple~CloudDocs') ? T.icloud_drive + p.slice(home.length + 45)
   : cloudPath(p.slice(home.length)) ?? '~' + p.slice(home.length)
@@ -35,7 +34,7 @@ function draw() {
   }
   foot.innerHTML = hits.length
     ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
-      (q.value.trim() ? `<button id="qall"><kbd>⌘O</kbd>${T.quick_all(total.toLocaleString())}</button>` : '')
+      (q.value.trim() ? `<button id="qall"><kbd>⌘O</kbd>${T.quick_all(total.toLocaleString(LANG))}</button>` : '')
     : ''
   $('#qall')?.addEventListener('click', showAll)
   foot.hidden = !hits.length
@@ -88,7 +87,18 @@ function summon() {
 }
 
 ;(async () => {
-  const snap = await api.snapshot(); home = snap.home; applyTheme(snap.config.theme)
+  // Subscribe first so a change during startup wins over an older snapshot.
+  let snap, preference
+  function localize() {
+    setLanguage(preference ?? snap.config.language, snap.systemLanguage)
+    q.placeholder = T.quick_ph
+  }
+  await api.on('app://language', value => {
+    preference = value
+    if (snap) { localize(); draw() }
+  })
+  snap = await api.snapshot()
+  home = snap.home; applyTheme(snap.config.theme); localize()
   await api.on('quick://show', summon)
   // lumen://quick?q=…
   await api.on('app://query', v => { q.value = v; run() })

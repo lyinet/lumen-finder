@@ -1,5 +1,5 @@
 // Shared by the main window and the quick-search panel.
-import { T } from './i18n.js'
+import { LANG, T } from './i18n.js'
 
 export const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
@@ -16,7 +16,7 @@ export function ago(ts) {
   if (s < 86400) return T.ago.h(Math.floor(s / 3600))
   if (s < 172800) return T.ago.y
   if (s < 30 * 86400) return T.ago.d(Math.floor(s / 86400))
-  return new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+  return new Date(ts * 1000).toLocaleDateString(LANG, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 // Latin letters without accents, lower-cased, as the engine folds names
 // (lumen_core::fold); other scripts keep their marks (が stays が).

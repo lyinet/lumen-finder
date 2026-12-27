@@ -6,6 +6,7 @@
 // menu bar icon and the configurable summon hotkey.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use lumen_core::config::UiLanguage;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
     index_content, index_semantic, scan, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, Suggestion,
@@ -26,6 +27,7 @@ use tauri_plugin_updater::UpdaterExt;
 struct AppState {
     index: Arc<Index>,
     config: Mutex<Config>,
+    system_language: UiLanguage,
     config_path: PathBuf,
     scanning: Arc<AtomicBool>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -60,6 +62,7 @@ fn err(e: impl std::fmt::Display) -> String {
 struct Snapshot {
     status: IndexStatus,
     config: Config,
+    system_language: UiLanguage,
     scanning: bool,
     first_run: bool,
     home: String,
@@ -85,6 +88,7 @@ fn snapshot(app: AppHandle, window: tauri::Window, state: State<AppState>) -> Re
         first_run: status.generation == 0,
         status,
         config: state.config.lock().unwrap().clone(),
+        system_language: state.system_language,
         scanning: state.scanning.load(Ordering::Relaxed),
         home: lumen_home(),
         reading: state.reading.load(Ordering::Relaxed),
@@ -582,6 +586,7 @@ fn set_options(
     quick_panel: Option<bool>,
     launch_at_login: Option<bool>,
     theme: Option<String>,
+    language: Option<UiLanguage>,
     auto_update: Option<bool>,
     semantic: Option<bool>,
     include_icloud: Option<bool>,
@@ -613,6 +618,9 @@ fn set_options(
         }
         if let Some(v) = &theme {
             cfg.theme = v.clone();
+        }
+        if let Some(v) = language {
+            cfg.language = v;
         }
         if let Some(v) = auto_update {
             cfg.auto_update = v;
@@ -668,6 +676,18 @@ fn set_options(
     }
     if theme.is_some() {
         apply_theme(&app, &cfg.theme);
+    }
+    if let Some(language) = language {
+        // The main window applies the saved config returned by this command.
+        let _ = app.emit_to("quick", "app://language", language);
+        if let Some(items) = app.try_state::<TrayItems>() {
+            let labels = tray_labels(language, state.system_language);
+            for (item, label) in items.inner().0.iter().zip(labels) {
+                if let Err(e) = item.set_text(label) {
+                    log::warn!("could not update menu item: {e}");
+                }
+            }
+        }
     }
     // Only the options that change what is indexed need a scan.
     if content_search.is_some()
@@ -1041,21 +1061,27 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
+// Keep handles in menu order so a language change preserves the tray and its actions.
+struct TrayItems([MenuItem<tauri::Wry>; 4]);
+
+fn tray_labels(preference: UiLanguage, system: UiLanguage) -> [&'static str; 4] {
+    let language = if preference == UiLanguage::Auto { system } else { preference };
+    match language {
+        UiLanguage::Simplified => ["快速搜索…", "打开 Lumen", "立即重新扫描", "退出 Lumen"],
+        UiLanguage::Traditional => ["快速搜尋…", "開啟 Lumen", "立即重新掃描", "結束 Lumen"],
+        UiLanguage::English | UiLanguage::Auto => ["Quick Search…", "Open Lumen", "Rescan Now", "Quit Lumen"],
+    }
+}
+
 /// The menu bar icon: click to summon, menu for the rest.
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let lang = first_preferred_language()
-        .or_else(|| std::env::var("LANG").ok())
-        .map(|l| menu_lang(&l))
-        .unwrap_or(MenuLang::En);
-    let t = |hans: &'static str, hant: &'static str, en: &'static str| match lang {
-        MenuLang::Hans => hans,
-        MenuLang::Hant => hant,
-        MenuLang::En => en,
-    };
-    let show = MenuItem::with_id(app, "show", t("打开 Lumen", "開啟 Lumen", "Open Lumen"), true, None::<&str>)?;
-    let quick = MenuItem::with_id(app, "quick", t("快速搜索…", "快速搜尋…", "Quick Search…"), true, None::<&str>)?;
-    let rescan = MenuItem::with_id(app, "rescan", t("立即重新扫描", "立即重新掃描", "Rescan Now"), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", t("退出 Lumen", "結束 Lumen", "Quit Lumen"), true, Some("CmdOrCtrl+Q"))?;
+    let state = app.state::<AppState>();
+    let language = state.config.lock().unwrap().language;
+    let [quick, show, rescan, quit] = tray_labels(language, state.system_language);
+    let quick = MenuItem::with_id(app, "quick", quick, true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
+    let rescan = MenuItem::with_id(app, "rescan", rescan, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit, true, Some("CmdOrCtrl+Q"))?;
     let menu = Menu::with_items(app, &[&quick, &show, &rescan, &PredefinedMenuItem::separator(app)?, &quit])?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id("lumen")
@@ -1081,28 +1107,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    app.manage(TrayItems([quick, show, rescan, quit]));
     Ok(())
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum MenuLang {
-    Hans,
-    Hant,
-    En,
-}
-
-/// The menu follows the user's first preferred language only: an English
-/// Mac with Chinese further down the list gets an English menu.
-fn menu_lang(tag: &str) -> MenuLang {
-    let t = tag.trim().to_ascii_lowercase().replace('_', "-");
-    if !(t == "zh" || t.starts_with("zh-") || t.starts_with("zh.")) {
-        return MenuLang::En;
-    }
-    if t.split(['-', '.', '@']).any(|p| matches!(p, "hant" | "tw" | "hk" | "mo")) {
-        MenuLang::Hant
-    } else {
-        MenuLang::Hans
-    }
 }
 
 /// First entry of `defaults read -g AppleLanguages`, which prints
@@ -1184,9 +1190,14 @@ fn main() {
             let index = Arc::new(index);
             let had_index = rebuilt || index.status().map(|s| s.generation > 0).unwrap_or(false);
 
+            // Resolve Auto once for both webviews and the menu bar.
+            let locale = first_preferred_language()
+                .or_else(|| std::env::var("LANG").ok())
+                .unwrap_or_default();
             app.manage(AppState {
                 index,
                 config: Mutex::new(config),
+                system_language: UiLanguage::from_locale(&locale),
                 config_path,
                 scanning: Arc::new(AtomicBool::new(false)),
                 cancel: Mutex::new(None),

@@ -2,6 +2,8 @@
 // plain browser (design work, screenshots, demos) it runs on a mock index so
 // every screen can be previewed without a Mac build.
 
+import { languagePreference } from './i18n.js'
+
 const tauri = window.__TAURI__
 
 export const isApp = !!tauri
@@ -143,6 +145,15 @@ function mockBridge() {
   const COLS = [['invoices', /发票|invoice|收据/i], ['contracts', /合同|协议|contract/i], ['ids', /证件|护照|passport|身份证/i], ['screenshots', /^(Screenshot|截屏)/], ['resumes', /简历|resume/i]]
   const opts = { excluded_names: ['node_modules', '.git', 'Caches', '*.log'], pause_on_battery: true, content_search: true, ocr: true, include_external: true, hotkey: 'Alt+Space', quick_panel: true, launch_at_login: false, theme: 'auto', semantic: true }
   const emit = (e, p) => (listeners[e] || []).forEach(cb => cb(p))
+  // Mirror the native preference and quick panel event across preview tabs.
+  const languageKey = 'lumen.language'
+  opts.language = languagePreference()
+  try { opts.language = languagePreference(localStorage.getItem(languageKey)) } catch {}
+  addEventListener('storage', e => {
+    if (e.key !== languageKey) return
+    opts.language = languagePreference(e.newValue)
+    emit('app://language', opts.language)
+  })
   const ALIAS = { 文档: 'document', 音乐: 'audio', 视频: 'video', 图片: 'image', 照片: 'image', music: 'audio', doc: 'document', photo: 'image' }
 
   function query(req) {
@@ -255,6 +266,11 @@ function mockBridge() {
     cancelScan: async () => {},
     trash: async paths => { await new Promise(r => setTimeout(r, 350)); return { count: paths.length, bytes: paths.length * 6.4e8 } },
     setOptions: async o => {
+      if (o.language !== undefined) {
+        const language = languagePreference(o.language)
+        localStorage.setItem(languageKey, language)
+        opts.language = language
+      }
       const map = { ocr: 'ocr', contentSearch: 'content_search', includeExternal: 'include_external', quickPanel: 'quick_panel', launchAtLogin: 'launch_at_login', theme: 'theme', autoUpdate: 'auto_update', semantic: 'semantic', includeIcloud: 'include_icloud', includeCloudStorage: 'include_cloud_storage', pauseOnBattery: 'pause_on_battery' }
       for (const [k, v] of Object.entries(o)) if (map[k]) opts[map[k]] = v
       return opts

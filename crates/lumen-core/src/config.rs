@@ -3,6 +3,41 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Saved preference. Keep Auto distinct from the language it selects today.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiLanguage {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "zh")]
+    Simplified,
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "zh-TW")]
+    Traditional,
+}
+
+impl UiLanguage {
+    /// macOS uses BCP 47 tags. LANG may use underscores and an encoding suffix.
+    pub fn from_locale(tag: &str) -> Self {
+        let tag = tag.trim().to_ascii_lowercase();
+        let mut parts = tag.split(['.', '@']).next().unwrap_or("").split(['-', '_']);
+        if parts.next() != Some("zh") {
+            return Self::English;
+        }
+        let mut language = Self::Simplified;
+        for part in parts {
+            match part {
+                "hant" => return Self::Traditional,
+                "hans" => return Self::Simplified,
+                "tw" | "hk" | "mo" => language = Self::Traditional,
+                _ => {}
+            }
+        }
+        language
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -32,6 +67,7 @@ pub struct Config {
     pub launch_at_login: bool,
     /// "auto" follows macOS, or "light" / "dark".
     pub theme: String,
+    pub language: UiLanguage,
     /// Look for a new version on GitHub Releases shortly after launch.
     pub auto_update: bool,
     /// Semantic search (v0.6, beta): embed every file on device so it can be
@@ -196,6 +232,7 @@ impl Default for Config {
             quick_panel: true,
             launch_at_login: false,
             theme: "auto".to_string(),
+            language: UiLanguage::default(),
             auto_update: true,
             semantic: true,
             include_icloud: true,
@@ -538,6 +575,43 @@ pub fn icloud_placeholder(name: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_preference_survives_restart_and_older_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        assert_eq!(Config::load(&path).language, UiLanguage::English);
+        for json in [r#"{"theme":"dark"}"#, r#"{"theme":"dark","language":"unknown"}"#] {
+            std::fs::write(&path, json).unwrap();
+            let cfg = Config::load(&path);
+            assert_eq!(cfg.language, UiLanguage::English);
+            assert_eq!(cfg.theme, "dark");
+        }
+        for (tag, language) in [
+            ("auto", UiLanguage::Auto),
+            ("zh", UiLanguage::Simplified),
+            ("en", UiLanguage::English),
+            ("zh-TW", UiLanguage::Traditional),
+        ] {
+            let cfg = Config { language, ..Config::default() };
+            cfg.save(&path).unwrap();
+            assert_eq!(serde_json::to_value(&cfg).unwrap()["language"], tag);
+            assert_eq!(Config::load(&path).language, language);
+        }
+    }
+
+    #[test]
+    fn system_language_prefers_explicit_script_over_region() {
+        use UiLanguage::*;
+        for (tag, language) in [
+            ("zh", Simplified), ("zh-CN", Simplified), ("zh-Hans-HK", Simplified),
+            ("zh-Hant-CN", Traditional), ("zh_TW.UTF-8", Traditional),
+            ("zh-HK", Traditional), ("zh-MO", Traditional),
+            ("en-US", English), ("fr", English), ("", English),
+        ] {
+            assert_eq!(UiLanguage::from_locale(tag), language, "{tag}");
+        }
+    }
 
     #[test]
     fn filter_rules() {

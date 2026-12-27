@@ -337,6 +337,9 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1
 .toggle:first-of-type { border-top: 0; padding-top: 6px; }
 .toggle > div { flex: 1; }
 .toggle b { font-size: 13px; font-weight: 600; }
+#language { font: inherit; color: inherit; background: var(--panel-2); padding: 5px 8px; border: 1px solid var(--line-2); border-radius: 8px; max-width: 72%; }
+#language option { color: CanvasText; background: Canvas; }
+#language:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .toggle p { margin: 3px 0 0; }
 .switch { flex: none; width: 38px; height: 22px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line-2); position: relative; transition: background .3s var(--ease); }
 .switch i { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.35); transition: transform .35s var(--spring); }
