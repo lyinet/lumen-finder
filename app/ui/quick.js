@@ -1,10 +1,11 @@
 // The quick panel: a Spotlight-style search box the shortcut pops up in the
-// middle of the screen. Return opens, ⌘Return reveals, ⌘O / Tab shows every
-// result in the main window, Esc (or clicking away) hides it.
+// middle of the screen. Return opens, ⌘Return reveals, and ⌘O shows every
+// result in the main window. Esc (or clicking away) hides it.
 import { keywordRequest } from './search.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, cloudPath } from './common.js'
+import { keyboardAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
@@ -20,7 +21,7 @@ function row(f, terms, i) {
   const sub = f.snippet
     ? `<span class="qs"><b>${f.kind === 'image' || f.ocr ? T.in_image : T.in_text}</b>${highlight(f.snippet, terms)}</span>`
     : `<span>${esc(shortPath(f.parent))}</span>`
-  return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" data-i="${i}">
+  return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, shortPath(f.parent)))}" data-i="${i}">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="qt"><div class="qn">${highlight(f.name, terms)}</div><div class="qsub">${sub}</div></div>
     <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${ago(f.mtime)}` : `${bytes(f.size)} · ${ago(f.mtime)}`}</div></div>`
@@ -30,12 +31,14 @@ function draw() {
   const terms = q.value.trim().split(/\s+/).filter(Boolean)
   if (!hits.length) {
     list.innerHTML = q.value.trim() ? `<div class="qp-empty">${T.quick_none}</div>` : ''
+    q.removeAttribute('aria-activedescendant')
   } else {
     list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, terms, i)).join('')
+    q.setAttribute('aria-activedescendant', `quick-result-${sel}`)
   }
   foot.innerHTML = hits.length
     ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
-      (q.value.trim() ? `<button id="qall"><kbd>⌘O</kbd>${T.quick_all(total.toLocaleString(LANG))}</button>` : '')
+      (q.value.trim() ? `<button id="qall" aria-label="${esc(T.quick_all(total.toLocaleString(LANG)))}"><kbd>⌘O</kbd>${T.quick_all(total.toLocaleString(LANG))}</button>` : '')
     : ''
   $('#qall')?.addEventListener('click', showAll)
   foot.hidden = !hits.length
@@ -63,6 +66,7 @@ async function run() {
   } catch {
     if (my !== seq) return
     hits = []; total = 0; sel = 0
+    q.removeAttribute('aria-activedescendant')
     list.innerHTML = `<div class="qp-empty" role="alert">${esc(T.search_error)}</div>`
     foot.hidden = true; $('#qtook').textContent = ''; fit()
     return
@@ -72,23 +76,40 @@ async function run() {
 
 const actionFailed = () => { $('#qtook').textContent = T.action_error }
 const hide = () => api.quickHide().catch(actionFailed)
-async function openSel(reveal) {
+async function openSel(reveal, preview = false) {
   const f = hits[sel]; if (!f) return
-  try { reveal ? await api.reveal(f.path) : await api.open(f.path); hide() } catch { await run(); actionFailed() }
+  try {
+    if (preview) await api.quickLook(f.path)
+    else if (reveal) await api.reveal(f.path)
+    else await api.open(f.path)
+    if (!preview) hide()
+  } catch { await run(); actionFailed() }
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
+function setSelection(next) {
+  const keepFocus = document.activeElement?.closest?.('.qr')
+  sel = moveSelection(sel, hits.length, next - sel)
+  draw()
+  if (keepFocus) $('#quick-result-' + sel)?.focus({ preventScroll: true })
+}
+
 q.addEventListener('input', () => { seq++; clearTimeout(timer); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
-  if (e.key === 'Escape') { e.preventDefault(); q.value ? (q.value = '', run()) : hide() }
-  else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); sel = Math.max(0, Math.min(hits.length - 1, sel + 1)); draw() }
-  else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); sel = Math.max(0, sel - 1); draw() }
-  else if (e.key === 'Enter') { e.preventDefault(); openSel(e.metaKey) }
-  else if ((e.metaKey && e.key.toLowerCase() === 'o') || e.key === 'Tab') { e.preventDefault(); if (q.value.trim()) showAll() }
-  else if (e.metaKey && e.key.toLowerCase() === 'y') { e.preventDefault(); hits[sel] && api.quickLook(hits[sel].path).catch(actionFailed) }
-  else if (e.metaKey && e.key.toLowerCase() === 'c' && !getSelection().toString()) { e.preventDefault(); hits[sel] && navigator.clipboard.writeText(hits[sel].path).catch(actionFailed) }
+  if (e.defaultPrevented || e.isComposing) return
+  const action = keyboardAction(e, { hasSelection: !!hits[sel], hasQuery: !!q.value.trim(), targetIsSearch: document.activeElement === q, cursorAtStart: q.selectionStart === 0, quick: true })
+  if (action === 'close') { e.preventDefault(); hide() }
+  else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
+  else if (action === 'next') { e.preventDefault(); setSelection(sel + 1) }
+  else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1) }
+  else if (action === 'preview') { e.preventDefault(); openSel(false, true) }
+  else if (action === 'open' || action === 'reveal') { e.preventDefault(); openSel(action === 'reveal') }
+  else if (action === 'show-all') { e.preventDefault(); showAll() }
+  else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); navigator.clipboard.writeText(hits[sel].path).catch(actionFailed) }
 })
-list.addEventListener('mousemove', e => { const r = e.target.closest('.qr'); if (r && Number(r.dataset.i) !== sel) { sel = Number(r.dataset.i); list.querySelectorAll('.qr').forEach(x => x.classList.toggle('on', Number(x.dataset.i) === sel)) } })
+list.setAttribute('role', 'listbox')
+list.setAttribute('aria-label', T.aria_quick_results)
+list.addEventListener('mousemove', e => { const r = e.target.closest('.qr'); if (r && Number(r.dataset.i) !== sel) { sel = Number(r.dataset.i); q.setAttribute('aria-activedescendant', `quick-result-${sel}`); list.querySelectorAll('.qr').forEach(x => { const on = Number(x.dataset.i) === sel; x.classList.toggle('on', on); x.tabIndex = on ? 0 : -1; x.setAttribute('aria-selected', on) }) } })
 list.addEventListener('click', e => { if (e.target.closest('.qr')) openSel(e.metaKey) })
 
 function summon() {
@@ -102,6 +123,8 @@ function summon() {
   function localize() {
     setLanguage(preference ?? snap.config.language, snap.systemLanguage)
     q.placeholder = T.quick_ph
+    q.setAttribute('aria-label', T.aria_quick_search)
+    list.setAttribute('aria-label', T.aria_quick_results)
   }
   await api.on('app://language', value => {
     preference = value

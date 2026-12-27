@@ -12,24 +12,24 @@
   <div class="grain" aria-hidden="true"></div>
 
   <div id="app" class="app">
-    <aside class="sidebar glass" data-tauri-drag-region>
+    <aside class="sidebar glass" data-tauri-drag-region aria-label="Main navigation">
       <div class="brand" data-tauri-drag-region>
-        <div class="brand-mark"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/><path class="spark" d="M10.5 7.2l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z"/></svg></div>
+        <div class="brand-mark" aria-hidden="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/><path class="spark" d="M10.5 7.2l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z"/></svg></div>
         <span>Lumen</span>
       </div>
-      <nav class="nav" id="nav"></nav>
+      <nav class="nav" id="nav" aria-label="Main navigation"></nav>
       <div class="sidebar-foot">
-        <div class="live" id="live">
+        <div class="live" id="live" role="status" aria-live="polite" aria-label="Index status">
           <span class="live-dot"></span>
           <div class="live-text"><b id="live-count">—</b><small id="live-sub"></small></div>
         </div>
-        <button class="rescan" id="rescan" title=""><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+        <button class="rescan" id="rescan" title="Rescan" aria-label="Rescan"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
       </div>
     </aside>
 
-    <main class="main">
+    <main class="main" aria-label="Lumen">
       <div class="drag" data-tauri-drag-region></div>
-      <div id="taskbar" class="bgline" hidden>
+      <div id="taskbar" class="bgline" role="status" aria-live="polite" aria-label="Index status" hidden>
         <span class="bgtxt" id="task-info"></span>
         <button class="btn small" id="task-pause" hidden></button>
         <button class="btn small" id="task-stop" hidden></button>
@@ -41,7 +41,7 @@
 
   <!-- First run & scanning take the whole window -->
   <section class="stage" id="stage" hidden></section>
-  <div class="toasts" id="toasts" role="status"></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
   <script type="module" src="app.js"></script>
 </body>

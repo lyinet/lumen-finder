@@ -1,0 +1,95 @@
+// Run from the repository root with Node.js 22.7+.
+// This is a deterministic keyboard and markup simulation. It deliberately has
+// no DOM dependency, so it remains useful in CI without a WebKit window.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { keyboardAction, moveSelection, rovingTabIndex } from '../app/ui/keyboard.js'
+import { translations } from '../app/ui/i18n.js'
+
+const main = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
+const quick = readFileSync(new URL('../app/ui/quick.js', import.meta.url), 'utf8')
+const quickMarkup = readFileSync(new URL('../app/ui/quick.html', import.meta.url), 'utf8')
+const common = readFileSync(new URL('../app/ui/common.js', import.meta.url), 'utf8')
+const styles = readFileSync(new URL('../app/ui/styles.css', import.meta.url), 'utf8')
+const quickStyles = readFileSync(new URL('../app/ui/quick.css', import.meta.url), 'utf8')
+
+const event = (key, extra = {}) => ({ key, ...extra })
+const mainOptions = (hasQuery = true, targetIsSearch = false, cursorAtStart = false) => ({
+  hasSelection: true, hasQuery, targetIsSearch, cursorAtStart,
+})
+
+// Main window sequence. Search starts at the first hit, moves twice, opens,
+// previews, reveals, clears its query, then closes on the next Escape.
+let selection = 0
+const mainSequence = [
+  keyboardAction(event('ArrowDown'), mainOptions()),
+  keyboardAction(event('ArrowDown'), mainOptions()),
+  keyboardAction(event('Enter'), mainOptions()),
+  keyboardAction(event(' '), mainOptions(true, false)),
+  keyboardAction(event('Enter', { metaKey: true }), mainOptions()),
+  keyboardAction(event('Escape'), mainOptions()),
+  keyboardAction(event('Escape'), mainOptions(false)),
+]
+selection = moveSelection(selection, 4, 1)
+selection = moveSelection(selection, 4, 1)
+assert.equal(selection, 2)
+assert.deepEqual(mainSequence, ['next', 'next', 'open', 'preview', 'reveal', 'clear-query', 'close'])
+
+// Quick panel sequence. Tab is intentionally absent from the action table so
+// it can move from the search field to the selected result.
+assert.deepEqual(rovingTabIndex(4, 2), [-1, -1, 0, -1])
+const quickSequence = [
+  keyboardAction(event('ArrowDown'), { hasSelection: true, quick: true }),
+  keyboardAction(event(' '), { hasSelection: true, quick: true, targetIsSearch: false }),
+  keyboardAction(event('Enter'), { hasSelection: true, quick: true }),
+  keyboardAction(event('Enter', { metaKey: true }), { hasSelection: true, quick: true }),
+  keyboardAction(event('o', { metaKey: true }), { hasSelection: true, hasQuery: true, quick: true }),
+  keyboardAction(event('Tab'), { hasSelection: true, hasQuery: true, quick: true }),
+]
+assert.deepEqual(quickSequence, ['next', 'preview', 'open', 'reveal', 'show-all', null])
+
+// The text field retains normal spaces at the end of a query. Shift+Space or
+// a focused result invokes Quick Look instead.
+assert.equal(keyboardAction(event(' '), { hasSelection: true, hasQuery: true, targetIsSearch: true, cursorAtStart: false }), null)
+assert.equal(keyboardAction(event(' ', { shiftKey: true }), { hasSelection: true, hasQuery: true, targetIsSearch: true }), 'preview')
+
+// Every new accessibility label exists in all three locales and has localized
+// content. The i18n checker covers the complete dictionary shape separately.
+const labels = ['aria_nav', 'aria_status', 'aria_rescan', 'aria_search', 'aria_clear', 'aria_results',
+  'aria_filter', 'aria_sort', 'aria_quick_search', 'aria_quick_results', 'aria_file_result',
+  'aria_menu', 'aria_filter_menu', 'aria_back', 'aria_remove', 'aria_dialog_share', 'aria_dialog_fda', 'aria_switch']
+for (const key of labels) {
+  for (const locale of ['en', 'zh', 'zh-TW']) {
+    const value = translations[locale][key]
+    assert.ok(value, `${locale}.${key} is missing`)
+    if (typeof value === 'string') assert.ok(value.trim(), `${locale}.${key} is empty`)
+  }
+}
+assert.notEqual(translations.en.aria_nav, translations.zh.aria_nav)
+assert.notEqual(translations.en.aria_nav, translations['zh-TW'].aria_nav)
+assert.equal(translations.en.aria_file_result('Report.pdf', '~/Documents'), 'Report.pdf, ~/Documents')
+
+// Static DOM contracts that are important to VoiceOver and keyboard users.
+for (const [source, name] of [[main, 'main'], [quick, 'quick']]) {
+  assert.match(source, /role=.*listbox/us, `${name} listbox missing`)
+  assert.match(source, /role=.*option/u, `${name} option missing`)
+  assert.match(source, /aria-selected=/u, `${name} selection state missing`)
+  assert.match(source, /aria-label=/u, `${name} label missing`)
+}
+assert.match(main, /trapFocus\(/u)
+assert.match(main, /aria-modal="true"/u)
+assert.match(main, /RESERVED_HOTKEYS/u)
+assert.match(main, /e\.defaultPrevented \|\| e\.isComposing/u)
+assert.match(main, /role="combobox".*aria-controls="results"/u)
+assert.match(main, /#q.*aria-activedescendant/u)
+assert.match(quickMarkup, /role="combobox".*aria-controls="ql"/u)
+assert.match(quick, /aria-activedescendant/u)
+assert.doesNotMatch(quick, /e\.key === ['"]Tab['"]/u, 'Quick Search must leave Tab available for focus order')
+assert.match(common, /aria-hidden="true" focusable="false"/u)
+assert.match(styles, /:focus-visible/u)
+assert.match(styles, /prefers-reduced-motion: reduce/u)
+assert.match(styles, /prefers-contrast: more/u)
+assert.match(quickStyles, /\.qr:focus-visible/u)
+assert.match(main, /if \(!reducedMotion\(\)\) requestAnimationFrame/u)
+
+console.log('Accessibility keyboard sequences, roving focus, VoiceOver labels, conflicts, contrast and reduced motion OK')

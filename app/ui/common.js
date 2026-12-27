@@ -86,7 +86,13 @@ export function cloudPath(rest) {
   return provName({ id: key ? known[key] : '', name: base }) + (m[2] ? ' › ' + m[2].slice(1).replaceAll('/', ' › ') : '')
 }
 
-export const ICON = {
+function decorativeIcons(value) {
+  if (typeof value === 'string') return value.replaceAll('<svg ', '<svg aria-hidden="true" focusable="false" ')
+  if (Array.isArray(value)) return value.map(decorativeIcons)
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, decorativeIcons(child)]))
+  return value
+}
+const ICON = decorativeIcons({
   timeline: '<svg viewBox="0 0 24 24"><path d="M12 3v18"/><circle cx="12" cy="7" r="2"/><circle cx="12" cy="16" r="2"/><path d="M14 7h6M4 16h6"/></svg>',
   share: '<svg viewBox="0 0 24 24"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>',
   spark: '<svg viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
@@ -126,7 +132,8 @@ export const ICON = {
     design: '<svg viewBox="0 0 24 24"><path d="m12 19 7-7 3 3-7 7z"/><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18z"/><circle cx="11" cy="11" r="2"/></svg>',
     archive: '<svg viewBox="0 0 24 24"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1zM12 12v6M10 12h4"/></svg>',
   },
-}
+})
+export { ICON }
 
 /** "auto" follows macOS; "light" / "dark" pin the palette (styles.css). */
 export function applyTheme(theme) {

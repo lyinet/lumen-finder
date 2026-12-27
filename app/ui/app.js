@@ -3,6 +3,7 @@ import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
+import { keyboardAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
 
@@ -11,6 +12,40 @@ const $ = (s, el = document) => el.querySelector(s)
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild }
 const KINDS = ['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive']
 const fmt = n => Number(n).toLocaleString(LANG)
+const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
+const focusable = root => [...root.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')]
+let menuReturnFocus = null
+function trapFocus(root, close, initial) {
+  const onKey = e => {
+    e.stopPropagation()
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return }
+    if (e.key !== 'Tab') return
+    const items = focusable(root)
+    if (!items.length) return
+    const first = items[0], last = items[items.length - 1]
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+  }
+  root.addEventListener('keydown', onKey)
+  const items = focusable(root)
+  setTimeout(() => (initial ? $(initial, root) : items[0])?.focus(), 0)
+  return () => root.removeEventListener('keydown', onKey)
+}
+function focusMenu(menu) {
+  const buttons = [...menu.querySelectorAll('button:not(:disabled)')]
+  if (!buttons.length) return
+  menu.addEventListener('keydown', e => {
+    e.stopPropagation()
+    if (e.key === 'Escape') { e.preventDefault(); closeMenu(); return }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+    e.preventDefault()
+    const i = buttons.indexOf(document.activeElement)
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1
+      : (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+    buttons[next].focus()
+  })
+  setTimeout(() => buttons[0].focus(), 0)
+}
 function shortPath(p) {
   if (!state.home || !p.startsWith(state.home)) return p
   const rest = p.slice(state.home.length)
@@ -20,7 +55,7 @@ function shortPath(p) {
 /** Count up to a number with an ease-out, like a odometer settling. */
 function tween(el, to, { dur = 900, format = fmt } = {}) {
   const from = Number(el.dataset.v || 0); el.dataset.v = to
-  if (from === to) { el.textContent = format(to); return }
+  if (from === to || reducedMotion()) { el.textContent = format(to); return }
   const t0 = performance.now()
   const step = now => {
     const p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - p, 3)
@@ -57,11 +92,12 @@ const NAV = [
 ]
 function renderNav() {
   const nav = $('#nav'); nav.innerHTML = '<div class="nav-pill"></div>'
+  nav.setAttribute('aria-label', T.aria_nav)
   let n = 0
   for (const item of NAV) {
     if (item === 'sep') { nav.append(h('<div class="sep"></div>')); continue }
     const [id, icon, label] = item; n++
-    const b = h(`<button data-view="${id}">${icon}<span>${label()}</span><span class="kbd">⌘${n}</span></button>`)
+    const b = h(`<button data-view="${id}" aria-current="${state.view === id ? 'page' : 'false'}">${icon}<span>${label()}</span><span class="kbd">⌘${n}</span></button>`)
     b.onclick = () => go(id)
     nav.append(b)
   }
@@ -69,7 +105,10 @@ function renderNav() {
 }
 function movePill() {
   const nav = $('#nav'), pill = $('.nav-pill', nav)
-  nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.view === state.view))
+  nav.querySelectorAll('button').forEach(b => {
+    const on = b.dataset.view === state.view
+    b.classList.toggle('on', on); b.setAttribute('aria-current', on ? 'page' : 'false')
+  })
   const on = $(`button[data-view="${state.view}"]`, nav)
   if (on && pill) pill.style.transform = `translateY(${on.offsetTop}px)`
 }
@@ -94,10 +133,13 @@ function render() {
 const volName = p => (p.match(/^\/Volumes\/([^/]+)/) || [])[1]
 function rowHTML(f, terms = [], i = 0, extra = '') {
   const vol = f.offline ? volName(f.path) : null
+  const searchRow = state.view === 'search'
+  const label = T.aria_file_result(f.name, shortPath(f.parent))
+  const id = searchRow ? `id="result-${i}"` : ''
   const sub = f.snippet
     ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${highlight(f.snippet, terms)}</span></div>`
     : `<div class="path"><span>${esc(shortPath(f.parent))}</span></div>`
-  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
+  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label)}"${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${highlight(f.name, terms)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
     <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${ago(f.mtime)}</div>${extra}</div>`
@@ -114,6 +156,10 @@ function provBadge(f) {
 
 function bindRows(container, getList) {
   container.addEventListener('dblclick', e => { const r = e.target.closest('.row'); if (r) act('open', r.dataset.path) })
+  container.addEventListener('focusin', e => {
+    const r = e.target.closest('.row'); if (!r || !container.contains(r)) return
+    if (container.classList.contains('results')) { state.sel = Number(r.dataset.i); moveSel(false) }
+  })
   container.addEventListener('click', e => {
     const r = e.target.closest('.row'); if (!r || !container.classList.contains('results')) return
     state.sel = Number(r.dataset.i); moveSel()
@@ -122,10 +168,18 @@ function bindRows(container, getList) {
     const r = e.target.closest('.row'); if (!r) return
     e.preventDefault(); menu(e.clientX, e.clientY, r.dataset.path)
   })
+  container.addEventListener('keydown', e => {
+    const r = e.target.closest('.row'); if (!r || e.target.closest('button')) return
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); act(e.metaKey ? 'reveal' : 'open', r.dataset.path) }
+    else if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); act('ql', r.dataset.path) }
+    else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault(); e.stopPropagation(); const box = r.getBoundingClientRect(); menu(box.left + 12, box.top + 12, r.dataset.path)
+    }
+  })
 }
 
 // ---- search
-const SPARK = '<svg viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>'
+const SPARK = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>'
 const searchPh = () => state.semantic ? T.sem_ph : state.snapshot?.config?.content_search === false ? T.search_ph : T.search_ph2
 function viewSearch(v) {
   if (!semReady()) state.semantic = false
@@ -142,25 +196,25 @@ function viewSearch(v) {
     $('[data-a="later"]', b).onclick = () => { sessionStorage.setItem('fda-later', '1'); b.remove() }
     v.append(b)
   }
-  v.append(h(`<div class="searchbar ${state.query ? 'has-q' : ''}">${state.semantic ? SPARK : ICON.search}
-      <input id="q" spellcheck="false" autocomplete="off" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
-      <span class="meta" id="meta"></span><button class="clear" id="clear">${ICON.x}</button>
+  v.append(h(`<div class="searchbar ${state.query ? 'has-q' : ''}" role="search" aria-label="${esc(T.aria_search)}">${state.semantic ? SPARK : ICON.search}
+      <input id="q" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="true" aria-label="${esc(T.aria_search)}" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
+      <span class="meta" id="meta" aria-live="polite"></span><button class="clear" id="clear" tabindex="${state.query ? 0 : -1}" aria-label="${esc(T.aria_clear)}">${ICON.x}</button>
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
-      ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
-  const chips = h('<div class="chips" id="chips"></div>'); v.append(chips)
-  v.append(h(`<div class="toolbar"><span id="count"></span><div class="seg" id="seg"><div class="seg-pill"></div>${
-    Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}">${l}</button>`).join('')}</div></div>`))
-  const res = h('<div class="results" id="results"><div class="sel" id="sel"></div><div id="rows"></div></div>'); v.append(res)
+      ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
+  const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
+  v.append(h(`<div class="toolbar"><span id="count" aria-live="polite"></span><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
+    Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
+  const res = h(`<div class="results" id="results" role="listbox" aria-label="${esc(T.aria_results)}"><div class="sel" id="sel"></div><div id="rows"></div></div>`); v.append(res)
   v.append(h(`<div class="hint"><span><kbd>↵</kbd>${T.hint_open}</span><span><kbd>⌘↵</kbd>${T.hint_reveal}</span><span><kbd>${T.key_space}</kbd>${T.hint_ql}</span><span><kbd>⌘C</kbd>${T.hint_copy}</span></div>`))
 
   const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length)
   let deb
   q.addEventListener('input', () => {
     state.seq++; state.more = false
-    state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value)
+    state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1
     clearTimeout(deb); deb = setTimeout(() => runSearch(true), 60)
   })
-  $('#clear').onclick = () => { q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); runSearch(true); q.focus() }
+  $('#clear').onclick = () => { q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; runSearch(true); q.focus() }
   const sem = $('#sem'); if (sem) sem.onclick = () => toggleSemantic()
   const sx = $('#syntax'); if (sx) sx.onclick = () => ($('#menu.syntax') ? closeMenu() : syntaxMenu(sx))
   $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.sort = b.dataset.s; moveSeg(); runSearch(true) })
@@ -174,16 +228,19 @@ function toggleSemantic(on = !state.semantic) {
 }
 function moveSeg() {
   const seg = $('#seg'); if (!seg) return
-  seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.s === state.sort))
+  seg.querySelectorAll('button').forEach(b => {
+    const on = b.dataset.s === state.sort
+    b.classList.toggle('on', on); b.setAttribute('aria-pressed', on)
+  })
   const on = $(`button[data-s="${state.sort}"]`, seg), pill = $('.seg-pill', seg)
   pill.style.left = on.offsetLeft + 'px'; pill.style.width = on.offsetWidth + 'px'
 }
 function renderChips() {
   const el = $('#chips'); if (!el) return
   if (!el.children.length) {
-    const all = h(`<button class="chip" data-k=""><i style="background:var(--text-2);box-shadow:none"></i>${T.all}<b></b></button>`)
+    const all = h(`<button class="chip" data-k="" aria-pressed="true"><i aria-hidden="true" style="background:var(--text-2);box-shadow:none"></i>${T.all}<b></b></button>`)
     el.append(all)
-    for (const k of KINDS) el.append(h(`<button class="chip" data-k="${k}" style="--c:${kc(k)}"><i></i>${T.kind[k]}<b data-v="0">0</b></button>`))
+    for (const k of KINDS) el.append(h(`<button class="chip" data-k="${k}" aria-pressed="false" style="--c:${kc(k)}"><i aria-hidden="true"></i>${T.kind[k]}<b data-v="0">0</b></button>`))
     el.addEventListener('click', e => {
       const b = e.target.closest('.chip'); if (!b) return
       const k = b.dataset.k
@@ -196,7 +253,8 @@ function renderChips() {
   let sum = 0
   el.querySelectorAll('.chip').forEach(c => {
     const k = c.dataset.k
-    c.classList.toggle('on', k ? state.kinds.has(k) : state.kinds.size === 0)
+    const on = k ? state.kinds.has(k) : state.kinds.size === 0
+    c.classList.toggle('on', on); c.setAttribute('aria-pressed', on)
     if (k) { const n = state.counts[k] || 0; sum += n; tween($('b', c), n, { dur: 500 }); c.classList.toggle('zero', n === 0) }
   })
   tween($('.chip[data-k=""] b', el), sum, { dur: 500 })
@@ -210,6 +268,7 @@ async function runSearch(reset) {
       state.hits = []; state.total = 0; state.counts = {}; state.more = false
       renderChips()
       $('#rows').innerHTML = `<div class="empty">${esc(T.search_error)}</div>`
+      $('#q')?.removeAttribute('aria-activedescendant')
       $('#sel').style.opacity = 0; $('#meta').textContent = ''; $('#count').textContent = ''
     }
     toast(T.search_error, { label: T.retry, run: () => runSearch(reset) })
@@ -246,6 +305,7 @@ function renderRows(from) {
   $('#count').textContent = T.files(fmt(state.total))
   if (from === 0) rows.innerHTML = ''
   if (!state.hits.length) {
+    $('#q')?.removeAttribute('aria-activedescendant')
     const tryMeaning = !state.semantic && state.query.trim() && semReady()
       ? `<div class="tips"><button class="sem-try">${SPARK}${esc(T.sem_try(state.query.trim()))}</button></div>` : ''
     rows.innerHTML = state.semantic
@@ -271,8 +331,16 @@ function emptyHTML() {
 function moveSel(scroll = true) {
   const sel = $('#sel'), row = $(`#rows .row[data-i="${state.sel}"]`)
   if (!sel || !row) return
+  const activeRow = document.activeElement?.closest?.('.row')
+  $('#q')?.setAttribute('aria-activedescendant', `result-${state.sel}`)
+  $('#rows')?.querySelectorAll('.row').forEach(r => {
+    const on = Number(r.dataset.i) === state.sel
+    r.tabIndex = on ? 0 : -1
+    if (r.getAttribute('role') === 'option') r.setAttribute('aria-selected', on)
+  })
   sel.style.opacity = 1; sel.style.transform = `translateY(${row.offsetTop}px)`
   if (scroll) row.scrollIntoView({ block: 'nearest' })
+  if (activeRow && activeRow !== row) row.focus({ preventScroll: true })
 }
 const selected = () => state.hits[state.sel]
 
@@ -307,7 +375,7 @@ async function viewCollections(v) {
 }
 async function viewCollection(v, id) {
   const color = Object.fromEntries(COLLECTIONS)[id]
-  const head = h(`<div class="head"><div class="col-head" style="--c:${color}"><button class="back">${ICON.back}</button><div class="col-icon sm">${ICON.c[id]}</div>
+  const head = h(`<div class="head"><div class="col-head" style="--c:${color}"><button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button><div class="col-icon sm">${ICON.c[id]}</div>
     <div><h1>${T.col[id][0]}</h1><p id="col-count"></p></div></div></div>`)
   $('.back', head).onclick = () => { state.collection = null; render() }
   v.append(head)
@@ -345,11 +413,11 @@ async function viewTimeline(v) {
   requestAnimationFrame(() => requestAnimationFrame(() => sc.querySelectorAll('[data-w]').forEach(b => b.style.width = b.dataset.w + '%')))
 }
 async function viewMonth(v, month) {
-  const head = h(`<div class="head"><div class="col-head" style="--c:var(--accent)"><button class="back">${ICON.back}</button><div class="col-icon sm">${ICON.timeline}</div>
+  const head = h(`<div class="head"><div class="col-head" style="--c:var(--accent)"><button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button><div class="col-icon sm">${ICON.timeline}</div>
     <div><h1>${T.tl_month_full(month)}</h1><p id="col-count"></p></div></div></div>`)
   $('.back', head).onclick = () => { state.month = null; render() }
   v.append(head)
-  const chips = h('<div class="chips tl-chips"></div>'); v.append(chips)
+  const chips = h(`<div class="chips tl-chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
   bindRows(sc)
   const LIMIT = 1000
@@ -373,8 +441,8 @@ async function viewMonth(v, month) {
     }
     $('#col-count', head).textContent = T.files(fmt(k ? Math.max(counts[k] || 0, items.length) : total))
     $('#list', sc).innerHTML = items.slice(0, 400).map((f, i) => rowHTML(f, [], i)).join('') || `<div class="empty" style="padding:40px">—</div>`
-    chips.innerHTML = [`<button class="chip ${k ? '' : 'on'}" data-k="">${T.all} <b>${fmt(total)}</b></button>`,
-      ...KINDS.filter(x => counts[x]).map(x => `<button class="chip ${k === x ? 'on' : ''}" data-k="${x}" style="--c:${kc(x)}"><i></i>${T.kind[x]} <b>${fmt(counts[x])}</b></button>`)].join('')
+    chips.innerHTML = [`<button class="chip ${k ? '' : 'on'}" data-k="" aria-pressed="${!k}">${T.all} <b>${fmt(total)}</b></button>`,
+      ...KINDS.filter(x => counts[x]).map(x => `<button class="chip ${k === x ? 'on' : ''}" data-k="${x}" aria-pressed="${k === x}" style="--c:${kc(x)}"><i aria-hidden="true"></i>${T.kind[x]} <b>${fmt(counts[x])}</b></button>`)].join('')
     chips.querySelectorAll('button').forEach(b => b.onclick = () => { state.monthKind = b.dataset.k || null; draw() })
   }
   draw()
@@ -423,16 +491,19 @@ async function shareCard(ov, totalFiles, totalBytes) {
 }
 async function openShare(ov, totalFiles, totalBytes) {
   const canvas = await shareCard(ov, totalFiles, totalBytes)
-  const m = h(`<div class="modal-bg"><div class="modal share"><img alt=""><div class="modal-actions">
-    <button class="btn" data-a="close">${T.share_close}</button><button class="btn primary" data-a="save">${ICON.share}${T.share_save}</button></div></div></div>`)
+  const previous = document.activeElement
+  const m = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-label="${esc(T.aria_dialog_share)}"><div class="modal share"><img alt="${esc(T.share_title)}"><div class="modal-actions">
+    <button class="btn" data-a="close">${T.share_close}</button><button class="btn primary" data-a="save" aria-label="${esc(T.share_save)}">${ICON.share}${T.share_save}</button></div></div></div>`)
   $('img', m).src = canvas.toDataURL('image/png')
-  const close = () => { m.classList.add('out'); setTimeout(() => m.remove(), 180) }
+  let release = () => {}
+  const close = () => { release(); m.classList.add('out'); setTimeout(() => { m.remove(); previous?.focus() }, 180) }
   m.onclick = e => { if (e.target === m || e.target.dataset.a === 'close') close() }
   $('[data-a="save"]', m).onclick = async () => {
     const blob = await new Promise(r => canvas.toBlob(r, 'image/png'))
     try { await api.saveShareCard(new Uint8Array(await blob.arrayBuffer())); toast(T.share_saved); close() } catch { toast(T.share_error) }
   }
   document.body.append(m)
+  release = trapFocus(m, close)
 }
 
 // ---- insights
@@ -466,10 +537,11 @@ async function viewInsights(v) {
   sc.append(h(`<div class="section-title">${T.ins_folders}</div>`))
   const list = h('<div class="list"></div>'); sc.append(list)
   ov.top_folders.forEach((f, i) => {
-    const r = h(`<div class="row" data-path="${esc(f.path)}" style="grid-template-columns:36px 1fr auto auto;animation-delay:${i * 40}ms">
+    const r = h(`<div class="row" role="button" tabindex="0" aria-label="${esc(T.aria_file_result(f.path.split('/').pop() || f.path, shortPath(f.path)))}" data-path="${esc(f.path)}" style="grid-template-columns:36px 1fr auto auto;animation-delay:${i * 40}ms">
       <div class="tile">${ICON.folder}</div><div class="txt"><div class="name">${esc(f.path.split('/').pop() || f.path)}</div><div class="path"><span>${esc(shortPath(f.path))}</span></div></div>
       <div class="size">${T.files(fmt(f.files))}</div><div class="date">${bytes(f.bytes)}</div></div>`)
     r.ondblclick = () => act('reveal', f.path)
+    r.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act('reveal', f.path) } }
     list.append(r)
   })
   tween($('#ins-n', hero), totalFiles, { dur: 1300 })
@@ -517,13 +589,13 @@ async function viewDupes(v) {
   sc.innerHTML = groups.map((g, gi) => `<div class="list dupe" data-g="${gi}" style="animation:rowIn .5s var(--ease) ${gi * 60}ms both">
     <div class="dupe-head"><span>${esc(g.files[0].name)} · ${T.dupes_copies(g.files.length)}</span>
       <span class="dupe-acts"><b>${T.dupes_wasted(bytes(g.wasted))}</b><button class="btn small danger" data-trash="${gi}">${ICON.trash}${T.dupes_trash(g.files.length - 1)}</button></span></div>
-    ${g.files.map((f, i) => rowHTML(f, [], i, `<button class="keep ${i === 0 ? 'on' : ''}" data-keep="${i}" title="${T.dupes_kept}">${ICON.check}<span>${T.dupes_keep}</span></button>`)).join('')}</div>`).join('')
+    ${g.files.map((f, i) => rowHTML(f, [], i, `<button class="keep ${i === 0 ? 'on' : ''}" data-keep="${i}" title="${T.dupes_kept}" aria-label="${esc(T.dupes_kept)}" aria-pressed="${i === 0}">${ICON.check}<span>${T.dupes_keep}</span></button>`)).join('')}</div>`).join('')
   sc.querySelectorAll('.dupe').forEach(el => {
     const gi = Number(el.dataset.g)
     el.addEventListener('click', e => {
       const k = e.target.closest('[data-keep]'); if (!k || busy || groups[gi].done) return
       e.stopPropagation(); keep[gi] = Number(k.dataset.keep)
-      el.querySelectorAll('[data-keep]').forEach(b => b.classList.toggle('on', b === k))
+      el.querySelectorAll('[data-keep]').forEach(b => { const on = b === k; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on) })
       el.querySelectorAll('.row').forEach((r, i) => r.classList.toggle('kept', i === keep[gi]))
     })
     el.querySelectorAll('.row')[0]?.classList.add('kept')
@@ -617,7 +689,7 @@ async function viewSettings(v) {
       finally { f.inert = false }
     }
     const draw = () => {
-      $('.paths', f).innerHTML = items.map((x, i) => `<div class="pathrow">${ICON.folder}<span>${esc(shortPath(x))}</span><button data-i="${i}">${ICON.x}</button></div>`).join('')
+      $('.paths', f).innerHTML = items.map((x, i) => `<div class="pathrow">${ICON.folder}<span>${esc(shortPath(x))}</span><button data-i="${i}" aria-label="${esc(T.aria_remove + ' ' + shortPath(x))}">${ICON.x}</button></div>`).join('')
       $('.paths', f).querySelectorAll('button').forEach(b => b.onclick = () => update(items.filter((_, i) => i !== Number(b.dataset.i))))
     }
     $('.btn', f).onclick = async () => {
@@ -650,8 +722,8 @@ async function viewSettings(v) {
       </select></div>
     ${toggleRow('quick', T.set_quick, T.set_quick_p, snap.config.quick_panel !== false)}
     ${toggleRow('login', T.set_login, T.set_login_p, !!snap.config.launch_at_login)}
-    <div class="toggle"><div><b>${T.set_theme}</b></div><div class="seg plain" id="theme">${['auto', 'light', 'dark'].map(t =>
-      `<button data-t="${t}" class="${(snap.config.theme || 'auto') === t ? 'on' : ''}">${T['theme_' + t]}</button>`).join('')}</div></div></div>`)
+    <div class="toggle"><div><b>${T.set_theme}</b></div><div class="seg plain" id="theme" role="group" aria-label="${esc(T.set_theme)}">${['auto', 'light', 'dark'].map(t =>
+      `<button data-t="${t}" class="${(snap.config.theme || 'auto') === t ? 'on' : ''}" aria-pressed="${(snap.config.theme || 'auto') === t}">${T['theme_' + t]}</button>`).join('')}</div></div></div>`)
   form.insertBefore(gen, form.querySelector('.field:not(.fda)'))
   const language = $('#language', gen)
   language.value = languagePreference(snap.config.language)
@@ -675,13 +747,13 @@ async function viewSettings(v) {
     }
   }
   gen.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
-    const on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
+    const on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, sw.dataset.k === 'quick' ? { quickPanel: on } : { launchAtLogin: on }); if (!cfg) return
     state.snapshot.config = { ...state.snapshot.config, ...cfg }
   })
   gen.querySelectorAll('#theme button').forEach(b => b.onclick = async () => {
     const buttons = gen.querySelectorAll('#theme button')
-    buttons.forEach(x => { x.disabled = true; x.classList.toggle('on', x === b) })
+    buttons.forEach(x => { x.disabled = true; x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b) })
     applyTheme(b.dataset.t)
     try {
       const saved = await api.setOptions({ theme: b.dataset.t })
@@ -689,17 +761,17 @@ async function viewSettings(v) {
     }
     catch {
       applyTheme(state.snapshot.config.theme)
-      gen.querySelectorAll('#theme button').forEach(x => x.classList.toggle('on', x.dataset.t === state.snapshot.config.theme))
+      gen.querySelectorAll('#theme button').forEach(x => { const on = x.dataset.t === state.snapshot.config.theme; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on) })
       toast(T.settings_error)
     } finally { buttons.forEach(x => { x.disabled = false }) }
   })
   feats.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
-    const on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
+    const on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, { content: { contentSearch: on }, ocr: { ocr: on }, semantic: { semantic: on }, icloud: { includeIcloud: on }, cloudstorage: { includeCloudStorage: on }, external: { includeExternal: on } }[sw.dataset.k]); if (!cfg) return
     state.snapshot.config = { ...state.snapshot.config, ...cfg }; await syncStatus()
   })
   const hk = h(`<div class="field"><h3>${T.set_hotkey_title}</h3><p>${T.set_shortcuts_p}</p>
-    <button class="hotkey" id="hk">${keycaps(snap.config.hotkey || 'Alt+Space')}</button></div>`)
+    <button class="hotkey" id="hk" aria-label="${esc(T.set_hotkey_title)}">${keycaps(snap.config.hotkey || 'Alt+Space')}</button></div>`)
   form.append(hk)
   recordHotkey($('#hk', hk))
   const upd = h(`<div class="field"><h3>${T.set_update}</h3>
@@ -708,7 +780,7 @@ async function viewSettings(v) {
   $('h3', upd).remove()
   form.append(upd)
   $('.switch', upd).onclick = async e => {
-    const sw = e.currentTarget, on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
+    const sw = e.currentTarget, on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, { autoUpdate: on }); if (!cfg) return
     state.snapshot.config = { ...state.snapshot.config, ...cfg }
   }
@@ -730,7 +802,7 @@ async function viewSettings(v) {
 /** What the background reader is doing, a Pause button, and the battery rule. */
 function bgField(snap) {
   const f = h(`<div class="field" id="bg"><h3>${T.set_bg}</h3><p>${T.set_bg_p}</p>
-    <div class="bgline"><span class="dot"></span><span class="bgtxt"></span><button class="btn small" id="bg-pause"></button></div>
+    <div class="bgline" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span class="bgtxt"></span><button class="btn small" id="bg-pause" aria-label="${esc(T.bg_pause)}"></button></div>
     ${toggleRow('battery', T.set_battery, T.set_battery_p, snap.config.pause_on_battery !== false)}</div>`)
   $('#bg-pause', f).onclick = pauseWork
   $('.switch', f).onclick = async e => {
@@ -746,6 +818,7 @@ function drawBg(view = taskView(state.tasks, state.hold, state.snapshot?.config)
   $('.bgtxt', f).textContent = view.line || (state.hold ? T.hold[state.hold] : T.bg_idle)
   $('.dot', f).className = 'dot ' + (state.hold ? 'held' : view.busy ? 'busy' : '')
   $('#bg-pause', f).textContent = state.hold === 'user' ? T.bg_resume : T.bg_pause
+  $('#bg-pause', f).setAttribute('aria-label', state.hold === 'user' ? T.bg_resume : T.bg_pause)
 }
 
 /** Folder names and *.ext patterns skipped everywhere. */
@@ -763,7 +836,7 @@ function skipField(items) {
     finally { f.inert = false }
   }
   const draw = () => {
-    $('.tags', f).innerHTML = items.map((x, i) => `<span class="tag ${x.startsWith('*.') ? 'ext' : ''}">${esc(x)}<button data-i="${i}">${ICON.x}</button></span>`).join('')
+    $('.tags', f).innerHTML = items.map((x, i) => `<span class="tag ${x.startsWith('*.') ? 'ext' : ''}">${esc(x)}<button data-i="${i}" aria-label="${esc(T.aria_remove + ' ' + x)}">${ICON.x}</button></span>`).join('')
     $('.tags', f).querySelectorAll('button').forEach(b => b.onclick = () => save(items.filter((_, i) => i !== Number(b.dataset.i))))
   }
   const inp = $('.tagin', f)
@@ -779,11 +852,11 @@ function skipField(items) {
 async function setOption(sw, on, opts) {
   sw.disabled = true
   try { return await api.setOptions(opts) }
-  catch { sw.classList.toggle('on', !on); toast(T.settings_error); return null }
+  catch { sw.classList.toggle('on', !on); sw.setAttribute('aria-pressed', !on); toast(T.settings_error); return null }
   finally { sw.disabled = false }
 }
 function toggleRow(k, title, p, on) {
-  return `<div class="toggle"><div><b>${title}</b><p>${p}</p></div><button class="switch ${on ? 'on' : ''}" data-k="${k}"><i></i></button></div>`
+  return `<div class="toggle"><div><b>${title}</b><p>${p}</p></div><button class="switch ${on ? 'on' : ''}" data-k="${k}" aria-label="${esc(T.aria_switch(title))}" aria-pressed="${on}"><i aria-hidden="true"></i></button></div>`
 }
 /** Open System Settings at Full Disk Access and stay with the user until the
  *  switch is on: what to do, a way to drag Lumen in when it is not listed,
@@ -792,13 +865,15 @@ let fdaPoll
 async function grantFda() {
   try { await api.openFdaSettings() } catch { toast(T.fda_error); return }
   $('#fda-guide')?.remove(); clearInterval(fdaPoll)
-  const m = h(`<div class="modal" id="fda-guide"><div class="modal-card"><div class="fda-icon">${ICON.shield}</div>
-    <h3>${T.fda_g_title}</h3><ol><li>${T.fda_g_1}</li><li>${T.fda_g_2}</li><li>${T.fda_g_3}</li></ol>
+  const previous = document.activeElement
+  const m = h(`<div class="modal" id="fda-guide" role="dialog" aria-modal="true" aria-labelledby="fda-guide-title" aria-label="${esc(T.aria_dialog_fda)}"><div class="modal-card"><div class="fda-icon">${ICON.shield}</div>
+    <h3 id="fda-guide-title">${T.fda_g_title}</h3><ol><li>${T.fda_g_1}</li><li>${T.fda_g_2}</li><li>${T.fda_g_3}</li></ol>
     <p class="fda-state"><span class="dot"></span><span>${T.fda_g_wait}</span></p>
     <div class="modal-acts"><button class="btn small" data-a="reveal">${T.fda_g_reveal}</button><button class="btn small" data-a="again">${T.fda_g_again}</button>
     <span class="grow"></span><button class="btn small" data-a="later">${T.later}</button><button class="btn small primary" data-a="relaunch">${T.fda_g_relaunch}</button></div></div></div>`)
   document.body.append(m)
-  const close = () => { clearInterval(fdaPoll); m.remove() }
+  let release = () => {}
+  const close = () => { clearInterval(fdaPoll); release(); m.remove(); previous?.focus() }
   m.onclick = e => {
     const a = e.target.closest('button')?.dataset.a
     if (a === 'reveal') api.revealApp().catch(() => toast(T.fda_error))
@@ -806,6 +881,7 @@ async function grantFda() {
     else if (a === 'relaunch') api.relaunch().catch(() => toast(T.fda_error))
     else if (a === 'later' || e.target === m) close()
   }
+  release = trapFocus(m, close)
   fdaPoll = setInterval(async () => {
     if (!document.body.contains(m)) return clearInterval(fdaPoll)
     let granted
@@ -828,6 +904,7 @@ function fdaCard() {
   return c
 }
 const KEYNAMES = { Alt: '⌥', Option: '⌥', Cmd: '⌘', Command: '⌘', CmdOrCtrl: '⌘', Super: '⌘', Ctrl: '⌃', Control: '⌃', Shift: '⇧', get Space() { return T.key_space } }
+const RESERVED_HOTKEYS = new Set(['Cmd+K', 'Cmd+J', 'Cmd+C', 'Cmd+O', 'Cmd+Y', 'Ctrl+N', 'Ctrl+P', ...Array.from({ length: 9 }, (_, i) => `Cmd+${i + 1}`)])
 const keycaps = acc => acc.split('+').map(k => `<kbd>${KEYNAMES[k] || k.replace(/^Key/, '')}</kbd>`).join('')
 function recordHotkey(btn) {
   btn.onclick = () => {
@@ -843,6 +920,7 @@ function recordHotkey(btn) {
       if (!mods.length) return
       const code = e.code.replace(/^Key/, '').replace(/^Digit/, '')
       const acc = [...mods, code].join('+')
+      if (RESERVED_HOTKEYS.has(acc)) { toast(T.set_hotkey_conflict); return done(state.snapshot.config.hotkey) }
       try { const cfg = await api.setHotkey(acc); state.snapshot.config = { ...state.snapshot.config, ...cfg }; toast(T.set_hotkey_ok(acc.split('+').map(k => KEYNAMES[k] || k).join(' '))); done(acc) }
       catch (e) { toast(e === 'taken' ? T.set_hotkey_taken : T.settings_error); btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); done(state.snapshot.config.hotkey) }
     }
@@ -899,7 +977,8 @@ async function act(what, path) {
 }
 function menu(x, y, path) {
   closeMenu()
-  const m = h(`<div class="menu" id="menu">
+  menuReturnFocus = document.activeElement
+  const m = h(`<div class="menu" id="menu" role="menu" aria-label="${esc(T.aria_menu)}">
     <button data-a="open">${T.menu_open}<kbd>↵</kbd></button><button data-a="reveal">${T.menu_reveal}<kbd>⌘↵</kbd></button>
     <button data-a="ql">${T.menu_ql}<kbd>${T.key_space}</kbd></button><button data-a="copy">${T.menu_copy}<kbd>⌘C</kbd></button>
     <button data-a="copyname">${T.menu_copy_name}</button></div>`)
@@ -907,12 +986,14 @@ function menu(x, y, path) {
   const r = m.getBoundingClientRect()
   m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px'
   m.onclick = e => { const b = e.target.closest('button'); if (b) { act(b.dataset.a, path); closeMenu() } }
+  focusMenu(m)
   setTimeout(() => addEventListener('mousedown', closeMenuOutside), 0)
 }
 /** The filter cheat-sheet under the search bar's ? button; a row adds its example to the query. */
 function syntaxMenu(btn) {
   closeMenu()
-  const m = h(`<div class="menu syntax" id="menu"><div class="title">${esc(T.syntax_title)}</div>
+  menuReturnFocus = document.activeElement
+  const m = h(`<div class="menu syntax" id="menu" role="menu" aria-label="${esc(T.aria_filter_menu)}"><div class="title">${esc(T.syntax_title)}</div>
     ${T.syntax.map(([tok, d]) => `<button data-t="${esc(tok)}"><code>${esc(tok)}</code><span>${esc(d)}</span></button>`).join('')}
     <div class="foot">${esc(T.syntax_foot)}</div></div>`)
   document.body.append(m)
@@ -923,10 +1004,16 @@ function syntaxMenu(btn) {
     const q = $('#q'); q.value = (q.value.trim() ? q.value.trim() + ' ' : '') + x.dataset.t + ' '
     closeMenu(); q.focus(); q.dispatchEvent(new Event('input'))
   }
+  focusMenu(m)
   setTimeout(() => addEventListener('mousedown', closeMenuOutside), 0)
 }
 function closeMenuOutside(e) { if (!e.target.closest('#menu') && !e.target.closest('#syntax')) closeMenu() }
-function closeMenu() { $('#menu')?.remove(); removeEventListener('mousedown', closeMenuOutside) }
+function closeMenu() {
+  const m = $('#menu'); if (!m) return
+  m.remove(); removeEventListener('mousedown', closeMenuOutside)
+  const restore = menuReturnFocus; menuReturnFocus = null
+  if (restore?.isConnected) restore.focus()
+}
 
 /** A short note in the corner; with an action ({ label, run }) it stays longer and offers a fix. */
 function toast(text, action) {
@@ -942,20 +1029,21 @@ function toast(text, action) {
 
 // ------------------------------------------------------------ keyboard ---
 addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.isComposing) return
   if ($('#menu') && e.key === 'Escape') return closeMenu()
   if (!$('#stage').hidden) return
   if (e.metaKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(e.key) - 1][0]); return }
   if (e.metaKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search' || !$('#q')) return
   const q = $('#q'), f = selected()
-  if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); state.sel = Math.max(0, Math.min(state.hits.length - 1, state.sel + 1)); moveSel(); if (state.sel > state.hits.length - 10 && state.more) loadMore() }
-  else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); state.sel = Math.max(0, state.sel - 1); moveSel() }
-  else if (e.key === 'Enter' && f) { e.preventDefault(); act(e.metaKey ? 'reveal' : 'open', f.path) }
-  else if (e.key === ' ' && f && (document.activeElement !== q || !q.value || e.shiftKey || q.selectionStart === 0)) {
-    if (document.activeElement !== q || e.shiftKey) { e.preventDefault(); act('ql', f.path) }
-  }
-  else if (e.metaKey && e.key.toLowerCase() === 'c' && f && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', f.path) }
-  else if (e.key === 'Escape') { if (q.value) { q.value = ''; q.dispatchEvent(new Event('input')) } else if (isApp) window.__TAURI__.window.getCurrentWindow().hide() }
+  const action = keyboardAction(e, { hasSelection: !!f, hasQuery: !!q.value, targetIsSearch: document.activeElement === q, cursorAtStart: q.selectionStart === 0 })
+  if (action === 'next') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, 1); moveSel(); if (state.sel > state.hits.length - 10 && state.more) loadMore() }
+  else if (action === 'previous') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, -1); moveSel() }
+  else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, f.path) }
+  else if (action === 'preview') { e.preventDefault(); act('ql', f.path) }
+  else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', f.path) }
+  else if (action === 'clear-query') { e.preventDefault(); q.value = ''; q.dispatchEvent(new Event('input')) }
+  else if (action === 'close' && isApp) { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().hide() }
   else if (document.activeElement !== q && e.key.length === 1 && !e.metaKey && !e.ctrlKey) q.focus()
 })
 
@@ -978,10 +1066,13 @@ function setLive(snap) {
   bar.classList.toggle('issue', view.error)
   $('#task-info').textContent = view.line
   $('#task-pause').textContent = state.hold === 'user' ? T.bg_resume : T.bg_pause
+  $('#task-pause').setAttribute('aria-label', state.hold === 'user' ? T.bg_resume : T.bg_pause)
   $('#task-pause').hidden = view.stopping || (!view.background && state.hold !== 'user')
   $('#task-stop').textContent = T.bg_stop
+  $('#task-stop').setAttribute('aria-label', T.bg_stop)
   $('#task-stop').hidden = !view.busy || view.stopping
   $('#task-retry').textContent = state.tasks?.stopped ? T.bg_continue : T.retry
+  $('#task-retry').setAttribute('aria-label', state.tasks?.stopped ? T.bg_continue : T.retry)
   $('#task-retry').hidden = !view.retry
   drawBg(view)
   if ($('#dn-status')) $('#dn-status').textContent = view.line
@@ -1233,7 +1324,7 @@ class Radar {
   constructor(canvas) {
     this.c = canvas; this.x = canvas.getContext('2d'); this.dots = []; this.last = 0; this.a = 0; this.on = true
     this.colors = KINDS.map(k => getComputedStyle(document.documentElement).getPropertyValue(`--k-${k}`).trim())
-    requestAnimationFrame(t => this.frame(t))
+    if (!reducedMotion()) requestAnimationFrame(t => this.frame(t))
   }
   feed(n) {
     const d = n - this.last; this.last = n
@@ -1273,7 +1364,12 @@ class Radar {
 function applyLanguage(snap) {
   setLanguage(snap.config.language, snap.systemLanguage)
   renderNav()
-  $('#rescan').title = T.set_rescan
+  $('#rescan').title = T.aria_rescan
+  $('#rescan').setAttribute('aria-label', T.aria_rescan)
+  $('.sidebar').setAttribute('aria-label', T.aria_nav)
+  $('#live').setAttribute('aria-label', T.aria_status)
+  $('#taskbar').setAttribute('aria-label', T.aria_status)
+  $('.main').setAttribute('aria-label', 'Lumen')
   setLive(snap)
   const banner = $('.upd-banner')
   if (banner) localizeUpdate(banner)
