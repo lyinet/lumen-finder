@@ -343,7 +343,7 @@ fn hash_opened(version: &Version, file: &mut std::fs::File, full: Option<&Atomic
     };
     verify(file)?;
     let digest = match full {
-        Some(cancel) => hash_contents(file, None, cancel)?,
+        Some(cancel) => full_digest(file, cancel)?,
         None => fingerprint(file, version.size as u64)?,
     };
     verify(file)?;
@@ -406,26 +406,46 @@ const SAMPLE: u64 = 256 * 1024;
 /// `Interrupted` error, never a hash) once `cancel` is set.
 #[cfg(test)]
 pub(crate) fn full_hash(path: &str, cancel: &AtomicBool) -> std::io::Result<String> {
-    hash_contents(&mut std::fs::File::open(path)?, None, cancel)
+    full_digest(&mut std::fs::File::open(path)?, cancel)
 }
 
-/// Reproduce the detection key on an already checked, freshly opened file.
-/// Small files use the size-prefixed fingerprint, large files the full hash.
-pub(crate) fn duplicate_digest(file: &mut std::fs::File, size: u64) -> std::io::Result<String> {
-    hash_contents(file, (size <= SAMPLE * 3).then_some(size), &AtomicBool::new(false))
+fn full_digest(file: &mut std::fs::File, cancel: &AtomicBool) -> std::io::Result<String> {
+    hash_contents(file, None, cancel, &mut vec![0; 4 * 1024 * 1024])
 }
 
-fn hash_contents(f: &mut std::fs::File, prefix: Option<u64>, cancel: &AtomicBool) -> std::io::Result<String> {
+/// Allocate on the first read, after the review and metadata checks pass.
+#[derive(Default)]
+pub(crate) struct DuplicateBuffer(Vec<u8>);
+
+impl DuplicateBuffer {
+    /// Reproduce the detection key on a freshly opened file. Only small
+    /// files use a size prefix. Both cases read every byte through EOF.
+    pub(crate) fn duplicate_digest(
+        &mut self,
+        file: &mut std::fs::File,
+        size: u64,
+    ) -> std::io::Result<String> {
+        self.0.resize(SAMPLE as usize, 0);
+        let prefix = (size <= SAMPLE * 3).then_some(size);
+        hash_contents(file, prefix, &AtomicBool::new(false), &mut self.0)
+    }
+}
+
+fn hash_contents(
+    f: &mut std::fs::File,
+    prefix: Option<u64>,
+    cancel: &AtomicBool,
+    buf: &mut [u8],
+) -> std::io::Result<String> {
     let mut h = blake3::Hasher::new();
     if let Some(size) = prefix {
         h.update(&size.to_le_bytes());
     }
-    let mut buf = vec![0u8; if prefix.is_some() { SAMPLE as usize } else { 4 * 1024 * 1024 }];
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
         }
-        let n = match f.read(&mut buf) {
+        let n = match f.read(buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -438,7 +458,7 @@ fn hash_contents(f: &mut std::fs::File, prefix: Option<u64>, cancel: &AtomicBool
 
 fn fingerprint(f: &mut std::fs::File, size: u64) -> std::io::Result<String> {
     if size <= SAMPLE * 3 {
-        return duplicate_digest(f, size);
+        return DuplicateBuffer::default().duplicate_digest(f, size);
     }
     let mut h = blake3::Hasher::new();
     h.update(&size.to_le_bytes());

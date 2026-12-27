@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Duplicate cleanup**
+  **EN** Each cleanup batch now reuses one 256 KiB read buffer across groups. Before each move to the Trash, Lumen still checks the metadata and reads the full contents of both the selected keeper and the copy to be moved.
+  **简** 每批重复文件清理会在各组间复用一个 256 KiB 读取缓冲区。每次移入废纸篓前，Lumen 仍会检查保留文件和待移副本的元数据，并完整读取两份文件核对内容。
+  **繁** 每批重複檔案清理會在各組間重複使用一個 256 KiB 讀取緩衝區。每次移到廢紙簍前，Lumen 仍會檢查保留檔案和待移副本的中繼資料，並完整讀取兩份檔案核對內容。
+
 - **Faster recovery from a damaged index**
   **EN** Lumen stops the integrity check at the first fault and creates the replacement index in one transaction. It keeps the damaged database and its WAL and SHM files together for inspection.
   **简** 检测到首个错误后，Lumen 即结束完整性检查，在一个事务中创建新索引。损坏的数据库及其 WAL 和 SHM 文件会一起备份，便于排查。

@@ -1,7 +1,7 @@
 //! Duplicate cleanup uses a single-use, server-side copy of each displayed
 //! group. A caller chooses a keeper, never paths, sizes or expected hashes.
 
-use crate::insights::{duplicate_digest, DuplicateGroup};
+use crate::insights::{DuplicateBuffer, DuplicateGroup};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata, OpenOptions};
@@ -136,6 +136,8 @@ impl DuplicateReview {
     ) -> Vec<CleanupResult> {
         let mut seen = HashSet::new();
         let valid = revision == self.revision && choices.iter().all(|c| seen.insert(c.group));
+        // Reuse only the read buffer. Every verification opens and hashes the file anew.
+        let mut buffer = DuplicateBuffer::default();
         choices
             .iter()
             .map(|c| {
@@ -147,7 +149,7 @@ impl DuplicateReview {
                 };
                 let issue = match group {
                     Some(g) if g.files.len() >= 2 && c.keep < g.files.len() => {
-                        g.execute(c.keep, &mut moved, &mut trash).err()
+                        g.execute(c.keep, &mut moved, &mut buffer, &mut trash).err()
                     }
                     _ => Some(CleanupIssue {
                         file: None,
@@ -169,6 +171,7 @@ impl Group {
         &self,
         keep: usize,
         moved: &mut Vec<usize>,
+        buffer: &mut DuplicateBuffer,
         trash: &mut impl FnMut(&str) -> Result<(), E>,
     ) -> Result<(), CleanupIssue> {
         let at = |i, reason| CleanupIssue { file: Some(i), reason };
@@ -178,7 +181,11 @@ impl Group {
         for i in std::iter::once(keep).chain(others()) {
             check(i)?;
         }
-        let verify = |i: usize| self.files[i].verify(self.size, &self.digest).map_err(|e| at(i, e));
+        let mut verify = |i: usize| {
+            self.files[i]
+                .verify(self.size, &self.digest, buffer)
+                .map_err(|e| at(i, e))
+        };
         // Preflight the later targets. The first pair is verified in the
         // loop below, so even a two-copy group reads each file only once.
         for i in others().skip(1) {
@@ -214,7 +221,7 @@ impl Member {
         Ok(())
     }
 
-    fn verify(&self, size: u64, digest: &str) -> Result<(), Reason> {
+    fn verify(&self, size: u64, digest: &str, buffer: &mut DuplicateBuffer) -> Result<(), Reason> {
         self.check(size)?;
         let path = Path::new(&self.path);
         let mut options = OpenOptions::new();
@@ -226,7 +233,13 @@ impl Member {
         }
         let mut file = options.open(path).map_err(io_reason)?;
         let opened = file_stamp(path, size, file.metadata().map_err(io_reason)?)?;
-        if self.snapshot.as_ref() != Ok(&opened) || duplicate_digest(&mut file, size).map_err(io_reason)? != digest {
+        if self.snapshot.as_ref() != Ok(&opened) {
+            return Err(Reason::Changed);
+        }
+        let actual = buffer
+            .duplicate_digest(&mut file, size)
+            .map_err(io_reason)?;
+        if actual != digest {
             return Err(Reason::Changed);
         }
         self.check(size)

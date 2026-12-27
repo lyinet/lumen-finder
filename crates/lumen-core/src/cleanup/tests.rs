@@ -189,6 +189,33 @@ fn keeps_the_selected_copy_and_moves_only_verified_targets_once() {
 }
 
 #[test]
+fn mixed_groups_recheck_the_last_byte_and_recover_after_a_bad_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = vec![7; 1024 * 1024 + 1];
+    let large = copies(&dir.path().join("large"), 2, &data);
+    data[0] = 6;
+    let bad = copies(&dir.path().join("bad"), 3, &data);
+    let small = copies(&dir.path().join("small"), 2, b"other");
+    // Snapshot the changed file so only hashing the final short read can catch it.
+    *data.last_mut().unwrap() = 8;
+    write(&bad.files[2].path, &data);
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(&[large, bad.clone(), small]);
+    let choices = [
+        choice(1),
+        DuplicateChoice { group: 1, keep: 0 },
+        DuplicateChoice { group: 2, keep: 0 },
+    ];
+    let results = review.cleanup(rev, &choices, move_aside);
+    assert_eq!(results[0].moved, [0]);
+    assert!(results[1].moved.is_empty());
+    let issue = results[1].issue.as_ref().unwrap();
+    assert_eq!((issue.file, issue.reason), (Some(2), Reason::Changed));
+    assert!(bad.files.iter().all(|f| Path::new(&f.path).is_file()));
+    assert_eq!(results[2].moved, [1]);
+}
+
+#[test]
 fn rejects_stale_revisions_conflicting_choices_and_invalid_keepers() {
     let dir = tempfile::tempdir().unwrap();
     let mut review = DuplicateReview::default();
@@ -343,4 +370,38 @@ fn stale_offline_row_cannot_let_another_group_move_its_keeper() {
     let results = review.cleanup(rev, &choices, never_trash);
     assert_eq!(results[0].issue.as_ref().unwrap().reason, Reason::Offline);
     assert_eq!(results[1].issue.as_ref().unwrap().reason, Reason::Alias);
+}
+
+// Time verification and same-directory renames. Keep setup and restoration
+// outside the timed section and never send benchmark fixtures to the OS Trash.
+#[test]
+#[ignore = "Cleanup benchmark / 清理短基准 / 清理短基準"]
+fn cleanup_latency() {
+    use std::time::Instant;
+
+    for (count, mib) in [(2, 1), (5, 1), (2, 8)] {
+        let dir = tempfile::tempdir().unwrap();
+        let group = copies(dir.path(), count, &vec![7; mib * 1024 * 1024]);
+        let mut review = DuplicateReview::default();
+        let choices = [choice(1)];
+        let expected: Vec<_> = (0..count).filter(|&i| i != 1).collect();
+        let mut samples = Vec::new();
+        for round in 0..=9 {
+            let rev = review.replace(std::slice::from_ref(&group));
+            let start = Instant::now();
+            let results = review.cleanup(rev, &choices, move_aside);
+            let elapsed = start.elapsed();
+            assert!(results[0].issue.is_none());
+            assert_eq!(results[0].moved, expected);
+            for &i in &expected {
+                let path = &group.files[i].path;
+                fs::rename(format!("{path}.trashed"), path).unwrap();
+            }
+            if round > 0 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("{count} × {mib} MiB  P50={:?}", samples[samples.len() / 2]);
+    }
 }
