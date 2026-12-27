@@ -1,6 +1,6 @@
 //! `lumen` — the engine from a terminal. Shares the app's index by default.
 //!
-//!   lumen scan [ROOT…]          full or incremental scan
+//!   lumen scan [ROOT…]          reconcile configured roots, or refresh only the given folders
 //!   lumen search QUERY…         search (supports kind:, ext:, in:, cloud:, >10mb, after:…)
 //!   lumen content               read the words inside documents (正文搜索)
 //!   lumen ask QUERY…            semantic search: find files by what they are about
@@ -57,37 +57,56 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
         std::process::exit(2);
     }
     let index = Index::open(&db)?;
-    set_embed_helper(Some(helper_path()));
+    let cfg = Config::load(&config_path());
+    index.set_content_search(cfg.content_search);
+    if cmd == "ask" {
+        set_embed_helper(Some(helper_path()));
+    } else if cfg.content_search && cfg.ocr && matches!(cmd.as_str(), "scan" | "content") {
+        set_ocr_helper(Some(helper_path()));
+    }
 
     match cmd.as_str() {
         "scan" => {
-            let mut cfg = Config::load(&config_path());
-            if !args.is_empty() {
-                // Full paths, and only folders that exist: "." stored rows
-                // like "./notes.txt" the app could not open, and a mistyped
-                // folder scanned nothing and then removed every file of the
-                // index (it shares the app's) as gone.
-                cfg.roots = args
-                    .iter()
-                    .map(|a| {
-                        let p = full_path(a)?;
-                        anyhow::ensure!(p.is_dir(), "no such folder: {a}");
-                        Ok(p)
-                    })
-                    .collect::<Result<_>>()?;
-            }
-            let r = scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |p| {
+            // Validate the entire list before starting any walk. An empty
+            // list alone means the saved configuration is authoritative.
+            let roots = args
+                .iter()
+                .map(|a| {
+                    // Check the original spelling before resolving "..".
+                    // Missing/.. is not the current directory, and a link's
+                    // parent can differ from the parent of its target.
+                    let original = std::path::Path::new(a);
+                    anyhow::ensure!(original.is_dir(), "no such folder: {a}");
+                    let p = full_path(a)?;
+                    if original.components().any(|c| c == std::path::Component::ParentDir) {
+                        let real = original.canonicalize()?;
+                        if p.canonicalize().ok().as_ref() != Some(&real) {
+                            return Ok(real);
+                        }
+                    }
+                    Ok(p)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let progress = |p: &ScanProgress| {
                 if !json {
                     eprint!("\r\x1b[2K  {:>9} files · {:>7} folders · {}", p.files_found, p.dirs, human(p.bytes_found as i64));
                 }
-            })?;
+            };
+            let r = if roots.is_empty() {
+                scanner::scan_configured(&index, || Config::load(&config_path()), cancel, progress)?
+            } else {
+                scan_roots(&index, &cfg, &roots, cancel, progress)?
+            };
+            let scope = (!roots.is_empty()).then_some((&cfg, roots.as_slice(), r.generation));
+            let read = !r.cancelled && cfg.content_search && Config::load(&config_path()).content_search;
             if json {
                 // One JSON document: the scan report, with the reading pass
                 // under "content" when there was one. Two documents in a row
                 // were not parseable as JSON.
                 let mut out = serde_json::to_value(&r)?;
-                if cfg.content_search && !r.cancelled {
-                    out["content"] = serde_json::to_value(read_content(&index, true)?)?;
+                if read {
+                    out["content"] = serde_json::to_value(read_content(&index, true, scope)?)?;
                 }
                 println!("{}", serde_json::to_string_pretty(&out)?);
                 return Ok(());
@@ -104,18 +123,35 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
                     r.removed
                 );
             }
-            if cfg.content_search && !r.cancelled {
-                read_content(&index, json)?;
+            if read {
+                read_content(&index, json, scope)?;
             }
         }
         "content" => {
-            let r = read_content(&index, json)?;
+            if !cfg.content_search {
+                if json {
+                    let mut out = serde_json::to_value(ContentReport::default())?;
+                    out["disabled"] = true.into();
+                    println!("{}", serde_json::to_string_pretty(&out)?);
+                } else {
+                    println!("{}", content_disabled(cfg.language));
+                }
+                return Ok(());
+            }
+            let r = read_content(&index, json, None)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             }
         }
         "search" | "s" => {
-            let r = index.search(&SearchRequest { query: args.join(" "), limit: 30, ..Default::default() })?;
+            let req = SearchRequest { query: args.join(" "), limit: 30, ..Default::default() };
+            let mut r = index.search(&req)?;
+            // Recheck before publishing counts and excerpts to any output
+            // format if the app disabled content during a slow query.
+            if cfg.content_search && !Config::load(&config_path()).content_search {
+                index.set_content_search(false);
+                r = index.search(&req)?;
+            }
             if alfred {
                 print_alfred(r.hits.iter().map(|h| (h, h.snippet.as_deref())))?;
             } else if json {
@@ -152,7 +188,14 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
             if shown {
                 eprintln!();
             }
-            let r = semantic_search(&index, &SemanticRequest { query: args.join(" "), limit: 20, ..Default::default() })?;
+            // The app may have turned off text search during a long model pass.
+            index.set_content_search(Config::load(&config_path()).content_search);
+            let req = SemanticRequest { query: args.join(" "), limit: 20, ..Default::default() };
+            let mut r = semantic_search(&index, &req)?;
+            if index.content_search_enabled() && !Config::load(&config_path()).content_search {
+                index.set_content_search(false);
+                r = semantic_search(&index, &req)?;
+            }
             if alfred {
                 print_alfred(r.hits.iter().map(|h| (&h.file, None)))?;
             } else if json {
@@ -194,13 +237,31 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
     Ok(())
 }
 
+fn content_disabled(language: config::UiLanguage) -> &'static str {
+    use config::UiLanguage;
+    let language = match language {
+        UiLanguage::Auto => UiLanguage::from_locale(&std::env::var("LANG").unwrap_or_default()),
+        other => other,
+    };
+    match language {
+        UiLanguage::Simplified => "正文搜索已关闭。可在 Lumen 设置中重新开启。",
+        UiLanguage::Traditional => "正文搜尋已關閉。可在 Lumen 設定中重新開啟。",
+        _ => "Full-text search is off. You can turn it back on in Lumen settings.",
+    }
+}
+
 /// Read documents; prints the summary line unless `json` (the caller prints).
-fn read_content(index: &Index, json: bool) -> Result<ContentReport> {
-    let r = index_content(index, Arc::new(AtomicBool::new(false)), |p| {
+fn read_content(index: &Index, json: bool, scope: Option<(&Config, &[PathBuf], i64)>) -> Result<ContentReport> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let progress = |p: &ContentProgress| {
         if !json && !p.finished {
             eprint!("\r\x1b[2K  reading {}/{} documents", p.done, p.total);
         }
-    })?;
+    };
+    let r = match scope {
+        Some((cfg, roots, generation)) => index_content_roots(index, cfg, roots, generation, cancel, progress)?,
+        None => index_content(index, cancel, progress)?,
+    };
     if !json {
         eprintln!();
         println!("Read {} documents ({} with text, {} unreadable) in {:.2}s", r.read, r.with_text, r.failed, r.elapsed_ms as f64 / 1000.0);

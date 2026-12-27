@@ -10,7 +10,7 @@ use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::UiLanguage;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
-    index_content, index_semantic, scan, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, Suggestion,
+    index_content, index_semantic, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, Suggestion,
     SearchRequest, SearchResponse, SemanticRequest, SemanticResponse, Watcher,
 };
 use serde::Serialize;
@@ -201,9 +201,7 @@ impl Drop for Busy {
 /// Plain `run_scan` joined the running scan and the change was not indexed
 /// until the next launch.
 fn run_scan_fresh(app: &AppHandle, state: &AppState) -> Res<()> {
-    if state.scanning.load(Ordering::SeqCst) {
-        state.rescan.store(true, Ordering::SeqCst);
-    }
+    state.rescan.store(true, Ordering::SeqCst);
     run_scan(app, state)
 }
 
@@ -219,7 +217,6 @@ fn run_scan(app: &AppHandle, state: &AppState) -> Res<()> {
     let cancel = Arc::new(AtomicBool::new(false));
     *state.cancel.lock().unwrap() = Some(cancel.clone());
     let index = state.index.clone();
-    let cfg = state.config.lock().unwrap().clone();
     let app = app.clone();
     std::thread::Builder::new()
         .name("lumen-scan".into())
@@ -229,9 +226,14 @@ fn run_scan(app: &AppHandle, state: &AppState) -> Res<()> {
             // queued changes to folders the walker had already visited.
             restart_watcher(&app);
             let cancel_sem = cancel.clone();
-            let result = scan(&index, &cfg, cancel, |p| {
-                let _ = emitter.emit("scan://progress", p);
-            });
+            let result = lumen_core::scanner::scan_configured(
+                &index,
+                || app.state::<AppState>().config.lock().unwrap().clone(),
+                cancel,
+                |p| {
+                    let _ = emitter.emit("scan://progress", p);
+                },
+            );
             drop(busy);
             // Settings changed (or a drive came) while this scan ran: scan
             // again with them instead of reading with the old ones.
@@ -263,7 +265,7 @@ fn run_scan(app: &AppHandle, state: &AppState) -> Res<()> {
                             let _ = warm.timeline(1);
                         });
                     }
-                    if !report.cancelled && cfg.content_search {
+                    if !report.cancelled && index.content_search_enabled() {
                         run_content(&app);
                     } else if !report.cancelled {
                         run_semantic(&app, cancel_sem);
@@ -283,6 +285,7 @@ fn cancel_scan(state: State<AppState>) {
     // Stopped means stopped: no queued scan or reading pass starts after.
     state.rescan.store(false, Ordering::SeqCst);
     state.reread.store(false, Ordering::SeqCst);
+    state.embed_pending.store(false, Ordering::SeqCst);
     if let Some(c) = state.cancel.lock().unwrap().as_ref() {
         c.store(true, Ordering::Relaxed);
     }
@@ -294,13 +297,12 @@ fn cancel_scan(state: State<AppState>) {
 /// Read the words of new and changed documents, after a scan.
 fn run_content(app: &AppHandle) {
     let state = app.state::<AppState>();
-    if state.rebuilding.load(Ordering::SeqCst) {
+    if state.rebuilding.load(Ordering::SeqCst) || !state.index.content_search_enabled() {
         return;
     }
+    // Publish before checking the owner, which could finish at any time.
+    state.reread.store(true, Ordering::SeqCst);
     if state.reading.swap(true, Ordering::SeqCst) {
-        // The running pass will not see this scan's new files: read again
-        // after it, rather than at the next launch.
-        state.reread.store(true, Ordering::SeqCst);
         return;
     }
     let busy = Busy(state.reading.clone());
@@ -323,7 +325,9 @@ fn run_content(app: &AppHandle) {
             }
             Err(e) => log::warn!("content indexing failed: {e}"),
         }
-        if !cancel.load(Ordering::Relaxed) && reread.swap(false, Ordering::SeqCst) {
+        // A rapid off/on can queue a fresh pass while the cancelled reader
+        // drains. Manual cancellation already clears the pending request.
+        if reread.swap(false, Ordering::SeqCst) && index.content_search_enabled() {
             run_content(&app);
             return;
         }
@@ -335,7 +339,7 @@ fn run_content(app: &AppHandle) {
 }
 
 /// Embed new and changed files for semantic search, on the content thread.
-fn run_semantic(app: &AppHandle, cancel: Arc<AtomicBool>) {
+fn run_semantic(app: &AppHandle, mut cancel: Arc<AtomicBool>) {
     if !lumen_core::semantic::available() {
         return;
     }
@@ -357,8 +361,13 @@ fn run_semantic(app: &AppHandle, cancel: Arc<AtomicBool>) {
             }
             Err(e) => log::warn!("semantic indexing failed: {e}"),
         }
-        if cancel.load(Ordering::Relaxed) || !state.embed_pending.swap(false, Ordering::SeqCst) {
+        if !state.embed_pending.swap(false, Ordering::SeqCst) {
             break;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            // A new scan requested another pass while the old reader was
+            // draining. Its cancellation token belongs to that old pass.
+            cancel = Arc::new(AtomicBool::new(false));
         }
     }
 }
@@ -684,6 +693,16 @@ fn set_options(
                 }
             }
             return Err(err(e));
+        }
+        if cfg.content_search != running.content_search {
+            state.index.set_content_search(cfg.content_search);
+            if !cfg.content_search {
+                state.reread.store(false, Ordering::SeqCst);
+                if let Some(cancel) = state.read_cancel.lock().unwrap().as_ref() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            let _ = app.emit("app://content-search", cfg.content_search);
         }
         *running = cfg.clone();
         cfg
@@ -1217,6 +1236,7 @@ fn main() {
                 }
             };
             log::info!("index open (rebuilt: {rebuilt})");
+            index.set_content_search(config.content_search);
             let index = Arc::new(index);
             let had_index = rebuilt || index.status().map(|s| s.generation > 0).unwrap_or(false);
 

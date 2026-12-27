@@ -223,6 +223,9 @@ fn config_with_one_bad_field_keeps_the_rest() {
 fn disk_row(path: &Path, kind: Kind) -> NewFile {
     if !path.exists() {
         touch(path, b"fixture");
+        // Some filesystems publish the final ctime at writeback. Observe a
+        // stable fixture before scheduling a version-checked embedding.
+        fs::File::open(path).unwrap().sync_all().unwrap();
     }
     NewFile::from_path(path, kind, &path.metadata().unwrap()).unwrap()
 }

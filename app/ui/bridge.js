@@ -147,9 +147,19 @@ function mockBridge() {
   const emit = (e, p) => (listeners[e] || []).forEach(cb => cb(p))
   // Mirror the native preference and quick panel event across preview tabs.
   const languageKey = 'lumen.language'
+  // Only keyword results may include an excerpt. Raw fixture text and
+  // extraction flags stay internal, including in the quick panel's recents.
+  const metadata = ({ text, ocr, snippet, ...file }) => file
+  const contentKey = 'lumen.contentSearch'
   opts.language = languagePreference()
   try { opts.language = languagePreference(localStorage.getItem(languageKey)) } catch {}
+  try { opts.content_search = localStorage.getItem(contentKey) !== 'false' } catch {}
   addEventListener('storage', e => {
+    if (e.key === contentKey) {
+      opts.content_search = e.newValue !== 'false'
+      emit('app://content-search', opts.content_search)
+      return
+    }
     if (e.key !== languageKey) return
     opts.language = languagePreference(e.newValue)
     emit('app://language', opts.language)
@@ -165,7 +175,8 @@ function mockBridge() {
       terms.push(tok.toLowerCase())
     }
     const inName = (f, t) => f.name.toLowerCase().includes(t) || f.parent.toLowerCase().includes(t)
-    const base = files.filter(f => terms.every(t => inName(f, t) || (f.text || '').toLowerCase().includes(t)))
+    const content = opts.content_search && !req.names_only
+    const base = files.filter(f => terms.every(t => inName(f, t) || (content && (f.text || '').toLowerCase().includes(t))))
     const kind_counts = {}
     base.forEach(f => kind_counts[f.kind] = (kind_counts[f.kind] || 0) + 1)
     let hits = kinds.length ? base.filter(f => kinds.includes(f.kind)) : base
@@ -175,7 +186,7 @@ function mockBridge() {
       s === 'relevance' ? (score(a) - score(b)) || (b.mtime - a.mtime) : b.mtime - a.mtime)
     const off = req.offset || 0
     const snip = f => {
-      if (!f.text || terms.every(t => f.name.toLowerCase().includes(t))) return undefined
+      if (!content || !f.text || terms.every(t => f.name.toLowerCase().includes(t))) return undefined
       const t = terms.find(t => f.text.toLowerCase().includes(t)); if (!t) return undefined
       const i = f.text.toLowerCase().indexOf(t), a = Math.max(0, i - 18)
       return (a ? '…' : '') + f.text.slice(a, i + t.length + 36) + (i + t.length + 36 < f.text.length ? '…' : '')
@@ -198,7 +209,7 @@ function mockBridge() {
     const qn = Math.hypot(...qv) || 1
     const hits = []
     for (const f of files) {
-      const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext}`
+      const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext} ${opts.content_search ? f.text || '' : ''}`
       const v = vec(text), n = Math.hypot(...v)
       if (!n) continue
       let s = v.reduce((a, x, i) => a + x * qv[i], 0) / (n * qn)
@@ -230,9 +241,9 @@ function mockBridge() {
       return { kinds, top_folders: Object.values(fold).sort((a, b) => b.files - a.files).slice(0, 6).map(f => ({ ...f, files: f.files * 41 })),
         added_7d: 214, changed_7d: 389, forgotten_files: 132, forgotten_bytes: 286e9 }
     },
-    recent: async n => [...files].sort((a, b) => b.mtime - a.mtime).slice(0, n || 40),
-    largest: async n => files.filter(f => !f.cloud).sort((a, b) => b.size - a.size).slice(0, n || 40),
-    forgotten: async n => files.filter(f => !f.cloud && f.mtime < now - 2 * 365 * 86400 && f.size > 5e7).sort((a, b) => b.size - a.size).slice(0, n || 40),
+    recent: async n => [...files].sort((a, b) => b.mtime - a.mtime).slice(0, n || 40).map(metadata),
+    largest: async n => files.filter(f => !f.cloud).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
+    forgotten: async n => files.filter(f => !f.cloud && f.mtime < now - 2 * 365 * 86400 && f.size > 5e7).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
     cancelDuplicates: async () => { dupStop = true },
     duplicates: async () => {
       dupStop = false
@@ -242,7 +253,7 @@ function mockBridge() {
       for (let i = 0; i < 8; i++) {
         const f = files.filter(x => x.size > 5e7)[i * 3]
         const copies = 2 + (i % 3)
-        groups.push({ size: f.size, wasted: f.size * (copies - 1), files: Array.from({ length: copies }, (_, j) => ({ ...f, id: f.id * 100 + j, parent: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}`, path: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}/${f.name}` })) })
+        groups.push({ size: f.size, wasted: f.size * (copies - 1), files: Array.from({ length: copies }, (_, j) => ({ ...metadata(f), id: f.id * 100 + j, parent: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}`, path: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}/${f.name}` })) })
       }
       dupGroups = groups.sort((a, b) => b.wasted - a.wasted)
       return { revision: ++dupRevision, groups: dupGroups.slice() }
@@ -258,8 +269,11 @@ function mockBridge() {
         if (p >= 1) {
           clearInterval(tick); scanned = true; scanning = false
           setTimeout(() => emit('scan://done', { generation: 1, full: true, cancelled: false, files: total, bytes: 1.9e12, added: total, changed: 0, removed: 0, dirs: 9812, elapsed_ms: D }), 400)
+          if (!opts.content_search) return
           let d = 0; const T2 = 6120
-          const rt = setInterval(() => { d = Math.min(T2, d + 410); emit('content://progress', { done: d, total: T2, current: '', finished: d >= T2 })
+          const rt = setInterval(() => {
+            if (!opts.content_search) { clearInterval(rt); return }
+            d = Math.min(T2, d + 410); emit('content://progress', { done: d, total: T2, current: '', finished: d >= T2 })
             if (d >= T2) { clearInterval(rt); emit('content://done', { read: T2, with_text: 5874, failed: 12, elapsed_ms: 9100, cancelled: false }) } }, 120)
         }
       }, 90)
@@ -283,10 +297,14 @@ function mockBridge() {
       }
       const map = { ocr: 'ocr', contentSearch: 'content_search', includeExternal: 'include_external', quickPanel: 'quick_panel', launchAtLogin: 'launch_at_login', theme: 'theme', autoUpdate: 'auto_update', semantic: 'semantic', includeIcloud: 'include_icloud', includeCloudStorage: 'include_cloud_storage', pauseOnBattery: 'pause_on_battery' }
       for (const [k, v] of Object.entries(o)) if (map[k]) opts[map[k]] = v
+      if (o.contentSearch !== undefined) {
+        try { localStorage.setItem(contentKey, String(opts.content_search)) } catch {}
+        emit('app://content-search', opts.content_search)
+      }
       return opts
     },
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
-    collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200) },
+    collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
     timeline: async () => {
       const ym = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
       const by = {}
@@ -296,7 +314,7 @@ function mockBridge() {
     },
     month: async (month, kind, limit) => {
       const ym = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
-      return files.filter(f => ym(f.mtime) === month && (!kind || f.kind === kind)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 300)
+      return files.filter(f => ym(f.mtime) === month && (!kind || f.kind === kind)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 300).map(metadata)
     },
     saveShareCard: async () => '/Users/lin/Desktop/Lumen.png',
     checkUpdate: async () => location.hash.includes('update') ? { version: '0.9.1', current: '0.9.0', notes: '' } : null,

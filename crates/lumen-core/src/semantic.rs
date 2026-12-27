@@ -304,6 +304,12 @@ pub struct SemanticReport {
 
 const BATCH: usize = 128;
 
+// Keep the caches separate across toggles and across processes. Legacy
+// vectors may contain text even if no content row is present today.
+fn vector_table(content: bool) -> &'static str {
+    if content { "vectors" } else { "name_vectors" }
+}
+
 /// Embed every file whose vector is missing or older than the file.
 pub fn index_semantic(
     index: &Index,
@@ -312,6 +318,8 @@ pub fn index_semantic(
 ) -> Result<SemanticReport> {
     let started = Instant::now();
     let mut report = SemanticReport { embedded: 0, failed: 0, elapsed_ms: 0, cancelled: false };
+    let content = index.content_search_enabled();
+    let table = vector_table(content);
     // A clear, reset or concurrent model pass must fence in-flight vectors
     // even when the file and all text inputs are unchanged.
     let mut revision = get_meta_i64(&index.conn(), "vec_rev")?.unwrap_or(0);
@@ -336,20 +344,26 @@ pub fn index_semantic(
                 return Ok(report);
             }
             tx.execute("DELETE FROM vectors WHERE model = ?1", [model as i64])?;
+            tx.execute("DELETE FROM name_vectors WHERE model = ?1", [model as i64])?;
             set_meta(&tx, &key, &sig)?;
             revision = bump_rev(&tx)?;
             tx.commit()?;
         }
     }
+    let (body, join) = if content {
+        ("substr(c.body, 1, 600)", "LEFT JOIN content c ON c.id = f.id AND c.body <> '' AND c.size = f.size AND c.mtime = f.mtime")
+    } else {
+        ("NULL", "")
+    };
     let jobs: Vec<(Version, String, String, Option<String>)> = {
-        let mut stmt = conn.prepare(
-            "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.name, f.parent, substr(c.body, 1, 600)
+        let mut stmt = conn.prepare(&format!(
+            "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.name, f.parent, {body}
              FROM files f
-             LEFT JOIN vectors v ON v.id = f.id
-             LEFT JOIN content c ON c.id = f.id AND c.body <> '' AND c.size = f.size AND c.mtime = f.mtime
+             LEFT JOIN {table} v ON v.id = f.id
+             {join}
              WHERE f.stamp IS NOT NULL AND (v.id IS NULL OR v.mtime <> f.mtime OR v.size <> f.size)
              ORDER BY f.mtime DESC",
-        )?;
+        ))?;
         let rows = stmt.query_map([], |r| Ok((Version::from_row(r)?, r.get(6)?, r.get(7)?, r.get(8)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -357,7 +371,7 @@ pub fn index_semantic(
     let mut done = 0u64;
     on_progress(&SemanticProgress { done, total, finished: total == 0 });
     for chunk in jobs.chunks(BATCH) {
-        if !crate::pace::wait(&cancel) {
+        if !crate::pace::wait(&cancel) || index.content_search_enabled() != content {
             report.cancelled = true;
             break;
         }
@@ -379,6 +393,7 @@ pub fn index_semantic(
         };
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if cancel.load(std::sync::atomic::Ordering::Relaxed)
+            || index.content_search_enabled() != content
             || get_meta_i64(&tx, "vec_rev")?.unwrap_or(0) != revision
             || !embedder().is_some_and(|current| Arc::ptr_eq(&current, &emb))
         {
@@ -386,16 +401,15 @@ pub fn index_semantic(
             break;
         }
         {
-            let mut put = tx.prepare_cached(
-                "INSERT OR REPLACE INTO vectors(id, mtime, size, model, vec) VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
+            let mut put = tx.prepare_cached(&format!(
+                "INSERT OR REPLACE INTO {table}(id, mtime, size, model, vec) VALUES (?1, ?2, ?3, ?4, ?5)",
+            ))?;
             // Extraction may have supplied text while a name-only job
             // was with the model. Check the actual inputs as well as the file.
-            let mut same = tx.prepare_cached(
-                "SELECT 1 FROM files f LEFT JOIN content c ON c.id = f.id AND c.body <> ''
-                   AND c.size = f.size AND c.mtime = f.mtime
-                 WHERE f.id = ?1 AND f.name = ?2 AND f.parent = ?3 AND substr(c.body, 1, 600) IS ?4",
-            )?;
+            let mut same = tx.prepare_cached(&format!(
+                "SELECT 1 FROM files f {join}
+                 WHERE f.id = ?1 AND f.name = ?2 AND f.parent = ?3 AND {body} IS ?4",
+            ))?;
             for (((version, name, parent, body), (model, _)), v) in chunk.iter().zip(&items).zip(vecs) {
                 if !version.validate(&tx)? || !same.exists(params![version.id, name, parent, body])? {
                     continue;
@@ -433,7 +447,12 @@ fn bump_rev(conn: &Connection) -> rusqlite::Result<i64> {
 
 /// How many files have a usable vector.
 pub fn semantic_count(index: &Index) -> Result<i64> {
-    Ok(index.conn().query_row("SELECT count(*) FROM vectors WHERE length(vec) > 0", [], |r| r.get(0))?)
+    vector_count(&index.conn(), index.content_search_enabled())
+}
+
+fn vector_count(conn: &Connection, content: bool) -> Result<i64> {
+    let table = vector_table(content);
+    Ok(conn.query_row(&format!("SELECT count(*) FROM {table} WHERE length(vec) > 0"), [], |r| r.get(0))?)
 }
 
 // ------------------------------------------------------------- search ----
@@ -466,7 +485,7 @@ struct Cache {
     /// Index file, vector revision and how many vectors there are: deleting a
     /// file deletes its vector by trigger without a new revision, and a file
     /// added after it can get the same row id.
-    key: (PathBuf, i64, i64),
+    key: (PathBuf, i64, i64, bool),
     rows: Vec<(i64, Model, Vec<u8>)>,
 }
 
@@ -499,12 +518,14 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     // snapshot. A deletion can otherwise reuse an id after scoring.
     let mut guard = index.conn();
     let conn = guard.transaction()?;
-    let indexed: i64 = conn.query_row("SELECT count(*) FROM vectors WHERE length(vec) > 0", [], |r| r.get(0))?;
+    let content = index.content_search_enabled();
+    let table = vector_table(content);
+    let indexed = vector_count(&conn, content)?;
     let rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
-    let key = (index.path().to_path_buf(), rev, indexed);
+    let key = (index.path().to_path_buf(), rev, indexed, content);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.as_ref().map(|c| c.key != key).unwrap_or(true) {
-        let mut stmt = conn.prepare("SELECT id, model, vec FROM vectors WHERE length(vec) > 0")?;
+        let mut stmt = conn.prepare(&format!("SELECT id, model, vec FROM {table} WHERE length(vec) > 0"))?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?)))?
             .filter_map(|r| r.ok())
@@ -548,6 +569,7 @@ pub fn clear_vectors(index: &Index) -> Result<()> {
     let mut conn = index.writer()?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute("DELETE FROM vectors", [])?;
+    tx.execute("DELETE FROM name_vectors", [])?;
     bump_rev(&tx)?;
     tx.commit()?;
     Ok(())

@@ -97,6 +97,10 @@ function summon() {
     preference = value
     if (snap) { localize(); draw() }
   })
+  // Invalidate in-flight results too. This webview stays alive while hidden.
+  await api.on('app://content-search', () => {
+    hits = []; total = 0; sel = 0; draw(); run()
+  })
   snap = await api.snapshot()
   home = snap.home; applyTheme(snap.config.theme); localize()
   await api.on('quick://show', summon)

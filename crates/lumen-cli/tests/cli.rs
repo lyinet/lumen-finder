@@ -177,3 +177,82 @@ fn search_ignores_accents_and_tells_the_cloud_service() {
     assert!(!text.contains("sum"), "{text}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Keep both the desktop settings and the shared database inside the fixture.
+#[cfg(unix)]
+fn configured(d: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .env("HOME", d.join("home"))
+        .env("XDG_DATA_HOME", d.join("data"))
+        .env_remove("LUMEN_HELPER")
+        .arg("--json")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_scan_and_search_follow_desktop_settings_across_processes() {
+    let d = scratch("shared");
+    let home = d.join("home");
+    let a = home.join("Docs");
+    let b = home.join("Docs2");
+    let cloud = home.join("Library/CloudStorage/Provider");
+    for root in [&a, &b, &cloud] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("paper.txt"), "archivedword").unwrap();
+    }
+    let data = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { d.join("data") };
+    let settings = data.join("app.lumen.desktop/config.json");
+    let mut cfg = lumen_core::Config {
+        roots: vec![a.clone(), b.clone()],
+        include_external: false,
+        include_icloud: false,
+        include_cloud_storage: true,
+        ..Default::default()
+    };
+    cfg.save(&settings).unwrap();
+    let scan_a = ["scan", a.to_str().unwrap()];
+    let full = configured(&d, &["scan"]);
+    assert_eq!(full["files"], 3);
+    assert_eq!(full["content"]["read"], 3);
+    std::fs::remove_file(a.join("paper.txt")).unwrap();
+    std::fs::write(cloud.join("unseen.txt"), "cloudonly").unwrap();
+    let invalid = Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", d.join("data"))
+        .current_dir(&home)
+        .args(["scan", "missing/.."])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert_eq!(configured(&d, &["search", "archivedword"])["total"], 3);
+    let local = configured(&d, &scan_a);
+    assert_eq!(local["files"], 0);
+    assert_eq!(local["removed"], 1);
+    assert_eq!(configured(&d, &["search", "archivedword"])["total"], 2);
+    assert_eq!(configured(&d, &["search", "unseen"])["total"], 0);
+    cfg.content_search = false;
+    cfg.save(&settings).unwrap();
+    std::fs::write(a.join("notes.txt"), "pendingword").unwrap();
+    assert!(configured(&d, &scan_a).get("content").is_none());
+    assert_eq!(configured(&d, &["s", "archivedword"])["total"], 0);
+    let by_name = configured(&d, &["search", "paper"]);
+    assert_eq!(by_name["total"], 2);
+    assert!(by_name["hits"][0]["snippet"].is_null());
+    let read = configured(&d, &["content"]);
+    assert_eq!(read["disabled"], true);
+    assert_eq!(read["read"], 0);
+    cfg.content_search = true;
+    cfg.save(&settings).unwrap();
+    assert_eq!(configured(&d, &["search", "archivedword"])["total"], 2);
+    assert_eq!(configured(&d, &["search", "pendingword"])["total"], 0);
+    assert_eq!(configured(&d, &scan_a)["content"]["read"], 1);
+    assert_eq!(configured(&d, &["search", "pendingword"])["total"], 1);
+    assert_eq!(configured(&d, &["scan"])["content"]["read"], 1);
+    assert_eq!(configured(&d, &["search", "cloudonly"])["total"], 1);
+    let _ = std::fs::remove_dir_all(d);
+}

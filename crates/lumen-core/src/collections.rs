@@ -61,7 +61,7 @@ pub struct CollectionStat {
 }
 
 impl Rule {
-    fn filter(&self) -> (String, Vec<Value>) {
+    fn filter(&self, content: bool) -> (String, Vec<Value>) {
         let kinds = self.kinds.iter().map(|k| k.as_i64().to_string()).collect::<Vec<_>>().join(",");
         let mut ors: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
@@ -75,7 +75,7 @@ impl Rule {
             .filter_map(|p| crate::cjk::match_expr(p))
             .collect::<Vec<_>>()
             .join(" OR ");
-        if !expr.is_empty() {
+        if content && !expr.is_empty() {
             ors.push("f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)".into());
             args.push(Value::Text(expr));
         }
@@ -90,10 +90,11 @@ pub fn rule(id: &str) -> Option<&'static Rule> {
 impl Index {
     /// How many files each collection holds right now.
     pub fn collections(&self) -> Result<Vec<CollectionStat>> {
-        self.memo("collections", |conn| {
+        let content = self.content_search_enabled();
+        self.memo(if content { "collections" } else { "collections_names" }, |conn| {
             let mut out = Vec::with_capacity(RULES.len());
             for r in RULES {
-                let (w, args) = r.filter();
+                let (w, args) = r.filter(content);
                 let (files, bytes, latest) = conn.query_row(
                     &format!("SELECT count(*), coalesce(sum(f.size),0), coalesce(max(f.mtime),0) FROM files f WHERE {w}"),
                     rusqlite::params_from_iter(args),
@@ -108,7 +109,7 @@ impl Index {
     /// One collection's files, newest first.
     pub fn collection(&self, id: &str, limit: usize, offset: usize) -> Result<Vec<FileRecord>> {
         let Some(r) = rule(id) else { return Ok(Vec::new()) };
-        let (w, mut args) = r.filter();
+        let (w, mut args) = r.filter(self.content_search_enabled());
         args.push(Value::Integer(crate::index::sql_int(limit)));
         args.push(Value::Integer(crate::index::sql_int(offset)));
         let conn = self.conn();

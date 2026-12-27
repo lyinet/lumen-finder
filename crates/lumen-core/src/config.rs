@@ -411,7 +411,18 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self)?)?;
+        // A CLI command may open the settings while the app saves them.
+        // Never let it see a truncated file and fall back to indexing the
+        // default roots with full-text search enabled.
+        let json = serde_json::to_string_pretty(self)?;
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let mut file = std::fs::File::create_new(&tmp)?;
+        use std::io::Write;
+        let saved = file.write_all(json.as_bytes()).and_then(|_| std::fs::rename(&tmp, path));
+        if saved.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        saved?;
         Ok(())
     }
 
@@ -446,11 +457,14 @@ impl Config {
 
     /// The single gate every path goes through, for full scans and the watcher.
     pub fn filter(&self) -> PathFilter {
+        self.filter_for(&self.effective_roots())
+    }
+
+    pub(crate) fn filter_for(&self, roots: &[PathBuf]) -> PathFilter {
         let paths = self.blocked_paths();
         // A root inside a skipped location wins over it for its own subtree
         // (iCloud Drive and ~/Library/CloudStorage/* inside ~/Library, or someone's /opt/media), and only
         // there: the rest of ~/Library stays skipped.
-        let roots = self.effective_roots();
         let root_exceptions: Vec<PathBuf> =
             roots.iter().filter(|r| paths.iter().any(|p| r.starts_with(p))).cloned().collect();
         PathFilter {

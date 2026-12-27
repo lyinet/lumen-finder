@@ -450,7 +450,7 @@ impl Index {
         let started = std::time::Instant::now();
         let p = parse(&req.query);
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
-        let content = !req.names_only;
+        let content = self.content_search_enabled() && !req.names_only;
         let mut kinds: Vec<Kind> = p.kinds.clone();
         kinds.extend_from_slice(&req.kinds);
         kinds.sort_by_key(|k| k.as_i64());

@@ -278,7 +278,7 @@ async function viewCollections(v) {
     c.onclick = () => { state.collection = id; render() }
     grid.append(c); setTimeout(() => tween($('.n', c), s.files, { dur: 900 }), 100 + i * 50)
   })
-  sc.append(h(`<p class="col-note">${T.col_note}</p>`))
+  sc.append(h(`<p class="col-note">${state.snapshot?.config.content_search === false ? T.col_note_names : T.col_note}</p>`))
 }
 async function viewCollection(v, id) {
   const color = Object.fromEntries(COLLECTIONS)[id]
@@ -1041,8 +1041,16 @@ async function boot() {
   await api.on('scan://error', () => { state.scanning = false; state.scansEnded = (state.scansEnded || 0) + 1; setLive(state.snapshot); toast(T.scan_err, { label: T.retry, run: () => api.startScan().then(scanStarted) }) })
   await api.on('index://damaged', () => toast(T.index_damaged, { label: T.rebuild, run: async () => { await api.rebuildIndex(); toast(T.rebuild_started); scanStarted() } }))
   await api.on('pace://hold', hld => { state.hold = hld || null; setLive(state.snapshot); drawBg() })
+  await api.on('app://content-search', enabled => {
+    state.seq++
+    state.hits = []; state.total = 0; state.counts = {}; state.more = false
+    if (state.snapshot) state.snapshot.config.content_search = enabled
+    if (!enabled) state.reading = null
+    if (state.view === 'search' || state.view === 'collections') render()
+  })
   await api.on('index://changed', async b => { toast(T.toast_changed(b.upserted, b.removed)); await refreshSnapshot(); if (state.view === 'search') runSearch(true) })
   await api.on('content://progress', p => {
+    if (state.snapshot?.config.content_search === false) return
     state.reading = p.finished ? null : p
     const live = $('#live'); live.classList.toggle('scanning', !!state.reading || state.scanning)
     if (!state.scanning) setLive(state.snapshot)
@@ -1050,7 +1058,7 @@ async function boot() {
   })
   await api.on('content://done', async r => {
     state.reading = null; const s = await refreshSnapshot()
-    if (r.read > 20) toast(T.content_done(fmt(s.status.content_files ?? r.with_text)))
+    if (!r.cancelled && s.config.content_search && r.read > 20) toast(T.content_done(fmt(s.status.content_files ?? r.with_text)))
     if (state.view === 'search' && state.query) runSearch(true)
   })
   await api.on('semantic://progress', p => {

@@ -169,7 +169,8 @@ impl Watcher {
             }
         }
         let content = cfg.content_search;
-        let filter = cfg.filter();
+        let enabled = index.content_search.clone();
+        let filter = cfg.filter_for(&roots);
         let mut conn = index.writer()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
@@ -202,11 +203,11 @@ impl Watcher {
                 match apply_paths(&mut conn, &paths, &filter, &roots) {
                     Ok((upserted, removed)) if upserted + removed > 0 || volumes_changed || needs_rescan => {
                         let (mut content_read, mut content_left) = (0, false);
-                        if content && upserted > 0 && !needs_rescan && !volumes_changed {
+                        if content && enabled.load(Ordering::Acquire) && upserted > 0 && !needs_rescan && !volumes_changed {
                             // Stopping the watcher stops its reading too: an
                             // image's OCR can take a minute, and restarting
                             // the watcher used to wait for every one of them.
-                            match crate::content::index_pending(&mut conn, &stop2, false, |_| {}) {
+                            match crate::content::index_pending(&mut conn, &stop2, &enabled, false, None, |_| {}) {
                                 Ok(r) => (content_read, content_left) = (r.read, r.left),
                                 Err(e) => log::warn!("content update failed: {e}"),
                             }

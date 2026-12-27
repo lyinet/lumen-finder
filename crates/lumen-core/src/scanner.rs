@@ -35,7 +35,7 @@ pub enum ScanPhase {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ScanReport {
     pub generation: i64,
     pub full: bool,
@@ -60,11 +60,98 @@ struct Counters {
     denied: Mutex<Vec<PathBuf>>,
 }
 
-/// Scan every root in `cfg`. Safe to call on an existing index: that is the
-/// incremental path, and it only rewrites rows that changed.
+/// Reconcile the entire index with the configured roots, including automatic
+/// sources. Removing a root from the configuration removes its online rows.
+/// Use `scan_roots` for a one-off refresh of only part of the index.
+/// Both calls serialize walks of the same database. Progress callbacks
+/// run under the lock and must not synchronously start another walk.
 pub fn scan(
     index: &Index,
     cfg: &Config,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl FnMut(&ScanProgress),
+) -> Result<ScanReport> {
+    scan_configured(index, || cfg.clone(), cancel, on_progress)
+}
+
+/// Resolve the authoritative roots after acquiring the lock. A queued
+/// scan must not sweep folders added while another process was walking.
+pub fn scan_configured(
+    index: &Index,
+    load: impl FnOnce() -> Config,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl FnMut(&ScanProgress),
+) -> Result<ScanReport> {
+    scan_locked(index, load, false, cancel, on_progress)
+}
+
+/// Refresh only the given folders. A partial scan has a unique generation
+/// for the watcher, but cannot publish a last successful whole-index scan.
+pub fn scan_roots(
+    index: &Index,
+    cfg: &Config,
+    roots: &[PathBuf],
+    cancel: Arc<AtomicBool>,
+    on_progress: impl FnMut(&ScanProgress),
+) -> Result<ScanReport> {
+    scan_locked(index, || selected_config(cfg, roots), true, cancel, on_progress)
+}
+
+pub(crate) fn selected_config(cfg: &Config, roots: &[PathBuf]) -> Config {
+    Config {
+        roots: roots.to_vec(),
+        include_external: false,
+        include_icloud: false,
+        include_cloud_storage: false,
+        ..cfg.clone()
+    }
+}
+
+// A nested root may be inside a skipped folder or behind a link. A
+// watcher can still stamp its files with this scan's generation.
+pub(crate) fn scope_covers(path: &Path, filter: &PathFilter, roots: &[PathBuf]) -> bool {
+    filter.allow_path_chain(path, roots)
+        && !path.ancestors()
+            .take_while(|dir| !roots.iter().any(|r| dir == r))
+            .skip(1)
+            .any(Path::is_symlink)
+}
+
+// SQLite serializes individual batches. Serialize the walks too so a CLI
+// refresh cannot take over a desktop scan's generation between two batches.
+// Keep the sidecar (unlinking a locked file would allow two lock owners).
+fn scan_lock(index: &Index) -> std::io::Result<std::fs::File> {
+    let mut path = index.path().canonicalize()?.into_os_string();
+    path.push(".scan.lock");
+    std::fs::File::options().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+fn scan_locked(
+    index: &Index,
+    load: impl FnOnce() -> Config,
+    partial: bool,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: impl FnMut(&ScanProgress),
+) -> Result<ScanReport> {
+    let lock = scan_lock(index)?;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if cancel.load(Ordering::Relaxed) => {
+                on_progress(&snapshot(&Counters::default(), ScanPhase::Cancelled, Instant::now()));
+                return Ok(ScanReport { cancelled: true, ..Default::default() });
+            }
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(80)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+    scan_inner(index, &load(), partial, cancel, on_progress)
+}
+
+fn scan_inner(
+    index: &Index,
+    cfg: &Config,
+    partial: bool,
     cancel: Arc<AtomicBool>,
     mut on_progress: impl FnMut(&ScanProgress),
 ) -> Result<ScanReport> {
@@ -73,12 +160,16 @@ pub fn scan(
     // A drive that returns mid-scan may have been omitted from the walk.
     let mut offline: Vec<PathBuf> = cfg.roots.iter().filter(|r| root_offline(r)).cloned().collect();
     let roots = cfg.effective_roots();
-    let filter = cfg.filter();
+    let filter = cfg.filter_for(&roots);
     let mut writer = index.writer()?;
-    precompose_names_once(&mut writer)?;
-    fold_names_once(&mut writer, &cancel)?;
+    if partial {
+        select_scope(&writer, &roots)?;
+    } else {
+        precompose_names_once(&mut writer)?;
+        fold_names_once(&mut writer, &cancel)?;
+    }
     let tx = writer.transaction_with_behavior(Immediate)?;
-    let full = get_meta_i64(&tx, "generation")?.is_none();
+    let full = !partial && get_meta_i64(&tx, "generation")?.is_none();
     let gen = reserve_generation(&tx)?;
     tx.commit()?;
 
@@ -134,18 +225,27 @@ pub fn scan(
         if get_meta_i64(&tx, "scan_generation")? != Some(gen) || cancel.load(Ordering::Relaxed) {
             cancelled = true;
         } else {
-            let has_volume_rows = tx.prepare(
+            let has_volume_rows = !partial && tx.prepare(
                 "SELECT 1 FROM files WHERE seen_gen < ?1 AND path LIKE '/Volumes/%' LIMIT 1"
             )?.exists([gen])?;
-            if offline.is_empty() && !has_volume_rows {
+            if !partial && offline.is_empty() && !has_volume_rows {
                 removed = tx.execute("DELETE FROM files WHERE seen_gen < ?1", [gen])? as i64;
             } else {
-                let mut stmt = tx.prepare("SELECT path FROM files WHERE seen_gen < ?1")?;
+                let mut stmt = tx.prepare(if partial {
+                    "SELECT path FROM files WHERE seen_gen < ?1 AND id IN temp.lumen_scope"
+                } else {
+                    "SELECT path FROM files WHERE seen_gen < ?1"
+                })?;
                 let stale = stmt.query_map([gen], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
                 drop(stmt);
                 let mut del = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
                 for p in stale {
                     let path = Path::new(&p);
+                    // Preserve separate roots behind excluded folders or
+                    // nested links, which this walk never entered.
+                    if partial && !scope_covers(path, &filter, &roots) {
+                        continue;
+                    }
                     if offline.iter().any(|o| path.starts_with(o)) || crate::config::volume_offline(path) {
                         continue;
                     }
@@ -157,19 +257,26 @@ pub fn scan(
                     removed += del.execute([p])? as i64;
                 }
             }
-            set_meta(&tx, "generation", gen)?;
-            set_meta(&tx, "last_scan_at", now())?;
-            set_meta(&tx, "last_scan_ms", started.elapsed().as_millis())?;
+            if !partial {
+                set_meta(&tx, "generation", gen)?;
+                set_meta(&tx, "last_scan_at", now())?;
+                set_meta(&tx, "last_scan_ms", started.elapsed().as_millis())?;
+            }
             tx.commit()?;
             writer.execute_batch("PRAGMA optimize;")?;
         }
     }
 
+    let scope = if partial {
+        "WHERE id IN temp.lumen_scope AND seen_gen = ?1"
+    } else {
+        ""
+    };
     let (files, bytes, added, changed): (i64, i64, i64, i64) = writer.query_row(
-        "SELECT count(*), coalesce(sum(size),0),
+        &format!("SELECT count(*), coalesce(sum(size),0),
                 coalesce(sum(first_gen = ?1), 0),
                 coalesce(sum(changed_gen = ?1 AND first_gen < ?1), 0)
-         FROM files",
+         FROM files {scope}"),
         [gen],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
@@ -188,6 +295,25 @@ pub fn scan(
         dirs: counters.dirs.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// Use the binary path index, including the separator. LIKE would fold case
+/// and treat '%' and '_' in folder names as wildcards. The view resolves
+/// ids in the caller's transaction so a concurrent id reuse is harmless.
+pub(crate) fn select_scope(conn: &rusqlite::Connection, roots: &[PathBuf]) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE lumen_roots (root TEXT PRIMARY KEY, lower_path TEXT, upper_path TEXT);
+         CREATE TEMP VIEW lumen_scope AS
+         SELECT f.id FROM lumen_roots r CROSS JOIN files f
+         WHERE f.path = r.root OR (f.path >= r.lower_path AND f.path < r.upper_path);",
+    )?;
+    let mut add = conn.prepare("INSERT OR IGNORE INTO temp.lumen_roots VALUES (?1, ?2, ?3)")?;
+    for root in roots {
+        let Some(path) = root.to_str() else { continue };
+        let path = path.trim_end_matches('/');
+        add.execute(rusqlite::params![path, format!("{path}/"), format!("{path}0")])?;
+    }
+    Ok(())
 }
 
 /// Names and folders are stored precomposed since 0.8.2 (see `crate::nfc`).
@@ -309,7 +435,7 @@ fn root_offline(root: &Path) -> bool {
     }
 }
 
-/// The folder behind a walk error, when the error is "not allowed to read it".
+/// Preserve unreadable subtrees, including I/O errors during a drive disconnect.
 fn denied_dir(e: &ignore::Error) -> Option<PathBuf> {
     let mut path = None;
     let mut cur = e;
@@ -320,17 +446,17 @@ fn denied_dir(e: &ignore::Error) -> Option<PathBuf> {
                 cur = err;
             }
             ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => cur = err,
-            ignore::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => return path,
+            ignore::Error::Io(io) if io.kind() != std::io::ErrorKind::NotFound => return path,
             _ => return None,
         }
     }
 }
 
-/// The error is "permission denied", with or without a path attached.
+/// Metadata failed for a reason other than a missing file.
 fn denied_io(e: &ignore::Error) -> bool {
     match e {
         ignore::Error::WithPath { err, .. } | ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => denied_io(err),
-        ignore::Error::Io(io) => io.kind() == std::io::ErrorKind::PermissionDenied,
+        ignore::Error::Io(io) => io.kind() != std::io::ErrorKind::NotFound,
         _ => false,
     }
 }

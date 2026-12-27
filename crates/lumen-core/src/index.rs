@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const SCHEMA_VERSION: i64 = 3;
 
@@ -98,6 +99,16 @@ CREATE TRIGGER IF NOT EXISTS files_ad_vectors AFTER DELETE ON files BEGIN
     DELETE FROM vectors WHERE id = old.id;
 END;
 
+-- A distinct cache for descriptions made strictly from names and folders.
+-- A previously indexed body may still be on disk while search is disabled.
+CREATE TABLE IF NOT EXISTS name_vectors (
+    id    INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    mtime INTEGER NOT NULL,
+    size  INTEGER NOT NULL,
+    model INTEGER NOT NULL,
+    vec   BLOB NOT NULL
+);
+
 -- v0.8: files the user opened from Lumen, so search puts them first.
 CREATE TABLE IF NOT EXISTS opens (
     id    INTEGER PRIMARY KEY,
@@ -118,6 +129,11 @@ BEGIN
     UPDATE files SET hash = NULL WHERE id = new.id AND hash IS NOT NULL;
     DELETE FROM content WHERE id = new.id;
     DELETE FROM vectors WHERE id = new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS files_version_names AFTER UPDATE OF stamp, size, mtime, cloud ON files
+WHEN old.stamp IS NOT new.stamp OR old.size <> new.size OR old.mtime <> new.mtime OR old.cloud <> new.cloud
+BEGIN
+    DELETE FROM name_vectors WHERE id = new.id;
 END;
 "#;
 
@@ -318,6 +334,7 @@ pub(crate) fn now() -> i64 {
 pub struct Index {
     path: PathBuf,
     conn: Mutex<Connection>,
+    pub(crate) content_search: Arc<AtomicBool>,
     /// Whole-index summaries (insights, timeline, collections) by name.
     memo: Mutex<std::collections::HashMap<&'static str, Memo>>,
 }
@@ -417,7 +434,7 @@ impl Index {
         let vec_rev = get_meta_i64(&tx, "vec_rev")?.unwrap_or(0);
         let generation = reserve_generation(&tx)?;
         tx.execute_batch(
-            "DELETE FROM opens; DELETE FROM vectors; DELETE FROM content;
+            "DELETE FROM opens; DELETE FROM vectors; DELETE FROM name_vectors; DELETE FROM content;
              DELETE FROM files; DELETE FROM meta;",
         )?;
         set_meta(&tx, "vec_rev", vec_rev + 1)?;
@@ -507,7 +524,7 @@ impl Index {
             // is recreated, and leftover text, vectors or opens would be
             // attached to whichever new file got the old id.
             conn.execute_batch(
-                "DROP TABLE IF EXISTS files_fts; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS files;
+                "DROP TABLE IF EXISTS files_fts; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS name_vectors; DROP TABLE IF EXISTS files;
                  DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS content_fts; DROP TABLE IF EXISTS content;
                  DROP TABLE IF EXISTS opens;",
             )?;
@@ -539,7 +556,23 @@ impl Index {
         if version != SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
-        Ok(Index { path, conn: Mutex::new(conn), memo: Default::default() })
+        Ok(Index {
+            path,
+            conn: Mutex::new(conn),
+            content_search: Arc::new(AtomicBool::new(true)),
+            memo: Default::default(),
+        })
+    }
+
+    /// Apply the saved preference when opening the index and after each
+    /// successful settings change. Old scans must never restore an old
+    /// preference from their configuration snapshot.
+    pub fn set_content_search(&self, enabled: bool) {
+        self.content_search.store(enabled, Ordering::Release);
+    }
+
+    pub fn content_search_enabled(&self) -> bool {
+        self.content_search.load(Ordering::Acquire)
     }
 
     pub fn path(&self) -> &Path {
@@ -612,7 +645,11 @@ impl Index {
             last_scan_at: num("last_scan_at")?,
             last_scan_ms: num("last_scan_ms")?,
             generation: num("generation")?.unwrap_or(0),
-            content_files: self.conn().query_row("SELECT count(*) FROM content WHERE body <> ''", [], |r| r.get(0))?,
+            content_files: if self.content_search_enabled() {
+                self.conn().query_row("SELECT count(*) FROM content WHERE body <> ''", [], |r| r.get(0))?
+            } else {
+                0
+            },
         })
     }
 

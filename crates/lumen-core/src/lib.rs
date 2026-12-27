@@ -24,11 +24,11 @@ pub mod watcher;
 
 pub use config::{Config, Provider};
 pub use collections::CollectionStat;
-pub use content::{index_content, set_ocr_helper, ContentProgress, ContentReport};
+pub use content::{index_content, index_content_roots, set_ocr_helper, ContentProgress, ContentReport};
 pub use index::{FileRecord, Index, IndexStatus, Suggestion};
 pub use insights::{DuplicateGroup, KindStat, Overview};
 pub use kind::Kind;
-pub use scanner::{scan, ScanPhase, ScanProgress, ScanReport};
+pub use scanner::{scan, scan_roots, ScanPhase, ScanProgress, ScanReport};
 pub use search::{SearchRequest, SearchResponse, Sort};
 pub use semantic::{
     index_semantic, semantic_search, set_embed_helper, set_embedder, Embedder, SemanticHit, SemanticProgress,

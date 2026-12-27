@@ -41,7 +41,7 @@ fn replace(path: &Path, body: &str) {
 fn watch(index: &Index, cfg: &Config, paths: &[PathBuf]) {
     let mut conn = index.writer().unwrap();
     apply_paths(&mut conn, paths, &cfg.filter(), &cfg.effective_roots()).unwrap();
-    index_pending(&mut conn, &stop(), false, |_| {}).unwrap();
+    index_pending(&mut conn, &stop(), &index.content_search, false, None, |_| {}).unwrap();
 }
 
 fn count(index: &Index, sql: &str) -> i64 {
@@ -295,7 +295,8 @@ fn superseded_scan_cannot_sweep_or_publish_its_generation() {
     let old = scan(&index, &cfg, stop(), |p| {
         if p.phase == ScanPhase::Finishing {
             replace(&path, "second version");
-            newer = Some(scan(&index, &cfg, stop(), |_| {}).unwrap().generation);
+            // Simulate an older process that does not take the scan lock.
+            newer = Some(scan_inner(&index, &cfg, false, stop(), |_| {}).unwrap().generation);
         }
     })
     .unwrap();
@@ -320,7 +321,7 @@ fn legacy_rows_keep_history_and_offline_data_until_verified() {
     index
         .conn()
         .execute_batch(
-            "DROP TRIGGER files_version;
+            "DROP TRIGGER files_version; DROP TRIGGER files_version_names;
          ALTER TABLE files DROP COLUMN stamp;
          UPDATE files SET hash = 'legacy';
          INSERT INTO content SELECT id, mtime, size, 'legacy', 0 FROM files;

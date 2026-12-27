@@ -105,7 +105,7 @@ pub struct ContentProgress {
     pub finished: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ContentReport {
     pub read: u64,
     pub with_text: u64,
@@ -123,16 +123,41 @@ pub fn index_content(
     cancel: Arc<AtomicBool>,
     on_progress: impl FnMut(&ContentProgress),
 ) -> Result<ContentReport> {
+    if !index.content_search_enabled() {
+        return Ok(ContentReport::default());
+    }
     let mut conn = index.writer()?;
     if !precompose_text_once(&mut conn, &cancel)? {
         return Ok(ContentReport { read: 0, with_text: 0, failed: 0, elapsed_ms: 0, cancelled: true, left: false });
     }
-    let mut report = index_pending(&mut conn, &cancel, true, on_progress)?;
+    let mut report = index_pending(&mut conn, &cancel, &index.content_search, true, None, on_progress)?;
     // After the reading: new and changed documents do not wait for it.
     if !report.cancelled && !mark_ocr_once(&mut conn, &cancel)? {
         report.cancelled = true;
     }
     Ok(report)
+}
+
+/// Read only files observed by this particular folder scan. Neither a
+/// watcher stamping a different root with the same generation nor global
+/// migrations may start an unrelated extraction.
+pub fn index_content_roots(
+    index: &Index,
+    cfg: &crate::Config,
+    roots: &[std::path::PathBuf],
+    generation: i64,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl FnMut(&ContentProgress),
+) -> Result<ContentReport> {
+    if !index.content_search_enabled() {
+        return Ok(ContentReport::default());
+    }
+    let mut conn = index.writer()?;
+    let roots = crate::scanner::selected_config(cfg, roots).effective_roots();
+    let filter = cfg.filter_for(&roots);
+    crate::scanner::select_scope(&conn, &roots)?;
+    let scope = Some((generation, roots.as_slice(), &filter));
+    index_pending(&mut conn, &cancel, &index.content_search, true, scope, on_progress)
 }
 
 /// Text is stored precomposed since 0.8.2 (see `crate::nfc`), but a document
@@ -296,13 +321,18 @@ pub(crate) fn prepare_ocr_once(conn: &mut Connection) -> Result<()> {
 pub(crate) fn index_pending(
     conn: &mut Connection,
     cancel: &Arc<AtomicBool>,
+    enabled: &Arc<AtomicBool>,
     // Background passes wait for power and Pause (see pace.rs); the watcher's
     // few just-saved files do not.
     paced: bool,
+    scope: Option<(i64, &[std::path::PathBuf], &crate::config::PathFilter)>,
     mut on_progress: impl FnMut(&ContentProgress),
 ) -> Result<ContentReport> {
     let started = Instant::now();
-    if ocr_helper().is_some() {
+    if !enabled.load(Ordering::Acquire) {
+        return Ok(ContentReport::default());
+    }
+    if scope.is_none() && ocr_helper().is_some() {
         prepare_ocr_once(conn)?;
     }
     let marks = EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
@@ -319,7 +349,9 @@ pub(crate) fn index_pending(
     // document moved into another folder keeps its old date but is a new
     // row with no words yet). Capped: a big folder moved in is mostly the
     // background pass's.
-    let (recent, limit) = if paced {
+    let (recent, limit) = if let Some((generation, _, _)) = scope {
+        (format!("AND f.id IN temp.lumen_scope AND f.seen_gen = {generation}"), String::new())
+    } else if paced {
         (String::new(), String::new())
     } else {
         conn.execute_batch(crate::scanner::TOUCHED)?;
@@ -342,6 +374,16 @@ pub(crate) fn index_pending(
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    if let Some((_, roots, filter)) = scope {
+        // Check each parent once, even for large directories.
+        let mut parents = std::collections::HashMap::new();
+        jobs.retain(|job| {
+            let path = Path::new(&job.version.path);
+            let Some(parent) = path.parent() else { return false };
+            filter.classify_file(path).is_some() && *parents.entry(parent.to_owned())
+                .or_insert_with(|| crate::scanner::scope_covers(path, filter, roots))
+        });
+    }
     // Over the cap: the rest is a background pass's, which the watcher
     // asks for (`left`). It used to wait for the next scan, often the next
     // launch, out of content search until then.
@@ -368,6 +410,7 @@ pub(crate) fn index_pending(
     for _ in 0..threads {
         let rx = job_rx.clone();
         let tx = out_tx.clone();
+        let enabled = enabled.clone();
         let cancel = cancel.clone();
         workers.push(std::thread::spawn(move || {
             if paced {
@@ -375,7 +418,10 @@ pub(crate) fn index_pending(
             }
             for job in rx {
                 // Hold still on battery, in Low Power Mode or when paused.
-                if cancel.load(Ordering::Relaxed) || (paced && !crate::pace::wait(&cancel)) {
+                if cancel.load(Ordering::Relaxed)
+                    || (paced && !crate::pace::wait(&cancel))
+                    || !enabled.load(Ordering::Acquire)
+                {
                     break;
                 }
                 // A queued document may have grown beyond the size cap,
@@ -405,6 +451,9 @@ pub(crate) fn index_pending(
             }
         }));
     }
+    // If all workers stop while the bounded queue is full, the feeder
+    // must see a disconnected channel rather than wait forever in send.
+    drop(job_rx);
     drop(out_tx);
     let feeder = {
         let cancel = cancel.clone();
@@ -429,7 +478,9 @@ pub(crate) fn index_pending(
         current.clone_from(&item.0.path);
         pending.push(item);
         if pending.len() >= 64 {
-            write(conn, &pending)?;
+            if enabled.load(Ordering::Acquire) {
+                write(conn, &pending)?;
+            }
             pending.clear();
         }
         if last_tick.elapsed() >= Duration::from_millis(150) {
@@ -437,12 +488,14 @@ pub(crate) fn index_pending(
             on_progress(&ContentProgress { done: report.read, total, current: current.clone(), finished: false });
         }
     }
-    write(conn, &pending)?;
+    if enabled.load(Ordering::Acquire) {
+        write(conn, &pending)?;
+    }
     let _ = feeder.join();
     for w in workers {
         let _ = w.join();
     }
-    report.cancelled = cancel.load(Ordering::Relaxed);
+    report.cancelled = cancel.load(Ordering::Relaxed) || !enabled.load(Ordering::Acquire);
     report.elapsed_ms = started.elapsed().as_millis() as u64;
     on_progress(&ContentProgress { done: report.read, total, current: String::new(), finished: true });
     Ok(report)
@@ -1150,11 +1203,11 @@ mod tests {
             crate::scanner::apply_paths(&mut conn, std::slice::from_ref(&moved), &cfg.filter(), &cfg.effective_roots()).unwrap();
         assert_eq!(n, WATCHER_MAX_JOBS + 1);
         let stop = Arc::new(AtomicBool::new(false));
-        let r = index_pending(&mut conn, &stop, false, |_| {}).unwrap();
+        let r = index_pending(&mut conn, &stop, &index.content_search, false, None, |_| {}).unwrap();
         assert_eq!(r.read, WATCHER_MAX_JOBS as u64);
         assert!(r.left, "the rest must be handed to a background pass");
         // The next live batch does not pick them up (they are old)...
-        let r = index_pending(&mut conn, &stop, false, |_| {}).unwrap();
+        let r = index_pending(&mut conn, &stop, &index.content_search, false, None, |_| {}).unwrap();
         assert_eq!((r.read, r.left), (0, false));
         // ...the background pass does.
         let r = index_content(&index, stop, |_| {}).unwrap();
