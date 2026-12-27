@@ -1,9 +1,9 @@
 // Exercise preview text and keyboard contracts without a DOM or a macOS build.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { highlight, highlighterForQuery, termsForHighlight, textSnippet } from '../app/ui/common.js'
+import { ageFormatter, highlight, highlighterForQuery, termsForHighlight, textSnippet } from '../app/ui/common.js'
 import { keyboardAction } from '../app/ui/keyboard.js'
-import { translations } from '../app/ui/i18n.js'
+import { setLanguage, translations } from '../app/ui/i18n.js'
 
 const storage = new Map()
 globalThis.window = {}
@@ -15,6 +15,23 @@ globalThis.localStorage = {
 globalThis.addEventListener = () => {}
 
 const { api } = await import('../app/ui/bridge.js?preview')
+
+// One clock per page, with the same relative boundaries and localized dates
+// as individual results, including after changing the interface language.
+globalThis.document = { documentElement: {} }
+const now = Date.now() / 1000
+for (const lang of ['en', 'zh', 'zh-TW', 'en']) {
+  setLanguage(lang)
+  const age = ageFormatter(), labels = translations[lang].ago
+  for (const [seconds, label] of [[5, labels.now], [70, labels.m(1)], [3600, labels.h(1)],
+    [86400, labels.y], [172800, labels.d(2)], [29 * 86400, labels.d(29)]]) {
+    assert.equal(age(now - seconds), label)
+  }
+  for (const ts of [now - 30 * 86400, 0, -86400, NaN]) {
+    assert.equal(age(ts), new Date(ts * 1000).toLocaleDateString(lang, { year: 'numeric', month: 'short', day: 'numeric' }))
+  }
+}
+delete globalThis.document
 
 assert.deepEqual(termsForHighlight('name:"季度 报告" kind:pdf'), ['季度 报告'])
 assert.deepEqual(termsForHighlight('"http://example.com" kind:pdf'), ['http://example.com'])

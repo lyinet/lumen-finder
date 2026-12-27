@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { keyboardAction, moveSelection, rovingTabIndex } from '../app/ui/keyboard.js'
+import { selectOption } from '../app/ui/common.js'
 import { translations } from '../app/ui/i18n.js'
 
 const main = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
@@ -73,6 +74,43 @@ for (const key of labels) {
 assert.notEqual(translations.en.aria_nav, translations.zh.aria_nav)
 assert.notEqual(translations.en.aria_nav, translations['zh-TW'].aria_nav)
 assert.equal(translations.en.aria_file_result('Report.pdf', '~/Documents'), 'Report.pdf, ~/Documents')
+
+// A move only updates the two options. A list replacement may remove the
+// old option entirely, even while the input keeps its active descendant.
+for (const activeClass of [undefined, 'on']) {
+  const writes = []
+  const option = id => ({
+    id, tabIndex: -1, selected: 'false', highlighted: false,
+    setAttribute(key, value) {
+      assert.equal(key, 'aria-selected')
+      this.selected = value
+      writes.push(id)
+    },
+    classList: {
+      add(key) { assert.equal(key, 'on'); rows.get(id).highlighted = true },
+      remove(key) { assert.equal(key, 'on'); rows.get(id).highlighted = false },
+    },
+  })
+  const rows = new Map(['a', 'b', 'c'].map(id => [id, option(id)]))
+  const input = {
+    ownerDocument: { getElementById: id => rows.get(id) },
+    getAttribute(key) { return this[key] },
+    setAttribute(key, value) { this[key] = value },
+  }
+  for (const id of ['a', 'c', 'c', 'b']) {
+    selectOption(input, rows.get(id), activeClass)
+    assert.equal(input['aria-activedescendant'], id)
+    for (const row of rows.values()) {
+      assert.equal(row.tabIndex, row.id === id ? 0 : -1)
+      assert.equal(row.selected, String(row.id === id))
+      assert.equal(row.highlighted, !!activeClass && row.id === id)
+    }
+  }
+  assert.deepEqual(writes, ['a', 'a', 'c', 'c', 'b'])
+  rows.delete('b')
+  selectOption(input, rows.get('a'), activeClass)
+  assert.equal(input['aria-activedescendant'], 'a')
+}
 
 // Static DOM contracts that are important to VoiceOver and keyboard users.
 for (const [source, name] of [[main, 'main'], [quick, 'quick']]) {

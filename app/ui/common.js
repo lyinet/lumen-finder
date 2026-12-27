@@ -13,14 +13,43 @@ export function bytes(n) {
   do { n /= 1024; i++ } while (n >= 1024 && i < u.length - 1)
   return `${n >= 100 ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`
 }
+// Scope the clock and lazy formatter to one render so the next page picks up
+// language and time zone changes. Recent files never need an Intl formatter.
+export function ageFormatter() {
+  const now = Date.now() / 1000
+  let dates
+  return ts => {
+    const s = now - ts
+    if (s < 60) return T.ago.now
+    if (s < 3600) return T.ago.m(Math.floor(s / 60))
+    if (s < 86400) return T.ago.h(Math.floor(s / 3600))
+    if (s < 172800) return T.ago.y
+    if (s < 30 * 86400) return T.ago.d(Math.floor(s / 86400))
+    const date = new Date(ts * 1000)
+    if (Number.isNaN(date.getTime())) return date.toLocaleDateString(LANG)
+    dates ??= new Intl.DateTimeFormat(LANG, { year: 'numeric', month: 'short', day: 'numeric' })
+    return dates.format(date)
+  }
+}
 export function ago(ts) {
-  const s = Date.now() / 1000 - ts
-  if (s < 60) return T.ago.now
-  if (s < 3600) return T.ago.m(Math.floor(s / 60))
-  if (s < 86400) return T.ago.h(Math.floor(s / 3600))
-  if (s < 172800) return T.ago.y
-  if (s < 30 * 86400) return T.ago.d(Math.floor(s / 86400))
-  return new Date(ts * 1000).toLocaleDateString(LANG, { year: 'numeric', month: 'short', day: 'numeric' })
+  return ageFormatter()(ts)
+}
+
+// The combobox already identifies the old option. Keep no references to
+// nodes across list replacements, and leave all other tab stops untouched.
+export function selectOption(input, row, activeClass) {
+  const previousId = input.getAttribute('aria-activedescendant')
+  if (previousId === row.id) return
+  const previous = previousId && input.ownerDocument.getElementById(previousId)
+  if (previous) {
+    previous.tabIndex = -1
+    previous.setAttribute('aria-selected', 'false')
+    if (activeClass) previous.classList.remove(activeClass)
+  }
+  row.tabIndex = 0
+  row.setAttribute('aria-selected', 'true')
+  if (activeClass) row.classList.add(activeClass)
+  input.setAttribute('aria-activedescendant', row.id)
 }
 // Latin letters without accents, lower-cased, as the engine folds names
 // (lumen_core::fold); other scripts keep their marks (が stays が).

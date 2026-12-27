@@ -5,7 +5,7 @@ import { keywordRequest } from './search.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
-import { ICON, esc, bytes, ago, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
+import { ICON, esc, bytes, ageFormatter, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
 import { keyboardAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -13,8 +13,17 @@ const $ = s => document.querySelector(s)
 const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
 const ROWS = 8
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
-const hidePreviewError = () => { qerror.hidden = true; qerror.innerHTML = '' }
-const clearPreviewError = () => { previewError = null; hidePreviewError() }
+function clearPreviewError(resize = false) {
+  previewError = null
+  if (qerror.hidden) return
+  qerror.hidden = true; qerror.innerHTML = ''
+  if (resize) fit()
+}
+function showPreviewError() {
+  qerror.innerHTML = `<b>${T.preview_error_title}</b><span>${T.preview_error_sub}</span><button id="quick-preview-retry">${T.preview_retry}</button>`
+  qerror.hidden = false
+  $('#quick-preview-retry').addEventListener('click', () => openSel(false, true))
+}
 
 // Set the default English affordance before native listeners and snapshot
 // IPC complete. The localized value is applied again once the snapshot lands.
@@ -38,19 +47,20 @@ const shortPath = p => !home || !p.startsWith(home) ? p
   : p.slice(home.length).startsWith('/Library/Mobile Documents/com~apple~CloudDocs') ? T.icloud_drive + p.slice(home.length + 45)
   : cloudPath(p.slice(home.length)) ?? '~' + p.slice(home.length)
 
-function row(f, mark, i) {
+function row(f, mark, i, age) {
+  const parent = shortPath(f.parent)
   const sub = f.snippet
     ? `<span class="qs"><b>${f.kind === 'image' || f.ocr ? T.in_image : T.in_text}</b>${mark(f.snippet)}</span>`
-    : `<span>${esc(shortPath(f.parent))}</span>`
+    : `<span>${esc(parent)}</span>`
   const offlineLabel = f.offline ? ` · ${T.offline_tip((f.path.match(/^\/Volumes\/([^/]+)/) || [])[1] || f.parent)}` : ''
-  return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, shortPath(f.parent)) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
+  return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, parent) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="qt"><div class="qn">${mark(f.name)}</div><div class="qsub">${sub}</div></div>
-    <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${ago(f.mtime)}` : `${bytes(f.size)} · ${ago(f.mtime)}`}</div></div>`
+    <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${age(f.mtime)}` : `${bytes(f.size)} · ${age(f.mtime)}`}</div></div>`
 }
 
 function draw() {
-  hidePreviewError()
+  if (previewError && previewError.path !== hits[sel]?.path) clearPreviewError()
   if (!hits.length) {
     const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query: q.value })
     if (stateInfo) {
@@ -66,15 +76,10 @@ function draw() {
     if (!stateInfo && q.value.trim()) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
     q.removeAttribute('aria-activedescendant')
   } else {
-    const mark = highlighterForQuery(q.value)
-    const failed = previewError?.path === hits[sel]?.path
-    list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i)).join('')
+    const mark = highlighterForQuery(q.value), age = ageFormatter()
+    list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i, age)).join('')
     q.setAttribute('aria-activedescendant', `quick-result-${sel}`)
-    if (failed) {
-      qerror.innerHTML = `<b>${T.preview_error_title}</b><span>${T.preview_error_sub}</span><button id="quick-preview-retry">${T.preview_retry}</button>`
-      qerror.hidden = false
-      $('#quick-preview-retry').addEventListener('click', () => { previewError = null; openSel(false, true) })
-    }
+    if (previewError) showPreviewError()
   }
   foot.innerHTML = hits.length
     ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
@@ -107,7 +112,7 @@ async function run() {
   } catch {
     if (my !== seq) return
     hits = []; total = 0; sel = 0
-    hidePreviewError()
+    clearPreviewError()
     q.removeAttribute('aria-activedescendant')
     list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
     $('#quick-retry').onclick = run
@@ -123,29 +128,35 @@ async function openSel(reveal, preview = false) {
   const f = hits[sel]; if (!f) return
   if (f.offline) { $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; return }
   try {
-    if (preview) await api.quickLook(f.path)
-    else if (reveal) await api.reveal(f.path)
+    if (preview) {
+      await api.quickLook(f.path)
+      if (hits[sel] === f) clearPreviewError(true)
+      return
+    }
+    if (reveal) await api.reveal(f.path)
     else await api.open(f.path)
-    previewError = null
-    if (preview) draw()
-    if (!preview) hide()
+    hide()
   } catch (error) {
+    if (preview && hits[sel] !== f) return
     const reason = String(error)
     if (reason.includes('offline')) { $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; return }
     if (reason.includes('moved')) { await run(); $('#qtook').textContent = T.moved; return }
-    if (preview) { previewError = { path: f.path }; draw(); return }
+    if (preview) { previewError = { path: f.path }; showPreviewError(); fit(); return }
     await run(); if (f.offline) $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; else actionFailed()
   }
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
-function setSelection(next) {
-  const keepFocus = document.activeElement?.closest?.('.qr')
-  const previous = sel
-  sel = moveSelection(sel, hits.length, next - sel)
-  if (sel !== previous) clearPreviewError()
-  draw()
-  if (keepFocus) $('#quick-result-' + sel)?.focus({ preventScroll: true })
+function setSelection(next, keyboard = true) {
+  next = moveSelection(sel, hits.length, next - sel)
+  if (next === sel) return
+  const target = document.getElementById('quick-result-' + next)
+  if (!target) return
+  const keepFocus = keyboard && document.activeElement?.closest?.('.qr')
+  sel = next
+  selectOption(q, target, 'on')
+  if (keepFocus) target.focus({ preventScroll: true })
+  if (previewError) clearPreviewError(true)
 }
 
 q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(timer); timer = setTimeout(run, 40) })
@@ -165,8 +176,16 @@ addEventListener('keydown', e => {
 })
 list.setAttribute('role', 'listbox')
 list.setAttribute('aria-label', T.aria_quick_results)
-list.addEventListener('mousemove', e => { const r = e.target.closest('.qr'); if (r && Number(r.dataset.i) !== sel) { sel = Number(r.dataset.i); clearPreviewError(); q.setAttribute('aria-activedescendant', `quick-result-${sel}`); list.querySelectorAll('.qr').forEach(x => { const on = Number(x.dataset.i) === sel; x.classList.toggle('on', on); x.tabIndex = on ? 0 : -1; x.setAttribute('aria-selected', on) }) } })
-list.addEventListener('click', e => { if (e.target.closest('.qr')) openSel(e.metaKey) })
+list.addEventListener('mousemove', e => {
+  const r = e.target.closest('.qr')
+  if (r) setSelection(Number(r.dataset.i), false)
+})
+list.addEventListener('click', e => {
+  const r = e.target.closest('.qr')
+  if (!r) return
+  setSelection(Number(r.dataset.i), false)
+  openSel(e.metaKey)
+})
 
 function summon() {
   document.body.classList.remove('qp-in'); void document.body.offsetWidth; document.body.classList.add('qp-in')

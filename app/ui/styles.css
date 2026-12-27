@@ -182,12 +182,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .seg .seg-pill { position: absolute; top: 2px; bottom: 2px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); transition: all .4s var(--spring); }
 
 /* results */
-.results { position: relative; flex: 1; min-height: 0; overflow-y: auto; margin: 0 -10px; padding: 0 10px 24px; scroll-behavior: smooth; }
+.results { --row-height: 56px; position: relative; flex: 1; min-height: 0; overflow-y: auto; margin: 0 -10px; padding: 0 10px 24px; scroll-behavior: smooth; }
 .results::-webkit-scrollbar { width: 8px; }
 .results::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
-.sel { position: absolute; left: 10px; right: 10px; height: 56px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line-2); transition: transform .32s var(--spring), opacity .2s; pointer-events: none; z-index: 0; box-shadow: 0 10px 30px -18px rgba(0,0,0,.6); }
+.sel { position: absolute; left: 10px; right: 10px; top: 0; height: var(--row-height); border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line-2); transition: transform .32s var(--spring), opacity .2s; pointer-events: none; z-index: 0; box-shadow: 0 10px 30px -18px rgba(0,0,0,.6); }
 .sel::before { content: ""; position: absolute; left: -1px; top: 14px; bottom: 14px; width: 3px; border-radius: 3px; background: var(--accent-grad); }
-.row { position: relative; z-index: 1; display: grid; grid-template-columns: 36px 1fr auto auto; align-items: center; gap: 14px; height: 56px; padding: 0 14px 0 12px; border-radius: 12px; animation: rowIn .45s var(--ease) both; }
+.row { position: relative; z-index: 1; display: grid; grid-template-columns: 36px 1fr auto auto; align-items: center; gap: 14px; height: var(--row-height, 56px); padding: 0 14px 0 12px; border-radius: 12px; animation: rowIn .45s var(--ease) both; }
 @keyframes rowIn { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
 .row .tile { --c: var(--accent); width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; color: var(--c); background: color-mix(in srgb, var(--c) 15%, transparent); border: 1px solid color-mix(in srgb, var(--c) 28%, transparent); position: relative; }
 .row .tile svg { font-size: 18px; }

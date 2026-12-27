@@ -1,0 +1,152 @@
+// Node 24: node --single-threaded scripts/bench-navigation.mjs [baseline/app/ui]
+// Exercise the real keydown handlers and list templates. The DOM stand-in
+// captures HTML and attribute writes, excluding parsing, layout, paint and IPC.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const dirs = [new URL('../app/ui/', import.meta.url)]
+if (process.argv[2]) dirs.unshift(pathToFileURL(resolve(process.argv[2]) + '/'))
+Date.now = () => 1800000000000
+const files = Array.from({ length: 800 }, (_, i) => {
+  const parent = ['/Home/Documents', '/Volumes/A&B', '/Home/Library/CloudStorage/OneDrive-Personal/合同', '/Home/資料'][i % 4]
+  const name = ['Invoice & Café', '合同 條款 "📄"', 'Résumé <draft>', '新資料'][i % 4] + i + '.pdf'
+  return {
+    parent, name, path: parent + '/' + name, ext: 'pdf', kind: 'pdf', size: i * 5000,
+    mtime: Date.now() / 1000 - (i % 4 ? (i + 32) * 86400 : 600),
+    snippet: i % 3 ? '…Invoice & 合同 / 條款 <📄>' : undefined,
+    offline: i % 12 === 1, ocr: i % 5 === 0, cloud: i % 8 === 2,
+  }
+})
+
+class Element {
+  constructor(id) {
+    this.id = id
+    this.attrs = new Map([['role', 'option']])
+    this.classList = new Set()
+    this.classList.remove = this.classList.delete
+    this.style = {}
+    this.hidden = true
+    this.writes = 0
+    this.replacements = 0
+  }
+  addEventListener() {}
+  closest() { return null }
+  setAttribute(key, value) { this.attrs.set(key, String(value)); this.writes++ }
+  getAttribute(key) { return this.attrs.get(key) ?? null }
+  querySelectorAll() { return document.rows }
+  getBoundingClientRect() { return { height: 400 } }
+  scrollIntoView() {}
+  set innerHTML(value) { this.html = value; this.replacements++ }
+  insertAdjacentHTML(_, value) { this.html += value }
+}
+
+// Skip window startup only. Bind test data to the same module variables used
+// by the renderer, without exposing a test API in the shipping application.
+async function loadUI(dir, quick) {
+  const entry = new URL(quick ? 'quick.js' : 'app.js', dir)
+  const bridge = new URL('bridge.js', dir)
+  const hooks = registerHooks({
+    load(url, context, next) {
+      const module = source => ({ format: 'module', shortCircuit: true, source })
+      if (url === bridge.href) return module('export const isApp = false, api = {}')
+      if (url !== entry.href) return next(url, context)
+      const source = readFileSync(entry, 'utf8')
+      const end = source.indexOf(quick ? '\n;(async () => {' : '\nstartupFrame()')
+      assert.ok(end > 0, entry.href)
+      const setup = quick
+        ? 'export { api, draw }; export function seed(rows) { hits = rows; sel = 0; total = rows.length; home = "/Home" }'
+        : 'export { api, renderRows as draw }; export function seed(rows) { Object.assign(state, { sel: 0, hits: rows, total: rows.length, home: "/Home", query: document.activeElement.value }) }'
+      return module(source.slice(0, end) + '\n' + setup)
+    },
+  })
+  try { return await import(entry) } finally { hooks.deregister() }
+}
+
+async function fixture(dir, quick) {
+  const ids = new Map()
+  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qfoot', 'qall', 'qerror']) {
+    ids.set(id, new Element(id))
+  }
+  const input = ids.get(quick ? 'qq' : 'q'), list = ids.get(quick ? 'ql' : 'rows')
+  const doc = {
+    body: new Element('body'), activeElement: input, rows: [],
+    getElementById: id => ids.get(id),
+    querySelector(s) {
+      if (s.startsWith('#rows .row')) return this.rows[Number(s.split('"')[1])]
+      return ids.get(s.slice(1))
+    },
+  }
+  input.value = 'invoice 合同'
+  input.ownerDocument = doc
+  globalThis.document = doc
+  let keydown, resizes = 0
+  globalThis.addEventListener = (type, fn) => { if (type === 'keydown') keydown = fn }
+  const ui = await loadUI(dir, quick)
+  ui.api.quickResize = async () => { resizes++ }
+  const draw = () => ui.draw(0)
+  const press = i => keydown({ key: i % 2 ? 'ArrowUp' : 'ArrowDown', target: input, preventDefault() {} })
+  function seed(rows) {
+    globalThis.document = doc
+    doc.rows = rows.map((_, i) => {
+      const row = new Element((quick ? 'quick-result-' : 'result-') + i)
+      row.dataset = { i: String(i) }; row.offsetTop = i * 56
+      ids.set(row.id, row)
+      return row
+    })
+    ui.seed(rows)
+    draw()
+    const writes = doc.rows.map(r => r.writes), replacements = list.replacements, sizes = resizes
+    press(0)
+    assert.equal(input.getAttribute('aria-activedescendant'), doc.rows[1].id)
+    if (dir === dirs.at(-1)) {
+      assert.equal(doc.rows.filter((r, i) => r.writes !== writes[i]).length, 2)
+      assert.equal(list.replacements, replacements)
+      assert.equal(resizes, sizes)
+    }
+    press(1)
+    return list.html
+  }
+  return { doc, input, seed, press, draw }
+}
+
+function measure(label, fixtures, iterations, run) {
+  const samples = fixtures.map(() => [])
+  for (let round = -2; round < 9; round++) {
+    const order = [...fixtures.keys()]
+    for (const index of round % 2 ? order.reverse() : order) {
+      const f = fixtures[index]
+      globalThis.document = f.doc
+      const start = performance.now()
+      for (let i = 0; i < iterations; i++) run(f, i)
+      const us = 1000 * (performance.now() - start) / iterations
+      if (round >= 0) samples[index].push(us)
+      assert.equal(f.input.getAttribute('aria-activedescendant'), f.doc.rows[0].id)
+    }
+  }
+  const times = samples.map(a => a.toSorted((a, b) => a - b)[4])
+  const wins = samples.at(-1).filter((x, i) => x < samples[0][i]).length
+  const ratio = times.length === 2 ? '  ' + (times[0] / times[1]).toFixed(2) + '×  ' + wins + '/9' : ''
+  console.log(label, times.map(t => t.toFixed(2)).join(' → ') + ratio)
+}
+
+console.log('JS µs · P50 · 9 batches / 微秒 · 9 批中位数 / 微秒 · 9 批中位數')
+for (const quick of [false, true]) {
+  const fixtures = []
+  for (const dir of dirs) fixtures.push(await fixture(dir, quick))
+  for (const n of quick ? [8] : [80, 800]) {
+    const label = (quick ? 'Quick / 快捷 / 快捷 ' : 'Main / 主窗口 / 主視窗 ') + n
+    const seed = rows => {
+      const html = fixtures.map(f => f.seed(rows))
+      assert.ok(html[0].length && html[0] === html.at(-1), label)
+    }
+    seed(files.slice(0, n))
+    measure(label + ' key / 按键 / 按鍵', fixtures, quick ? 64 : 512, (f, i) => f.press(i))
+    if (n === 800) continue
+    measure(label + ' HTML mixed / 混合 / 混合', fixtures, quick ? 32 : 6, f => f.draw())
+    seed(files.slice(0, n).map(f => ({ ...f, mtime: Date.now() / 1000 - 600 })))
+    measure(label + ' HTML recent / 近期 / 近期', fixtures, quick ? 48 : 10, f => f.draw())
+  }
+}

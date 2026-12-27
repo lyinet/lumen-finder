@@ -67,6 +67,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** Moving through results updates only the previous and next selections. The quick panel keeps its rows and footer in place and resizes when a preview error closes. Both windows reuse a date formatter per batch of results.
+  **简** 移动选中项时只更新新旧两行。快捷面板保留现有列表和页脚，收起预览错误提示时才重新调整高度。两个窗口均在每批结果内复用日期格式化器。
+  **繁** 移動選取項目時只更新新舊兩列。快捷面板保留現有清單和頁尾，收起預覽錯誤提示時才重新調整高度。兩個視窗均在每批結果內重用日期格式化器。
+
 - **Settings and preferences / 设置与偏好 / 設定與偏好**
   **EN** Lumen now saves compact JSON and skips rewriting an identical settings file. Reading existing settings avoids rebuilding the default folder list and exclusion rules when the file already contains them. Older settings remain readable. Changes still use a synced temporary file and atomic replacement.
   **简** 设置改用紧凑的 JSON 保存，文件内容完全相同时跳过写盘。读取时，若文件中已有扫描目录和排除规则，就不再构造对应的默认列表。旧版设置仍可读取。实际修改仍会先同步临时文件，再原子替换原文件。
