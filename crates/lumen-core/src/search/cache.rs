@@ -1,12 +1,13 @@
 //! Per-index LRU for keyword and browse pages. The connection mutex
 //! serializes lookup, search and insertion, including same-handle writes.
 
-use super::{Index, Parsed, SearchRequest, SearchResponse, Sort};
+use super::{CollectionSummary, Index, Parsed, SearchRequest, SearchResponse, Sort};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::VecDeque;
 
 const PAGES: usize = 16;
+const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 
 pub(super) fn eligible(req: &SearchRequest) -> bool {
@@ -68,6 +69,8 @@ pub(super) fn revision(conn: &Connection) -> Result<Revision> {
 pub(crate) struct SearchCache {
     version: Option<Revision>,
     pages: VecDeque<Page>,
+    // Opening the collection grid must not evict saved search pages.
+    summaries: VecDeque<(Key, CollectionSummary)>,
 }
 
 impl Index {
@@ -76,7 +79,7 @@ impl Index {
     }
 
     pub(crate) fn clear_search_cache(&self) {
-        self.lock_search_cache().pages.clear();
+        *self.lock_search_cache() = SearchCache::default();
     }
 }
 
@@ -85,6 +88,30 @@ fn rows_needed(total: i64, offset: usize, limit: usize) -> usize {
 }
 
 impl SearchCache {
+    fn check_revision(&mut self, version: Revision) {
+        if self.version != Some(version) {
+            self.pages.clear();
+            self.summaries.clear();
+            self.version = Some(version);
+        }
+    }
+
+    pub(super) fn summary(&mut self, version: Revision, key: &Key) -> Option<CollectionSummary> {
+        self.check_revision(version);
+        let i = self.summaries.iter().position(|(k, _)| k == key)?;
+        let entry = self.summaries.remove(i)?;
+        let value = entry.1;
+        self.summaries.push_front(entry);
+        Some(value)
+    }
+
+    pub(super) fn insert_summary(&mut self, key: Key, value: CollectionSummary) {
+        if self.summaries.len() == SUMMARIES {
+            self.summaries.pop_back();
+        }
+        self.summaries.push_front((key, value));
+    }
+
     pub(super) fn get(
         &mut self,
         version: Revision,
@@ -93,11 +120,7 @@ impl SearchCache {
         limit: usize,
         now: i64,
     ) -> Option<SearchResponse> {
-        if self.version != Some(version) {
-            self.pages.clear();
-            self.version = Some(version);
-            return None;
-        }
+        self.check_revision(version);
         let (i, range) = self.pages.iter().enumerate().find_map(|(i, page)| {
             if page.key != *key || !(page.window.since..page.window.until).contains(&now) {
                 return None;

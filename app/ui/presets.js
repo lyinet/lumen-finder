@@ -28,3 +28,51 @@ export function presetRequest(preset, limit = 300, offset = 0) {
   }
 }
 
+// An unknown kind in an old preset would make the native decoder reject the
+// entire batch. Leave that slot empty and keep the other cards in order.
+export async function collectionCards(api, presets) {
+  const requests = []
+  const slots = presets.map(preset => {
+    const { query, kinds } = presetRequest(preset)
+    if (!kinds.every(kind => KINDS.has(kind))) return -1
+    return requests.push({ query, kinds }) - 1
+  })
+  const summaries = requests.length ? await api.collectionSummaries(requests) : []
+  return slots.map(i => summaries[i] ?? null)
+}
+
+// Writes return the normalized list. Only other windows need to fetch it.
+// A slow read must never replace a newer response for the same list.
+export function presetLists(api, state, changed) {
+  const revisions = { savedSearches: 0, userCollections: 0 }
+  const applied = { ...revisions }
+  async function apply(key, pending, openId) {
+    const revision = ++revisions[key]
+    const values = await pending
+    if (revision < applied[key]) return
+    applied[key] = revision
+    state[key] = Array.isArray(values) ? values : []
+    changed(key, openId)
+  }
+  const saved = pending => apply('savedSearches', pending)
+  const collections = (pending, openId) => apply('userCollections', pending, openId)
+  async function refresh(event) {
+    if (event?.local) return
+    if (event?.kind !== 'user_collections') await saved(api.savedSearches())
+    if (event?.kind !== 'saved_searches') await collections(api.userCollections())
+  }
+  async function initialize(snapshot) {
+    // The initial native snapshot already carries both lists. Ignore fields
+    // superseded by notifications received while the snapshot was in flight.
+    const before = { ...revisions }
+    const snap = await snapshot
+    if (before.savedSearches === revisions.savedSearches) {
+      await saved(snap.config.saved_searches ?? api.savedSearches())
+    }
+    if (before.userCollections === revisions.userCollections) {
+      await collections(snap.config.user_collections ?? api.userCollections())
+    }
+    return snap
+  }
+  return { saved, collections, refresh, initialize }
+}

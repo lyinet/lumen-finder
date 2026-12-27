@@ -65,6 +65,13 @@ pub struct SearchResponse {
     pub took_us: u64,
 }
 
+/// A dynamic collection card needs neither a result page nor filter chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CollectionSummary {
+    pub total: i64,
+    pub latest: i64,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parsed {
     pub terms: Vec<String>,
@@ -605,7 +612,76 @@ fn build_where(
     Ok(w)
 }
 
+fn request_filters(req: &SearchRequest) -> Parsed {
+    let mut parsed = parse(&req.query);
+    parsed.kinds.extend_from_slice(&req.kinds);
+    parsed.kinds.sort_by_key(|k| k.as_i64());
+    parsed.kinds.dedup();
+    parsed
+}
+
+fn collection_summary(conn: &rusqlite::Connection, key: &cache::Key) -> Result<CollectionSummary> {
+    let w = build_where(conn, &key.parsed, &[], true, key.content)?;
+    let from = if w.word_clauses > 0 {
+        w.ranked_sql("")
+    } else if w.sql.is_empty() {
+        "FROM files f".into()
+    } else {
+        // Keep the ordinary kind, size and date indexes available for browsing.
+        format!("FROM files f WHERE {}", w.sql.join(" AND "))
+    };
+    let sql = format!("SELECT count(*), coalesce(max(f.mtime), 0) {from}");
+    let mut stmt = conn.prepare_cached(&sql)?;
+    Ok(
+        stmt.query_row(rusqlite::params_from_iter(w.args.iter()), |row| {
+            Ok(CollectionSummary {
+                total: row.get(0)?,
+                latest: row.get(1)?,
+            })
+        })?,
+    )
+}
+
 impl Index {
+    /// Count custom collections in request order in one index snapshot.
+    /// Sort and pagination only matter when opening a card. A failing rule
+    /// leaves its own slot empty and does not hide the other collections.
+    pub fn collection_summaries(
+        &self,
+        requests: &[SearchRequest],
+    ) -> Result<Vec<Option<CollectionSummary>>> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut guard = self.conn();
+        let conn = guard.transaction()?;
+        let content = self.content_search_enabled();
+        let version = cache::revision(&conn)?;
+        let mut out = Vec::with_capacity(requests.len());
+        for req in requests {
+            let key = cache::Key {
+                parsed: request_filters(req),
+                sort: Sort::Recent,
+                content: content && !req.names_only,
+            };
+            let cacheable = cache::eligible(req);
+            if cacheable {
+                if let Some(summary) = self.lock_search_cache().summary(version, &key) {
+                    out.push(Some(summary));
+                    continue;
+                }
+            }
+            let summary = collection_summary(&conn, &key).ok();
+            if let Some(value) = summary {
+                if cacheable && (!key.content || self.content_search_enabled()) {
+                    self.lock_search_cache().insert_summary(key, value);
+                }
+            }
+            out.push(summary);
+        }
+        Ok(out)
+    }
+
     pub fn search(&self, req: &SearchRequest) -> Result<SearchResponse> {
         Ok(self.search_measured(req, true)?.0)
     }
@@ -619,10 +695,7 @@ impl Index {
         use_cache: bool,
     ) -> Result<(SearchResponse, bool)> {
         let started = std::time::Instant::now();
-        let mut parsed = parse(&req.query);
-        parsed.kinds.extend_from_slice(&req.kinds);
-        parsed.kinds.sort_by_key(|k| k.as_i64());
-        parsed.kinds.dedup();
+        let parsed = request_filters(req);
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
 
         // Ranking, row lookup and snippets must agree even if a watcher

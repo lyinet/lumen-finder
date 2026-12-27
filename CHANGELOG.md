@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Collections and saved searches**
+  **EN** Custom collection cards load counts and latest modification times in one batch. Saving, editing or deleting a saved search keeps the current results and selection in place.
+  **简** 自定义合集卡片批量加载文件数和最近修改时间。新增、编辑或删除已保存的搜索时，保留当前结果和选中项。
+  **繁** 自訂合集卡片批次載入檔案數和最近修改時間。新增、編輯或刪除已儲存的搜尋時，保留目前的結果和選取項目。
+
 - **Builds and releases**
   **EN** Preview builds use ad-hoc signing. Tagged releases require a verified updater signature. CI verifies published assets before updating Homebrew, and the cask now preserves macOS quarantine.
   **简** 预览构建使用临时签名。标签发布须通过更新包验签。CI 在更新 Homebrew 前核对发布资产，Cask 现在保留 macOS 隔离标记。

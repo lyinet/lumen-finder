@@ -561,6 +561,14 @@ fn collections(state: State<AppState>) -> Res<Vec<CollectionStat>> {
 }
 
 #[tauri::command(async)]
+fn collection_summaries(
+    state: State<AppState>,
+    requests: Vec<SearchRequest>,
+) -> Res<Vec<Option<lumen_core::search::CollectionSummary>>> {
+    state.index.collection_summaries(&requests).map_err(err)
+}
+
+#[tauri::command(async)]
 fn collection(state: State<AppState>, id: String, limit: Option<usize>, offset: Option<usize>) -> Res<Vec<FileRecord>> {
     state.index.collection(&id, limit.unwrap_or(200), offset.unwrap_or(0)).map_err(err)
 }
@@ -592,8 +600,14 @@ fn next_preset_id(prefix: &str) -> String {
     format!("{prefix}-{}-{}-{}", unix_now(), std::process::id(), NEXT_PRESET_ID.fetch_add(1, Ordering::Relaxed))
 }
 
-fn changed_presets(app: &AppHandle) {
-    let _ = app.emit("app://presets", ());
+fn changed_presets(app: &AppHandle, window: &tauri::Window, kind: &str) {
+    let _ = app.emit(
+        "app://presets",
+        serde_json::json!({
+            "kind": kind,
+            "source": window.label(),
+        }),
+    );
 }
 
 #[tauri::command(async)]
@@ -602,7 +616,12 @@ fn saved_searches(state: State<AppState>) -> Res<Vec<SavedSearch>> {
 }
 
 #[tauri::command(async)]
-fn save_saved_search(app: AppHandle, state: State<AppState>, mut search: SavedSearch) -> Res<Vec<SavedSearch>> {
+fn save_saved_search(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    mut search: SavedSearch,
+) -> Res<Vec<SavedSearch>> {
     let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort)?;
     search.id = if id.is_empty() { next_preset_id("search") } else { id };
     search.name = name;
@@ -616,15 +635,20 @@ fn save_saved_search(app: AppHandle, state: State<AppState>, mut search: SavedSe
             cfg.saved_searches.push(search.clone());
         }
     })?;
-    changed_presets(&app);
+    changed_presets(&app, &window, "saved_searches");
     Ok(cfg.saved_searches)
 }
 
 #[tauri::command(async)]
-fn delete_saved_search(app: AppHandle, state: State<AppState>, id: String) -> Res<Vec<SavedSearch>> {
+fn delete_saved_search(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    id: String,
+) -> Res<Vec<SavedSearch>> {
     let id = id.trim().to_string();
     let cfg = save_config(&state, |cfg| cfg.saved_searches.retain(|search| search.id != id))?;
-    changed_presets(&app);
+    changed_presets(&app, &window, "saved_searches");
     Ok(cfg.saved_searches)
 }
 
@@ -634,7 +658,12 @@ fn user_collections(state: State<AppState>) -> Res<Vec<UserCollection>> {
 }
 
 #[tauri::command(async)]
-fn save_user_collection(app: AppHandle, state: State<AppState>, mut collection: UserCollection) -> Res<Vec<UserCollection>> {
+fn save_user_collection(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    mut collection: UserCollection,
+) -> Res<Vec<UserCollection>> {
     let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort)?;
     collection.id = if id.is_empty() { next_preset_id("collection") } else { id };
     collection.name = name;
@@ -652,15 +681,20 @@ fn save_user_collection(app: AppHandle, state: State<AppState>, mut collection: 
             cfg.user_collections.push(collection.clone());
         }
     })?;
-    changed_presets(&app);
+    changed_presets(&app, &window, "user_collections");
     Ok(cfg.user_collections)
 }
 
 #[tauri::command(async)]
-fn delete_user_collection(app: AppHandle, state: State<AppState>, id: String) -> Res<Vec<UserCollection>> {
+fn delete_user_collection(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    id: String,
+) -> Res<Vec<UserCollection>> {
     let id = id.trim().to_string();
     let cfg = save_config(&state, |cfg| cfg.user_collections.retain(|collection| collection.id != id))?;
-    changed_presets(&app);
+    changed_presets(&app, &window, "user_collections");
     Ok(cfg.user_collections)
 }
 
@@ -1676,6 +1710,7 @@ fn main() {
             export_diagnostics,
             quick_resize,
             collections,
+            collection_summaries,
             collection,
             saved_searches,
             save_saved_search,

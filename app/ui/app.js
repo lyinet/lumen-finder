@@ -1,6 +1,6 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { analyzeQuery } from './query-syntax.js'
-import { presetInput, presetRequest } from './presets.js'
+import { collectionCards, presetInput, presetLists, presetRequest } from './presets.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
@@ -219,11 +219,16 @@ function renderSyntaxWarning() {
   help.onclick = () => { const syntax = $('#syntax'); if (syntax) syntaxMenu(syntax) }
   el.append(help)
 }
-async function refreshPresets() {
-  const [savedSearches, userCollections] = await Promise.all([api.savedSearches(), api.userCollections()])
-  state.savedSearches = Array.isArray(savedSearches) ? savedSearches : []
-  state.userCollections = Array.isArray(userCollections) ? userCollections : []
-}
+const presets = presetLists(api, state, (key, openId) => {
+  if (!state.ready) return
+  if (key === 'savedSearches') {
+    // Keep the current results, selection, scroll and semantic search intact.
+    if (state.view === 'search') $('.saved-searches')?.replaceWith(savedSearchesView())
+  } else if (state.view === 'collections') {
+    if (openId) { state.customCollection = openId; state.collection = null }
+    if (!state.collection) render()
+  }
+})
 function currentPreset() {
   return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic }
 }
@@ -252,9 +257,9 @@ function presetDialog(type, existing = null) {
   $('[data-a="cancel"]', modal).onclick = close
   const remove = $('[data-a="delete"]', modal)
   if (remove) armed(remove, collection ? T.collection_delete : T.saved_search_delete, async () => {
-    if (collection) await api.deleteUserCollection(existing.id)
-    else await api.deleteSavedSearch(existing.id)
-    await refreshPresets(); close(); toast(collection ? T.collection_deleted : T.saved_search_deleted); render()
+    if (collection) await presets.collections(api.deleteUserCollection(existing.id))
+    else await presets.saved(api.deleteSavedSearch(existing.id))
+    close(); toast(collection ? T.collection_deleted : T.saved_search_deleted)
   })
   modal.querySelector('form').onsubmit = async e => {
     e.preventDefault()
@@ -264,11 +269,9 @@ function presetDialog(type, existing = null) {
     if (!query) return $('#preset-query', modal).focus()
     try {
       const next = presetInput({ ...initial, id: existing?.id, name, query, semantic: collection ? false : initial.semantic }, collection ? 'collection' : 'search')
-      if (collection) await api.saveUserCollection(next)
-      else await api.saveSavedSearch(next)
-      await refreshPresets(); close(); toast(collection ? T.collection_save : T.search_saved)
-      if (collection) { state.customCollection = next.id; state.collection = null }
-      render()
+      if (collection) await presets.collections(api.saveUserCollection(next), next.id)
+      else await presets.saved(api.saveSavedSearch(next))
+      close(); toast(collection ? T.collection_save : T.search_saved)
     } catch { toast(T.action_error) }
   }
   trapFocus(modal, close, '#preset-name')
@@ -278,13 +281,14 @@ function savedSearchesView() {
   const list = $('.saved-search-list', wrap)
   if (!state.savedSearches.length) { list.innerHTML = `<div class="saved-empty">${T.saved_searches_empty}</div>`; return wrap }
   list.innerHTML = state.savedSearches.map(s => `<div class="saved-item" data-id="${esc(s.id)}"><button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${esc(s.name)}</b><code>${esc(s.query)}</code></button><button class="saved-act" data-a="edit" aria-label="${esc(T.saved_search_edit)}">${T.saved_search_edit}</button><button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)}">${T.saved_search_delete}</button></div>`).join('')
+  const byId = new Map(state.savedSearches.map(preset => [preset.id, preset]))
   list.querySelectorAll('[data-a="delete"]').forEach(button => {
-    const preset = state.savedSearches.find(x => x.id === button.closest('.saved-item').dataset.id)
-    armed(button, T.saved_search_delete, async () => { await api.deleteSavedSearch(preset.id); await refreshPresets(); toast(T.saved_search_deleted); render() })
+    const id = button.closest('.saved-item').dataset.id
+    armed(button, T.saved_search_delete, async () => { await presets.saved(api.deleteSavedSearch(id)); toast(T.saved_search_deleted) })
   })
   list.onclick = async e => {
     const item = e.target.closest('.saved-item'); if (!item) return
-    const preset = state.savedSearches.find(x => x.id === item.dataset.id); if (!preset) return
+    const preset = byId.get(item.dataset.id); if (!preset) return
     const action = e.target.closest('[data-a]')?.dataset.a
     if (action === 'run') usePreset(preset)
     else if (action === 'edit') presetDialog('search', preset)
@@ -522,17 +526,12 @@ async function viewCollections(v) {
   $('#new-collection', v).onclick = () => presetDialog('collection')
   const sc = h('<div class="scroll"></div>'); v.append(sc)
   const stats = await api.collections(), by = Object.fromEntries(stats.map(s => [s.id, s]))
-  if (state.userCollections.length) {
+  if (!sc.isConnected) return
+  const custom = state.userCollections
+  let mine
+  if (custom.length) {
     sc.append(h(`<div class="section-title">${T.collection_custom}</div>`))
-    const mine = h('<div class="grid cols custom-cols"></div>'); sc.append(mine)
-    const own = await Promise.all(state.userCollections.map(async c => {
-      try { const result = await api.search(presetRequest({ ...c, sort: 'recent' }, 1)); return [c, result.total, result.hits[0]?.mtime || 0] } catch { return [c, 0, 0] }
-    }))
-    own.forEach(([c, count, latest], i) => {
-      const card = h(`<button class="card col-card custom-col ${count ? '' : 'empty'}" style="--c:var(--accent-2);animation-delay:${i * 50}ms"><div class="glow"></div><div class="col-icon">${ICON.folder}</div><div class="col-name">${esc(c.name)}</div><div class="col-desc">${esc(c.query)}</div><div class="col-foot"><span class="n">${fmt(count)}</span><span>${count ? ago(latest) : T.col_none}</span></div></button>`)
-      card.onclick = () => { state.customCollection = c.id; state.collection = null; render() }
-      mine.append(card)
-    })
+    mine = h('<div class="grid cols custom-cols"></div>'); sc.append(mine)
   }
   sc.append(h(`<div class="section-title">${T.col_title}</div>`))
   const grid = h('<div class="grid cols"></div>'); sc.append(grid)
@@ -546,6 +545,16 @@ async function viewCollections(v) {
     grid.append(c); setTimeout(() => tween($('.n', c), s.files, { dur: 900 }), 100 + i * 50)
   })
   sc.append(h(`<p class="col-note">${state.snapshot?.config.content_search === false ? T.col_note_names : T.col_note}</p>`))
+  if (mine) {
+    const summaries = await collectionCards(api, custom)
+    if (!sc.isConnected) return
+    custom.forEach((c, i) => {
+      const { total: count, latest } = summaries[i] || { total: 0, latest: 0 }
+      const card = h(`<button class="card col-card custom-col ${count ? '' : 'empty'}" style="--c:var(--accent-2);animation-delay:${i * 50}ms"><div class="glow"></div><div class="col-icon">${ICON.folder}</div><div class="col-name">${esc(c.name)}</div><div class="col-desc">${esc(c.query)}</div><div class="col-foot"><span class="n">${fmt(count)}</span><span>${count ? ago(latest) : T.col_none}</span></div></button>`)
+      card.onclick = () => { state.customCollection = c.id; state.collection = null; render() }
+      mine.append(card)
+    })
+  }
 }
 async function viewUserCollection(v, id) {
   const c = state.userCollections.find(item => item.id === id)
@@ -1751,9 +1760,7 @@ async function boot() {
     if (state.snapshot) state.snapshot.config.content_search = enabled
     if (state.view === 'search' || state.view === 'collections') render()
   })
-  await api.on('app://presets', async () => {
-    try { await refreshPresets(); if (state.ready && (state.view === 'search' || state.view === 'collections')) render() } catch {}
-  })
+  await api.on('app://presets', event => presets.refresh(event).catch(() => toast(T.action_error)))
   await api.on('index://changed', async b => {
     if (b.upserted || b.removed) toast(T.toast_changed(b.upserted, b.removed))
     await syncStatus()
@@ -1779,8 +1786,7 @@ async function boot() {
   await api.on('app://theme', applyTheme)
   await api.on('update-available', updateBanner)
   if (!isApp && location.hash.includes('update')) setTimeout(() => checkForUpdate(false), 600)
-  const snap = await refreshSnapshot()
-  await refreshPresets()
+  const snap = await presets.initialize(refreshSnapshot())
   applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   state.ready = true

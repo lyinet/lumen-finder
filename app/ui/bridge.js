@@ -54,6 +54,7 @@ function realBridge() {
     setHotkey: hotkey => invoke('set_hotkey', { hotkey }),
     openFdaSettings: () => invoke('open_fda_settings'),
     collections: () => invoke('collections'),
+    collectionSummaries: requests => invoke('collection_summaries', { requests }),
     collection: (id, limit) => invoke('collection', { id, limit }),
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
@@ -71,7 +72,11 @@ function realBridge() {
     showInMain: query => invoke('show_in_main', { query }),
     takeLink: () => invoke('take_link'),
     pickFolder: async () => tauri.dialog.open({ directory: true, multiple: false }),
-    on: (event, cb) => listen(event, e => cb(e.payload), opts),
+    on: (event, cb) => listen(event, e => {
+      const payload = e.payload
+      if (event === 'app://presets' && label && payload?.source === label) return cb({ ...payload, local: true })
+      return cb(payload)
+    }, opts),
   }
 }
 
@@ -220,7 +225,7 @@ function mockBridge() {
   }
   const writePresets = (kind, values) => {
     localStorage.setItem(presetKey(kind), JSON.stringify(values))
-    emit('app://presets', { kind })
+    emit('app://presets', { kind, local: true })
     return structuredClone(values)
   }
   let savedSearches = readPresets('saved_searches')
@@ -335,6 +340,21 @@ function mockBridge() {
     throw 'unavailable'
   }
 
+  function collectionSummaries(requests) {
+    const rows = visible().map(f => !opts.ocr && f.ocr ? { ...f, text: undefined } : f)
+    return requests.map(req => {
+      const { matchKind, matchFilters, matchText } = previewSearch(req)
+      const content = opts.content_search && !req.names_only
+      let total = 0, latest = 0
+      for (const file of rows) {
+        if (!matchKind(file) || !matchFilters(file) || !matchText(file, content)) continue
+        if (!total || file.mtime > latest) latest = file.mtime
+        total++
+      }
+      return { total, latest }
+    })
+  }
+
   function query(req) {
     const t0 = performance.now()
     const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
@@ -425,7 +445,7 @@ function mockBridge() {
         content_files: opts.content_search ? tasks.content.status === 'done' ? indexed : tasks.content.progress?.done || 0 : 0,
         last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0,
       },
-      config: config(), tasks: snapshotTasks(),
+      config: { ...config(), saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections) }, tasks: snapshotTasks(),
       scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: location.hash.includes('update') ? '0.9.1' : '0.9.2',
       semanticReady: opts.semantic, semanticFiles: opts.semantic ? tasks.semantic.status === 'done' ? indexed : tasks.semantic.progress?.done || 0 : 0,
       // #battery / #paused preview the background-work states (v0.8).
@@ -434,6 +454,7 @@ function mockBridge() {
       indexRecovery: location.hash.includes('rebuilt') ? { reason: 'corrupt', backupCreated: true } : null,
     }),
     search: async req => query(req),
+    collectionSummaries: async requests => collectionSummaries(requests),
     overview: async () => previewOverview(visible()),
     recent: async n => [...files].sort((a, b) => b.mtime - a.mtime).slice(0, n || 40).map(metadata),
     largest: async n => files.filter(f => !f.cloud).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
