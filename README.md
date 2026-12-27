@@ -174,9 +174,19 @@ lumen ask "snow videos from the Hokkaido trip"
 lumen stats
 lumen dupes
 lumen --json search invoice
+lumen --version
 ```
 
 `lumen ask` needs the bundled `lumen-ocr` helper and a usable macOS language model. `--json` is intended for automation. The Raycast source and Alfred workflow call the same CLI. The app also handles `lumen://search?q=…`, `lumen://ask?q=…` and `lumen://quick?q=…` links.
+
+Raycast and Alfred integrations are compatible with Lumen `0.9.2+`. They send the original query to the same CLI parser, so name, pinyin, folder, content, type, size and date filters keep the CLI's result order. A failed query uses the `lumen: ...` error prefix on the terminal and in integration diagnostics. See the [integration guide](docs/integrations.md) for setup and troubleshooting.
+
+After installing Lumen, run the three-entry smoke check from this repository. It checks the installed CLI version, `--json` output and Alfred Script Filter output without scanning a folder.
+
+```bash
+node scripts/verify-install.mjs
+# or: LUMEN_BIN=/Applications/Lumen.app/Contents/MacOS/lumen node scripts/verify-install.mjs
+```
 
 ## FAQ
 

@@ -174,9 +174,19 @@ lumen ask "北海道旅行的雪景视频"
 lumen stats
 lumen dupes
 lumen --json search 发票
+lumen --version
 ```
 
 `lumen ask` 需要打包的 `lumen-ocr` 辅助程序和可用的 macOS 语言模型。`--json` 适合自动化处理。Raycast 源码和 Alfred 工作流调用同一个 CLI。应用也支持 `lumen://search?q=…`、`lumen://ask?q=…` 和 `lumen://quick?q=…`。
+
+Raycast 和 Alfred 集成兼容 Lumen `0.9.2+`。它们会把原始查询交给同一个 CLI 解析器，因此名称、拼音、文件夹、正文、类型、大小和日期筛选都会保留 CLI 的结果顺序。查询失败时，终端和集成诊断都使用 `lumen: ...` 错误前缀。安装和排查步骤见[集成指南](docs/integrations.md)。
+
+安装 Lumen 后，可在本仓库根目录运行三入口自检。它会检查已安装的 CLI 版本、`--json` 输出和 Alfred Script Filter 输出，不会扫描文件夹。
+
+```bash
+node scripts/verify-install.mjs
+# 或：LUMEN_BIN=/Applications/Lumen.app/Contents/MacOS/lumen node scripts/verify-install.mjs
+```
 
 ## 常见问题
 

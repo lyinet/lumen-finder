@@ -32,6 +32,17 @@ const KIND_ICON: Record<string, Icon> = {
   design: Icon.Brush,
 };
 
+const EMPTY_TEXT = (() => {
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase();
+  if (locale.startsWith("zh-tw") || locale.startsWith("zh-hant")) {
+    return { failed: "Lumen 搜尋失敗", noMatches: "沒有符合項目", hint: "請減少詞語，或使用「la」按意義搜尋。" };
+  }
+  if (locale.startsWith("zh")) {
+    return { failed: "Lumen 搜索失败", noMatches: "没有匹配结果", hint: "请减少关键词，或使用“la”按意思搜索。" };
+  }
+  return { failed: "Lumen search failed", noMatches: "No matches", hint: 'Try fewer words, or search by meaning with “la”.' };
+})();
+
 function human(bytes: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let v = bytes;
@@ -67,11 +78,15 @@ export function LumenSearch({ mode }: { mode: "search" | "ask" }) {
       {error ? (
         <List.EmptyView
           icon={Icon.ExclamationMark}
-          title="Lumen isn't reachable"
-          description={`Install Lumen in /Applications or set the lumen binary in preferences.\n${error.message}`}
+          title={EMPTY_TEXT.failed}
+          description={error.message}
         />
       ) : (
-        <List.EmptyView icon={Icon.MagnifyingGlass} title={query ? "No matches" : "Type to search your Mac"} />
+        <List.EmptyView
+          icon={Icon.MagnifyingGlass}
+          title={query ? EMPTY_TEXT.noMatches : "Type to search your Mac"}
+          description={query ? EMPTY_TEXT.hint : undefined}
+        />
       )}
       {(query.trim() ? (data ?? []) : []).map((h) => (
         <List.Item

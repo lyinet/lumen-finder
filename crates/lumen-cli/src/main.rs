@@ -20,7 +20,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-const USAGE: &str = "lumen scan [ROOT…] | content | search QUERY | ask QUERY | stats | dupes   [--db PATH] [--json | --alfred]";
+const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+const USAGE: &str = "lumen scan [ROOT…] | content | search QUERY | ask QUERY | stats | dupes   [--db PATH] [--json | --alfred]\nlumen --version\nlumen --help";
 
 fn main() -> Result<()> {
     quiet_on_closed_pipe();
@@ -31,12 +32,16 @@ fn main() -> Result<()> {
     let json = take_flag(&mut args, "--json") && !alfred;
     let r = run(args, json, alfred);
     match r {
-        // Alfred shows a Script Filter's output, never its errors: a failure
-        // (no semantic helper, an unreadable index) left an empty list.
+        // Alfred shows a Script Filter's output, never its errors. Keep the
+        // same error prefix as the normal CLI for all integration surfaces.
         Err(e) if alfred => {
-            let item = serde_json::json!({ "title": "Lumen could not search", "subtitle": format!("{e:#}"), "valid": false });
+            let item = serde_json::json!({ "title": alfred_failure_title(), "subtitle": format!("lumen: {e:#}"), "valid": false });
             println!("{}", serde_json::json!({ "items": [item] }));
             Ok(())
+        }
+        Err(e) => {
+            eprintln!("lumen: {e:#}");
+            std::process::exit(1);
         }
         r => r,
     }
@@ -48,6 +53,10 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
         args.remove(i);
     }
     let cmd = if args.is_empty() { "help".to_string() } else { args.remove(0) };
+    if matches!(cmd.as_str(), "version" | "--version") {
+        println!("lumen {CLI_VERSION}");
+        return Ok(());
+    }
     if !matches!(cmd.as_str(), "scan" | "content" | "search" | "s" | "ask" | "stats" | "dupes") {
         // Help needs no index (and must not create an empty one).
         if matches!(cmd.as_str(), "help" | "--help" | "-h") {
@@ -342,7 +351,7 @@ fn print_alfred<'a>(hits: impl Iterator<Item = (&'a FileRecord, Option<&'a str>)
         })
         .collect();
     let items = if items.is_empty() {
-        vec![serde_json::json!({ "title": "No matches", "subtitle": "Try fewer words, or search by meaning with “la”", "valid": false })]
+        vec![serde_json::json!({ "title": alfred_no_matches_title(), "subtitle": alfred_no_matches_hint(), "valid": false })]
     } else {
         items
     };
@@ -423,6 +432,34 @@ fn default_db() -> PathBuf {
 }
 fn config_path() -> PathBuf {
     data_dir().join("config.json")
+}
+
+fn integration_language() -> config::UiLanguage {
+    resolved_language(Config::load(&config_path()).language)
+}
+
+fn alfred_failure_title() -> &'static str {
+    match integration_language() {
+        config::UiLanguage::Simplified => "Lumen 搜索失败",
+        config::UiLanguage::Traditional => "Lumen 搜尋失敗",
+        _ => "Lumen search failed",
+    }
+}
+
+fn alfred_no_matches_title() -> &'static str {
+    match integration_language() {
+        config::UiLanguage::Simplified => "没有匹配结果",
+        config::UiLanguage::Traditional => "沒有符合項目",
+        _ => "No matches",
+    }
+}
+
+fn alfred_no_matches_hint() -> &'static str {
+    match integration_language() {
+        config::UiLanguage::Simplified => "请减少关键词，或使用“la”按意思搜索。",
+        config::UiLanguage::Traditional => "請減少詞語，或使用「la」按意義搜尋。",
+        _ => "Try fewer words, or search by meaning with “la”",
+    }
 }
 
 /// The embedding helper: $LUMEN_HELPER, else the one next to this binary

@@ -183,7 +183,7 @@
 	</array>
 	<key>readme</key>
 	<string>lf &lt;query&gt;  — search by name, pinyin, folder or the words inside files
-la &lt;query&gt;  — search by meaning (Lumen 0.6+)
+la &lt;query&gt;  — search by meaning (Lumen 0.9.2+)
 
 ↵ open · ⌘↵ reveal in Finder · ⇧ Quick Look
 
@@ -227,7 +227,7 @@ Needs Lumen.app in /Applications (or set the LUMEN variable to the lumen binary)
 	<key>variablesdontexport</key>
 	<array/>
 	<key>version</key>
-	<string>0.7.0</string>
+	<string>0.9.2</string>
 	<key>webaddress</key>
 	<string>https://github.com/lyinet/lumen-finder</string>
 </dict>

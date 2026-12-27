@@ -36,11 +36,29 @@ fn alfred_gets_an_item_not_an_error() {
     let db = d.join("i.db");
     let out = Command::new(env!("CARGO_BIN_EXE_lumen"))
         .args(["--db", db.to_str().unwrap(), "--alfred", "ask", "snow"])
+        .env("HOME", d.join("home"))
+        .env("XDG_DATA_HOME", d.join("data"))
         .env("LUMEN_HELPER", d.join("no-such-helper"))
         .output()
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("Alfred JSON");
     assert_eq!(v["items"][0]["valid"], false);
+    assert_eq!(v["items"][0]["title"], "Lumen search failed");
+    assert!(v["items"][0]["subtitle"].as_str().unwrap().starts_with("lumen: "));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn version_is_available_without_opening_an_index() {
+    let d = scratch("version");
+    let db = d.join("sub/i.db");
+    let out = Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .args(["--db", db.to_str().unwrap(), "--version"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("lumen {}", env!("CARGO_PKG_VERSION")));
+    assert!(!db.exists());
     let _ = std::fs::remove_dir_all(&d);
 }
 
