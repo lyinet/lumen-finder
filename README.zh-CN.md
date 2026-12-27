@@ -23,6 +23,10 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 
 版本 `0.9.2` 正在准备发布。详见[变更记录](CHANGELOG.md)和[候选版本说明](docs/release-notes-v0.9.2.md)。
 
+**v1.0 准备** · [版本规划与已知限制](docs/v1.0-plan.md#简体中文) · [真机验收](docs/v1.0-qa.md#简体中文) · [升级路径](docs/v1.0-upgrade.md#简体中文)
+
+**v1.0 準備** · [版本規劃與已知限制](docs/v1.0-plan.md#繁體中文) · [實機驗收](docs/v1.0-qa.md#繁體中文) · [升級路徑](docs/v1.0-upgrade.md#繁體中文)
+
 ## 已知限制
 
 - **Mac 真机验证尚未完成。** 菜单栏、文件监听、外置卷、Vision OCR、按意思搜索、VoiceOver 和应用内更新仍需实测。按意思搜索可能需要从 Apple 下载语言模型。

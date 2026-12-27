@@ -18,6 +18,13 @@
 | 好看 | — | 毛玻璃、弹簧动效、扫描雷达 |
 
 ## Launch-day bar (v1.0 must have)
+
+These marks track implementation. See the [v1.0 plan](v1.0-plan.md#english) for acceptance criteria.
+
+以下标记表示实现进度。验收条件见 [v1.0 规划](v1.0-plan.md#简体中文)。
+
+以下標記表示實作進度。驗收條件見 [v1.0 規劃](v1.0-plan.md#繁體中文)。
+
 - [x] Full scan + live incremental sync, system exclusions
 - [x] Pinyin search, filter language, kind chips with counts
 - [x] ⌥Space summon, keyboard-first, Quick Look, reveal

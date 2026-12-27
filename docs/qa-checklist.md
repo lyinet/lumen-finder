@@ -2,6 +2,8 @@
 
 [English](#english) · [简体中文](#简体中文) · [繁體中文](#繁體中文) · [Commands · 命令 · 指令](#commands)
 
+**v1.0** · [Planned Mac checks](v1.0-qa.md#english) · [真机验收计划](v1.0-qa.md#简体中文) · [實機驗收計畫](v1.0-qa.md#繁體中文)
+
 ## English
 
 [README — Known limitations](../README.md#known-limitations) · [Release process](releasing.md#english) · [Release notes](release-notes-v0.9.2.md)

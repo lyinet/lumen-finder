@@ -23,6 +23,8 @@ Lumen is a macOS file finder for the files you create, download and keep. It ind
 
 Version `0.9.2` is in preparation. See the [changelog](CHANGELOG.md) and [candidate release notes](docs/release-notes-v0.9.2.md).
 
+**v1.0 planning** · [Milestones and known limitations](docs/v1.0-plan.md#english) · [Real Mac checklist](docs/v1.0-qa.md#english) · [Upgrade paths](docs/v1.0-upgrade.md#english)
+
 ## Known limitations
 
 - **Real Mac testing is pending.** The menu bar, live file updates, external drives, Vision OCR, Search by Meaning, VoiceOver and in-app updates still need testing on macOS. Meaning search may need a language model from Apple.
