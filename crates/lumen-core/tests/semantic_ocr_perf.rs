@@ -1,0 +1,183 @@
+//! Short, opt-in performance probes for the semantic and OCR pipelines.
+//!
+//! These tests create only temporary fixture files. They are ignored by the
+//! normal test run because the semantic probe writes tens of thousands of
+//! vectors and the OCR probe starts one local helper process per image.
+//! Equal vectors deliberately stress tie-breaking. This measures retrieval
+//! and queue overhead, not NaturalLanguage or Vision inference.
+
+use lumen_core::{
+    index::NewFile, index_content, index_semantic, semantic_search, set_embedder, set_ocr_helper,
+    Embedder, Index, Kind, SemanticRequest,
+};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Instant;
+
+fn fixture_files(root: &Path, count: usize, ext: &str, bytes: usize) -> Vec<NewFile> {
+    std::fs::create_dir_all(root).unwrap();
+    let payload = vec![b'x'; bytes];
+    let kind = if ext.eq_ignore_ascii_case("jpg") {
+        Kind::Image
+    } else {
+        Kind::Document
+    };
+    let mut out = Vec::with_capacity(count);
+    let path = |id| root.join(format!("semantic-{id}.{ext}"));
+    // The probes need distinct paths, not distinct payloads. Finish all
+    // links and sync each inode before recording metadata. Deferred writes
+    // can otherwise change ctime during Version::validate. Keep link counts
+    // small and fall back to individual files on unsupported volumes.
+    const GROUP: usize = 512;
+    for first in (0..count).step_by(GROUP) {
+        let end = (first + GROUP).min(count);
+        let source = path(first);
+        std::fs::write(&source, &payload).unwrap();
+        for id in first + 1..end {
+            let dest = path(id);
+            if std::fs::hard_link(&source, &dest).is_err() {
+                std::fs::write(&dest, &payload).unwrap();
+                std::fs::File::open(&dest).unwrap().sync_all().unwrap();
+            }
+        }
+        std::fs::File::open(&source).unwrap().sync_all().unwrap();
+        for id in first..end {
+            let path = path(id);
+            out.push(NewFile::from_path(&path, kind, &path.metadata().unwrap()).unwrap());
+        }
+    }
+    out
+}
+
+struct BenchEmbedder;
+
+impl Embedder for BenchEmbedder {
+    fn embed(
+        &self,
+        items: &[(lumen_core::semantic::Model, String)],
+    ) -> anyhow::Result<Vec<Option<Vec<f32>>>> {
+        const DIMENSIONS: usize = 1024;
+        Ok(items.iter().map(|_| Some(vec![1.0; DIMENSIONS])).collect())
+    }
+}
+
+#[test]
+#[ignore]
+fn semantic_latency() {
+    let count = std::env::var("LUMEN_SEMANTIC_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40_000);
+    assert!(count > 0);
+    let dir = tempfile::tempdir().unwrap();
+    let files = fixture_files(&dir.path().join("files"), count, "txt", 32);
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    index.set_content_search(false);
+    index.insert_files(&files).unwrap();
+    set_embedder(Some(Arc::new(BenchEmbedder)));
+    let indexed = index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    assert!(!indexed.cancelled && indexed.failed == 0);
+    assert_eq!(indexed.embedded, count as u64);
+
+    let request = SemanticRequest {
+        query: "semantic files".into(),
+        limit: 40,
+        ..Default::default()
+    };
+    let started = Instant::now();
+    let result = semantic_search(&index, &request).unwrap();
+    let first = started.elapsed();
+    assert_eq!(result.indexed, count as i64);
+    assert_eq!(result.hits.len(), 40.min(count));
+    let expected: Vec<_> = result.hits.iter().map(|hit| hit.file.id).collect();
+    let mut samples = Vec::with_capacity(21);
+    for _ in 0..21 {
+        let started = Instant::now();
+        let result = semantic_search(&index, &request).unwrap();
+        samples.push(started.elapsed());
+        assert_eq!(result.indexed, count as i64);
+        assert!(result
+            .hits
+            .iter()
+            .map(|hit| hit.file.id)
+            .eq(expected.iter().copied()));
+    }
+    // Exercise filtering before the top-k cut in both cache and streaming runs.
+    let name = format!("semantic-{}.txt", count - 1);
+    let filtered = SemanticRequest {
+        query: format!("semantic files name:{name}"),
+        limit: 1,
+        ..Default::default()
+    };
+    let hits = semantic_search(&index, &filtered).unwrap().hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].file.name, name);
+    samples.sort_unstable();
+    let p50 = samples[samples.len() / 2];
+    let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+    println!(
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2}",
+        first.as_secs_f64() * 1000.0,
+        p50.as_secs_f64() * 1000.0,
+        p95.as_secs_f64() * 1000.0
+    );
+    set_embedder(None);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn ocr_queue_throughput() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let count = std::env::var("LUMEN_OCR_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(128);
+    assert!(count > 0);
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("ocr-helper");
+    std::fs::write(&helper, "#!/bin/sh\nprintf 'ocr throughput fixture\\n'\n").unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    set_ocr_helper(Some(helper));
+
+    let files = fixture_files(&dir.path().join("images"), count, "jpg", 24 * 1024);
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    index.insert_files(&files).unwrap();
+    let started = Instant::now();
+    let report = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    let elapsed = started.elapsed();
+    assert!(!report.cancelled && !report.left && report.ocr_failed == 0);
+    assert_eq!(
+        (report.read, report.with_text, report.failed),
+        (count as u64, count as u64, 0)
+    );
+    // The report counts extractions, including jobs that might fail validation
+    // at commit time. Check both full batches and the final partial batch.
+    let stored: i64 = index
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM content WHERE ocr = 1 AND body = 'ocr throughput fixture'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, count as i64);
+    let retry = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    assert_eq!(retry.read, 0);
+    println!(
+        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={}",
+        elapsed.as_secs_f64() * 1000.0,
+        count as f64 / elapsed.as_secs_f64(),
+        report.elapsed_ms
+    );
+    set_ocr_helper(None);
+}
+
+#[cfg(not(unix))]
+#[test]
+#[ignore]
+fn ocr_queue_throughput() {
+    eprintln!("OCR benchmark requires Unix / OCR 基准需要 Unix / OCR 基準需要 Unix");
+}

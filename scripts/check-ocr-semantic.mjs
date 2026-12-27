@@ -80,12 +80,16 @@ assert.notEqual(translations.en.sem_evidence(82, 30), translations['zh-TW'].sem_
 const bridge = readFileSync(new URL('../app/ui/bridge.js', import.meta.url), 'utf8')
 const app = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
 const core = readFileSync(new URL('../crates/lumen-core/src/semantic.rs', import.meta.url), 'utf8')
+const swift = readFileSync(new URL('../app/ocr/main.swift', import.meta.url), 'utf8')
 const shell = readFileSync(new URL('../app/src-tauri/src/main.rs', import.meta.url), 'utf8')
 assert.match(bridge, /retryIndexing: stage => invoke\('retry_indexing'/u)
 assert.match(app, /state\.retryJob === 'content' \? T\.retry_content/u)
 assert.match(app, /T\.sem_evidence\(Math\.round\(Number\(evidence\.semantic\)/u)
 assert.match(core, /length\(v\.vec\) = 0/u)
 assert.match(core, /pub evidence: SemanticEvidence/u)
+// Streaming clients wait for each answer with stdin open, including empty lines.
+const loop = swift.slice(swift.indexOf('func embedLoop()'), swift.indexOf('if CommandLine.arguments.count'))
+assert.match(loop, /print\(out\)[\s\S]*fflush\(stdout\)/u)
 assert.match(shell, /fn retry_indexing\(/u)
 
 console.log('OCR progress, OCR/semantic failure reports, stage retries, recovery, evidence audit and zh/en/zh-TW copy OK')

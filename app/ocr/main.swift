@@ -141,17 +141,20 @@ func embedLoop() -> Never {
         }
         return models[tag]
     }
-    setvbuf(stdout, nil, _IOFBF, 1 << 16)
     while let line = readLine(strippingNewline: true) {
-        var out = ""
-        if let tab = line.firstIndex(of: "\t") {
-            let tag = String(line[..<tab])
-            let text = String(line[line.index(after: tab)...]).trimmingCharacters(in: .whitespaces)
-            if !text.isEmpty, let m = model(tag), let v = m(text), v.contains(where: { $0 != 0 }) {
-                out = v.map { String(format: "%.5f", $0) }.joined(separator: ",")
+        autoreleasepool {
+            var out = ""
+            if let tab = line.firstIndex(of: "\t") {
+                let tag = String(line[..<tab])
+                let text = String(line[line.index(after: tab)...]).trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty, let m = model(tag), let v = m(text), v.contains(where: { $0 != 0 }) {
+                    out = v.map { String(format: "%.5f", $0) }.joined(separator: ",")
+                }
             }
+            print(out)
         }
-        print(out)
+        // The client keeps stdin open between batches, even for empty answers.
+        guard fflush(stdout) == 0 else { exit(1) }
     }
     exit(0)
 }

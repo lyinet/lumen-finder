@@ -20,9 +20,10 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Which of Apple's sentence models a vector came from. Vectors are only
 /// comparable within one model.
@@ -88,7 +89,9 @@ pub fn set_embedder(e: Option<Arc<dyn Embedder>>) {
 
 /// Use the macOS helper (`lumen-ocr embed`) when it exists.
 pub fn set_embed_helper(path: Option<PathBuf>) {
-    set_embedder(path.filter(|p| p.exists()).map(|bin| Arc::new(HelperEmbedder { bin, info: Mutex::new(None) }) as Arc<dyn Embedder>));
+    set_embedder(path.filter(|p| p.exists()).map(|bin| {
+        Arc::new(HelperEmbedder::new(bin)) as Arc<dyn Embedder>
+    }));
 }
 
 pub fn available() -> bool {
@@ -106,9 +109,120 @@ struct HelperEmbedder {
     bin: PathBuf,
     /// embed-info output, read once per indexing pass (see `refresh`).
     info: Mutex<Option<String>>,
+    /// The Swift helper already speaks a line-oriented streaming protocol.
+    /// Keep one process for sequential batches and interactive queries.
+    session: Mutex<Option<EmbedSession>>,
+}
+
+struct EmbedSession {
+    child: std::process::Child,
+    requests: SyncSender<String>,
+    answers: Receiver<Option<Vec<f32>>>,
+}
+
+impl EmbedSession {
+    fn spawn(bin: &std::path::Path) -> Result<Self> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+
+        let mut cmd = Command::new(bin);
+        cmd.arg("embed").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        crate::pace::background_command(&mut cmd);
+        let mut child = cmd.spawn()?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let (requests, batches) = sync_channel::<String>(1);
+        let (tx, answers) = sync_channel(1);
+        let session = Self { child, requests, answers };
+        // Keep both blocking operations off the caller. Even a helper that
+        // never reads stdin must be killable when the pipe fills. One line
+        // in flight also prevents the two pipes from filling each other.
+        std::thread::Builder::new().spawn(move || {
+            let mut line = Vec::new();
+            for batch in batches {
+                for input in batch.split_inclusive('\n') {
+                    line.clear();
+                    if stdin.write_all(input.as_bytes()).is_err()
+                        || stdout.read_until(b'\n', &mut line).is_err()
+                        || !line.ends_with(b"\n")
+                    {
+                        return;
+                    }
+                    // An invalid line consumes exactly one answer.
+                    if tx.send(parse_vec(&String::from_utf8_lossy(&line))).is_err() {
+                        return;
+                    }
+                }
+            }
+        })?;
+        Ok(session)
+    }
+
+    fn embed(&self, items: &[(Model, String)], deadline: Instant, cancel: &AtomicBool) -> Result<Vec<Option<Vec<f32>>>> {
+        anyhow::ensure!(self.requests.try_send(embed_input(items)).is_ok(), "embed helper disconnected");
+        let mut out = Vec::with_capacity(items.len());
+        while out.len() < items.len() {
+            anyhow::ensure!(!cancel.load(Ordering::Acquire), "embedding cancelled");
+            let left = deadline.saturating_duration_since(Instant::now());
+            anyhow::ensure!(!left.is_zero(), "embed helper timed out after {} of {}", out.len(), items.len());
+            match self.answers.recv_timeout(left.min(Duration::from_millis(50))) {
+                Ok(v) => out.push(v),
+                Err(RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("embed helper exited after {} of {} answers", out.len(), items.len())
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for EmbedSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl HelperEmbedder {
+    fn new(bin: PathBuf) -> Self {
+        Self { bin, info: Mutex::new(None), session: Mutex::new(None) }
+    }
+
+    fn embed_with_timeout(
+        &self,
+        items: &[(Model, String)],
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Option<Vec<f32>>>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let deadline = Instant::now() + timeout;
+        // A cancelled index pass must not wait for an interactive query.
+        let mut session = loop {
+            anyhow::ensure!(!cancel.load(Ordering::Acquire), "embedding cancelled");
+            anyhow::ensure!(Instant::now() < deadline, "embed helper timed out waiting for session");
+            match self.session.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        if session.as_mut().is_some_and(|s| !matches!(s.child.try_wait(), Ok(None))) {
+            *session = None;
+        }
+        if session.is_none() {
+            *session = Some(EmbedSession::spawn(&self.bin)?);
+        }
+        let result = session.as_ref().unwrap().embed(items, deadline, cancel);
+        if result.is_err() {
+            // Discard partial answers together with the process.
+            *session = None;
+        }
+        result
+    }
+
     /// `lumen-ocr embed-info`: "zh\t<backend>" lines. This is also when the
     /// helper asks macOS for a missing language model.
     fn info(&self, cancel: &AtomicBool) -> Option<String> {
@@ -137,6 +251,7 @@ impl HelperEmbedder {
 impl Embedder for HelperEmbedder {
     fn refresh(&self) {
         *self.info.lock().unwrap() = None;
+        *self.session.lock().unwrap() = None;
     }
     fn signature(&self, model: Model) -> Option<String> {
         self.signature_cancellable(model, &AtomicBool::new(false))
@@ -154,7 +269,7 @@ impl Embedder for HelperEmbedder {
         self.embed_cancellable(items, &AtomicBool::new(false))
     }
     fn embed_cancellable(&self, items: &[(Model, String)], cancel: &AtomicBool) -> Result<Vec<Option<Vec<f32>>>> {
-        embed_with_helper(&self.bin, items, EMBED_TIMEOUT, cancel)
+        self.embed_with_timeout(items, EMBED_TIMEOUT, cancel)
     }
 }
 
@@ -163,18 +278,7 @@ impl Embedder for HelperEmbedder {
 /// indexing for good: nothing could cancel it.
 const EMBED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-fn embed_with_helper(
-    bin: &std::path::Path,
-    items: &[(Model, String)],
-    timeout: std::time::Duration,
-    cancel: &AtomicBool,
-) -> Result<Vec<Option<Vec<f32>>>> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new(bin);
-    cmd.arg("embed").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    crate::pace::background_command(&mut cmd);
-    let mut child = cmd.spawn()?;
+fn embed_input(items: &[(Model, String)]) -> String {
     let mut input = String::new();
     for (m, t) in items {
         // One sentence per line: no line or paragraph separators inside it.
@@ -185,64 +289,7 @@ fn embed_with_helper(
         input.push_str(clean.trim());
         input.push('\n');
     }
-    let mut stdin = child.stdin.take().unwrap();
-    // Write on a thread so a full stdout pipe can never deadlock us.
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::spawn(move || {
-        // Bytes, not `lines()`: one non-UTF-8 byte failed the whole batch.
-        for line in BufReader::new(stdout).split(b'\n') {
-            let Ok(line) = line else { break };
-            if tx.send(parse_vec(&String::from_utf8_lossy(&line))).is_err() {
-                break;
-            }
-        }
-    });
-    let deadline = Instant::now() + timeout;
-    let mut out = Vec::with_capacity(items.len());
-    while out.len() < items.len() {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("embedding cancelled");
-        }
-        let wait = deadline.saturating_duration_since(Instant::now()).min(std::time::Duration::from_millis(50));
-        match rx.recv_timeout(wait) {
-            Ok(v) => out.push(v),
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                anyhow::bail!("embed helper timed out after {} of {}", out.len(), items.len());
-            }
-        }
-    }
-    // Every answer is in (or the helper closed its output): give it until
-    // the deadline to exit. A helper that answered and then hung used to
-    // block indexing here for good.
-    if out.len() < items.len() {
-        let _ = child.kill();
-    } else {
-        loop {
-            match child.try_wait() {
-                Ok(None) if Instant::now() < deadline && !cancel.load(std::sync::atomic::Ordering::Acquire) => {
-                    std::thread::sleep(std::time::Duration::from_millis(10))
-                }
-                Ok(None) => {
-                    let _ = child.kill();
-                    break;
-                }
-                _ => break,
-            }
-        }
-    }
-    let _ = child.wait();
-    anyhow::ensure!(out.len() == items.len(), "embed helper answered {} of {}", out.len(), items.len());
-    Ok(out)
+    input
 }
 
 fn parse_vec(line: &str) -> Option<Vec<f32>> {
@@ -551,6 +598,8 @@ pub struct SemanticResponse {
     pub took_us: u64,
 }
 
+type CachedRow = (i64, Model, Vec<u8>, String, String, String);
+
 struct Cache {
     /// Index file, vector revision and how many vectors there are: deleting a
     /// file deletes its vector by trigger without a new revision, and a file
@@ -559,7 +608,7 @@ struct Cache {
     /// id while the vector count and semantic revision stay unchanged.
     key: (PathBuf, i64, i64, i64, bool),
     cacheable: bool,
-    rows: Vec<(i64, Model, Vec<u8>, String, String, String)>,
+    rows: Vec<CachedRow>,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -653,53 +702,61 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     let conn = guard.transaction()?;
     let content = index.content_search_enabled();
     let table = vector_table(content);
-    let indexed = vector_count(&conn, content)?;
+    let rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
     let data_version: i64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0))?;
     let allowed = crate::search::semantic_filter(&conn, &filters, &req.kinds)?;
-    let rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
-    let key = (index.path().to_path_buf(), rev, indexed, data_version, content);
-    let estimated_cache_bytes: i64 = conn.query_row(
-        &format!(
-            "SELECT coalesce(sum(length(v.vec) + length(f.name) + length(f.name_py) + length(f.parent) + 64), 0)
-             FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
-        ),
-        [],
-        |r| r.get(0),
-    )?;
-    let cacheable = estimated_cache_bytes <= SEMANTIC_CACHE_BYTES;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache
-        .as_ref()
-        .map(|c| c.key != key || c.cacheable != cacheable)
-        .unwrap_or(true)
-    {
+    let cache_hit = match cache.as_ref().map(|c| &c.key) {
+        Some((path, revision, count, version, bodies))
+            if path == index.path() && *revision == rev && *version == data_version && *bodies == content =>
+        {
+            *count == vector_count(&conn, content)?
+        }
+        _ => false,
+    };
+    if !cache_hit {
+        // Count and size the vectors in a single pass on a new snapshot.
+        // Often the vectors alone exceed the budget, so avoid a sizing
+        // join altogether. A hit above only checks the usable count.
+        let (indexed, vector_bytes): (i64, i64) = conn.query_row(
+            &format!("SELECT count(*), coalesce(sum(length(vec)), 0) FROM {table} WHERE length(vec) > 0"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let key = (index.path().to_path_buf(), rev, indexed, data_version, content);
+        let mut remaining = SEMANTIC_CACHE_BYTES - vector_bytes - indexed * std::mem::size_of::<CachedRow>() as i64;
+        let mut cacheable = remaining >= 0;
         let rows = if cacheable {
             let mut stmt = conn.prepare(&format!(
                 "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent
                  FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
             ))?;
-            stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })?
-            .filter_map(|r| r.ok())
-            .filter_map(|(id, m, v, name, name_py, parent)| Model::from_i64(m).map(|m| (id, m, v, name, name_py, parent)))
-            .collect()
+            let mut cached = Vec::with_capacity(indexed as usize);
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let Some(model) = Model::from_i64(r.get(1)?) else { continue };
+                let name = r.get_ref(3)?.as_str()?;
+                let name_py = r.get_ref(4)?.as_str()?;
+                let parent = r.get_ref(5)?.as_str()?;
+                // Count UTF-8 bytes before copying. Never publish a partial cache.
+                remaining -= (name.len() + name_py.len() + parent.len()) as i64;
+                if remaining < 0 {
+                    cacheable = false;
+                    cached = Vec::new();
+                    break;
+                }
+                cached.push((r.get(0)?, model, r.get(2)?, name.to_owned(), name_py.to_owned(), parent.to_owned()));
+            }
+            cached
         } else {
             Vec::new()
         };
         *cache = Some(Cache { key, cacheable, rows });
     }
-    let mut scored: Vec<ScoredHit> = if cacheable {
-        let scores = cache
-            .as_ref()
-            .unwrap()
+    let snapshot = cache.as_ref().unwrap();
+    let indexed = snapshot.key.2;
+    let mut scored: Vec<ScoredHit> = if snapshot.cacheable {
+        let scores = snapshot
             .rows
             .iter()
             .filter_map(|(id, m, blob, name, name_py, parent)| {
@@ -729,29 +786,26 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
         ))?;
         let window = limit.min(STREAM_SCORE_WINDOW);
         let mut best = std::collections::BinaryHeap::with_capacity(window);
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Vec<u8>>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })?;
-        for row in rows {
-            let (id, model, blob, name, name_py, parent, mtime) = row?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            // Score while the SQLite row is borrowed. The previous path
+            // allocated a BLOB and three Strings for every row before the
+            // candidate could be rejected by the top-k heap.
+            let id = r.get::<_, i64>(0)?;
             if allowed.as_ref().is_some_and(|ids| !ids.contains(&id)) {
                 continue;
             }
-            let Some(model) = Model::from_i64(model) else { continue };
+            let Some(model) = Model::from_i64(r.get::<_, i64>(1)?) else { continue };
             let Some(q) = qs[model as usize].as_ref() else { continue };
-            let mut semantic = dequant_dot(&blob, q);
+            let blob = r.get_ref(2)?.as_blob()?;
+            let name = r.get_ref(3)?.as_str()?;
+            let name_py = r.get_ref(4)?.as_str()?;
+            let parent = r.get_ref(5)?.as_str()?;
+            let mut semantic = dequant_dot(blob, q);
             if model != own {
                 semantic *= 0.85;
             }
-            let keyword = words.keyword_score(&name, &name_py, &parent);
+            let keyword = words.keyword_score(name, name_py, parent);
             let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
             if score < MIN_SCORE {
                 continue;
@@ -760,8 +814,8 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
                 score,
                 semantic,
                 keyword,
-                rank: words.rank(&name, &name_py, &parent),
-                mtime,
+                rank: words.rank(name, name_py, parent),
+                mtime: r.get(6)?,
                 id,
             });
             if best.len() < window {
@@ -870,14 +924,19 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn test_helper(dir: &std::path::Path, script: &str) -> HelperEmbedder {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("helper");
+        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        HelperEmbedder::new(bin)
+    }
+
+    #[cfg(unix)]
     #[test]
     fn cancelling_stops_model_discovery_and_embedding_before_timeout() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("helper");
-        std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let helper = HelperEmbedder { bin, info: Mutex::new(None) };
+        let helper = test_helper(dir.path(), "exec sleep 30");
         for discover in [true, false] {
             let cancel = Arc::new(AtomicBool::new(false));
             let signal = cancel.clone();
@@ -889,7 +948,9 @@ mod tests {
             if discover {
                 assert!(helper.signature_cancellable(Model::En, &cancel).is_none());
             } else {
-                assert!(helper.embed_cancellable(&[(Model::En, "sample".into())], &cancel).is_err());
+                let items = [(Model::En, "sample".repeat(200_000))];
+                assert!(helper.embed_cancellable(&items, &cancel).is_err());
+                assert!(helper.session.lock().unwrap().is_none());
             }
             assert!(start.elapsed() < std::time::Duration::from_secs(5));
             stop.join().unwrap();
@@ -898,44 +959,90 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_hanging_helper_times_out() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_hanging_helper_times_out_and_the_next_batch_restarts() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("helper");
-        std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = test_helper(dir.path(), r#"
+            if [ ! -f "$0.started" ]; then
+                : > "$0.started"
+                exec sleep 30
+            fi
+            IFS= read -r line
+            printf '1,0,0,0,0,0,0,0\n'
+        "#);
+        let cancel = AtomicBool::new(false);
         let t = Instant::now();
-        let r = embed_with_helper(&bin, &[(Model::En, "a".into())], std::time::Duration::from_millis(300), &AtomicBool::new(false));
-        assert!(r.is_err());
-        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        let items = [(Model::En, "a".repeat(1 << 20))];
+        let err = helper.embed_with_timeout(&items, Duration::from_millis(500), &cancel).unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(helper.session.lock().unwrap().is_none());
+        let items = [(Model::En, "retry".into())];
+        assert!(helper.embed_with_timeout(&items, Duration::from_secs(5), &cancel).unwrap()[0].is_some());
     }
 
     #[cfg(unix)]
     #[test]
     fn helper_answers_are_read_leniently_but_vectors_strictly() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("helper");
-        // a good vector, a non-UTF-8 line, a vector with a bad number, an empty line
-        std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nprintf '1,0,0,0,0,0,0,0\\n\\377\\n1,x,0,0,0,0,0,0,0\\n\\n'\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let items: Vec<(Model, String)> = (0..4).map(|i| (Model::En, format!("s{i}"))).collect();
-        let v = embed_with_helper(&bin, &items, std::time::Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
-        assert_eq!(v.iter().map(|x| x.is_some()).collect::<Vec<_>>(), vec![true, false, false, false]);
+        let helper = test_helper(dir.path(), r#"
+            IFS= read -r line; printf '1,0,0,0,0,0,0,0\n'
+            IFS= read -r line; printf '\377\n'
+            IFS= read -r line; printf '1,x,0,0,0,0,0,0,0\n'
+            IFS= read -r line; printf '\n'
+            IFS= read -r line; printf '0,1,0,0,0,0,0,0\n'
+        "#);
+        let items: Vec<_> = (0..5).map(|i| (Model::En, format!("s{i}"))).collect();
+        let v = helper.embed_with_timeout(&items, Duration::from_secs(5), &AtomicBool::new(false)).unwrap();
+        assert_eq!(v.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, false, false, true]);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_helper_that_answers_then_hangs_is_not_waited_for() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("helper");
-        std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nprintf '1,0,0,0,0,0,0,0\\n'\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = test_helper(dir.path(), "IFS= read -r line\nprintf '1,0,0,0,0,0,0,0\\n'\nexec sleep 30");
         let t = Instant::now();
-        let r = embed_with_helper(&bin, &[(Model::En, "a".into())], std::time::Duration::from_millis(500), &AtomicBool::new(false));
-        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
-        assert_eq!(r.unwrap().len(), 1);
+        let items = [(Model::En, "a".into())];
+        let r = helper.embed_with_timeout(&items, Duration::from_millis(500), &AtomicBool::new(false));
+        drop(helper);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(r.unwrap()[0].is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_helper_reuses_one_process_until_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = test_helper(dir.path(), r#"
+            n=0
+            while IFS= read -r line; do
+                n=$((n+1))
+                printf '%d,0,0,0,0,0,0,0\n' "$n"
+            done
+        "#);
+        let items = [(Model::En, "first\npart".into()), (Model::Zh, "第二\u{2028}行\t".into())];
+        assert_eq!(embed_input(&items), "en\tfirst part\nzh\t第二 行\n");
+        let first = |v: &Option<Vec<f32>>| v.as_ref().unwrap()[0];
+        let out = helper.embed(&items).unwrap();
+        assert_eq!((first(&out[0]), first(&out[1])), (1.0, 2.0));
+        assert_eq!(first(&helper.embed(&items[..1]).unwrap()[0]), 3.0);
+        helper.refresh();
+        assert!(helper.session.lock().unwrap().is_none());
+        assert_eq!(first(&helper.embed(&items[..1]).unwrap()[0]), 1.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn truncated_answer_discards_the_entire_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = test_helper(dir.path(), r#"
+            IFS= read -r line; printf '1,0,0,0,0,0,0,0\n'
+            IFS= read -r line; printf '2,0,0,0,0,0,0,0'
+        "#);
+        let items = [(Model::En, "a".into()), (Model::En, "b".into())];
+        assert!(helper.embed(&items).is_err());
+        assert!(helper.session.lock().unwrap().is_none());
+        assert_eq!(helper.embed(&items[..1]).unwrap()[0].as_ref().unwrap()[0], 1.0);
     }
 
     #[test]

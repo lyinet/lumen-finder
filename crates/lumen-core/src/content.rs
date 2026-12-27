@@ -41,6 +41,11 @@ const OCR_MIN_BYTES: i64 = 20 * 1024;
 const OCR_MAX_BYTES: i64 = 40 * 1024 * 1024;
 /// Most documents one watcher batch reads; the rest wait for the next pass.
 const WATCHER_MAX_JOBS: usize = 500;
+/// Amortize SQLite commits for small, fast extractions. Flush earlier for
+/// large documents or a slow stream of Vision results.
+const CONTENT_WRITE_BATCH: usize = 256;
+const CONTENT_WRITE_BYTES: usize = 8 * 1024 * 1024;
+const CONTENT_WRITE_INTERVAL: Duration = Duration::from_secs(1);
 /// A PDF with fewer characters than this in its text layer is a scan.
 const SCANNED_PDF_CHARS: usize = 40;
 
@@ -93,7 +98,9 @@ fn ocr(path: &Path, cancel: &AtomicBool) -> Result<String> {
             let _ = child.wait();
             anyhow::bail!("ocr timed out");
         }
-        std::thread::sleep(Duration::from_millis(20));
+        // Vision helper processes are short-lived. A long polling interval
+        // adds directly to the tail of every OCR job when the helper is warm.
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -557,9 +564,12 @@ pub(crate) fn index_pending(
     };
 
     let mut pending = Vec::new();
+    let mut pending_bytes = 0;
+    let mut last_write = Instant::now();
     let mut last_tick = Instant::now() - Duration::from_secs(1);
     for item in out_rx.iter() {
         if let Extraction::Read { text, failed, by_ocr } = &item.1 {
+            pending_bytes += text.as_ref().map_or(0, String::len);
             report.read += 1;
             let ocr_job = Path::new(&item.0.path).extension().and_then(|e| e.to_str()).is_some_and(|ext| {
                 OCR_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
@@ -573,11 +583,16 @@ pub(crate) fn index_pending(
         }
         progress.current.clone_from(&item.0.path);
         pending.push(item);
-        if pending.len() >= 64 {
+        if pending.len() >= CONTENT_WRITE_BATCH
+            || pending_bytes >= CONTENT_WRITE_BYTES
+            || last_write.elapsed() >= CONTENT_WRITE_INTERVAL
+        {
             if enabled.load(Ordering::Acquire) {
                 write(conn, &pending, ocr_enabled)?;
             }
             pending.clear();
+            pending_bytes = 0;
+            last_write = Instant::now();
         }
         if last_tick.elapsed() >= Duration::from_millis(150) {
             last_tick = Instant::now();
