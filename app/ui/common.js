@@ -1,7 +1,11 @@
 // Shared by the main window and the quick-search panel.
 import { LANG, T } from './i18n.js'
 
-export const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+export function esc(value) {
+  const s = String(value)
+  return /[&<>"']/.test(s) ? s.replace(/[&<>"']/g, c => entities[c]) : s
+}
 
 export function bytes(n) {
   if (n < 1024) return `${n} B`
@@ -27,9 +31,14 @@ export function fold(c) {
   if (!((n >= 0xc0 && n <= 0x24f) || (n >= 0x1e00 && n <= 0x1eff))) return c.toLowerCase()
   return SPELLED[c] ?? c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
-/** The folded text, and for each of its UTF-16 units the index in `s` of
- * the character it came from. */
+// ASCII, punctuation, kana, common Han and Hangul keep their UTF-16
+// offsets when folded. Fall back to per-character folding for other scripts
+// (e.g. Greek sigma is context-sensitive when lowercasing a whole string).
 function foldMap(s) {
+  if (!/[^\x00-\x7f\u2000-\u206f\u3000-\u30ff\u3400-\u9fff\uac00-\ud7a3\uff01-\uff5e]/.test(s)) {
+    return { text: s.toLowerCase() }
+  }
+  // Each folded UTF-16 unit points back to the original character.
   let text = ''; const from = []
   for (let i = 0; i < s.length;) {
     const c = String.fromCodePoint(s.codePointAt(i)), f = fold(c)
@@ -38,9 +47,9 @@ function foldMap(s) {
   }
   return { text, from }
 }
-function normalizedTerms(terms, keepSyntax = false) {
+function normalizedTerms(terms) {
   return (Array.isArray(terms) ? terms : [terms]).map(t => String(t ?? '').replaceAll('"', '').normalize('NFC'))
-    .filter(t => t && (keepSyntax || (!t.includes(':') && !t.includes('：'))) && !/^[<>＜＞]/.test(t))
+    .filter(t => t && !/^[<>＜＞]/.test(t))
 }
 /** Terms shown in a result are the free-text part of the query. Name filters
  * keep their value because that value is visible in the filename. */
@@ -59,38 +68,47 @@ export function termsForHighlight(query) {
     }
     terms.push(plain)
   }
-  return normalizedTerms(terms, true)
+  return normalizedTerms(terms)
 }
-function markedCharacters(name, terms) {
-  const words = normalizedTerms(terms, true)
-  const on = new Array(name.length).fill(false)
-  // Accents do not matter (v0.9: "resume" matches "Résumé"): match on the
-  // folded name and mark the original characters each folded one came from.
-  const { text, from } = foldMap(name)
-  for (const w of words) {
-    const fw = foldMap(w).text
-    if (!fw) continue
-    for (let at = text.indexOf(fw); at !== -1; at = text.indexOf(fw, at + fw.length)) {
-      for (let i = from[at]; i < from[at + fw.length - 1] + 1; i++) on[i] = true
-    }
-  }
-  return on
+function foldedWords(terms) {
+  return terms.map(t => foldMap(t).text).filter(Boolean)
+}
+
+// Compile once per result list. Never retain a query or file across renders.
+export function highlighterForQuery(query) {
+  const words = foldedWords(termsForHighlight(query))
+  return words.length ? name => markWords(String(name), words) : esc
 }
 export function highlight(name, terms) {
-  // Match on the plain value, then escape each piece. Escaping the whole
-  // result first would allow a query to mark text inside an HTML entity.
-  name = String(name)
-  const on = markedCharacters(name, terms)
-  // The rest of a marked character: the second half of a surrogate pair,
-  // or an accent stored decomposed after its letter (folded to nothing).
-  for (let i = 1; i < name.length; i++) {
-    const u = name.charCodeAt(i)
-    if (on[i - 1] && !on[i] && ((u >= 0xdc00 && u <= 0xdfff) || (u >= 0x300 && u <= 0x36f))) on[i] = true
+  return markWords(String(name), foldedWords(normalizedTerms(terms)))
+}
+function markWords(name, words) {
+  if (!words.length) return esc(name)
+  const { text, from } = foldMap(name)
+  let on
+  for (const word of words) {
+    for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length)) {
+      on ??= new Uint8Array(name.length)
+      if (from) on.fill(1, from[at], from[at + word.length - 1] + 1)
+      else on.fill(1, at, at + word.length)
+    }
   }
+  if (!on) return esc(name)
+  // Keep surrogate pairs and decomposed accents with their marked base.
+  if (from) {
+    for (let i = 1; i < name.length; i++) {
+      const u = name.charCodeAt(i)
+      if (on[i - 1] && ((u >= 0xdc00 && u <= 0xdfff) || (u >= 0x300 && u <= 0x36f))) on[i] = 1
+    }
+  }
+  // Escape only after matching so a query cannot mark part of an HTML entity.
   let out = '', i = 0
   while (i < name.length) {
-    let j = i; while (j < name.length && on[j] === on[i]) j++
-    out += on[i] ? `<mark>${esc(name.slice(i, j))}</mark>` : esc(name.slice(i, j)); i = j
+    let j = i + 1
+    while (j < name.length && on[j] === on[i]) j++
+    const piece = esc(name.slice(i, j))
+    out += on[i] ? `<mark>${piece}</mark>` : piece
+    i = j
   }
   return out
 }
@@ -114,15 +132,15 @@ function combiningMarkAt(text, index) {
  * composed accent, CJK text or an emoji cannot be cut in the middle. */
 export function textSnippet(body, terms, before = 18, after = 36) {
   body = String(body ?? '')
-  const words = normalizedTerms(terms, true)
+  const words = foldedWords(normalizedTerms(terms))
+  if (!words.length) return undefined
   const { text, from } = foldMap(body)
   let match = null
-  for (const word of words) {
-    const needle = foldMap(word).text
-    if (!needle) continue
+  for (const needle of words) {
     const at = text.indexOf(needle)
     if (at === -1) continue
-    const start = from[at], endSource = from[at + needle.length - 1]
+    const start = from ? from[at] : at
+    const endSource = from ? from[at + needle.length - 1] : at + needle.length - 1
     if (!match || start < match.start) match = { start, end: endSource + (body.codePointAt(endSource) > 0xffff ? 2 : 1) }
   }
   if (!match) return undefined

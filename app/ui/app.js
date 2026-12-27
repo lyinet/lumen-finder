@@ -6,7 +6,7 @@ import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
-import { ICON, esc, bytes, ago, highlight, termsForHighlight, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
+import { ICON, esc, bytes, ago, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { keyboardAction, moveSelection } from './keyboard.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
@@ -138,7 +138,7 @@ function render() {
 }
 
 const volName = p => (p.match(/^\/Volumes\/([^/]+)/) || [])[1]
-function rowHTML(f, terms = [], i = 0, extra = '') {
+function rowHTML(f, i, mark = esc, extra = '') {
   const vol = f.offline ? volName(f.path) : null
   const searchRow = state.view === 'search'
   const evidence = state.semantic ? semanticExplanation(f) : ''
@@ -146,14 +146,14 @@ function rowHTML(f, terms = [], i = 0, extra = '') {
   const offlineLabel = vol ? ` · ${T.offline_tip(vol)}` : ''
   const id = searchRow ? `id="result-${i}"` : ''
   const sub = f.snippet
-    ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${highlight(f.snippet, terms)}</span></div>`
+    ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${mark(f.snippet)}</span></div>`
     : evidence
       ? `<div class="sem-explain"><b>${T.sem_why}</b><span>${esc(evidence)}</span></div>`
     : `<div class="path"><span>${esc(shortPath(f.parent))}</span></div>`
   const title = vol ? T.offline_tip(vol) : evidence
   return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
-    <div class="txt"><div class="name">${highlight(f.name, terms)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
+    <div class="txt"><div class="name">${mark(f.name)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
     <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${ago(f.mtime)}</div>${extra}</div>`
 }
 
@@ -416,7 +416,7 @@ async function fetchResults(reset, seq) {
 async function loadMore() { if (state.loading) return; state.loading = true; state.offset = state.hits.length; await runSearch(false); state.loading = false }
 
 function renderRows(from) {
-  const rows = $('#rows'), terms = state.semantic ? [] : termsForHighlight(state.query)
+  const rows = $('#rows')
   $('#meta').textContent = state.semantic
     ? (state.learning ? T.sem_learning(fmt(state.learning.done), fmt(state.learning.total)) : state.query ? T.sem_matches(fmt(state.total), (state.took / 1000).toFixed(1)) : '')
     : state.query || state.kinds.size ? T.matches(fmt(state.total), (state.took / 1000).toFixed(1)) : ''
@@ -437,7 +437,8 @@ function renderRows(from) {
     } else rows.innerHTML = emptyHTML()
     $('#sel').style.opacity = 0; return
   }
-  rows.insertAdjacentHTML('beforeend', state.hits.slice(from).map((f, i) => rowHTML(f, terms, from + i)).join(''))
+  const mark = state.semantic ? esc : highlighterForQuery(state.query)
+  rows.insertAdjacentHTML('beforeend', state.hits.slice(from).map((f, i) => rowHTML(f, from + i, mark)).join(''))
   moveSel(false)
 }
 const EMPTY_COPY = {
@@ -510,7 +511,7 @@ async function viewList(kind) {
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
   bindRows(sc)
   const items = await fn(60)
-  $('#list', sc).innerHTML = items.map((f, i) => rowHTML(f, [], i)).join('') || `<div class="empty" style="padding:40px">—</div>`
+  $('#list', sc).innerHTML = items.map((f, i) => rowHTML(f, i)).join('') || `<div class="empty" style="padding:40px">—</div>`
 }
 
 // ---- smart collections
@@ -560,7 +561,7 @@ async function viewUserCollection(v, id) {
     $('#list', sc).innerHTML = `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div><div class="empty-actions"><button class="btn small primary" id="empty-edit">${T.collection_empty_edit}</button></div></div></div>`
     $('#empty-edit', sc).onclick = () => presetDialog('collection', c)
   } else {
-    $('#list', sc).innerHTML = result.hits.map((f, i) => rowHTML(f, [], i)).join('')
+    $('#list', sc).innerHTML = result.hits.map((f, i) => rowHTML(f, i)).join('')
   }
 }
 async function viewCollection(v, id) {
@@ -575,7 +576,7 @@ async function viewCollection(v, id) {
   // The list is the newest 300; the count is the whole collection (it said "300 files").
   const total = stats.find(s => s.id === id)?.files ?? 0
   $('#col-count', head).textContent = T.files(fmt(Math.max(total, items.length)))
-  $('#list', sc).innerHTML = items.map((f, i) => rowHTML(f, [], i)).join('') || `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div></div></div>`
+  $('#list', sc).innerHTML = items.map((f, i) => rowHTML(f, i)).join('') || `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div></div></div>`
 }
 
 // ---- timeline and insights
@@ -676,7 +677,7 @@ async function viewMonth(v, month) {
       b.classList.toggle('on', k === selected); b.setAttribute('aria-pressed', k === selected)
       b.onclick = () => draw(selected, 0)
     })
-    sc.innerHTML = `<div class="list" id="list">${items.map((f, i) => rowHTML(f, [], i)).join('')}</div>`
+    sc.innerHTML = `<div class="list" id="list">${items.map((f, i) => rowHTML(f, i)).join('')}</div>`
     sc.scrollTop = 0
   }
   return draw(state.monthKind, state.monthOffset || 0)
@@ -833,7 +834,7 @@ async function viewDupes(v) {
   sc.innerHTML = groups.map((g, gi) => `<div class="list dupe" data-g="${gi}" style="animation:rowIn .5s var(--ease) ${gi * 60}ms both">
     <div class="dupe-head"><span>${esc(g.files[0].name)} · ${T.dupes_copies(g.files.length)}</span>
       <span class="dupe-acts"><b>${T.dupes_wasted(bytes(g.wasted))}</b><button class="btn small danger" data-trash="${gi}">${ICON.trash}${T.dupes_trash(g.files.length - 1)}</button></span></div>
-    ${g.files.map((f, i) => rowHTML(f, [], i, `<button class="keep ${i === 0 ? 'on' : ''}" data-keep="${i}" title="${T.dupes_kept}" aria-label="${esc(T.dupes_kept)}" aria-pressed="${i === 0}">${ICON.check}<span>${T.dupes_keep}</span></button>`)).join('')}</div>`).join('')
+    ${g.files.map((f, i) => rowHTML(f, i, esc, `<button class="keep ${i === 0 ? 'on' : ''}" data-keep="${i}" title="${T.dupes_kept}" aria-label="${esc(T.dupes_kept)}" aria-pressed="${i === 0}">${ICON.check}<span>${T.dupes_keep}</span></button>`)).join('')}</div>`).join('')
   sc.querySelectorAll('.dupe').forEach(el => {
     const gi = Number(el.dataset.g)
     el.addEventListener('click', e => {

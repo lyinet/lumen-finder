@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import subprocess
-import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -28,6 +27,7 @@ ASSETS = ROOT / "docs" / "assets"
 SHOTS = ROOT / "docs" / "screenshots"
 W, H = 1600, 1031
 COVER_SIZE = (1600, 900)
+COVER_PANEL = (708, 143, 810, 488)  # x, y, width, height
 
 BG = (11, 11, 20)
 PANEL = (31, 29, 48)
@@ -100,6 +100,12 @@ def rounded(draw, box, radius, fill, outline=None, width=1):
 
 
 def gradient_bg(size=(W, H), zh=False):
+    # The glow is language-independent. Each screen draws on its own copy.
+    return _backdrop(tuple(size)).copy()
+
+
+@lru_cache(maxsize=1)
+def _backdrop(size):
     w, h = size
     base = Image.new("RGB", (w, h), BG)
     # The app's aurora backdrop, rendered as blurred color fields.
@@ -534,7 +540,20 @@ def save_jpg(im, path, quality=88):
 def cover_background():
     """A tilted ring of light echoes the lens in Lumen's app icon."""
     w, h = COVER_SIZE
-    y, x = np.mgrid[:h, :w].astype(np.float32)
+    rgb = np.empty((h, w, 3), dtype=np.uint8)
+    rng = np.random.default_rng(92)
+    # Limit temporary float arrays to a strip of rows.
+    strip_height = 128
+    for top in range(0, h, strip_height):
+        _paint_ring(rgb[top:top + strip_height], top, rng)
+    return Image.fromarray(rgb)
+
+
+def _paint_ring(rgb, top, rng):
+    h, w, _ = rgb.shape
+    # Broadcast the two axes so single-axis calculations stay one-dimensional.
+    x = np.arange(w, dtype=np.float32)[None, :]
+    y = np.arange(top, top + h, dtype=np.float32)[:, None]
     dx, dy = x - 1190, y - 330
     u, v = (dx * .89 - dy * .454) / 602, (dx * .454 + dy * .89) / 324
     radius = np.hypot(u, v)
@@ -555,13 +574,11 @@ def cover_background():
         glint += 65 * np.exp(-sx**2 - sy**2)
         glint += 255 * np.exp(-3 * (sx**.5 + sy**.5)**2)
     # Fixed, monochrome dither keeps the dark gradients smooth after encoding.
-    grain = np.random.default_rng(92).standard_normal(x.shape, dtype=np.float32) * 1.4
-    rgb = np.empty((h, w, 3), dtype=np.uint8)
+    grain = rng.standard_normal((h, w), dtype=np.float32) * 1.4
     for i, (cold, warm) in enumerate(zip(ACCENT, ACCENT_2)):
         channel = BG[i] + violet * (52, 35, 127)[i] + peach * (157, 63, 68)[i]
         channel += band * (cold + (warm - cold) * mix)
         rgb[:, :, i] = np.clip(channel + glint + grain, 0, 255)
-    return Image.fromarray(rgb)
 
 
 def cover_gradient(size):
@@ -581,17 +598,10 @@ def cover_font(size, zh, bold=False):
     return fnt(size, bold)
 
 
-def cover_heading(im, zh):
+def cover_brand(im):
     with Image.open(ROOT / "app/src-tauri/icons/icon.png") as icon:
         icon = icon.resize((104, 104), Image.Resampling.LANCZOS)
         im.paste(icon, (70, 55), icon)
-    d = ImageDraw.Draw(im)
-    label = "macOS 文件搜索" if zh else "File search for macOS"
-    font = cover_font(26, zh)
-    d.text((184, 105 if zh else 107), label, TEXT, font, anchor="lm")
-    separator = 184 + round(font.getlength(label)) + 25
-    d.line((separator, 94, separator, 120), fill=LINE_2, width=2)
-    text(d, (separator + 24, 107), "v0.9.2", 25, FOCUS, mono=True, anchor="lm")
 
     # Set the two lines by their visible bounds, with tighter display tracking.
     font = fnt(166, bold=True)
@@ -603,6 +613,16 @@ def cover_heading(im, zh):
         mask = mask.crop(mask.getbbox())
         fill = cover_gradient(mask.size) if word == "Finder" else TEXT
         im.paste(fill, (82, top, 82 + mask.width, top + mask.height), mask)
+
+
+def cover_heading(im, zh):
+    d = ImageDraw.Draw(im)
+    label = "macOS 文件搜索" if zh else "File search for macOS"
+    font = cover_font(26, zh)
+    d.text((184, 105 if zh else 107), label, TEXT, font, anchor="lm")
+    separator = 184 + round(font.getlength(label)) + 25
+    d.line((separator, 94, separator, 120), fill=LINE_2, width=2)
+    text(d, (separator + 24, 107), "v0.9.2", 25, FOCUS, mono=True, anchor="lm")
 
     lines = ("你的所有文件，", "一键直达") if zh else ("every file you own,", "one keystroke away")
     font = cover_font(49, zh)
@@ -686,9 +706,8 @@ def cover_features(im, zh):
         x = end + gap
 
 
-def cover_quick_search(im, zh):
-    """A larger-type mockup of app/ui/quick.css, using fictional travel files."""
-    x, y, w, h = 708, 143, 810, 488
+def cover_panel(im):
+    x, y, w, h = COVER_PANEL
     glass = im.crop((x, y, x+w, y+h)).filter(ImageFilter.GaussianBlur(44))
     panel = Image.blend(Image.new("RGB", (w, h), (17, 16, 30)), glass, .15)
     d = ImageDraw.Draw(panel, "RGBA")
@@ -698,6 +717,19 @@ def cover_quick_search(im, zh):
     rounded(ImageDraw.Draw(mark), (0, 0, 55, 55), 16, 255)
     panel.paste(cover_gradient(mark.size), (34, 27), mark)
     cover_symbol(panel, (40, 33), "search", "white", 44)
+
+    mask = Image.new("L", (w, h))
+    rounded(ImageDraw.Draw(mask), (0, 0, w-1, h-1), 34, 255)
+    shadow = Image.new("L", im.size)
+    shadow.paste(170, (x, y+26, x+w, y+26+h), mask)
+    im.paste((5, 4, 18), (0, 0, *im.size), shadow.filter(ImageFilter.GaussianBlur(35)))
+    return panel, mask
+
+
+def cover_quick_search(panel, zh):
+    """A larger-type mockup of app/ui/quick.css, using fictional travel files."""
+    w, h = panel.size
+    d = ImageDraw.Draw(panel, "RGBA")
     query = "北海道" if zh else "Hokkaido"
     query_font = cover_font(40, zh)
     d.text((115, 52 if zh else 54), query, TEXT, query_font, anchor="lm")
@@ -738,29 +770,84 @@ def cover_quick_search(im, zh):
         text(d, ((left+right)/2, 454), key, 19, TEXT, anchor="mm")
         d.text((right+10, 454), label, TEXT_2, hint_font, anchor="lm")
 
-    mask = Image.new("L", (w, h))
-    rounded(ImageDraw.Draw(mask), (0, 0, w-1, h-1), 34, 255)
-    shadow = Image.new("L", im.size)
-    shadow.paste(170, (x, y+26, x+w, y+26+h), mask)
-    im.paste((5, 4, 18), (0, 0, *im.size), shadow.filter(ImageFilter.GaussianBlur(35)))
-    im.paste(panel, (x, y), mask)
-
 
 def render_covers():
     background = cover_background()
+    cover_brand(background)
+    # Prepare the glass, shadow and search icon once for both localizations.
+    panel, mask = cover_panel(background)
     # Stack at typical README width so the two localizations can be compared.
     sheet = Image.new("RGB", (1000, 1140), PANEL)
     for i, lang in enumerate(("en", "zh")):
         im = background.copy()
         zh = lang == "zh"
         cover_heading(im, zh)
-        cover_quick_search(im, zh)
+        quick = panel.copy()
+        cover_quick_search(quick, zh)
+        im.paste(quick, COVER_PANEL[:2], mask)
         cover_features(im, zh)
         path = ASSETS / f"cover-{lang}.jpg"
         save_jpg(im, path, 93)
         with Image.open(path) as saved:
             sheet.paste(saved.resize((960, 540), Image.Resampling.LANCZOS), (20, 20+i*560))
     save_jpg(sheet, ASSETS / "cover-preview.jpg", 91)
+
+
+def render_demo():
+    # Quantize once per state. Send the exact held RGB frames to FFmpeg so the
+    # shared palette still accounts for the time spent on each screen.
+    size = (900, 580)
+    frames = []
+    for state, count in enumerate((5, 7, 7, 10)):
+        base = render_preview_frame(state, "en").resize(size, Image.Resampling.LANCZOS)
+        pal = add_gif_grain(base).convert("P", palette=Image.Palette.ADAPTIVE, colors=256)
+        frames.append((pal.convert("RGB").tobytes(), count))
+
+    command = [
+        "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+        "-video_size", f"{size[0]}x{size[1]}", "-framerate", "25/3", "-i", "pipe:0", "-vf",
+        "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=full[p];[s1][p]paletteuse=dither=floyd_steinberg",
+        "-loop", "0", str(ASSETS / "demo.gif")
+    ]
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+        for pixels, count in frames:
+            for _ in range(count):
+                encoder.stdin.write(pixels)
+    if encoder.returncode:
+        raise subprocess.CalledProcessError(encoder.returncode, command)
+
+
+def render_screens():
+    # Use each full-resolution screen for both the JPEG and its sheet cell.
+    screens = [
+        ("hero", "Hero", render_hero), ("first", "First scan", render_scan),
+        ("semantic", "Semantic", render_semantic), ("settings", "Settings", render_settings),
+        ("empty", "Empty state", render_empty), ("quick", "Quick Search", render_quick),
+    ]
+    cell_w, cell_h, row_h = 560, 361, 390
+    sheet = Image.new("RGB", (1200, 48 + row_h * 5), (18, 17, 29))
+    sd = ImageDraw.Draw(sheet)
+    i = 0
+    for lang, locale in (("en", "EN"), ("zh", "简体中文")):
+        for key, title, render in screens:
+            source = render(lang)
+            if key == "hero":
+                path = ASSETS / ("hero-en.jpg" if lang == "en" else "hero.jpg")
+                save_jpg(source.crop((0, 0, W, 820)), path, 90)
+            else:
+                save_jpg(source, SHOTS / f"v092-{key}-{lang}.jpg")
+            if lang == "zh" and key in ("first", "empty"):
+                continue
+            col, row_i = i % 2, i // 2
+            x, y = 24 + col * 588, 24 + row_i * row_h
+            thumb = source.convert("RGB")
+            thumb.thumbnail((cell_w, cell_h), Image.Resampling.LANCZOS)
+            paste_x = x + (cell_w - thumb.width) // 2
+            paste_y = y + (cell_h - thumb.height) // 2
+            sheet.paste(thumb, (paste_x, paste_y))
+            text(sd, (x, y + cell_h + 10), f"{title} · {locale}", 12, TEXT_2, bold=True, zh=lang == "zh")
+            i += 1
+    save_jpg(sheet, ASSETS / "preview-sheet.jpg")
 
 
 def main():
@@ -772,69 +859,8 @@ def main():
     if args.covers_only:
         return
 
-    ASSETS.mkdir(parents=True, exist_ok=True)
-    SHOTS.mkdir(parents=True, exist_ok=True)
-    # Keep the established wide hero proportion while the detailed screen
-    # captures use the full app window.
-    save_jpg(render_hero("en").crop((0, 0, W, 820)), ASSETS / "hero-en.jpg", 90)
-    save_jpg(render_hero("zh").crop((0, 0, W, 820)), ASSETS / "hero.jpg", 90)
-    save_jpg(render_scan("en"), SHOTS / "v092-first-en.jpg")
-    save_jpg(render_scan("zh"), SHOTS / "v092-first-zh.jpg")
-    save_jpg(render_semantic("en"), SHOTS / "v092-semantic-en.jpg")
-    save_jpg(render_semantic("zh"), SHOTS / "v092-semantic-zh.jpg")
-    save_jpg(render_settings("en"), SHOTS / "v092-settings-en.jpg")
-    save_jpg(render_settings("zh"), SHOTS / "v092-settings-zh.jpg")
-    save_jpg(render_empty("en"), SHOTS / "v092-empty-en.jpg")
-    save_jpg(render_empty("zh"), SHOTS / "v092-empty-zh.jpg")
-    save_jpg(render_quick("en"), SHOTS / "v092-quick-en.jpg")
-    save_jpg(render_quick("zh"), SHOTS / "v092-quick-zh.jpg")
-
-    # Keep the GIF intentionally short and light. Repeated frames create a
-    # smooth, readable sequence without exceeding the README's 5 MB budget.
-    frames = []
-    states = [(0, 5), (1, 7), (2, 7), (3, 10)]
-    for state, count in states:
-        base = render_preview_frame(state, "en").resize((900, 580), Image.Resampling.LANCZOS)
-        pal = add_gif_grain(base).convert("P", palette=Image.Palette.ADAPTIVE, colors=256)
-        # Separate image objects keep Pillow's GIF writer from emitting a
-        # truncated optimized frame when a state is held for several ticks.
-        frames.extend([pal.copy() for _ in range(count)])
-    # Pillow 10.2 can write a truncated GIF when identical full-canvas frames
-    # are held for multiple ticks. FFmpeg writes the same palette safely.
-    with tempfile.TemporaryDirectory(prefix="lumen-demo-") as tmp:
-        pngs = []
-        for i, frame in enumerate(frames):
-            path = Path(tmp) / f"frame-{i:03d}.png"
-            frame.convert("RGB").save(path, "PNG", optimize=True)
-            pngs.append(str(path))
-        subprocess.run([
-            "ffmpeg", "-y", "-loglevel", "error", "-framerate", "25/3",
-            "-i", str(Path(tmp) / "frame-%03d.png"), "-vf",
-            "split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=full[p];[s1][p]paletteuse=dither=floyd_steinberg",
-            "-loop", "0", str(ASSETS / "demo.gif")
-        ], check=True)
-
-    # A compact contact sheet for human review.
-    thumbs = [
-        ("Hero · EN", render_hero("en")), ("First scan · EN", render_scan("en")),
-        ("Semantic · EN", render_semantic("en")), ("Settings · EN", render_settings("en")),
-        ("Empty state · EN", render_empty("en")), ("Quick Search · EN", render_quick("en")),
-        ("Hero · 简体中文", render_hero("zh")), ("Semantic · 简体中文", render_semantic("zh")),
-        ("Settings · 简体中文", render_settings("zh")), ("Quick Search · 简体中文", render_quick("zh")),
-    ]
-    cell_w, cell_h, row_h = 560, 361, 390
-    sheet = Image.new("RGB", (1200, 48 + row_h * 5), (18, 17, 29))
-    sd = ImageDraw.Draw(sheet)
-    for i, (label, source) in enumerate(thumbs):
-        col, row_i = i % 2, i // 2
-        x, y = 24 + col * 588, 24 + row_i * row_h
-        thumb = source.convert("RGB")
-        thumb.thumbnail((cell_w, cell_h), Image.Resampling.LANCZOS)
-        paste_x = x + (cell_w - thumb.width) // 2
-        paste_y = y + (cell_h - thumb.height) // 2
-        sheet.paste(thumb, (paste_x, paste_y))
-        text(sd, (x, y + cell_h + 10), label, 12, TEXT_2, bold=True, zh="中文" in label)
-    sheet.save(ASSETS / "preview-sheet.jpg", "JPEG", quality=88, optimize=True, progressive=True)
+    render_screens()
+    render_demo()
 
 
 if __name__ == "__main__":

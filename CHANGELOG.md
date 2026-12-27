@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Preview rendering and highlighting / 预览渲染与高亮 / 預覽算繪與醒目標示**
+  **EN** The main window and quick panel now prepare search terms once per result list. README previews reuse backgrounds and screenshots, and send repeated frames directly to FFmpeg. All 17 generated files matched the previous renderer byte for byte in the Linux comparison.
+  **简** 主窗口和快捷面板每批结果只处理一次高亮词。README 预览复用背景和截图，重复帧直接送入 FFmpeg。Linux 对照中，生成的 17 个文件与原版逐字节一致。
+  **繁** 主視窗和快速搜尋面板每批結果只處理一次醒目標示的搜尋詞。README 預覽重用背景和螢幕截圖，重複影格直接送入 FFmpeg。Linux 比對中，產生的 17 個檔案與原版逐位元組一致。
+
 - **OCR queue / OCR 队列 / OCR 佇列**
   **EN** When the OCR helper finishes sending text, the queue checks its exit status immediately. This cuts the wait between images and scanned PDFs while keeping cancellation and the 60-second timeout per file.
   **简** OCR 助手输出完文字后，队列立即检查其退出状态，缩短图片和扫描版 PDF 之间的等待时间。仍可随时取消，每个文件的超时上限保持 60 秒。

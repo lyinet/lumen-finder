@@ -1,7 +1,7 @@
 // Exercise preview text and keyboard contracts without a DOM or a macOS build.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { highlight, termsForHighlight, textSnippet } from '../app/ui/common.js'
+import { highlight, highlighterForQuery, termsForHighlight, textSnippet } from '../app/ui/common.js'
 import { keyboardAction } from '../app/ui/keyboard.js'
 import { translations } from '../app/ui/i18n.js'
 
@@ -22,6 +22,22 @@ assert.equal(highlight('<房屋合同>', ['合同']), '&lt;房屋<mark>合同</m
 assert.match(highlight('链接 http://example.com', termsForHighlight('"http://example.com"')), /<mark>http:\/\/example\.com<\/mark>/)
 assert.equal(highlight('Résumé 💡', ['resume']), '<mark>Résumé</mark> 💡')
 assert.equal(textSnippet('e\u0301', ['é'], 0, 0), 'e\u0301')
+
+// The main window and quick panel reuse one matcher for all names and snippets.
+const contracts = highlighterForQuery('檔名：合同 name:"條款" 条款 kind:pdf')
+assert.equal(contracts('合同条款與條款.pdf'), '<mark>合同条款</mark>與<mark>條款</mark>.pdf')
+assert.equal(contracts('A & B <條款>'), 'A &amp; B &lt;<mark>條款</mark>&gt;')
+assert.equal(contracts('PDF <已签署>'), 'PDF &lt;已签署&gt;')
+assert.equal(highlighterForQuery('kind:pdf >5mb')(`<&"'>`), '&lt;&amp;&quot;&#39;&gt;')
+assert.equal(highlighterForQuery('amp')('&amp;'), '&amp;<mark>amp</mark>;')
+assert.equal(highlighterForQuery('ab bc')('ABCabc'), '<mark>ABCabc</mark>')
+assert.equal(highlighterForQuery('aa')('aaa'), '<mark>aa</mark>a')
+assert.equal(highlighterForQuery('s cafe 💡')('ß Cafe\u0301💡'), '<mark>ß</mark> <mark>Cafe\u0301💡</mark>')
+assert.equal(highlighterForQuery('σ')('ΟΣ'), 'Ο<mark>Σ</mark>')
+assert.equal(highlighterForQuery('\u0301')('e\u0301 &'), 'e\u0301 &amp;')
+assert.equal(textSnippet('前言…合同條款。後記', ['條款', '合同'], 0, 0), '…合同…')
+assert.equal(textSnippet('aß💡bc', ['ss💡'], 0, 0), '…ß💡…')
+assert.equal(textSnippet('not examined', []), undefined)
 
 const body = '前置说明😀'.repeat(12) + '房屋租赁合同，承租方签字。' + '后置说明'.repeat(12)
 const snippet = textSnippet(body, ['承租方'], 4, 4)

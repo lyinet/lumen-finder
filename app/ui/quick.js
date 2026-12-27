@@ -5,7 +5,7 @@ import { keywordRequest } from './search.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
-import { ICON, esc, bytes, ago, highlight, termsForHighlight, kc, applyTheme, cloudPath } from './common.js'
+import { ICON, esc, bytes, ago, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
 import { keyboardAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -38,19 +38,18 @@ const shortPath = p => !home || !p.startsWith(home) ? p
   : p.slice(home.length).startsWith('/Library/Mobile Documents/com~apple~CloudDocs') ? T.icloud_drive + p.slice(home.length + 45)
   : cloudPath(p.slice(home.length)) ?? '~' + p.slice(home.length)
 
-function row(f, terms, i) {
+function row(f, mark, i) {
   const sub = f.snippet
-    ? `<span class="qs"><b>${f.kind === 'image' || f.ocr ? T.in_image : T.in_text}</b>${highlight(f.snippet, terms)}</span>`
+    ? `<span class="qs"><b>${f.kind === 'image' || f.ocr ? T.in_image : T.in_text}</b>${mark(f.snippet)}</span>`
     : `<span>${esc(shortPath(f.parent))}</span>`
   const offlineLabel = f.offline ? ` · ${T.offline_tip((f.path.match(/^\/Volumes\/([^/]+)/) || [])[1] || f.parent)}` : ''
   return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, shortPath(f.parent)) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
-    <div class="qt"><div class="qn">${highlight(f.name, terms)}</div><div class="qsub">${sub}</div></div>
+    <div class="qt"><div class="qn">${mark(f.name)}</div><div class="qsub">${sub}</div></div>
     <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${ago(f.mtime)}` : `${bytes(f.size)} · ${ago(f.mtime)}`}</div></div>`
 }
 
 function draw() {
-  const terms = termsForHighlight(q.value)
   hidePreviewError()
   if (!hits.length) {
     const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query: q.value })
@@ -67,8 +66,9 @@ function draw() {
     if (!stateInfo && q.value.trim()) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
     q.removeAttribute('aria-activedescendant')
   } else {
+    const mark = highlighterForQuery(q.value)
     const failed = previewError?.path === hits[sel]?.path
-    list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, terms, i)).join('')
+    list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i)).join('')
     q.setAttribute('aria-activedescendant', `quick-result-${sel}`)
     if (failed) {
       qerror.innerHTML = `<b>${T.preview_error_title}</b><span>${T.preview_error_sub}</span><button id="quick-preview-retry">${T.preview_retry}</button>`
