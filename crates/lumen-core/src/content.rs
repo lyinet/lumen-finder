@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod ocr;
+
 /// Files larger than this are skipped: a 500 MB PDF is a scan, not prose.
 pub const MAX_FILE_BYTES: i64 = 80 * 1024 * 1024;
 /// Text kept per file. Plenty to find a phrase, small enough that the
@@ -63,45 +65,6 @@ pub fn set_ocr_helper(path: Option<std::path::PathBuf>) {
 
 fn ocr_helper() -> Option<std::path::PathBuf> {
     OCR_HELPER.read().unwrap().clone()
-}
-
-/// Run the helper with a time limit; a stuck file never stalls the queue.
-/// `cancel` stops it at once: stopping the watcher (or a pass) used to wait
-/// for up to a minute per image being read.
-fn ocr(path: &Path, cancel: &AtomicBool) -> Result<String> {
-    use std::process::{Command, Stdio};
-    let Some(bin) = ocr_helper() else { return Ok(String::new()) };
-    let mut cmd = Command::new(bin);
-    cmd.arg(path).stdout(Stdio::piped()).stderr(Stdio::null());
-    crate::pace::background_command(&mut cmd);
-    let mut child = cmd.spawn()?;
-    let mut stdout = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            let buf = reader.join().unwrap_or_default();
-            anyhow::ensure!(status.success(), "ocr failed");
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("ocr cancelled");
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("ocr timed out");
-        }
-        // Vision helper processes are short-lived. A long polling interval
-        // adds directly to the tail of every OCR job when the helper is warm.
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -714,14 +677,14 @@ fn extract_marked_with_ocr(
             let t = pdf_text(path).unwrap_or_default();
             if ocr_enabled && t.trim().chars().count() < SCANNED_PDF_CHARS && ocr_helper().is_some() {
                 *by_ocr = true;
-                ocr(path, cancel)?
+                ocr::recognize(path, cancel)?
             } else {
                 t
             }
         }
         e if OCR_EXTS.contains(&e) => {
             *by_ocr = true;
-            ocr(path, cancel)?
+            ocr::recognize(path, cancel)?
         }
         _ => return Ok(None),
     };

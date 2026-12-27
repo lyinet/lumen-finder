@@ -195,16 +195,26 @@ fn ocr_queue_throughput() {
     assert!(count > 0);
     let dir = tempfile::tempdir().unwrap();
     let helper = dir.path().join("ocr-helper");
-    std::fs::write(&helper, "#!/bin/sh\nprintf 'ocr throughput fixture\\n'\n").unwrap();
+    // Give each result an identity without spawning another process.
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\nprintf 'ocr throughput %s\\n' \"${1##*/}\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
     set_ocr_helper(Some(helper));
 
     let files = fixture_files(&dir.path().join("images"), count, "jpg", 24 * 1024);
     let index = Index::open(dir.path().join("index.db")).unwrap();
     index.insert_files(&files).unwrap();
+    let mut progress = None;
     let started = Instant::now();
-    let report = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    let report = index_content(&index, Arc::new(AtomicBool::new(false)), |p| {
+        progress = Some((p.images_done, p.images_total, p.finished));
+    })
+    .unwrap();
     let elapsed = started.elapsed();
+    assert_eq!(progress, Some((count as u64, count as u64, true)));
     assert!(!report.cancelled && !report.left && report.ocr_failed == 0);
     assert_eq!(
         (report.read, report.with_text, report.failed),
@@ -215,7 +225,8 @@ fn ocr_queue_throughput() {
     let stored: i64 = index
         .conn()
         .query_row(
-            "SELECT count(*) FROM content WHERE ocr = 1 AND body = 'ocr throughput fixture'",
+            "SELECT count(*) FROM content c JOIN files f ON f.id = c.id
+             WHERE c.ocr = 1 AND c.body = 'ocr throughput ' || f.name",
             [],
             |row| row.get(0),
         )

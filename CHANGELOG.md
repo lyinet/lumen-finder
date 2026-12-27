@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **OCR queue / OCR 队列 / OCR 佇列**
+  **EN** When the OCR helper finishes sending text, the queue checks its exit status immediately. This cuts the wait between images and scanned PDFs while keeping cancellation and the 60-second timeout per file.
+  **简** OCR 助手输出完文字后，队列立即检查其退出状态，缩短图片和扫描版 PDF 之间的等待时间。仍可随时取消，每个文件的超时上限保持 60 秒。
+  **繁** OCR 輔助程式輸出完文字後，佇列立即檢查其結束狀態，縮短圖片和掃描版 PDF 之間的等待時間。仍可隨時取消，每個檔案的逾時上限維持 60 秒。
+
 - **Semantic retrieval / 语义检索 / 語意檢索**
   **EN** Semantic search keeps only the requested top results while comparing vectors. It reuses unchanged vector counts and reads large indexes through a separate small SQLite page cache. Equal scores still use title, pinyin and folder matches, then modification time and file ID.
   **简** 语义检索在比较向量时只保留请求数量的最佳结果。索引未变时复用向量计数，大索引通过独立的小型 SQLite 页缓存读取。同分时仍按标题、拼音和目录匹配情况排序，再比较修改时间和文件 ID。

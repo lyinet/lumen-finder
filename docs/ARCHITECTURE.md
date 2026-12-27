@@ -60,6 +60,12 @@ in `background_paused`. The desktop watcher hands extraction to the same
 scheduler. Image OCR counts form a subset of the text queue. Scanned PDFs
 remain in the document count because they are identified during extraction.
 
+**OCR queue / OCR 队列 / OCR 佇列**
+
+- **EN** The reader drains the helper's output while it runs. End of stream wakes the worker, which accepts the text only after a successful exit. A single 60-second deadline covers reading and waiting for exit. Both waits use a 5 ms cancellation check interval. The short benchmark uses a local script and checks each file's text and OCR flag. It excludes Vision inference.
+- **简** 读取线程在助手运行期间持续读取输出。输出流结束时唤醒工作线程，只有助手成功退出才接收文字。读取和等待退出共用 60 秒时限，两段等待的取消检查间隔均设为 5 毫秒。短基准使用本地脚本，逐文件核对文字和 OCR 标记，不含 Vision 推理。
+- **繁** 讀取執行緒在輔助程式執行期間持續讀取輸出。輸出串流結束時喚醒工作執行緒，只有輔助程式成功結束才接收文字。讀取和等待程式結束共用 60 秒時限，兩段等待的取消檢查間隔均設為 5 毫秒。短基準使用本機指令碼，逐檔核對文字和 OCR 標記，不含 Vision 推論。
+
 **Live indexing / 增量索引 / 即時索引**
 
 - **EN** The watcher ends a batch after 100 ms of quiet, 700 ms from the first event, or 8,192 distinct paths, whichever comes first. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. Before walking a directory, the watcher commits pending changes and checks the path again for symlinks. The walk uses separate transactions.
