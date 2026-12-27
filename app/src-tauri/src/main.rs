@@ -48,6 +48,8 @@ struct AppState {
     rebuilt: AtomicBool,
     /// The launch recovery reason is shown once in the main window.
     recovery: Mutex<Option<IndexRecovery>>,
+    /// Prevents multiple webview frame callbacks from starting the diagnostic pass.
+    integrity_recheck_scheduled: AtomicBool,
     /// A bounded, privacy-safe error trail for support exports.
     recent_errors: Mutex<VecDeque<DiagnosticError>>,
     /// Invalidates a delayed background update check when its setting changes.
@@ -653,6 +655,42 @@ fn schedule_update_check(app: &AppHandle) {
             Err(error) => log::debug!("background update check skipped: {error}"),
         }
     });
+}
+
+/// Recheck the cache after the window can paint. The synchronous check in
+/// `Index::open_or_recover` remains the launch safety gate. This second pass
+/// is diagnostic only, so a slow disk cannot delay the first frame and a
+/// finding is surfaced through the existing rebuild action.
+fn spawn_integrity_recheck(app: &AppHandle, index: Arc<Index>) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let started = std::time::Instant::now();
+        match index.check_integrity() {
+            Ok(true) => log::info!("index integrity recheck passed in {} ms", started.elapsed().as_millis()),
+            Ok(false) => {
+                log::error!("index integrity recheck found corruption after launch");
+                remember_error(&handle, "index integrity recheck", "corrupt index");
+                let _ = handle.emit("index://damaged", ());
+            }
+            Err(e) if e.to_string().to_ascii_lowercase().contains("corrupt") => {
+                log::error!("index integrity recheck failed: {e:#}");
+                remember_error(&handle, "index integrity recheck", e);
+                let _ = handle.emit("index://damaged", ());
+            }
+            Err(e) => log::warn!("index integrity recheck skipped: {e:#}"),
+        }
+    });
+}
+
+/// Start the diagnostic pass after the main webview has painted its first frame.
+/// The synchronous startup check remains the only recovery safety gate.
+#[tauri::command]
+fn schedule_integrity_recheck(app: AppHandle, state: State<AppState>) {
+    if state.integrity_recheck_scheduled.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    spawn_integrity_recheck(&app, state.index.clone());
 }
 
 /// Content search and external drives on or off.
@@ -1312,6 +1350,7 @@ fn main() {
                 .build(),
         )
         .setup(move |app| {
+            let startup_started = std::time::Instant::now();
             let default_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 log::error!("panic: {info}");
@@ -1344,7 +1383,7 @@ fn main() {
                     }
                 }
             };
-            log::info!("index open (recovered: {})", recovery.is_some());
+            log::info!("index ready in {} ms (recovered: {})", startup_started.elapsed().as_millis(), recovery.is_some());
             index.set_content_search(config.content_search);
             let index = Arc::new(index);
             let had_index = recovery.is_some() || index.status().map(|s| s.generation > 0).unwrap_or(false);
@@ -1365,6 +1404,7 @@ fn main() {
                 rebuilding: AtomicBool::new(false),
                 rebuilt: AtomicBool::new(recovery.is_some()),
                 recovery: Mutex::new(recovery),
+                integrity_recheck_scheduled: AtomicBool::new(false),
                 recent_errors: Mutex::new(VecDeque::new()),
                 update_check_generation: AtomicU64::new(0),
             });
@@ -1426,6 +1466,7 @@ fn main() {
                 let handle = app.handle().clone();
                 schedule(&handle, Job::Scan, false, false);
             }
+            log::info!("startup setup ready for first frame in {} ms", startup_started.elapsed().as_millis());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1444,6 +1485,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            schedule_integrity_recheck,
             search,
             semantic,
             overview,

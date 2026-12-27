@@ -1463,6 +1463,14 @@ function applyLanguage(snap) {
   if (banner) localizeUpdate(banner)
 }
 
+// Paint a useful English first frame before the native snapshot and event
+// subscriptions finish. The snapshot replaces this shell without a flash.
+function startupFrame() {
+  const view = $('#view')
+  view.innerHTML = `<div class="startup-frame" role="status" aria-live="polite"><i aria-hidden="true"></i><span>${esc(T.boot_loading)}</span></div>`
+  if (isApp) requestAnimationFrame(() => requestAnimationFrame(() => api.scheduleIntegrityRecheck().catch(() => {})))
+}
+
 async function rebuild() {
   if (state.snapshot?.config.scope_needs_review) { go('settings'); toast(T.scope_warning); return }
   try { await api.rebuildIndex(); toast(T.rebuild_started); await syncStatus() }
@@ -1533,6 +1541,7 @@ async function boot() {
   if (!isApp && hash.startsWith('q=')) { state.query = decodeURIComponent(hash.slice(2)); render() }
   if (!isApp && hash.startsWith('ask')) openLink({ mode: 'ask', query: decodeURIComponent(hash.slice(4)) })
 }
+startupFrame()
 boot().catch(() => {
   showStage(h(`<div class="wrap"><h1>${T.status_error}</h1><button class="btn primary" id="boot-retry">${T.retry}</button></div>`))
   $('#boot-retry').onclick = () => location.reload()

@@ -14,6 +14,11 @@ const q = $('#qq'), list = $('#ql'), foot = $('#qfoot')
 const ROWS = 8
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null
 
+// Set the default English affordance before native listeners and snapshot
+// IPC complete. The localized value is applied again once the snapshot lands.
+q.placeholder = T.quick_ph
+q.setAttribute('aria-label', T.aria_quick_search)
+
 function mergeTaskSnapshot(tasks) {
   if (!snapshot) return
   snapshot.tasks = tasks

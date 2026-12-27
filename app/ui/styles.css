@@ -128,6 +128,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.startup-frame { flex: 1; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--text-3); font-size: 13px; }
+.startup-frame i { width: 34px; height: 34px; border-radius: 11px; background: var(--accent-grad); box-shadow: 0 8px 24px -8px var(--accent); animation: startupPulse 1.1s ease-in-out infinite alternate; }
+@keyframes startupPulse { to { transform: scale(.82) rotate(18deg); opacity: .58; } }
 .drag { height: 38px; flex: none; }
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 28px 0; }
 .view-enter { animation: viewIn .5s var(--ease) both; }

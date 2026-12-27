@@ -21,6 +21,7 @@ function realBridge() {
   const opts = label ? { target: label } : undefined
   return {
     snapshot: () => invoke('snapshot'),
+    scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
     search: req => invoke('search', { req }),
     semantic: req => invoke('semantic', { req }),
     overview: () => invoke('overview'),

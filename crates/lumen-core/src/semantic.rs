@@ -544,10 +544,43 @@ struct Cache {
     /// `data_version` catches a writer replacing a file and reusing its row
     /// id while the vector count and semantic revision stay unchanged.
     key: (PathBuf, i64, i64, i64, bool),
+    cacheable: bool,
     rows: Vec<(i64, Model, Vec<u8>, String, String, String)>,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+/// A cached row owns its vector and three metadata strings. Bound the total
+/// estimated allocation, and stream larger indexes during a query instead of
+/// retaining an unbounded copy of the semantic index in the process.
+const SEMANTIC_CACHE_BYTES: i64 = 32 * 1024 * 1024;
+const STREAM_SCORE_WINDOW: usize = 512;
+
+#[derive(Debug, PartialEq)]
+struct ScoreCandidate {
+    score: f32,
+    rank: (u8, usize),
+    mtime: i64,
+    id: i64,
+}
+
+impl Eq for ScoreCandidate {}
+
+impl Ord for ScoreCandidate {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.rank.cmp(&self.rank))
+            .then_with(|| self.mtime.cmp(&other.mtime))
+            .then_with(|| other.id.cmp(&self.id))
+    }
+}
+
+impl PartialOrd for ScoreCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 /// Below this similarity a match is noise.
 const MIN_SCORE: f32 = 0.30;
@@ -592,14 +625,27 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     let allowed = crate::search::semantic_filter(&conn, &filters, &req.kinds)?;
     let rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
     let key = (index.path().to_path_buf(), rev, indexed, data_version, content);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.as_ref().map(|c| c.key != key).unwrap_or(true) {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent
+    let estimated_cache_bytes: i64 = conn.query_row(
+        &format!(
+            "SELECT coalesce(sum(length(v.vec) + length(f.name) + length(f.name_py) + length(f.parent) + 64), 0)
              FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
-        ))?;
-        let rows = stmt
-            .query_map([], |r| {
+        ),
+        [],
+        |r| r.get(0),
+    )?;
+    let cacheable = estimated_cache_bytes <= SEMANTIC_CACHE_BYTES;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache
+        .as_ref()
+        .map(|c| c.key != key || c.cacheable != cacheable)
+        .unwrap_or(true)
+    {
+        let rows = if cacheable {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent
+                 FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
+            ))?;
+            stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
@@ -610,29 +656,83 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
                 ))
             })?
             .filter_map(|r| r.ok())
-            .filter_map(|(id, m, v, name, name_py, parent)|
-                Model::from_i64(m).map(|m| (id, m, v, name, name_py, parent)))
-            .collect();
-        *cache = Some(Cache { key, rows });
+            .filter_map(|(id, m, v, name, name_py, parent)| Model::from_i64(m).map(|m| (id, m, v, name, name_py, parent)))
+            .collect()
+        } else {
+            Vec::new()
+        };
+        *cache = Some(Cache { key, cacheable, rows });
     }
-    let rows = &cache.as_ref().unwrap().rows;
-    let mut scored: Vec<(f32, i64)> = rows
-        .iter()
-        .filter_map(|(id, m, blob, name, name_py, parent)| {
-            if allowed.as_ref().is_some_and(|ids| !ids.contains(id)) {
-                return None;
+    let mut scored: Vec<(f32, i64)> = if cacheable {
+        let scores = cache
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .filter_map(|(id, m, blob, name, name_py, parent)| {
+                if allowed.as_ref().is_some_and(|ids| !ids.contains(id)) {
+                    return None;
+                }
+                let q = qs[*m as usize].as_ref()?;
+                let mut semantic = dequant_dot(blob, q);
+                if *m != own {
+                    semantic *= 0.85;
+                }
+                let keyword = words.keyword_score(name, name_py, parent);
+                let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
+                (score >= MIN_SCORE).then_some((score, *id))
+            })
+            .collect();
+        drop(cache);
+        scores
+    } else {
+        // Large indexes take the same snapshot but never materialize every
+        // vector and metadata string. The bounded heap retains enough rows
+        // for the requested page and its tie-break pass.
+        drop(cache);
+        let mut stmt = conn.prepare(&format!(
+            "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent, f.mtime
+             FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
+        ))?;
+        let window = limit.min(STREAM_SCORE_WINDOW);
+        let mut best = std::collections::BinaryHeap::with_capacity(window);
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, model, blob, name, name_py, parent, mtime) = row?;
+            if allowed.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                continue;
             }
-            let q = qs[*m as usize].as_ref()?;
-            let mut semantic = dequant_dot(blob, q);
-            if *m != own {
+            let Some(model) = Model::from_i64(model) else { continue };
+            let Some(q) = qs[model as usize].as_ref() else { continue };
+            let mut semantic = dequant_dot(&blob, q);
+            if model != own {
                 semantic *= 0.85;
             }
-            let keyword = words.keyword_score(name, name_py, parent);
+            let keyword = words.keyword_score(&name, &name_py, &parent);
             let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
-            (score >= MIN_SCORE).then_some((score, *id))
-        })
-        .collect();
-    drop(cache);
+            if score < MIN_SCORE {
+                continue;
+            }
+            let candidate = std::cmp::Reverse(ScoreCandidate { score, rank: words.rank(&name, &name_py, &parent), mtime, id });
+            if best.len() < window {
+                best.push(candidate);
+            } else if candidate < *best.peek().unwrap() {
+                best.pop();
+                best.push(candidate);
+            }
+        }
+        best.into_iter().map(|std::cmp::Reverse(c)| (c.score, c.id)).collect()
+    };
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     // Finish a tie even when it crosses the page boundary. Use the same
@@ -700,6 +800,23 @@ mod tests {
         let exact: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
         let approx = dequant_dot(&quantize(&a), &b);
         assert!((exact - approx).abs() < 0.01, "{exact} vs {approx}");
+    }
+
+    #[test]
+    fn streaming_window_keeps_highest_scores() {
+        let mut best = std::collections::BinaryHeap::new();
+        for (id, score) in [(1, 0.31), (2, 0.91), (3, 0.72), (4, 0.99)] {
+            let candidate = std::cmp::Reverse(ScoreCandidate { score, rank: (0, 0), mtime: 0, id });
+            if best.len() < 2 {
+                best.push(candidate);
+            } else if candidate < *best.peek().unwrap() {
+                best.pop();
+                best.push(candidate);
+            }
+        }
+        let mut scores: Vec<_> = best.into_iter().map(|std::cmp::Reverse(c)| c.score).collect();
+        scores.sort_by(f32::total_cmp);
+        assert_eq!(scores, vec![0.91, 0.99]);
     }
 
     #[cfg(unix)]

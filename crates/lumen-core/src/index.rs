@@ -377,6 +377,12 @@ pub struct Index {
     memo: Mutex<std::collections::HashMap<&'static str, Memo>>,
 }
 
+/// Keep the long-lived reader and short-lived writer connections bounded.
+/// SQLite counts a negative cache size in KiB, so these are hard upper bounds
+/// for each connection's page cache rather than an unbounded default.
+pub(crate) const READER_CACHE_KIB: i64 = 32_768;
+pub(crate) const WRITER_CACHE_KIB: i64 = 8_192;
+
 /// Why the on-disk cache was moved aside before a fresh index was created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -424,6 +430,8 @@ impl Index {
             if !matches!(version, 0..=SCHEMA_VERSION) {
                 return Self::recover(path, RecoveryReason::VersionMismatch);
             }
+            // This is the one synchronous safety gate before migrations can
+            // touch the existing cache. The post-open check was a duplicate.
             match check_integrity_at(path) {
                 Ok(true) => {}
                 Ok(false) => return Self::recover(path, RecoveryReason::Corrupt),
@@ -439,18 +447,7 @@ impl Index {
             }
             Err(e) => return Err(e),
         };
-        match index.check_integrity() {
-            Ok(true) => Ok((index, None)),
-            Ok(false) => {
-                drop(index);
-                Self::recover(path, RecoveryReason::Corrupt)
-            }
-            Err(e) if is_corrupt(&e) => {
-                drop(index);
-                Self::recover(path, RecoveryReason::Corrupt)
-            }
-            Err(e) => Err(e),
-        }
+        Ok((index, None))
     }
 
     fn recover(path: &Path, reason: RecoveryReason) -> Result<(Index, Option<IndexRecovery>)> {
@@ -629,10 +626,9 @@ impl Index {
             bail!("unsupported index schema version {version}");
         }
         let conn = open_conn(&path)?;
-        // Common hits are spread over most files pages (~54 MiB for 300k
-        // synthetic rows). Let only this long-lived reader retain a larger
-        // working set. SQLite grows the cache on demand.
-        conn.execute_batch("PRAGMA cache_size = -98304;")?;
+        // Keep the long-lived reader useful for common hits while bounding
+        // its page cache. SQLite grows the cache on demand up to 32 MiB.
+        conn.pragma_update(None, "cache_size", -READER_CACHE_KIB)?;
         // v1 → v2 only added tables, which SCHEMA creates below.
         if version == 2 {
             // v2 kept a trigram index of document text. Drop it and forget the
@@ -963,7 +959,7 @@ pub(crate) fn open_conn(path: &Path) -> Result<Connection> {
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -32000;
+         PRAGMA cache_size = -8192;
          PRAGMA foreign_keys = ON;",
     )?;
     Ok(conn)
@@ -1151,8 +1147,8 @@ mod cjk_tests {
             conn.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))
                 .unwrap()
         };
-        assert_eq!(cache(&index.conn()), -98_304);
-        assert_eq!(cache(&index.writer().unwrap()), -32_000);
+        assert_eq!(cache(&index.conn()), -READER_CACHE_KIB);
+        assert_eq!(cache(&index.writer().unwrap()), -WRITER_CACHE_KIB);
     }
 
     #[test]
