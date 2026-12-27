@@ -237,8 +237,11 @@ fn scan_inner(
         let flush = !batch.is_empty()
             && (end || batch.len() >= limit || last_commit.elapsed() >= Duration::from_millis(delay));
         if flush {
-            let (written, _) = write_rows(&mut writer, &mut batch, &filter, Some(gen))?;
-            counters.indexed.fetch_add(written as u64, Ordering::Relaxed);
+            let (written, _) =
+                write_rows(&mut writer, &mut batch, &filter, WriteSource::Scan(gen))?;
+            counters
+                .indexed
+                .fetch_add(written as u64, Ordering::Relaxed);
             batch.clear();
             last_commit = Instant::now();
         }
@@ -518,23 +521,44 @@ fn snapshot(c: &Counters, phase: ScanPhase, started: Instant) -> ScanProgress {
     }
 }
 
+enum WriteSource<'a> {
+    Scan(i64),
+    Live(&'a Path),
+}
+
 /// The queue can be thousands of files behind the walk. Keep the computed
 /// name keys, but derive every mutable field and the stamp from one fresh
-/// stat after acquiring the SQLite writer lock. None is a watcher batch.
+/// stat after acquiring the SQLite writer lock.
 fn write_rows(
     conn: &mut rusqlite::Connection,
     batch: &mut [NewFile],
     filter: &PathFilter,
-    scan_gen: Option<i64>,
+    source: WriteSource<'_>,
 ) -> Result<(usize, usize)> {
     if batch.is_empty() {
         return Ok((0, 0));
     }
-    if scan_gen.is_none() {
+    if matches!(source, WriteSource::Live(_)) {
         conn.execute_batch(TOUCHED)?;
     }
     let tx = conn.transaction_with_behavior(Immediate)?;
-    let reserved = get_meta_i64(&tx, "scan_generation")?;
+    let counts = write_files(&tx, batch, filter, source)?;
+    tx.commit()?;
+    Ok(counts)
+}
+
+fn write_files(
+    tx: &rusqlite::Transaction<'_>,
+    batch: &mut [NewFile],
+    filter: &PathFilter,
+    source: WriteSource<'_>,
+) -> Result<(usize, usize)> {
+    let scan_gen = match source {
+        WriteSource::Scan(gen) => Some(gen),
+        WriteSource::Live(root) if root_offline(root) => return Ok((0, 0)),
+        WriteSource::Live(_) => None,
+    };
+    let reserved = get_meta_i64(tx, "scan_generation")?;
     let gen = if let Some(gen) = scan_gen {
         if reserved != Some(gen) {
             return Ok((0, 0)); // another scan or a reset owns the index now
@@ -545,11 +569,11 @@ fn write_rows(
             Some(gen) => gen,
             // Watchers start before the first scan. Only a reservation
             // can authorize stamping rows with generation one.
-            None => get_meta_i64(&tx, "generation")?.unwrap_or(0),
+            None => get_meta_i64(tx, "generation")?.unwrap_or(0),
         }
     };
     let (mut count, mut removed) = (0, 0);
-    let mut files = FileBatch::new(&tx, scan_gen.map(|_| batch.len()))?;
+    let mut files = FileBatch::new(tx, scan_gen.map(|_| batch.len()))?;
     {
         let mut mark = if scan_gen.is_none() {
             Some(tx.prepare_cached(
@@ -558,10 +582,24 @@ fn write_rows(
         } else {
             None
         };
-        for f in batch {
+        // A walk usually yields many siblings. Recheck their ancestor chain
+        // on a parent change and at least once per live chunk, even within
+        // a larger directory transaction. Never reuse it across transactions.
+        let mut checked_parent = None;
+        for (i, f) in batch.iter_mut().enumerate() {
             let path = Path::new(&f.path);
             if crate::config::volume_offline(path) {
                 continue;
+            }
+            if let WriteSource::Live(root) = source {
+                let parent = path.parent();
+                if i % LIVE_BATCH == 0 || parent != checked_parent.as_deref() {
+                    if nested_link(path, root) {
+                        checked_parent = None;
+                        continue;
+                    }
+                    checked_parent = parent.map(Path::to_path_buf);
+                }
             }
             let meta = match std::fs::symlink_metadata(path) {
                 Ok(m) if m.is_file() && filter.keep_size(path, &m) => m,
@@ -598,7 +636,6 @@ fn write_rows(
         }
     }
     files.finish()?;
-    tx.commit()?;
     Ok((count, removed))
 }
 
@@ -701,6 +738,15 @@ fn walk_parallel(
 fn index_tree(
     conn: &mut rusqlite::Connection, dir: &Path, root: &Path, filter: &PathFilter,
 ) -> Result<(usize, usize)> {
+    // Flushing the preceding paths may have waited for another writer.
+    // A walk starts at dir and would otherwise follow a replaced ancestor.
+    if root_offline(root)
+        || crate::config::volume_offline(dir)
+        || nested_link(dir, root)
+        || !event_metadata(dir, root).is_ok_and(|m| m.is_dir())
+    {
+        return Ok((0, 0));
+    }
     let mut files = Vec::new();
     let df = filter.clone();
     let walker = ignore::WalkBuilder::new(dir)
@@ -725,7 +771,7 @@ fn index_tree(
     }
     let (mut n, mut removed) = (0, 0);
     for chunk in files.chunks_mut(BATCH) {
-        let (added, gone) = write_rows(conn, chunk, filter, None)?;
+        let (added, gone) = write_rows(conn, chunk, filter, WriteSource::Live(root))?;
         n += added;
         removed += gone;
     }
@@ -748,7 +794,7 @@ fn index_tree(
         let mut del = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
         for path in stale {
             let p = Path::new(&path);
-            if root_offline(root) || crate::config::volume_offline(p) {
+            if root_offline(root) || crate::config::volume_offline(p) || nested_link(p, root) {
                 continue;
             }
             let gone = match std::fs::symlink_metadata(p) {
@@ -818,12 +864,24 @@ struct Listing {
     exact: std::collections::HashSet<std::ffi::OsString>,
     /// Precomposed form → the name as listed, for names with two forms.
     by_form: std::collections::HashMap<String, std::ffi::OsString>,
+    /// Only a complete listing can prove that a name which opens is an alias.
+    stamp: Option<Vec<u8>>,
 }
 
 impl Listing {
     fn read(dir: &Path) -> Listing {
-        let mut l = Listing::default();
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let mut l = Listing {
+            stamp: dir.metadata().ok().map(|m| crate::version::stamp(&m)),
+            ..Listing::default()
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Listing::default();
+        };
+        for entry in entries {
+            let Ok(e) = entry else {
+                l.stamp = None;
+                continue;
+            };
             let name = e.file_name();
             if !one_form(&name) {
                 if let Some(s) = name.to_str() {
@@ -923,6 +981,136 @@ fn as_under_root(p: &Path, roots: &[PathBuf], targets: &[(PathBuf, &PathBuf)]) -
     }
 }
 
+// Keep disk discovery outside the writer lock. Preserve event order even
+// across deletes: SQLite may reuse the deleted id for the very next file.
+const LIVE_BATCH: usize = 256;
+
+enum LiveChange<'a> {
+    Files {
+        root: &'a Path,
+        files: Vec<NewFile>,
+    },
+    Missing {
+        path: PathBuf,
+        root: &'a Path,
+        missing: usize,
+    },
+    Excluded {
+        path: PathBuf,
+        root: &'a Path,
+    },
+    Stale {
+        path: PathBuf,
+        root: &'a Path,
+        alias_parent: Option<Vec<u8>>,
+    },
+}
+
+// An explicit root may be a link, but a folder below it may have become
+// one while the rest of the batch was being collected.
+fn nested_link(path: &Path, root: &Path) -> bool {
+    path != root
+        && path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| *p != root)
+            .any(Path::is_symlink)
+}
+
+fn event_metadata(path: &Path, root: &Path) -> std::io::Result<std::fs::Metadata> {
+    if path == root {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    }
+}
+
+// A normalization-insensitive disk can open both spellings. Trust the
+// original listing only for an alias that already opened then, and only
+// while its parent is unchanged. Never enumerate a folder under the lock.
+fn still_stale(path: &Path, alias_parent: Option<&[u8]>) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(_) => alias_parent.is_some_and(|stamp| {
+            path.parent()
+                .and_then(|p| p.metadata().ok())
+                .is_some_and(|m| crate::version::stamp(&m) == stamp)
+        }),
+    }
+}
+
+fn flush_live(
+    conn: &mut rusqlite::Connection,
+    changes: &mut Vec<LiveChange<'_>>,
+    filter: &PathFilter,
+    counts: &mut (usize, usize),
+) -> Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    if changes
+        .iter()
+        .any(|change| matches!(change, LiveChange::Files { .. }))
+    {
+        conn.execute_batch(TOUCHED)?;
+    }
+    let tx = conn.transaction_with_behavior(Immediate)?;
+    let (mut upserted, mut removed) = *counts;
+    for change in changes.drain(..) {
+        match change {
+            LiveChange::Files { root, mut files } => {
+                let (added, gone) = write_files(&tx, &mut files, filter, WriteSource::Live(root))?;
+                upserted += added;
+                removed += gone;
+            }
+            LiveChange::Missing {
+                path,
+                root,
+                missing,
+            } => {
+                if !root_offline(root) && !nested_link(&path, root) {
+                    for q in gone_spellings(&path, missing) {
+                        // A queued delete may now refer to a replacement.
+                        if std::fs::symlink_metadata(&q)
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        {
+                            removed += remove_tree(&tx, &q.to_string_lossy())?;
+                        }
+                    }
+                }
+            }
+            LiveChange::Excluded { path, root } => {
+                if !root_offline(root)
+                    && !nested_link(&path, root)
+                    && event_metadata(&path, root).is_ok_and(|m| {
+                        !m.is_dir()
+                            && (!m.is_file()
+                                || !filter.keep_size(&path, &m)
+                                || filter.classify_file(&path).is_none())
+                    })
+                {
+                    removed += remove_tree(&tx, &path.to_string_lossy())?;
+                }
+            }
+            LiveChange::Stale {
+                path,
+                root,
+                alias_parent,
+            } => {
+                if !root_offline(root)
+                    && !nested_link(&path, root)
+                    && still_stale(&path, alias_parent.as_deref())
+                {
+                    removed += remove_tree(&tx, &path.to_string_lossy())?;
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    *counts = (upserted, removed);
+    Ok(())
+}
+
 /// Apply a set of changed paths reported by the file system.
 pub(crate) fn apply_paths(
     conn: &mut rusqlite::Connection,
@@ -930,7 +1118,8 @@ pub(crate) fn apply_paths(
     filter: &PathFilter,
     roots: &[PathBuf],
 ) -> Result<(usize, usize)> {
-    let (mut upserted, mut removed) = (0, 0);
+    let mut counts = (0, 0);
+    let mut changes = Vec::new();
     let mut listings = std::collections::HashMap::new();
     // A root that is a link (to a drive, or another folder): FSEvents reports
     // its files under the link's target, which lies under no root, so every
@@ -939,7 +1128,10 @@ pub(crate) fn apply_paths(
         .iter()
         .filter_map(|r| std::fs::canonicalize(r).ok().filter(|c| c != r).map(|c| (c, r)))
         .collect();
-    for p in paths {
+    for (i, p) in paths.iter().enumerate() {
+        if i != 0 && i % LIVE_BATCH == 0 {
+            flush_live(conn, &mut changes, filter, &mut counts)?;
+        }
         let p = &as_under_root(p, roots, &targets);
         let spelled = spell_as_listed(p, roots, &mut listings);
         let p = &spelled.path;
@@ -954,57 +1146,75 @@ pub(crate) fn apply_paths(
         if root_offline(root) || crate::config::volume_offline(p) {
             continue;
         }
-        if p != root && p.ancestors().skip(1).take_while(|a| *a != root.as_path()).any(Path::is_symlink) {
+        if nested_link(p, root) {
             continue;
         }
-        for s in &spelled.stale {
-            removed += remove_tree(conn, &s.to_string_lossy())?;
+        for path in spelled.stale {
+            let alias_parent = path
+                .parent()
+                .and_then(|p| listings.get(p))
+                .and_then(|l| l.stamp.as_ref())
+                .filter(|_| std::fs::symlink_metadata(&path).is_ok())
+                .cloned();
+            changes.push(LiveChange::Stale {
+                path,
+                root,
+                alias_parent,
+            });
         }
         // Resolve event paths against today's disk, regardless of event order.
         // Like a walk, follow an explicit root link but no nested links.
-        let metadata = || if p == root { std::fs::metadata(p) } else { std::fs::symlink_metadata(p) };
-        match metadata() {
+        match event_metadata(p, root) {
             Ok(meta) if meta.is_dir() => {
                 if p == root || filter.allow_dir(p) {
+                    // A directory walk has its own transactions and reconciliation.
+                    flush_live(conn, &mut changes, filter, &mut counts)?;
                     let (added, gone) = index_tree(conn, p, root, filter)?;
-                    upserted += added;
-                    removed += gone;
+                    counts.0 += added;
+                    counts.1 += gone;
                 }
             }
-            Ok(meta) if meta.is_file() && filter.keep_size(p, &meta) && filter.classify_file(p).is_some() => {
-                if let Some(mut f) = filter.classify_file(p).and_then(|kind| NewFile::from_path(p, kind, &meta)) {
-                    let (added, gone) = write_rows(conn, std::slice::from_mut(&mut f), filter, None)?;
-                    upserted += added;
-                    removed += gone;
+            Ok(meta) => {
+                let file = if meta.is_file() && filter.keep_size(p, &meta) {
+                    filter
+                        .classify_file(p)
+                        .and_then(|kind| NewFile::from_path(p, kind, &meta))
+                } else {
+                    None
+                };
+                if let Some(file) = file {
+                    match changes.last_mut() {
+                        Some(LiveChange::Files { root: prev, files }) if *prev == root => {
+                            files.push(file)
+                        }
+                        _ => changes.push(LiveChange::Files {
+                            root,
+                            files: vec![file],
+                        }),
+                    }
+                } else {
+                    changes.push(LiveChange::Excluded {
+                        path: spelled.path,
+                        root,
+                    });
                 }
-            }
-            Ok(_) => {
-                // Emptied, excluded or replaced by a link.
-                let tx = conn.transaction_with_behavior(Immediate)?;
-                if !root_offline(root) && metadata().is_ok_and(|m| {
-                    !m.is_dir() && (!m.is_file() || !filter.keep_size(p, &m) || filter.classify_file(p).is_none())
-                }) {
-                    removed += remove_tree(&tx, &p.to_string_lossy())?;
-                }
-                tx.commit()?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let tx = conn.transaction_with_behavior(Immediate)?;
-                if !root_offline(root) {
-                    for q in gone_spellings(p, spelled.missing) {
-                        // A queued delete may now refer to a replacement.
-                        if std::fs::symlink_metadata(&q).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                            removed += remove_tree(&tx, &q.to_string_lossy())?;
-                        }
-                    }
-                }
-                tx.commit()?;
+                changes.push(LiveChange::Missing {
+                    path: spelled.path,
+                    root,
+                    missing: spelled.missing,
+                });
             }
             Err(_) => {} // I/O errors and revoked access are not deletions.
         }
     }
-    Ok((upserted, removed))
+    flush_live(conn, &mut changes, filter, &mut counts)?;
+    Ok(counts)
 }
+
+#[cfg(test)]
+mod live_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

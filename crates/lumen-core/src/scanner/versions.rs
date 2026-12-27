@@ -59,7 +59,7 @@ fn queued_metadata_cannot_undo_a_newer_watcher_write() {
     let mut batch = [NewFile::from_path(&path, crate::Kind::Document, &path.metadata().unwrap()).unwrap()];
     replace(&path, "longer text");
     watch(&index, &cfg, &[path]);
-    write_rows(&mut conn, &mut batch, &cfg.filter(), Some(gen)).unwrap();
+    write_rows(&mut conn, &mut batch, &cfg.filter(), WriteSource::Scan(gen)).unwrap();
     assert_eq!(count(&index, "SELECT size FROM files"), 11);
     assert_eq!(index.content(1).unwrap().as_deref(), Some("longer text"));
 }

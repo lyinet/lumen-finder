@@ -1426,10 +1426,10 @@ pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
     }
     let trimmed = path.trim_end_matches('/');
     let prefix = format!("{}/", trimmed);
-    Ok(conn.execute(
-        "DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
-        params![trimmed, prefix, format!("{}0", trimmed)], // '0' is the byte after '/'
-    )?)
+    // '0' is the byte after '/'. A single watcher batch can remove many paths.
+    Ok(conn
+        .prepare_cached("DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)")?
+        .execute(params![trimmed, prefix, format!("{}0", trimmed)])?)
 }
 
 #[cfg(test)]

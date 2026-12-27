@@ -1,0 +1,274 @@
+use super::*;
+use crate::SearchRequest;
+use std::fs;
+
+fn setup(dir: &Path) -> (Index, Config) {
+    let root = dir.join("docs");
+    fs::create_dir(&root).unwrap();
+    let index = Index::open(dir.join("index.db")).unwrap();
+    let cfg = Config {
+        roots: vec![root],
+        include_external: false,
+        include_icloud: false,
+        include_cloud_storage: false,
+        ..Default::default()
+    };
+    (index, cfg)
+}
+
+fn queued_file(path: &Path) -> NewFile {
+    NewFile::from_path(path, crate::Kind::Document, &path.metadata().unwrap()).unwrap()
+}
+
+#[test]
+fn mixed_batch_preserves_search_visibility_generation_and_touched_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    let old = root.join("oldname.txt");
+    let new = root.join("newname.txt");
+    let empty = root.join("empty.txt");
+    let keep = root.join("keep.txt");
+    let folder = root.join("folder");
+    let inner = folder.join("nested.txt");
+    for path in [&old, &empty, &keep] {
+        fs::write(path, b"a").unwrap();
+    }
+    apply_paths(
+        &mut conn,
+        &[old.clone(), empty.clone(), keep.clone()],
+        &filter,
+        &cfg.roots,
+    )
+    .unwrap();
+    conn.execute("DELETE FROM temp.lumen_touched", []).unwrap();
+    let req = SearchRequest {
+        query: "oldname".into(),
+        ..Default::default()
+    };
+    assert_eq!(index.search(&req).unwrap().total, 1);
+    let tx = conn.transaction().unwrap();
+    let gen = reserve_generation(&tx).unwrap();
+    tx.commit().unwrap();
+    fs::rename(&old, &new).unwrap();
+    fs::write(&keep, b"longer").unwrap();
+    fs::write(&empty, b"").unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::write(&inner, b"inside").unwrap();
+    let events = [keep, old, new, folder, empty];
+    assert_eq!(
+        apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
+        (3, 2)
+    );
+    assert_eq!(index.search(&req).unwrap().total, 0);
+    let req = SearchRequest {
+        query: "newname".into(),
+        ..req
+    };
+    assert_eq!(index.search(&req).unwrap().total, 1);
+    let rows: (i64, i64) = conn.query_row(
+        "SELECT count(*), sum(size) FROM files JOIN temp.lumen_touched USING(id) WHERE seen_gen = ?1",
+        [gen], |r| Ok((r.get(0)?, r.get(1)?))
+    ).unwrap();
+    assert_eq!(rows, (3, 13));
+    assert_eq!(index.file_count().unwrap(), 3);
+}
+
+#[test]
+fn failed_chunk_rolls_back_inserts_deletes_and_touched_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    let old = root.join("original.txt");
+    fs::write(&old, b"original").unwrap();
+    apply_paths(&mut conn, std::slice::from_ref(&old), &filter, &cfg.roots).unwrap();
+    fs::remove_file(&old).unwrap();
+    conn.execute_batch(
+        "DELETE FROM temp.lumen_touched;
+         CREATE TEMP TRIGGER fail_live BEFORE INSERT ON files WHEN new.name='fail.txt'
+         BEGIN SELECT RAISE(ABORT, 'live rollback'); END;",
+    )
+    .unwrap();
+    let mut paths = vec![old];
+    for name in ["saved.txt", "fail.txt"] {
+        let path = root.join(name);
+        fs::write(&path, b"new").unwrap();
+        paths.push(path);
+    }
+    let error = apply_paths(&mut conn, &paths, &filter, &cfg.roots).unwrap_err();
+    assert!(error.to_string().contains("live rollback"));
+    let name: String = conn
+        .query_row("SELECT name FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(name, "original.txt");
+    assert_eq!(index.file_count().unwrap(), 1);
+    let n: i64 = conn
+        .query_row("SELECT count(*) FROM temp.lumen_touched", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    conn.execute_batch("DROP TRIGGER fail_live").unwrap();
+    assert_eq!(
+        apply_paths(&mut conn, &paths, &filter, &cfg.roots).unwrap(),
+        (2, 1)
+    );
+}
+
+#[test]
+fn waiting_changes_recheck_replaced_files_and_nested_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    let file = root.join("changed.txt");
+    fs::write(&file, b"a").unwrap();
+    let mut files = vec![queued_file(&file)];
+    #[cfg(unix)]
+    {
+        // Group different parents under one root. A safe parent must not
+        // authorize the next one.
+        let folder = root.join("sub");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("outside.txt");
+        fs::write(&path, b"before").unwrap();
+        files.push(queued_file(&path));
+        let outside = dir.path().join("outside");
+        fs::rename(&folder, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &folder).unwrap();
+    }
+    let mut changes = vec![
+        LiveChange::Files { root, files },
+        LiveChange::Missing {
+            path: file.clone(),
+            root,
+            missing: 0,
+        },
+        LiveChange::Excluded {
+            path: file.clone(),
+            root,
+        },
+    ];
+    fs::write(&file, b"replacement").unwrap();
+    let mut counts = (0, 0);
+    flush_live(&mut conn, &mut changes, &filter, &mut counts).unwrap();
+    assert_eq!(counts, (1, 0));
+    let size: i64 = conn
+        .query_row("SELECT size FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(size, 11);
+}
+
+#[test]
+fn waiting_stale_spelling_preserves_a_restored_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    fs::create_dir(root.join("Café")).unwrap();
+    // Use the exact name returned by this file system, including on macOS.
+    let folder = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+    let parked = dir.path().join("parked");
+    fs::rename(&folder, &parked).unwrap();
+    let stale = || LiveChange::Stale {
+        path: folder.clone(),
+        root,
+        alias_parent: None,
+    };
+    let mut changes = vec![stale()];
+
+    // A second writer has already indexed the restored subtree.
+    fs::rename(&parked, &folder).unwrap();
+    let file = folder.join("restored.txt");
+    fs::write(&file, b"restored").unwrap();
+    let mut other = index.writer().unwrap();
+    assert_eq!(
+        apply_paths(&mut other, &[file], &filter, &cfg.roots).unwrap(),
+        (1, 0)
+    );
+    let mut counts = (0, 0);
+    flush_live(&mut conn, &mut changes, &filter, &mut counts).unwrap();
+    assert_eq!(counts, (0, 0));
+    assert_eq!(index.file_count().unwrap(), 1);
+
+    fs::rename(&folder, &parked).unwrap();
+    changes.push(stale());
+    flush_live(&mut conn, &mut changes, &filter, &mut counts).unwrap();
+    assert_eq!(counts, (0, 1));
+    assert_eq!(index.file_count().unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_the_parent_invalidates_a_cached_unicode_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("old");
+    fs::create_dir(&parent).unwrap();
+    fs::write(parent.join("Café.txt"), b"old").unwrap();
+    let listed = Listing::read(&parent);
+    let alternate = ["Cafe\u{301}.txt", "Café.txt"]
+        .into_iter()
+        .find(|name| !listed.exact.contains(std::ffi::OsStr::new(name)))
+        .unwrap();
+    let path = parent.join(alternate);
+    let stamp = listed.stamp.as_deref().unwrap();
+    assert!(still_stale(&path, Some(stamp)));
+
+    // Keep the first directory alive so the replacement has a different id.
+    fs::rename(&parent, dir.path().join("parked")).unwrap();
+    fs::create_dir(&parent).unwrap();
+    fs::write(&path, b"replacement").unwrap();
+    assert!(!still_stale(&path, Some(stamp)));
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_walk_rechecks_ancestors_after_flushing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    let parent = root.join("parent");
+    let folder = parent.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    assert!(event_metadata(&folder, root).unwrap().is_dir());
+    // The earlier transaction may have waited for the write lock.
+    let outside = dir.path().join("outside");
+    fs::rename(&parent, &outside).unwrap();
+    fs::write(outside.join("folder/outside.txt"), b"outside").unwrap();
+    std::os::unix::fs::symlink(&outside, &parent).unwrap();
+    assert_eq!(
+        index_tree(&mut conn, &folder, root, &filter).unwrap(),
+        (0, 0)
+    );
+    assert_eq!(index.file_count().unwrap(), 0);
+}
+
+#[test]
+fn later_chunk_failure_keeps_the_committed_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    let mut events = Vec::new();
+    for i in 0..LIVE_BATCH {
+        let path = cfg.roots[0].join(format!("item-{i}.txt"));
+        fs::write(&path, b"a").unwrap();
+        events.push(path);
+    }
+    let fail = cfg.roots[0].join("fail.txt");
+    fs::write(&fail, b"x").unwrap();
+    events.push(fail);
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_live BEFORE INSERT ON files WHEN new.name='fail.txt'
+         BEGIN SELECT RAISE(ABORT, 'live rollback'); END;",
+    )
+    .unwrap();
+    assert!(apply_paths(&mut conn, &events, &filter, &cfg.roots).is_err());
+    assert_eq!(index.file_count().unwrap(), LIVE_BATCH as i64);
+}

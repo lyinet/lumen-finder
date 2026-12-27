@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Live indexing / 增量索引 / 即時索引**
+  **EN** Lumen starts updating file names and metadata after 100 ms of quiet. During continuous changes, each batch collects events for up to 700 ms. Lumen rechecks files before writing and commits up to 256 changed paths together. Directory walks use separate transactions.
+  **简** 连续 100 毫秒没有新事件时，Lumen 开始更新文件名和元数据。事件持续到来时，每批最多收集 700 毫秒。写入前会再次核对文件状态，每次最多一起提交 256 条变更路径。目录遍历使用独立事务。
+  **繁** 連續 100 毫秒沒有新事件時，Lumen 開始更新檔名和中繼資料。事件持續到達時，每批最多收集 700 毫秒。寫入前會再次核對檔案狀態，每次最多一起提交 256 條變更路徑。走訪資料夾時使用獨立交易。
+
 - **Document text extraction / 正文抽取 / 內文擷取**
   **EN** Lumen reuses the read buffer for UTF-8 text and normalizes decomposed characters without making a full copy. HTML and Office documents no longer require temporary strings for every tag. The 120,000-character limit and checks for cloud-only files remain in place.
   **简** Lumen 复用 UTF-8 文本的读取缓冲区，在合并分解形式的字符时省去整篇文本的临时副本。解析 HTML 和 Office 文档时，无需再为每个标签创建临时字符串。保留每份文档 12 万字符的上限和仅在线文件检查。

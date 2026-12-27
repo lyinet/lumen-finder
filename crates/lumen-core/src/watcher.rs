@@ -1,6 +1,6 @@
 //! Live incremental updates. On macOS `notify` sits on FSEvents, so watching a
 //! whole home folder costs one stream, not a handle per directory. Events are
-//! coalesced for a short quiet period, then applied in one write.
+//! coalesced for a short quiet period, then applied in bounded transactions.
 
 use crate::config::Config;
 use crate::index::Index;
@@ -12,10 +12,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-const QUIET: Duration = Duration::from_millis(700);
-const MAX_HOLD: Duration = Duration::from_secs(5);
+// Keep the idle wake rate for sleep/loss checks. Only an active batch
+// needs a short quiet period, and a steady stream must not reset its age.
+const IDLE: Duration = Duration::from_millis(700);
+const QUIET: Duration = Duration::from_millis(100);
+const MAX_HOLD: Duration = Duration::from_millis(700);
 // A wall-clock gap this large means the process was very likely asleep, or
 // the watcher thread was suspended while the Mac changed state. FSEvents can
 // coalesce away changes made during that gap, so ask the scanner to reconcile
@@ -146,6 +149,52 @@ fn sleep_gap_elapsed(last: std::time::SystemTime, now: std::time::SystemTime) ->
     now.duration_since(last).is_ok_and(|elapsed| elapsed >= SLEEP_GAP)
 }
 
+fn receive_wait(age: Option<Duration>) -> Duration {
+    match age {
+        None => IDLE,
+        Some(age) => QUIET.min(MAX_HOLD.saturating_sub(age)),
+    }
+}
+
+// Return false on shutdown. On a quiet idle tick the caller still checks
+// the loss flag: a native rescan request may have arrived without a path.
+fn collect_batch(
+    rx: &crossbeam_channel::Receiver<PathBuf>,
+    stop: &AtomicBool,
+    lost: &AtomicBool,
+    last_tick: &mut SystemTime,
+    pending: &mut HashSet<PathBuf>,
+) -> bool {
+    let mut first: Option<Instant> = None;
+    while !stop.load(Ordering::Relaxed) {
+        let wait = receive_wait(first.map(|t| t.elapsed()));
+        if wait.is_zero() {
+            return true;
+        }
+        let received = rx.recv_timeout(wait);
+        let now = SystemTime::now();
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let last_wake = std::mem::replace(last_tick, now);
+        if sleep_gap_elapsed(last_wake, now) {
+            lost.store(true, Ordering::Release);
+        }
+        match received {
+            Ok(path) => {
+                first.get_or_insert_with(Instant::now);
+                pending.insert(path);
+                if pending.len() >= MAX_PENDING {
+                    return true;
+                }
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => return true,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+    false
+}
+
 impl Watcher {
     pub fn start(
         index: &Index,
@@ -224,41 +273,13 @@ impl Watcher {
         let thread = std::thread::spawn(move || {
             let _done = done_tx;
             let mut pending: HashSet<PathBuf> = HashSet::new();
-            let mut first: Option<Instant> = None;
-            let mut last_wake = std::time::SystemTime::now();
-            while !stop2.load(Ordering::Relaxed) {
-                let received = rx.recv_timeout(QUIET);
-                let now = std::time::SystemTime::now();
-                let slept = sleep_gap_elapsed(last_wake, now);
-                last_wake = now;
-                if stop2.load(Ordering::Relaxed) {
-                    break;
-                }
-                if slept {
-                    // Keep any paths already queued, and force the same
-                    // authoritative scan used for a native lost-event flag.
-                    lost.store(true, Ordering::Release);
-                }
-                match received {
-                    Ok(p) => {
-                        if stop2.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        pending.insert(p);
-                        first.get_or_insert_with(Instant::now);
-                        if pending.len() < MAX_PENDING && first.is_some_and(|t| t.elapsed() < MAX_HOLD) {
-                            continue;
-                        }
-                    }
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-                }
+            let mut last_wake = SystemTime::now();
+            while collect_batch(&rx, &stop2, &lost, &mut last_wake, &mut pending) {
                 let needs_rescan = lost.swap(false, Ordering::AcqRel);
                 if pending.is_empty() && !needs_rescan {
                     continue;
                 }
                 let paths: Vec<PathBuf> = pending.drain().collect();
-                first = None;
                 let volumes_changed = paths.iter().any(|p| drives.matters(p) || storage.matters(p));
                 match apply_paths(&mut conn, &paths, &filter, &roots) {
                     Ok((upserted, removed)) if upserted + removed > 0 || volumes_changed || needs_rescan => {
@@ -378,3 +399,6 @@ mod tests {
         assert!(DriveWatch::new(&cfg).matters(Path::new("/Volumes/Donn\u{e9}es")));
     }
 }
+
+#[cfg(test)]
+mod incremental;

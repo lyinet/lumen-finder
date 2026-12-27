@@ -16,7 +16,7 @@
 │  crates/lumen-core  (pure Rust, platform-neutral, tested)          │
 │    config ─ PathFilter (the one gate for every path)               │
 │    scanner ─ ignore::WalkParallel → channel → batched UPSERT       │
-│    watcher ─ notify (FSEvents) → 700 ms coalesce → apply_paths     │
+│    watcher ─ notify (FSEvents) → 100 ms quiet → apply_paths        │
 │    index  ─ SQLite WAL, files + files_fts + files_cjk              │
 │    search ─ query language → SQL, facets, relevance                │
 │    insights ─ overview, recent, largest, forgotten, duplicates     │
@@ -59,6 +59,12 @@ An explicit rescan continues from committed data. Manual Pause persists
 in `background_paused`. The desktop watcher hands extraction to the same
 scheduler. Image OCR counts form a subset of the text queue. Scanned PDFs
 remain in the document count because they are identified during extraction.
+
+**Live indexing / 增量索引 / 即時索引**
+
+- **EN** The watcher ends a batch after 100 ms of quiet, 700 ms from the first event, or 8,192 distinct paths, whichever comes first. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. Before walking a directory, the watcher commits pending changes and checks the path again for symlinks. The walk uses separate transactions.
+- **简** 监听器连续 100 毫秒没有收到新事件、距首个事件已满 700 毫秒或已收集 8,192 条不同路径时，就结束本批收集。空闲检查仍为每 700 毫秒一次。单次事务最多处理 256 条输入路径。遍历目录前先提交待处理变更，再复查路径中的符号链接。目录遍历使用独立事务。
+- **繁** 監聽器連續 100 毫秒沒有收到新事件、距首個事件已滿 700 毫秒或已收集 8,192 條不同路徑時，就結束本批收集。閒置檢查仍為每 700 毫秒一次。單次交易最多處理 256 條輸入路徑。走訪資料夾前先提交待處理變更，再複查路徑中的符號連結。走訪時使用獨立交易。
 
 **One filter for scanner and watcher.** `PathFilter` decides directories
 (system paths, `~/Library`, packages like `.app` / `.photoslibrary`, dev
