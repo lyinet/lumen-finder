@@ -524,7 +524,8 @@ pub struct SemanticRequest {
 pub struct SemanticHit {
     #[serde(flatten)]
     pub file: FileRecord,
-    /// Cosine similarity, 0–1.
+    /// Hybrid relevance, 0–1. It combines local semantic similarity with
+    /// title and folder keyword evidence.
     pub score: f32,
 }
 
@@ -540,14 +541,23 @@ struct Cache {
     /// Index file, vector revision and how many vectors there are: deleting a
     /// file deletes its vector by trigger without a new revision, and a file
     /// added after it can get the same row id.
-    key: (PathBuf, i64, i64, bool),
-    rows: Vec<(i64, Model, Vec<u8>)>,
+    /// `data_version` catches a writer replacing a file and reusing its row
+    /// id while the vector count and semantic revision stay unchanged.
+    key: (PathBuf, i64, i64, i64, bool),
+    rows: Vec<(i64, Model, Vec<u8>, String, String, String)>,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 /// Below this similarity a match is noise.
 const MIN_SCORE: f32 = 0.30;
+
+/// Meaning remains the dominant signal. A quarter of the score is reserved
+/// for exact title, pinyin and folder evidence, which keeps a clearly named
+/// Chinese file above an accidental body-only neighbour without turning
+/// semantic search into another keyword search.
+pub(crate) const SEMANTIC_WEIGHT: f32 = 0.75;
+pub(crate) const KEYWORD_WEIGHT: f32 = 0.25;
 
 pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticResponse> {
     let started = Instant::now();
@@ -578,32 +588,48 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     let content = index.content_search_enabled();
     let table = vector_table(content);
     let indexed = vector_count(&conn, content)?;
+    let data_version: i64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0))?;
     let allowed = crate::search::semantic_filter(&conn, &filters, &req.kinds)?;
     let rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
-    let key = (index.path().to_path_buf(), rev, indexed, content);
+    let key = (index.path().to_path_buf(), rev, indexed, data_version, content);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.as_ref().map(|c| c.key != key).unwrap_or(true) {
-        let mut stmt = conn.prepare(&format!("SELECT id, model, vec FROM {table} WHERE length(vec) > 0"))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent
+             FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
+        ))?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?)))?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })?
             .filter_map(|r| r.ok())
-            .filter_map(|(id, m, v)| Model::from_i64(m).map(|m| (id, m, v)))
+            .filter_map(|(id, m, v, name, name_py, parent)|
+                Model::from_i64(m).map(|m| (id, m, v, name, name_py, parent)))
             .collect();
         *cache = Some(Cache { key, rows });
     }
     let rows = &cache.as_ref().unwrap().rows;
     let mut scored: Vec<(f32, i64)> = rows
         .iter()
-        .filter_map(|(id, m, blob)| {
+        .filter_map(|(id, m, blob, name, name_py, parent)| {
             if allowed.as_ref().is_some_and(|ids| !ids.contains(id)) {
                 return None;
             }
             let q = qs[*m as usize].as_ref()?;
-            let mut s = dequant_dot(blob, q);
+            let mut semantic = dequant_dot(blob, q);
             if *m != own {
-                s *= 0.85;
+                semantic *= 0.85;
             }
-            (s >= MIN_SCORE).then_some((s.min(1.0), *id))
+            let keyword = words.keyword_score(name, name_py, parent);
+            let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
+            (score >= MIN_SCORE).then_some((score, *id))
         })
         .collect();
     drop(cache);

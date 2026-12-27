@@ -348,8 +348,15 @@ fn schedule(app: &AppHandle, job: Job, fresh: bool, manual: bool) {
                         let _ = warm.collections();
                         let _ = warm.timeline(1);
                     });
-                    let next = if state.index.content_search_enabled() { Job::Content } else { Job::Semantic };
-                    schedule(&handle, next, true, false);
+                    if state.index.content_search_enabled() {
+                        schedule(&handle, Job::Content, true, false);
+                        // Start name/folder embeddings while slow document or
+                        // OCR extraction runs. Content completion queues a
+                        // second semantic pass when its text changes a vector.
+                        schedule(&handle, Job::Semantic, true, false);
+                    } else {
+                        schedule(&handle, Job::Semantic, true, false);
+                    }
                 }
                 Some(Report::Content(r)) if !r.cancelled => schedule(&handle, Job::Semantic, true, false),
                 _ => {}
@@ -387,7 +394,14 @@ fn restart_watcher(app: &AppHandle) {
                 schedule(&handle, Job::Scan, true, false);
             });
         } else if changed {
-            schedule(&emitter, if left { Job::Content } else { Job::Semantic }, true, false);
+            if left {
+                schedule(&emitter, Job::Content, true, false);
+            }
+            // Do not make semantic search wait for a slow PDF/OCR read. The
+            // first pass uses the current title and folders. Content's
+            // committed body invalidates that row and the completion path
+            // above schedules the enriched pass.
+            schedule(&emitter, Job::Semantic, true, false);
         }
     }) {
         Ok(w) => *slot = Some(w),

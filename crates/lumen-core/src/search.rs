@@ -609,6 +609,10 @@ pub(crate) fn semantic_filter(
 /// complete title just because the user typed the title word first.
 pub(crate) struct Relevance {
     terms: Vec<String>,
+    /// Full query terms plus overlapping CJK bigrams. A natural Chinese
+    /// sentence rarely equals a filename, while its meaningful two-character
+    /// pieces still provide useful title evidence for hybrid search.
+    keyword_terms: Vec<(String, f32)>,
     phrase: String,
     cjk_only: bool,
 }
@@ -616,9 +620,19 @@ pub(crate) struct Relevance {
 impl Relevance {
     pub(crate) fn new(p: &Parsed) -> Self {
         let terms: Vec<_> = p.terms.iter().chain(&p.name_terms).map(|word| crate::fold(word)).collect();
+        let mut keyword_terms = Vec::new();
+        for term in &terms {
+            keyword_terms.push((term.clone(), 1.0));
+            let chars: Vec<char> = term.chars().collect();
+            if chars.len() > 2 && chars.iter().all(|c| crate::cjk::is_cjk(*c)) {
+                for pair in chars.windows(2) {
+                    keyword_terms.push((pair.iter().collect(), 0.55));
+                }
+            }
+        }
         let phrase = terms.join(" ");
         let cjk_only = terms.iter().all(|word| word.chars().all(crate::cjk::is_cjk));
-        Self { terms, phrase, cjk_only }
+        Self { terms, keyword_terms, phrase, cjk_only }
     }
 
     pub(crate) fn rank(&self, name: &str, key: &str, parent: &str) -> (u8, usize) {
@@ -661,6 +675,59 @@ impl Relevance {
             sum += tier as usize;
         }
         (worst, sum)
+    }
+
+    /// Keyword evidence normalized to 0–1 for semantic/keyword blending.
+    /// Name and pinyin matches carry more weight than a folder match. The
+    /// score uses both the strongest signal and coverage, so a title matching
+    /// several pieces of a Chinese sentence beats one matching a generic
+    /// pair by accident.
+    pub(crate) fn keyword_score(&self, name: &str, key: &str, parent: &str) -> f32 {
+        if self.keyword_terms.is_empty() {
+            return 0.0;
+        }
+        let (folded, py) = key.split_once('\t').unwrap_or(("", key));
+        let lower;
+        let title = if self.cjk_only {
+            name
+        } else if folded.is_empty() {
+            lower = name.to_lowercase();
+            lower.as_str()
+        } else {
+            folded
+        };
+        let stem = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
+        if title == self.phrase || stem == self.phrase {
+            return 1.0;
+        }
+        let mut best = 0.0f32;
+        let mut weighted = 0.0f32;
+        let mut weight = 0.0f32;
+        let parent_lower = parent.to_lowercase();
+        for (term, term_weight) in &self.keyword_terms {
+            let evidence = if title == term {
+                1.0
+            } else if stem.starts_with(term) {
+                0.92
+            } else if title.contains(term) {
+                0.82
+            } else if py.split_ascii_whitespace().any(|part| part == term) {
+                0.72
+            } else if py.split_ascii_whitespace().any(|part| part.starts_with(term)) {
+                0.60
+            } else if py.contains(term) {
+                0.48
+            } else if parent_lower.contains(term) {
+                0.30
+            } else {
+                0.0
+            };
+            best = best.max(evidence);
+            weighted += evidence * *term_weight;
+            weight += *term_weight;
+        }
+        let coverage = if weight > 0.0 { weighted / weight } else { 0.0 };
+        (best * 0.65 + coverage * 0.35).min(1.0)
     }
 }
 

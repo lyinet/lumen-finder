@@ -1,5 +1,6 @@
 // Run from the repository root with Node.js 22.7+. No app data or network.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { externalSearch, keywordRequest } from '../app/ui/search.js'
 
 const store = new Map()
@@ -93,4 +94,13 @@ assert.deepEqual(calls, [
   ['show_in_main', { query }],
   ['search', { req: { query, kinds: [], sort: 'relevance', limit: 80, offset: 0 } }],
 ])
+
+// The watcher must launch semantic refresh without waiting for content/OCR,
+// and the Rust cache must observe a same-count row replacement.
+const shell = readFileSync(new URL('../app/src-tauri/src/main.rs', import.meta.url), 'utf8')
+const semanticSource = readFileSync(new URL('../crates/lumen-core/src/semantic.rs', import.meta.url), 'utf8')
+assert.match(shell, /if left\s*\{[\s\S]*?Job::Content[\s\S]*?\}\s*\/\/ Do not make semantic search wait[\s\S]*?Job::Semantic/)
+assert.match(semanticSource, /data_version[\s\S]*?key = \(index\.path\(\)\.to_path_buf\(\), rev, indexed, data_version, content\)/)
+assert.match(semanticSource, /SEMANTIC_WEIGHT: f32 = 0\.75/)
+assert.match(semanticSource, /KEYWORD_WEIGHT: f32 = 0\.25/)
 console.log('Quick/main parity, filters, pinyin, Unicode, meaning search, settings reload and IPC OK')

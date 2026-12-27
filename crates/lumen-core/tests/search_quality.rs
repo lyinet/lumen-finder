@@ -261,6 +261,102 @@ fn semantic_filters_apply_before_limit_and_tied_titles_beat_body_hits() {
     set_embedder(None);
 }
 
+struct HybridChineseModel;
+
+impl Embedder for HybridChineseModel {
+    fn embed(&self, items: &[(semantic::Model, String)]) -> anyhow::Result<Vec<Option<Vec<f32>>>> {
+        Ok(items
+            .iter()
+            .map(|(_, text)| {
+                let v = if text.contains("租房合同") {
+                    vec![0.90, 0.435, 0.0, 0.0]
+                } else if text.contains("合同归档") {
+                    vec![0.98, 0.199, 0.0, 0.0]
+                } else {
+                    vec![0.05, 0.99, 0.0, 0.0]
+                };
+                Some(v)
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn hybrid_keyword_weight_rescues_an_exact_chinese_title() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("docs");
+    std::fs::create_dir(&root).unwrap();
+    for name in ["租房合同.pdf", "合同归档.pdf", "旅行照片.jpg"] {
+        let path = root.join(name);
+        std::fs::write(&path, b"fixture").unwrap();
+    }
+    let cfg = Config { roots: vec![root], content_search: false, ..Default::default() };
+    let index = Index::open(tmp.path().join("index.db")).unwrap();
+    scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    set_embedder(Some(Arc::new(HybridChineseModel)));
+    index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    let result = semantic_search(&index, &SemanticRequest { query: "租房合同".into(), limit: 3, ..Default::default() }).unwrap();
+    set_embedder(None);
+    assert_eq!(result.hits.first().map(|h| h.file.name.as_str()), Some("租房合同.pdf"));
+    assert!(result.hits[0].score > result.hits[1].score);
+}
+
+struct CacheRefreshModel;
+
+impl Embedder for CacheRefreshModel {
+    fn embed(&self, items: &[(semantic::Model, String)]) -> anyhow::Result<Vec<Option<Vec<f32>>>> {
+        Ok(items
+            .iter()
+            .map(|(_, text)| {
+                let v = if text == "target" {
+                    vec![1.0, 0.0, 0.0, 0.0]
+                } else if text.contains("old") {
+                    vec![0.90, 0.435, 0.0, 0.0]
+                } else {
+                    vec![0.98, 0.199, 0.0, 0.0]
+                };
+                Some(v)
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn semantic_cache_reloads_metadata_after_same_count_row_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("docs");
+    std::fs::create_dir(&root).unwrap();
+    for name in ["old.txt", "other.txt"] {
+        let path = root.join(name);
+        std::fs::write(&path, b"fixture").unwrap();
+    }
+    let cfg = Config { roots: vec![root], ..Default::default() };
+    let db = tmp.path().join("index.db");
+    let index = Index::open(&db).unwrap();
+    scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    set_embedder(Some(Arc::new(CacheRefreshModel)));
+    index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    let before = semantic_search(&index, &SemanticRequest { query: "target".into(), limit: 2, ..Default::default() }).unwrap();
+    assert_eq!(before.hits.first().map(|h| h.file.name.as_str()), Some("other.txt"));
+
+    let old_id: i64 = index
+        .conn()
+        .query_row("SELECT id FROM files WHERE name = 'old.txt'", [], |r| r.get(0))
+        .unwrap();
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute(
+            "UPDATE files SET name = 'target.txt', name_py = ?1 WHERE id = ?2",
+            rusqlite::params![name_key("target.txt"), old_id],
+        )
+        .unwrap();
+    drop(writer);
+
+    let after = semantic_search(&index, &SemanticRequest { query: "target".into(), limit: 2, ..Default::default() }).unwrap();
+    set_embedder(None);
+    assert_eq!(after.hits.first().map(|h| h.file.name.as_str()), Some("target.txt"));
+}
+
 #[test]
 fn saved_settings_round_trip_and_invalid_fields_are_isolated() {
     use config::UiLanguage;
