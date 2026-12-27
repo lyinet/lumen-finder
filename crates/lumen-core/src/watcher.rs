@@ -5,7 +5,7 @@
 use crate::config::Config;
 use crate::index::Index;
 use crate::scanner::apply_paths;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use notify::{RecursiveMode, Watcher as _};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -16,6 +16,11 @@ use std::time::{Duration, Instant};
 
 const QUIET: Duration = Duration::from_millis(700);
 const MAX_HOLD: Duration = Duration::from_secs(5);
+// A wall-clock gap this large means the process was very likely asleep, or
+// the watcher thread was suspended while the Mac changed state. FSEvents can
+// coalesce away changes made during that gap, so ask the scanner to reconcile
+// the authoritative roots once the thread is running again.
+const SLEEP_GAP: Duration = Duration::from_secs(30);
 // A blocked document reader must not allow an unbounded event backlog.
 const MAX_PENDING: usize = 8_192;
 
@@ -74,6 +79,12 @@ impl DriveWatch {
         // Compared by precomposed form, as macOS compares names: the root's
         // drive name and the event's may be spelled in different forms.
         let same = |d: &PathBuf| d == path || matches!((d.to_str(), path.to_str()), (Some(a), Some(b)) if crate::nfc(a) == crate::nfc(b));
+        if path == std::path::Path::new(crate::config::VOLUMES) {
+            // Some FSEvents versions report the watched directory itself for
+            // a mount transition. Non-recursive watching keeps this from
+            // matching ordinary file changes below the directory.
+            return self.any();
+        }
         path.parent() == Some(std::path::Path::new(crate::config::VOLUMES)) && (self.all || self.drives.iter().any(same))
     }
 }
@@ -131,6 +142,10 @@ fn enqueue(tx: &crossbeam_channel::Sender<PathBuf>, lost: &AtomicBool, paths: Ve
     }
 }
 
+fn sleep_gap_elapsed(last: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(last).is_ok_and(|elapsed| elapsed >= SLEEP_GAP)
+}
+
 impl Watcher {
     pub fn start(
         index: &Index,
@@ -174,21 +189,30 @@ impl Watcher {
             }
         })?;
         let roots = cfg.effective_roots();
+        let mut watched = 0usize;
         for r in &roots {
-            if let Err(e) = inner.watch(r, RecursiveMode::Recursive) {
-                log::warn!("cannot watch {}: {e}", r.display());
+            match inner.watch(r, RecursiveMode::Recursive) {
+                Ok(()) => watched += 1,
+                Err(e) => log::warn!("cannot watch {}: {e}", r.display()),
             }
         }
         let volumes = PathBuf::from(crate::config::VOLUMES);
         let drives = DriveWatch::new(cfg);
         if drives.any() && volumes.is_dir() {
-            let _ = inner.watch(&volumes, RecursiveMode::NonRecursive);
+            match inner.watch(&volumes, RecursiveMode::NonRecursive) {
+                Ok(()) => watched += 1,
+                Err(e) => log::warn!("cannot watch {}: {e}", volumes.display()),
+            }
         }
         let storage = StorageWatch::new(cfg);
         if let Some(dir) = storage.needs_own_watch(&roots) {
-            if let Err(e) = inner.watch(dir, RecursiveMode::NonRecursive) {
-                log::warn!("cannot watch {}: {e}", dir.display());
+            match inner.watch(dir, RecursiveMode::NonRecursive) {
+                Ok(()) => watched += 1,
+                Err(e) => log::warn!("cannot watch {}: {e}", dir.display()),
             }
+        }
+        if watched == 0 {
+            return Err(anyhow!("file watcher has no reachable roots"));
         }
         let content = cfg.content_search;
         let enabled = index.content_search.clone();
@@ -201,8 +225,21 @@ impl Watcher {
             let _done = done_tx;
             let mut pending: HashSet<PathBuf> = HashSet::new();
             let mut first: Option<Instant> = None;
+            let mut last_wake = std::time::SystemTime::now();
             while !stop2.load(Ordering::Relaxed) {
-                match rx.recv_timeout(QUIET) {
+                let received = rx.recv_timeout(QUIET);
+                let now = std::time::SystemTime::now();
+                let slept = sleep_gap_elapsed(last_wake, now);
+                last_wake = now;
+                if stop2.load(Ordering::Relaxed) {
+                    break;
+                }
+                if slept {
+                    // Keep any paths already queued, and force the same
+                    // authoritative scan used for a native lost-event flag.
+                    lost.store(true, Ordering::Release);
+                }
+                match received {
                     Ok(p) => {
                         if stop2.load(Ordering::Relaxed) {
                             break;
@@ -298,10 +335,32 @@ mod tests {
     }
 
     #[test]
+    fn an_event_storm_is_bounded_and_requests_reconciliation() {
+        let (tx, rx) = crossbeam_channel::bounded(32);
+        let lost = AtomicBool::new(false);
+        enqueue(
+            &tx,
+            &lost,
+            (0..100_000).map(|n| PathBuf::from(format!("file-{n}"))).collect(),
+        );
+        assert!(lost.load(Ordering::Acquire), "a full queue must never silently drop an event storm");
+        assert_eq!(rx.try_iter().count(), 32, "the queue remains bounded after the storm");
+    }
+
+    #[test]
+    fn a_sleep_sized_wall_clock_gap_requests_reconciliation() {
+        let now = std::time::SystemTime::now();
+        assert!(sleep_gap_elapsed(now - SLEEP_GAP, now));
+        assert!(!sleep_gap_elapsed(now - Duration::from_secs(29), now));
+        assert!(!sleep_gap_elapsed(now, now - Duration::from_secs(1)));
+    }
+
+    #[test]
     fn drive_with_a_root_is_watched_without_external_drives() {
         let cfg = Config { roots: vec![PathBuf::from("/Users/a"), PathBuf::from("/Volumes/Passport/Movies")], include_external: false, ..Config::default() };
         let d = DriveWatch::new(&cfg);
         assert!(d.any());
+        assert!(d.matters(Path::new("/Volumes")));
         assert!(d.matters(Path::new("/Volumes/Passport")));
         assert!(!d.matters(Path::new("/Volumes/Other")));
         assert!(!d.matters(Path::new("/Volumes/Passport/Movies/a.mp4")));

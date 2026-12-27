@@ -1069,6 +1069,47 @@ mod tests {
     }
 
     #[test]
+    fn an_offline_mount_is_kept_then_reconciled_after_reconnect() {
+        // Model an external mount with a symlink. Renaming its target makes
+        // the configured root unreachable without deleting the saved scope,
+        // then restoring the target models the same volume being mounted
+        // again under the same name.
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("mounted/Passport");
+        let root = dir.path().join("Volumes/Passport");
+        std::fs::create_dir_all(target.join("Movies")).unwrap();
+        std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &root).unwrap();
+        std::fs::write(root.join("Movies/trip.mp4"), b"mp4").unwrap();
+
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let cfg = Config { roots: vec![root.clone()], ..Config::default() };
+        scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+        assert_eq!(index.file_count().unwrap(), 1);
+
+        let away = dir.path().join("unmounted/Passport");
+        std::fs::create_dir_all(away.parent().unwrap()).unwrap();
+        std::fs::rename(&target, &away).unwrap();
+        let offline = scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+        assert!(!offline.cancelled);
+        assert_eq!(index.file_count().unwrap(), 1, "disconnect must preserve the last complete rows");
+
+        std::fs::rename(&away, &target).unwrap();
+        std::fs::write(root.join("Movies/returning.pdf"), b"pdf").unwrap();
+        let reconnected = scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+        assert!(!reconnected.cancelled);
+        assert_eq!(index.file_count().unwrap(), 2, "reconnect must reconcile the mounted tree");
+        let names: Vec<String> = index
+            .search(&crate::SearchRequest { query: "returning".into(), ..Default::default() })
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|hit| hit.name)
+            .collect();
+        assert_eq!(names, vec!["returning.pdf"]);
+    }
+
+    #[test]
     fn emptied_file_leaves_the_index_live() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
