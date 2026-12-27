@@ -388,6 +388,7 @@ fn restart_watcher(app: &AppHandle) {
         let rescan = batch.volumes_changed || batch.needs_rescan;
         let changed = batch.upserted > 0;
         let left = batch.content_left;
+        let failed = batch.content_failed;
         let _ = emitter.emit("index://changed", batch);
         if rescan {
             let handle = emitter.clone();
@@ -396,7 +397,7 @@ fn restart_watcher(app: &AppHandle) {
                 schedule(&handle, Job::Scan, true, false);
             });
         } else if changed {
-            if left {
+            if left || failed > 0 {
                 schedule(&emitter, Job::Content, true, false);
             }
             // Do not make semantic search wait for a slow PDF/OCR read. The
@@ -806,8 +807,12 @@ fn set_options(
         }
     }
     if let Some(v) = ocr {
+        change_tasks(&app, |tasks| {
+            tasks.content.stop();
+            tasks.semantic.stop();
+        });
+        state.index.set_ocr_enabled(v).map_err(err)?;
         use_ocr(v);
-        change_tasks(&app, |tasks| tasks.content.stop());
     }
     if let Some(v) = pause_on_battery {
         pace::set_pause_on_battery(v);
@@ -1385,6 +1390,7 @@ fn main() {
             };
             log::info!("index ready in {} ms (recovered: {})", startup_started.elapsed().as_millis(), recovery.is_some());
             index.set_content_search(config.content_search);
+            index.set_ocr_enabled(config.ocr)?;
             let index = Arc::new(index);
             let had_index = recovery.is_some() || index.status().map(|s| s.generation > 0).unwrap_or(false);
 

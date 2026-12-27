@@ -99,7 +99,7 @@ assert.deepEqual(calls, [
 // and the Rust cache must observe a same-count row replacement.
 const shell = readFileSync(new URL('../app/src-tauri/src/main.rs', import.meta.url), 'utf8')
 const semanticSource = readFileSync(new URL('../crates/lumen-core/src/semantic.rs', import.meta.url), 'utf8')
-assert.match(shell, /if left\s*\{[\s\S]*?Job::Content[\s\S]*?\}\s*\/\/ Do not make semantic search wait[\s\S]*?Job::Semantic/)
+assert.match(shell, /if left \|\| failed > 0\s*\{[\s\S]*?Job::Content[\s\S]*?\}\s*\/\/ Do not make semantic search wait[\s\S]*?Job::Semantic/)
 assert.match(semanticSource, /data_version[\s\S]*?key = \(index\.path\(\)\.to_path_buf\(\), rev, indexed, data_version, content\)/)
 assert.match(semanticSource, /SEMANTIC_WEIGHT: f32 = 0\.75/)
 assert.match(semanticSource, /KEYWORD_WEIGHT: f32 = 0\.25/)

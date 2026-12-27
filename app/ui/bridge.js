@@ -268,7 +268,9 @@ function mockBridge() {
     const t0 = performance.now()
     const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
     const content = opts.content_search && !req.names_only
-    const base = visible().filter(f => matchFilters(f) && matchText(f, content))
+    const base = visible()
+      .map(f => !opts.ocr && f.ocr ? { ...f, text: undefined } : f)
+      .filter(f => matchFilters(f) && matchText(f, content))
     const kind_counts = {}
     base.forEach(f => kind_counts[f.kind] = (kind_counts[f.kind] || 0) + 1)
     const order = {
@@ -308,7 +310,8 @@ function mockBridge() {
     const hits = []
     for (const f of visible()) {
       if (!query || !matchKind(f) || !matchFilters(f)) continue
-      const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext} ${opts.content_search ? f.text || '' : ''}`
+      const body = opts.content_search && (opts.ocr || !f.ocr) ? f.text || '' : ''
+      const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext} ${body}`
       const v = vec(text), n = Math.hypot(...v)
       if (!n) continue
       let s = v.reduce((a, x, i) => a + x * qv[i], 0) / (n * qn)
@@ -386,6 +389,9 @@ function mockBridge() {
       if (o.contentSearch !== undefined) emit('app://content-search', opts.content_search)
       if (o.pauseOnBattery !== undefined) emit('pace://hold', hold())
       if (o.contentSearch === false && tasks.content.status === 'running') {
+        clearInterval(timer); finish('content', { cancelled: true }); background('semantic')
+      }
+      if (o.ocr === false && tasks.content.status === 'running') {
         clearInterval(timer); finish('content', { cancelled: true }); background('semantic')
       }
       if (o.semantic === false && tasks.semantic.status === 'running') {

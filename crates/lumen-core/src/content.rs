@@ -134,9 +134,17 @@ pub fn index_content(
     if !precompose_text_once(&mut conn, &cancel)? {
         return Ok(ContentReport { read: 0, with_text: 0, failed: 0, elapsed_ms: 0, cancelled: true, left: false });
     }
-    let mut report = index_pending(&mut conn, &cancel, &index.content_search, true, None, on_progress)?;
+    let mut report = index_pending(
+        &mut conn,
+        &cancel,
+        &index.content_search,
+        &index.ocr_enabled,
+        true,
+        None,
+        on_progress,
+    )?;
     // After the reading: new and changed documents do not wait for it.
-    if !report.cancelled && !mark_ocr_once(&mut conn, &cancel)? {
+    if !report.cancelled && index.ocr_enabled() && !mark_ocr_once(&mut conn, &cancel)? {
         report.cancelled = true;
     }
     Ok(report)
@@ -161,7 +169,15 @@ pub fn index_content_roots(
     let filter = cfg.filter_for(&roots);
     crate::scanner::select_scope(&conn, &roots)?;
     let scope = Some((generation, roots.as_slice(), &filter));
-    index_pending(&mut conn, &cancel, &index.content_search, true, scope, on_progress)
+    index_pending(
+        &mut conn,
+        &cancel,
+        &index.content_search,
+        &index.ocr_enabled,
+        true,
+        scope,
+        on_progress,
+    )
 }
 
 /// Text is stored precomposed since 0.8.2 (see `crate::nfc`), but a document
@@ -286,6 +302,25 @@ struct Job {
     ext: String,
 }
 
+fn is_ocr_job(job: &Job) -> bool {
+    OCR_EXTS.iter().any(|e| job.ext.eq_ignore_ascii_case(e))
+}
+
+/// Keep a capped live batch from consuming every slot with documents while
+/// images wait behind it. The background pass remains unbounded and keeps the
+/// normal document-first ordering.
+fn reserve_ocr_slot(jobs: &mut [Job], limit: usize) {
+    if jobs.len() <= limit || limit == 0 {
+        return;
+    }
+    let Some(image) = jobs.iter().position(is_ocr_job) else {
+        return;
+    };
+    if image >= limit {
+        jobs.swap(image, limit - 1);
+    }
+}
+
 enum Extraction {
     Read { text: Option<String>, failed: bool, by_ocr: bool },
     Stale,
@@ -326,6 +361,7 @@ pub(crate) fn index_pending(
     conn: &mut Connection,
     cancel: &Arc<AtomicBool>,
     enabled: &Arc<AtomicBool>,
+    ocr_enabled: &Arc<AtomicBool>,
     // Background passes wait for power and Pause (see pace.rs); the watcher's
     // few just-saved files do not.
     paced: bool,
@@ -336,13 +372,14 @@ pub(crate) fn index_pending(
     if !enabled.load(Ordering::Acquire) {
         return Ok(ContentReport::default());
     }
-    if scope.is_none() && ocr_helper().is_some() {
+    let ocr_active = ocr_enabled.load(Ordering::Acquire) && ocr_helper().is_some();
+    if scope.is_none() && ocr_active {
         prepare_ocr_once(conn)?;
     }
     let marks = EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
     let ocr_marks = OCR_EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
     // Images join the queue only with OCR on, after the documents (they are slower).
-    let images = if ocr_helper().is_some() {
+    let images = if ocr_active {
         format!("OR (f.ext IN ({ocr_marks}) AND f.size BETWEEN {OCR_MIN_BYTES} AND {OCR_MAX_BYTES})")
     } else {
         String::new()
@@ -371,13 +408,32 @@ pub(crate) fn index_pending(
              WHERE ((f.ext IN ({marks}) AND f.size <= ?1) {images})
                AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}
                AND (c.id IS NULL OR c.mtime <> f.mtime OR c.size <> f.size)
-             ORDER BY f.ext IN ({ocr_marks}), f.mtime DESC {limit}"
+             ORDER BY CASE WHEN f.ext IN ({ocr_marks}) THEN 1 ELSE 0 END, f.mtime DESC, f.id ASC {limit}"
         ))?;
         let rows = stmt.query_map([MAX_FILE_BYTES], |r| {
             Ok(Job { version: Version::from_row(r)?, ext: r.get(6)? })
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    if !paced && ocr_active && !jobs.iter().any(is_ocr_job) {
+        // The main query is deliberately capped before the reserve step. If
+        // documents fill that cap, fetch one image separately so it cannot be
+        // hidden behind the SQL LIMIT forever.
+        let mut stmt = conn.prepare(&format!(
+            "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.ext FROM files f
+             LEFT JOIN content c ON c.id = f.id
+             WHERE ((f.ext IN ({marks}) AND f.size <= ?1) {images})
+               AND f.ext IN ({ocr_marks}) AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}
+               AND (c.id IS NULL OR c.mtime <> f.mtime OR c.size <> f.size)
+             ORDER BY f.mtime DESC, f.id ASC LIMIT 1"
+        ))?;
+        let mut rows = stmt.query_map([MAX_FILE_BYTES], |r| {
+            Ok(Job { version: Version::from_row(r)?, ext: r.get(6)? })
+        })?;
+        if let Some(job) = rows.next() {
+            jobs.push(job?);
+        }
+    }
     if let Some((_, roots, filter)) = scope {
         // Check each parent once, even for large directories.
         let mut parents = std::collections::HashMap::new();
@@ -392,6 +448,9 @@ pub(crate) fn index_pending(
     // asks for (`left`). It used to wait for the next scan, often the next
     // launch, out of content search until then.
     let left = !paced && jobs.len() > WATCHER_MAX_JOBS;
+    if !paced {
+        reserve_ocr_slot(&mut jobs, WATCHER_MAX_JOBS);
+    }
     jobs.truncate(if paced { usize::MAX } else { WATCHER_MAX_JOBS });
     if !paced {
         // Picked up (or left to the background pass): either way not this
@@ -400,7 +459,7 @@ pub(crate) fn index_pending(
     }
     let total = jobs.len() as u64;
     let mut report = ContentReport { read: 0, with_text: 0, failed: 0, elapsed_ms: 0, cancelled: false, left };
-    let images_total = jobs.iter().filter(|job| OCR_EXTS.contains(&job.ext.as_str())).count() as u64;
+    let images_total = jobs.iter().filter(|job| is_ocr_job(job)).count() as u64;
     let mut progress = ContentProgress {
         done: 0, total, images_done: 0, images_total, current: String::new(), finished: jobs.is_empty(),
     };
@@ -420,6 +479,7 @@ pub(crate) fn index_pending(
         let rx = job_rx.clone();
         let tx = out_tx.clone();
         let enabled = enabled.clone();
+        let ocr_enabled = ocr_enabled.clone();
         let cancel = cancel.clone();
         workers.push(std::thread::spawn(move || {
             if paced {
@@ -433,6 +493,10 @@ pub(crate) fn index_pending(
                 {
                     break;
                 }
+                let image_job = is_ocr_job(&job);
+                if image_job && !ocr_enabled.load(Ordering::Acquire) {
+                    continue;
+                }
                 // A queued document may have grown beyond the size cap,
                 // been replaced, or been evicted. Never open that version.
                 match job.version.on_disk() {
@@ -445,14 +509,25 @@ pub(crate) fn index_pending(
                         continue;
                     }
                 }
-                let (text, failed, by_ocr) = match extract_marked(Path::new(&job.version.path), &job.ext, &cancel) {
+                let (text, failed, by_ocr) = match extract_marked_with_ocr(
+                    Path::new(&job.version.path),
+                    &job.ext,
+                    &cancel,
+                    ocr_enabled.load(Ordering::Acquire),
+                ) {
                     Ok((t, o)) => (t, false, o),
-                    Err(_) => (None, true, false),
+                    Err(e) => {
+                        log::warn!("content extraction failed for {}: {e:#}", job.version.path);
+                        (None, true, false)
+                    }
                 };
                 // Cut short: not a failure, and not "no text" either. Leave
                 // it unread so the next pass reads it whole.
                 if cancel.load(Ordering::Relaxed) {
                     break;
+                }
+                if image_job && !ocr_enabled.load(Ordering::Acquire) {
+                    continue;
                 }
                 if tx.send((job.version, Extraction::Read { text, failed, by_ocr })).is_err() {
                     break;
@@ -492,7 +567,7 @@ pub(crate) fn index_pending(
         pending.push(item);
         if pending.len() >= 64 {
             if enabled.load(Ordering::Acquire) {
-                write(conn, &pending)?;
+                write(conn, &pending, ocr_enabled)?;
             }
             pending.clear();
         }
@@ -503,7 +578,7 @@ pub(crate) fn index_pending(
         }
     }
     if enabled.load(Ordering::Acquire) {
-        write(conn, &pending)?;
+        write(conn, &pending, ocr_enabled)?;
     }
     let _ = feeder.join();
     for w in workers {
@@ -518,7 +593,7 @@ pub(crate) fn index_pending(
     Ok(report)
 }
 
-fn write(conn: &mut Connection, items: &[(Version, Extraction)]) -> Result<()> {
+fn write(conn: &mut Connection, items: &[(Version, Extraction)], ocr_enabled: &Arc<AtomicBool>) -> Result<()> {
     if items.is_empty() {
         return Ok(());
     }
@@ -538,9 +613,9 @@ fn write(conn: &mut Connection, items: &[(Version, Extraction)]) -> Result<()> {
         )?;
         // A watcher and a background worker can both have selected the
         // same missing document. The second completion must not clobber
-        // an already published body, OCR flag, tokens or embedding.
+        // an already published body, including a successful empty read.
         let mut published = tx.prepare_cached(
-            "SELECT 1 FROM content WHERE id = ?1 AND mtime = ?2 AND size = ?3 AND body <> ''",
+            "SELECT 1 FROM content WHERE id = ?1 AND mtime = ?2 AND size = ?3",
         )?;
         for (v, extraction) in items {
             if !v.validate(&tx)? {
@@ -549,6 +624,9 @@ fn write(conn: &mut Connection, items: &[(Version, Extraction)]) -> Result<()> {
             // A transient helper or I/O error must remain eligible for a
             // retry. A successful extraction with no text is still cached.
             let Extraction::Read { text, by_ocr, failed: false } = extraction else { continue };
+            if *by_ocr && !ocr_enabled.load(Ordering::Acquire) {
+                continue;
+            }
             if published.exists(params![v.id, v.mtime, v.size])? {
                 continue;
             }
@@ -579,6 +657,15 @@ pub fn extract_cancellable(path: &Path, ext: &str, cancel: &AtomicBool) -> Resul
 
 /// `extract_cancellable`, plus whether the text came from OCR.
 fn extract_marked(path: &Path, ext: &str, cancel: &AtomicBool) -> Result<(Option<String>, bool)> {
+    extract_marked_with_ocr(path, ext, cancel, true)
+}
+
+fn extract_marked_with_ocr(
+    path: &Path,
+    ext: &str,
+    cancel: &AtomicBool,
+    ocr_enabled: bool,
+) -> Result<(Option<String>, bool)> {
     // A file that is only in the cloud (iCloud, Dropbox, OneDrive …): opening
     // it would make macOS download it. Lumen never does that to read words.
     anyhow::ensure!(crate::index::is_local(path), "not downloaded to this Mac");
@@ -598,7 +685,7 @@ fn extract_marked(path: &Path, ext: &str, cancel: &AtomicBool) -> Result<(Option
         })?,
         "pdf" => {
             let t = pdf_text(path).unwrap_or_default();
-            if t.trim().chars().count() < SCANNED_PDF_CHARS && ocr_helper().is_some() {
+            if ocr_enabled && t.trim().chars().count() < SCANNED_PDF_CHARS && ocr_helper().is_some() {
                 by_ocr = true;
                 ocr(path, cancel)?
             } else {
@@ -612,7 +699,7 @@ fn extract_marked(path: &Path, ext: &str, cancel: &AtomicBool) -> Result<(Option
         _ => return Ok((None, false)),
     };
     let text = normalize(&raw);
-    Ok(if text.is_empty() { (None, false) } else { (Some(text), by_ocr) })
+    Ok(if text.is_empty() { (None, by_ocr) } else { (Some(text), by_ocr) })
 }
 
 fn read_text(path: &Path) -> Result<String> {
@@ -1132,10 +1219,55 @@ mod tests {
         for failed in [true, false] {
             let version = conn.query_row("SELECT id, path, size, mtime, cloud, stamp FROM files", [], Version::from_row).unwrap();
             let read = Extraction::Read { text: None, failed, by_ocr: false };
-            write(&mut conn, &[(version, read)]).unwrap();
+            write(&mut conn, &[(version, read)], &index.ocr_enabled).unwrap();
             let rows: i64 = conn.query_row("SELECT count(*) FROM content", [], |r| r.get(0)).unwrap();
             assert_eq!(rows, if failed { 0 } else { 1 });
         }
+    }
+
+    #[test]
+    fn duplicate_successful_ocr_completion_keeps_the_first_indexed_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipt.jpg");
+        std::fs::write(&path, b"image").unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let file = crate::index::NewFile::from_path(&path, crate::Kind::Image, &path.metadata().unwrap()).unwrap();
+        index.insert_files(&[file]).unwrap();
+        let mut conn = index.writer().unwrap();
+        let version = conn.query_row("SELECT id, path, size, mtime, cloud, stamp FROM files", [], Version::from_row).unwrap();
+        write(
+            &mut conn,
+            &[ (
+                version,
+                Extraction::Read { text: Some("中文识别第一份".into()), failed: false, by_ocr: true },
+            ) ],
+            &index.ocr_enabled,
+        )
+        .unwrap();
+        let version = conn.query_row("SELECT id, path, size, mtime, cloud, stamp FROM files", [], Version::from_row).unwrap();
+        write(
+            &mut conn,
+            &[ (
+                version,
+                Extraction::Read { text: Some("中文识别重复结果".into()), failed: false, by_ocr: true },
+            ) ],
+            &index.ocr_enabled,
+        )
+        .unwrap();
+        assert_eq!(index.content(1).unwrap().as_deref(), Some("中文识别第一份"));
+        assert_eq!(conn.query_row("SELECT count(*) FROM content_fts", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        conn.execute("INSERT INTO vectors(id, mtime, size, model, vec) SELECT id, mtime, size, 1, x'01' FROM files", []).unwrap();
+        drop(conn);
+        index.set_ocr_enabled(false).unwrap();
+        assert!(!index.ocr_enabled());
+        assert_eq!(index.content(1).unwrap(), None);
+        assert_eq!(index.conn().query_row("SELECT count(*) FROM vectors", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let path = index.path().to_path_buf();
+        drop(index);
+        let reopened = Index::open(path).unwrap();
+        assert!(!reopened.ocr_enabled());
+        reopened.set_ocr_enabled(true).unwrap();
+        assert!(reopened.ocr_enabled());
     }
 
     #[test]
@@ -1166,7 +1298,7 @@ mod tests {
         assert_eq!(id, id2, "ids restart after a reset");
         let mut conn = index.writer().unwrap();
         let read = Extraction::Read { text: Some("secret words".into()), failed: false, by_ocr: false };
-        write(&mut conn, &[(version, read)]).unwrap();
+        write(&mut conn, &[(version, read)], &index.ocr_enabled).unwrap();
         assert_eq!(index.content(id2).unwrap().unwrap_or_default(), "");
     }
 
@@ -1241,15 +1373,31 @@ mod tests {
             crate::scanner::apply_paths(&mut conn, std::slice::from_ref(&moved), &cfg.filter(), &cfg.effective_roots()).unwrap();
         assert_eq!(n, WATCHER_MAX_JOBS + 1);
         let stop = Arc::new(AtomicBool::new(false));
-        let r = index_pending(&mut conn, &stop, &index.content_search, false, None, |_| {}).unwrap();
+        let r = index_pending(&mut conn, &stop, &index.content_search, &index.ocr_enabled, false, None, |_| {}).unwrap();
         assert_eq!(r.read, WATCHER_MAX_JOBS as u64);
         assert!(r.left, "the rest must be handed to a background pass");
         // The next live batch does not pick them up (they are old)...
-        let r = index_pending(&mut conn, &stop, &index.content_search, false, None, |_| {}).unwrap();
+        let r = index_pending(&mut conn, &stop, &index.content_search, &index.ocr_enabled, false, None, |_| {}).unwrap();
         assert_eq!((r.read, r.left), (0, false));
         // ...the background pass does.
         let r = index_content(&index, stop, |_| {}).unwrap();
         assert_eq!((r.read, r.left), (1, false));
+    }
+
+    #[test]
+    fn capped_live_queue_reserves_an_ocr_slot_after_many_documents() {
+        let mut jobs = (0..=WATCHER_MAX_JOBS)
+            .map(|id| Job {
+                version: Version { id: id as i64, path: format!("/doc{id}.txt"), size: 1, mtime: id as i64, cloud: false, stamp: vec![1] },
+                ext: "txt".into(),
+            })
+            .collect::<Vec<_>>();
+        jobs.push(Job {
+            version: Version { id: 99_999, path: "/image.jpg".into(), size: 1, mtime: 1, cloud: false, stamp: vec![1] },
+            ext: "jpg".into(),
+        });
+        reserve_ocr_slot(&mut jobs, WATCHER_MAX_JOBS);
+        assert_eq!(jobs[WATCHER_MAX_JOBS - 1].ext, "jpg");
     }
 
     #[test]

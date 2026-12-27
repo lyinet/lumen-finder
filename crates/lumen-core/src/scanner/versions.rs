@@ -41,7 +41,7 @@ fn replace(path: &Path, body: &str) {
 fn watch(index: &Index, cfg: &Config, paths: &[PathBuf]) {
     let mut conn = index.writer().unwrap();
     apply_paths(&mut conn, paths, &cfg.filter(), &cfg.effective_roots()).unwrap();
-    index_pending(&mut conn, &stop(), &index.content_search, false, None, |_| {}).unwrap();
+    index_pending(&mut conn, &stop(), &index.content_search, &index.ocr_enabled, false, None, |_| {}).unwrap();
 }
 
 fn count(index: &Index, sql: &str) -> i64 {

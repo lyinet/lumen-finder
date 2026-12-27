@@ -25,6 +25,9 @@ pub struct ChangeBatch {
     pub removed: usize,
     /// Documents whose words were (re)read after this batch.
     pub content_read: u64,
+    /// Per-file extraction failures from the inline watcher pass. The app
+    /// queues a visible background retry when this is non-zero.
+    pub content_failed: u64,
     /// A drive was plugged in or ejected, or a sync folder appeared in or
     /// left ~/Library/CloudStorage: the app rescans to pick it up.
     pub volumes_changed: bool,
@@ -189,6 +192,7 @@ impl Watcher {
         }
         let content = cfg.content_search;
         let enabled = index.content_search.clone();
+        let ocr_enabled = index.ocr_enabled.clone();
         let filter = cfg.filter_for(&roots);
         let mut conn = index.writer()?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -221,7 +225,7 @@ impl Watcher {
                 let volumes_changed = paths.iter().any(|p| drives.matters(p) || storage.matters(p));
                 match apply_paths(&mut conn, &paths, &filter, &roots) {
                     Ok((upserted, removed)) if upserted + removed > 0 || volumes_changed || needs_rescan => {
-                        let (mut content_read, mut content_left) = (0, false);
+                        let (mut content_read, mut content_failed, mut content_left) = (0, 0, false);
                         let pending = content && enabled.load(Ordering::Acquire) && upserted > 0 && !needs_rescan && !volumes_changed;
                         if defer_content && upserted > 0 {
                             content_left = pending;
@@ -231,12 +235,15 @@ impl Watcher {
                             // Stopping the watcher stops its reading too: an
                             // image's OCR can take a minute, and restarting
                             // the watcher used to wait for every one of them.
-                            match crate::content::index_pending(&mut conn, &stop2, &enabled, false, None, |_| {}) {
-                                Ok(r) => (content_read, content_left) = (r.read, r.left),
-                                Err(e) => log::warn!("content update failed: {e}"),
+                            match crate::content::index_pending(&mut conn, &stop2, &enabled, &ocr_enabled, false, None, |_| {}) {
+                                Ok(r) => (content_read, content_failed, content_left) = (r.read, r.failed, r.left),
+                                Err(e) => {
+                                    log::warn!("content update failed: {e}");
+                                    content_failed = 1;
+                                }
                             }
                         }
-                        on_change(ChangeBatch { upserted, removed, content_read, volumes_changed, needs_rescan, content_left })
+                        on_change(ChangeBatch { upserted, removed, content_read, content_failed, volumes_changed, needs_rescan, content_left })
                     }
                     Ok(_) => {}
                     Err(e) => {
@@ -245,6 +252,7 @@ impl Watcher {
                             upserted: 0,
                             removed: 0,
                             content_read: 0,
+                            content_failed: 0,
                             volumes_changed,
                             needs_rescan: true,
                             content_left: false,

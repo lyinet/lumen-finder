@@ -373,6 +373,9 @@ pub struct Index {
     path: PathBuf,
     conn: Mutex<Connection>,
     pub(crate) content_search: Arc<AtomicBool>,
+    /// OCR has its own preference because it changes which content jobs are
+    /// eligible while full-text search may stay enabled.
+    pub(crate) ocr_enabled: Arc<AtomicBool>,
     /// Whole-index summaries (insights, timeline, collections) by name.
     memo: Mutex<std::collections::HashMap<&'static str, Memo>>,
 }
@@ -680,6 +683,7 @@ impl Index {
         if version == 0 && !conn.prepare("SELECT 1 FROM files LIMIT 1")?.exists([])? {
             set_meta(&conn, "cjk_v1", 1)?;
         }
+        let ocr_enabled = get_meta_i64(&conn, "ocr_enabled")?.unwrap_or(1) != 0;
         // Only write when something changed: a write waits for any other
         // connection's transaction (a scan still finishing in a Lumen that is
         // quitting), and launch must not.
@@ -690,6 +694,7 @@ impl Index {
             path,
             conn: Mutex::new(conn),
             content_search: Arc::new(AtomicBool::new(true)),
+            ocr_enabled: Arc::new(AtomicBool::new(ocr_enabled)),
             memo: Default::default(),
         })
     }
@@ -703,6 +708,53 @@ impl Index {
 
     pub fn content_search_enabled(&self) -> bool {
         self.content_search.load(Ordering::Acquire)
+    }
+
+    /// Apply the OCR preference and invalidate cached OCR-derived text when
+    /// the preference changes. Short PDF text-layer rows are also cleared on
+    /// enable so a scanned PDF can be tried again after OCR was off.
+    pub fn set_ocr_enabled(&self, enabled: bool) -> Result<()> {
+        let mut conn = self.writer()?;
+        let was_enabled = get_meta_i64(&conn, "ocr_enabled")?.unwrap_or(1) != 0;
+        let previous = self.ocr_enabled.swap(enabled, Ordering::AcqRel);
+        let result = (|| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            set_meta(&tx, "ocr_enabled", if enabled { 1 } else { 0 })?;
+            if enabled && !was_enabled {
+                tx.execute(
+                    "DELETE FROM vectors WHERE id IN (
+                        SELECT c.id FROM content c JOIN files f ON f.id = c.id
+                        WHERE c.ocr = 1 OR (f.ext = 'pdf' AND length(c.body) < 40)
+                    )",
+                    [],
+                )?;
+                tx.execute(
+                    "DELETE FROM content WHERE ocr = 1 OR id IN (
+                        SELECT c.id FROM content c JOIN files f ON f.id = c.id
+                        WHERE f.ext = 'pdf' AND length(c.body) < 40
+                    )",
+                    [],
+                )?;
+            } else if !enabled && was_enabled {
+                tx.execute(
+                    "DELETE FROM vectors WHERE id IN (SELECT id FROM content WHERE ocr = 1)",
+                    [],
+                )?;
+                tx.execute("DELETE FROM content WHERE ocr = 1", [])?;
+            }
+            tx.commit()?;
+            Ok::<_, anyhow::Error>(())
+        })();
+        if result.is_err() {
+            self.ocr_enabled.store(previous, Ordering::Release);
+        }
+        result?;
+        self.forget_memos();
+        Ok(())
+    }
+
+    pub fn ocr_enabled(&self) -> bool {
+        self.ocr_enabled.load(Ordering::Acquire)
     }
 
     pub fn path(&self) -> &Path {

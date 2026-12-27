@@ -252,6 +252,34 @@ fn ocr_and_collections() {
     assert_eq!(stats.iter().find(|s| s.id == "resumes").unwrap().files, 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn failed_ocr_is_reported_and_the_same_image_is_retryable() {
+    let _turn = CONTENT.lock().unwrap_or_else(|e| e.into_inner());
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let image = home.join("Pictures/receipt.jpg");
+    touch(&image, &vec![b'R'; 30 * 1024]);
+    let helper = dir.path().join("fake-ocr");
+    touch(&helper, b"#!/bin/sh\nexit 7\n");
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    let cfg = Config { roots: vec![home.clone()], ..Config::default() };
+    scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    set_ocr_helper(Some(helper.clone()));
+    let failed = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    assert_eq!((failed.read, failed.failed), (1, 1));
+    assert_eq!(index.content(1).unwrap(), None);
+
+    fs::write(&helper, "#!/bin/sh\necho '发票识别结果'\n".as_bytes()).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let retried = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    set_ocr_helper(None);
+    assert_eq!((retried.read, retried.failed, retried.with_text), (1, 0, 1));
+    assert_eq!(q(&index, "识别结果"), vec!["receipt.jpg"]);
+}
+
 #[test]
 fn timeline_by_month() {
     let (dir, index, cfg) = setup();
