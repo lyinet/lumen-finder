@@ -1,0 +1,162 @@
+use lumen_core::{config::UiLanguage, Config, SavedSearch, UserCollection};
+use std::{fs, hint::black_box, time::Instant};
+
+fn settings(count: usize) -> Config {
+    let mut cfg = Config {
+        roots: vec!["/Documents".into()],
+        ..Config::default()
+    };
+    for i in 0..count {
+        cfg.excluded_names.push(format!("Cache-{i}"));
+        cfg.saved_searches.push(SavedSearch {
+            id: format!("search-{i}"),
+            name: format!("账单 {i}"),
+            query: format!("invoice \"{i}\" after:2025"),
+            kinds: vec!["pdf".into()],
+            sort: "recent".into(),
+            semantic: i % 2 == 0,
+        });
+        cfg.user_collections.push(UserCollection {
+            id: format!("collection-{i}"),
+            name: format!("檔案 {i}"),
+            query: format!("project-{i}"),
+            kinds: vec!["document".into(), "pdf".into()],
+            sort: "name".into(),
+            semantic: false,
+        });
+    }
+    cfg
+}
+
+#[test]
+fn legacy_defaults_and_exclusions_survive_a_preference_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    fs::write(&path, "{}").unwrap();
+    let mut cfg = Config::load(&path);
+    assert_eq!(
+        serde_json::to_value(&cfg).unwrap(),
+        serde_json::to_value(Config::default()).unwrap()
+    );
+    assert_eq!(cfg.language, UiLanguage::English);
+    cfg.roots.clear();
+    cfg.excluded_names.clear();
+    cfg.save(&path).unwrap();
+    let mut cfg = Config::load(&path);
+    assert!(cfg.roots.is_empty() && cfg.excluded_names.is_empty());
+    cfg.excluded_names = [" .git ", ".git", "*.log", ".git", " 研究 "]
+        .map(String::from)
+        .to_vec();
+    cfg.language = UiLanguage::Traditional;
+    cfg.save(&path).unwrap();
+    assert_eq!(cfg.excluded_names[0], " .git ");
+    let restored = Config::load(&path);
+    assert_eq!(restored.excluded_names, [".git", "*.log", ".git", "研究"]);
+    assert_eq!(restored.language, UiLanguage::Traditional);
+    let before = fs::read(&path).unwrap();
+    assert_eq!(before, serde_json::to_vec(&restored).unwrap());
+    cfg.excluded_names.push("bad/path".into());
+    assert!(cfg.save(&path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn editing_a_preference_preserves_the_scan_guard_and_saved_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut legacy = settings(2);
+    legacy.roots = vec!["relative".into()];
+    fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+    let mut cfg = Config::load(&path);
+    assert!(cfg.scope_needs_review);
+    cfg.language = UiLanguage::Simplified;
+    cfg.save(&path).unwrap();
+    cfg.save(&path).unwrap();
+    let reopened = Config::load(&path);
+    assert_eq!(reopened.language, UiLanguage::Simplified);
+    assert!(reopened.scope_needs_review && reopened.roots.is_empty());
+    assert!(!reopened.content_search && !reopened.ocr && !reopened.semantic);
+    assert_eq!(reopened.saved_searches, legacy.saved_searches);
+    assert_eq!(reopened.user_collections, legacy.user_collections);
+}
+
+#[cfg(unix)]
+#[test]
+fn repeated_save_checks_current_bytes_and_preserves_atomic_replacement() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut cfg = settings(3);
+    cfg.save(&path).unwrap();
+    let original = fs::File::open(&path).unwrap();
+    let inode = original.metadata().unwrap().ino();
+    cfg.save(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+
+    // A different writer can replace a preference with one of the same length.
+    let mut other = cfg.clone();
+    other.language = UiLanguage::Simplified;
+    other.save(&path).unwrap();
+    assert_ne!(fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(
+        fs::metadata(&path).unwrap().len(),
+        original.metadata().unwrap().len()
+    );
+    assert_eq!(Config::load(&path).language, UiLanguage::Simplified);
+    cfg.save(&path).unwrap();
+    assert_eq!(Config::load(&path).language, UiLanguage::English);
+
+    let link = dir.path().join("alias.json");
+    symlink(&path, &link).unwrap();
+    cfg.save(&link).unwrap();
+    assert!(!link.is_symlink());
+    fs::remove_file(&path).unwrap();
+    cfg.language = UiLanguage::Traditional;
+    cfg.save(&path).unwrap();
+    assert_eq!(Config::load(&path).language, UiLanguage::Traditional);
+}
+
+#[test]
+#[ignore = "short on-disk settings benchmark"]
+fn settings_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    for count in [0, 100] {
+        let mut cfg = settings(count);
+        cfg.save(&path).unwrap();
+        let reads = if count == 0 { 128 } else { 8 };
+        let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+        for round in 0..=7 {
+            let start = Instant::now();
+            for _ in 0..reads {
+                black_box(Config::load(&path));
+            }
+            let read = start.elapsed() / reads;
+            cfg.background_paused = !cfg.background_paused;
+            let start = Instant::now();
+            cfg.save(&path).unwrap();
+            let changed = start.elapsed();
+            assert_eq!(Config::load(&path).background_paused, cfg.background_paused);
+            let start = Instant::now();
+            cfg.save(&path).unwrap();
+            let repeated = start.elapsed();
+            assert_eq!(
+                serde_json::to_value(Config::load(&path)).unwrap(),
+                serde_json::to_value(&cfg).unwrap()
+            );
+            if round > 0 {
+                for (group, time) in samples.iter_mut().zip([read, changed, repeated]) {
+                    group.push(time);
+                }
+            }
+        }
+        let medians = samples.map(|mut group| {
+            group.sort_unstable();
+            group[group.len() / 2]
+        });
+        eprintln!(
+            "count={count} bytes={} read/changed/repeated p50={medians:?}",
+            fs::metadata(&path).unwrap().len()
+        );
+    }
+}

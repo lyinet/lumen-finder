@@ -67,6 +67,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Settings and preferences / 设置与偏好 / 設定與偏好**
+  **EN** Lumen now saves compact JSON and skips rewriting an identical settings file. Reading existing settings avoids rebuilding the default folder list and exclusion rules when the file already contains them. Older settings remain readable. Changes still use a synced temporary file and atomic replacement.
+  **简** 设置改用紧凑的 JSON 保存，文件内容完全相同时跳过写盘。读取时，若文件中已有扫描目录和排除规则，就不再构造对应的默认列表。旧版设置仍可读取。实际修改仍会先同步临时文件，再原子替换原文件。
+  **繁** 設定改用精簡的 JSON 儲存，檔案內容完全相同時略過寫入。讀取時，若檔案中已有掃描資料夾和排除規則，就不再建立對應的預設清單。舊版設定仍可讀取。實際修改仍會先同步暫存檔，再以原子操作取代原檔。
+
 - **CLI query responses**
   **EN** `search`, `s` and `ask` now write compact, single-line JSON with `--json`. Alfred reuses each file path for opening, previewing and revealing the file. Both formats preserve result order.
   **简** `search`、`s` 和 `ask` 使用 `--json` 时输出紧凑的单行 JSON。Alfred 在生成打开、预览和定位操作时复用同一条文件路径。两种格式都保留原有结果顺序。

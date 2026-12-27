@@ -888,8 +888,7 @@ fn set_options(
     // UI while the running settings kept the new value, and the next
     // successful save wrote it to disk anyway. The lock is held throughout,
     // so two changes at once cannot save over each other.
-    let previous = state.config.lock().unwrap().clone();
-    let cfg = {
+    let (cfg, previous) = {
         let mut running = state.config.lock().unwrap();
         let mut cfg = running.clone();
         if cfg.scope_needs_review
@@ -966,8 +965,10 @@ fn set_options(
             });
             let _ = app.emit("app://content-search", cfg.content_search);
         }
-        *running = cfg.clone();
-        cfg
+        // Keep the exact settings we replaced for rollback, without taking a
+        // second lock or copying both preset lists into another snapshot.
+        let previous = std::mem::replace(&mut *running, cfg.clone());
+        (cfg, previous)
     };
     // Saved: now the changes take effect.
     if let Some(v) = ocr {
@@ -976,7 +977,7 @@ fn set_options(
             tasks.semantic.stop();
         });
         if let Err(e) = state.index.set_ocr_enabled(v) {
-            if let Err(rollback) = save_config(&state, |cfg| *cfg = previous.clone()) {
+            if let Err(rollback) = save_config(&state, |cfg| *cfg = previous) {
                 log::error!("could not roll back OCR preference after index failure: {rollback}");
             }
             return Err(err(e));
@@ -993,7 +994,7 @@ fn set_options(
             change_tasks(&app, |tasks| tasks.semantic.stop());
             if let Err(e) = lumen_core::semantic::clear_vectors(&state.index) {
                 use_semantic(previous.semantic);
-                if let Err(rollback) = save_config(&state, |cfg| *cfg = previous.clone()) {
+                if let Err(rollback) = save_config(&state, |cfg| *cfg = previous) {
                     log::error!("could not roll back semantic preference after vector cleanup failure: {rollback}");
                 }
                 return Err(err(e));

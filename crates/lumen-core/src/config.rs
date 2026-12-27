@@ -39,9 +39,10 @@ impl UiLanguage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default = "Config::scalar_defaults")]
 pub struct Config {
     /// Folders to scan, recursively.
+    #[serde(default = "default_roots")]
     pub roots: Vec<PathBuf>,
     /// Never authorize reconciliation from a missing or damaged scope.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -50,6 +51,7 @@ pub struct Config {
     pub excluded_paths: Vec<PathBuf>,
     /// Folder names never entered, anywhere. An entry like "*.log" (v0.8)
     /// skips every file with that extension instead.
+    #[serde(default = "default_excluded_names")]
     pub excluded_names: Vec<String>,
     /// Smallest file worth indexing, in bytes (skips thumbnails, stubs).
     pub min_size: u64,
@@ -268,9 +270,28 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             roots: default_roots(),
+            excluded_names: default_excluded_names(),
+            ..Self::scalar_defaults()
+        }
+    }
+}
+
+fn default_excluded_names() -> Vec<String> {
+    DEFAULT_EXCLUDED_NAMES
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+impl Config {
+    // Serde constructs the container default even for a complete file. Only
+    // look up HOME and allocate the built-in rules when those keys are absent.
+    fn scalar_defaults() -> Self {
+        Config {
+            roots: Vec::new(),
             scope_needs_review: false,
             excluded_paths: Vec::new(),
-            excluded_names: DEFAULT_EXCLUDED_NAMES.iter().map(|s| s.to_string()).collect(),
+            excluded_names: Vec::new(),
             min_size: 1,
             include_hidden: false,
             content_search: true,
@@ -474,21 +495,27 @@ impl Config {
         // actually resolves recovery on the next launch. Keep dot-prefixed
         // directory names such as `.git` intact. The Settings input converts
         // a newly typed `.log` to `*.log` before it reaches this config.
-        cfg.excluded_names = cfg
-            .excluded_names
-            .iter()
-            .filter_map(|n| {
-                let n = n.trim();
-                normalize_excluded_name(n).map(|_| n.to_string())
-            })
-            .collect();
-        cfg.excluded_names.dedup();
+        cfg.clean_excluded_names();
         let before = cfg.excluded_paths.len();
         cfg.excluded_paths.retain(|p| Self::valid_scope_path(p));
         if cfg.scope_needs_review || cfg.excluded_paths.len() != before || cfg.roots.iter().any(|p| !Self::valid_scope_path(p)) {
             return cfg.unconfirmed();
         }
         cfg
+    }
+
+    fn clean_excluded_names(&mut self) {
+        self.excluded_names.retain_mut(|name| {
+            let trimmed = name.trim();
+            if parse_excluded_name(trimmed).is_none() {
+                return false;
+            }
+            if trimmed.len() != name.len() {
+                *name = trimmed.to_owned();
+            }
+            true
+        });
+        self.excluded_names.dedup();
     }
 
     pub fn valid_scope_path(p: &Path) -> bool {
@@ -524,27 +551,59 @@ impl Config {
         }
     }
 
-    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        use std::io::Write;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+    fn encode_for_save(&self) -> anyhow::Result<Vec<u8>> {
         // Use the same validation for both directions. A rejected change
         // must leave the last usable settings file and runtime scope intact.
-        if self.roots.iter().chain(&self.excluded_paths).any(|p| !Self::valid_scope_path(p))
-            || self.excluded_names.iter().any(|n| normalize_excluded_name(n).is_none())
+        if self
+            .roots
+            .iter()
+            .chain(&self.excluded_paths)
+            .any(|p| !Self::valid_scope_path(p))
             || !Self::valid_hotkey(&self.hotkey)
         {
             return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
         }
-        if let Some(dir) = path.parent() {
+        let mut previous = None;
+        let mut cleanup = false;
+        for name in &self.excluded_names {
+            let trimmed = name.trim();
+            if parse_excluded_name(trimmed).is_none() {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
+            }
+            cleanup |= trimmed.len() != name.len() || previous == Some(trimmed);
+            previous = Some(trimmed);
+        }
+        // Normal edits can serialize the existing search and collection lists
+        // directly. Only callers supplying untrimmed or duplicate rules need a copy.
+        if !cleanup {
+            return Ok(serde_json::to_vec(self)?);
+        }
+        let mut persisted = self.clone();
+        persisted.clean_excluded_names();
+        Ok(serde_json::to_vec(&persisted)?)
+    }
+
+    /// Atomically replace changed settings. Identical regular files keep their
+    /// existing modification time.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let json = self.encode_for_save()?;
+        // Recheck the actual file, even if the in-memory preference did not
+        // change. A missing, externally edited or symlinked path needs a save.
+        if let Ok(meta) = path.symlink_metadata() {
+            if meta.is_file()
+                && meta.len() == json.len() as u64
+                && std::fs::read(path).is_ok_and(|current| current == json)
+            {
+                return Ok(());
+            }
+        } else if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         // Readers see the last complete file or the new one. A leftover
         // temporary file after a crash shouldn't block future saves.
-        let mut persisted = self.clone();
-        persisted.excluded_names = self.excluded_names.iter().map(|n| n.trim().to_string()).collect();
-        persisted.excluded_names.dedup();
-        let json = serde_json::to_string_pretty(&persisted)?;
         let (tmp, mut file) = loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let tmp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
@@ -554,7 +613,10 @@ impl Config {
                 Err(e) => return Err(e.into()),
             }
         };
-        let saved = file.write_all(json.as_bytes()).and_then(|_| file.sync_all()).and_then(|_| std::fs::rename(&tmp, path));
+        let saved = file
+            .write_all(&json)
+            .and_then(|_| file.sync_all())
+            .and_then(|_| std::fs::rename(&tmp, path));
         if saved.is_err() {
             let _ = std::fs::remove_file(tmp);
         }
@@ -618,27 +680,32 @@ impl Config {
 /// value remains a folder-name rule. Paths and wildcard folder names are
 /// rejected because they can never match a single directory component.
 pub fn normalize_excluded_name(raw: &str) -> Option<String> {
-    let mut value = raw.trim().to_string();
-    if value.is_empty() {
-        return None;
+    match parse_excluded_name(raw.trim())? {
+        Exclusion::Directory(name) => Some(name.to_owned()),
+        Exclusion::Extension(ext) => Some(format!("*.{ext}")),
     }
-    if value.starts_with('.')
-        && value.len() > 1
-        && !value[1..].contains(['.', '/', '\\', '*'])
-        && !value[1..].chars().any(char::is_whitespace)
-    {
-        value.insert(0, '*');
-    }
-    if let Some(ext) = value.strip_prefix("*.") {
-        return (!ext.is_empty()
+}
+
+enum Exclusion<'a> {
+    Directory(&'a str),
+    Extension(&'a str),
+}
+
+// Settings I/O only needs validation. Only the input field expands ".log".
+fn parse_excluded_name(value: &str) -> Option<Exclusion<'_>> {
+    let valid_ext = |ext: &str| {
+        !ext.is_empty()
             && !ext.contains(['.', '/', '\\', '*'])
-            && !ext.chars().any(char::is_whitespace))
-        .then_some(value);
+            && !ext.chars().any(char::is_whitespace)
+    };
+    if let Some(ext) = value.strip_prefix("*.") {
+        return valid_ext(ext).then_some(Exclusion::Extension(ext));
     }
-    if value == "." || value == ".." || value.contains(['/', '\\', '*', '\0']) {
-        return None;
+    if let Some(ext) = value.strip_prefix('.').filter(|ext| valid_ext(ext)) {
+        return Some(Exclusion::Extension(ext));
     }
-    Some(value)
+    (!matches!(value, "" | "." | "..") && !value.contains(['/', '\\', '*', '\0']))
+        .then_some(Exclusion::Directory(value))
 }
 
 #[derive(Debug, Clone)]
