@@ -1,0 +1,346 @@
+use super::*;
+use crate::{FileRecord, Kind};
+use std::io::Write;
+
+// Finish delayed writes before taking the preview's change-time snapshot.
+fn write(path: impl AsRef<Path>, data: &[u8]) {
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(data).unwrap();
+    file.sync_all().unwrap();
+}
+
+fn copies(dir: &Path, n: usize, data: &[u8]) -> DuplicateGroup {
+    fs::create_dir_all(dir).unwrap();
+    let dir = dir.canonicalize().unwrap(); // macOS temporary roots can start with /var
+    let size = data.len() as i64;
+    let files = (0..n)
+        .map(|i| {
+            let path = dir.join(format!("file-{i}"));
+            write(&path, data);
+            FileRecord {
+                id: i as i64,
+                path: path.to_str().unwrap().to_string(),
+                size,
+                name: format!("file-{i}"),
+                kind: Kind::Document,
+                parent: String::new(),
+                ext: String::new(),
+                mtime: 0,
+                offline: false,
+                cloud: false,
+                provider: None,
+                snippet: None,
+                ocr: false,
+            }
+        })
+        .collect();
+    // Independently construct the cached detection key for each size class.
+    let mut h = blake3::Hasher::new();
+    if data.len() <= 3 * 256 * 1024 {
+        h.update(&size.to_le_bytes());
+    }
+    h.update(data);
+    let digest = h.finalize().to_hex()[..32].to_string();
+    DuplicateGroup {
+        size,
+        files,
+        wasted: size * (n as i64 - 1),
+        digest,
+    }
+}
+
+fn choice(keep: usize) -> DuplicateChoice {
+    DuplicateChoice { group: 0, keep }
+}
+
+fn never_trash(_: &str) -> io::Result<()> {
+    panic!("a rejected group must never reach Trash")
+}
+
+fn move_aside(path: &str) -> io::Result<()> {
+    fs::rename(path, format!("{path}.trashed"))
+}
+
+fn rejected(review: &mut DuplicateReview, rev: u64, keep: usize, file: Option<usize>, reason: Reason) {
+    let result = review.cleanup(rev, &[choice(keep)], never_trash).pop().unwrap();
+    assert!(result.moved.is_empty());
+    let issue = result.issue.unwrap();
+    assert_eq!((issue.file, issue.reason), (file, reason));
+}
+
+#[test]
+fn missing_keeper_or_last_target_rejects_the_entire_group() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in [0, 2] {
+        let g = copies(dir.path(), 3, b"original");
+        let mut review = DuplicateReview::default();
+        let rev = review.replace(std::slice::from_ref(&g));
+        move_aside(&g.files[i].path).unwrap();
+        rejected(&mut review, rev, 0, Some(i), Reason::Missing);
+        assert_eq!(fs::read(&g.files[1].path).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn changed_keeper_or_last_target_rejects_the_entire_group() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in [0, 2] {
+        for data in [b"new".as_slice(), b"modified"] {
+            let g = copies(dir.path(), 3, b"original");
+            let mut review = DuplicateReview::default();
+            let rev = review.replace(std::slice::from_ref(&g));
+            fs::write(&g.files[i].path, data).unwrap();
+            rejected(&mut review, rev, 0, Some(i), Reason::Changed);
+        }
+    }
+}
+
+#[test]
+fn full_digest_catches_stale_cache_even_if_all_copies_now_match_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = vec![7; 1024 * 1024];
+    let g = copies(dir.path(), 2, &data);
+    data[300 * 1024] = 8; // outside head, middle and tail
+    for f in &g.files {
+        write(&f.path, &data);
+    }
+    // The metadata at preview time already reflects the new bytes.
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(&[g]);
+    // Both changed. The target is read first so the keeper is checked last.
+    rejected(&mut review, rev, 1, Some(0), Reason::Changed);
+}
+
+#[test]
+fn cached_small_target_is_checked_against_the_detection_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let g = copies(dir.path(), 3, b"before");
+    write(&g.files[2].path, b"after!");
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(&[g]);
+    rejected(&mut review, rev, 0, Some(2), Reason::Changed);
+}
+
+#[test]
+fn offline_volume_and_evicted_files_cannot_authorize_a_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let mut g = copies(dir.path(), 2, b"original");
+    g.files[0].path = format!("/Volumes/lumen-absent-{}/copy", std::process::id());
+    let rev = review.replace(&[g]);
+    rejected(&mut review, rev, 0, Some(0), Reason::Offline);
+
+    let mut g = copies(dir.path(), 2, b"original");
+    g.files[1].offline = true;
+    let rev = review.replace(&[g]);
+    rejected(&mut review, rev, 0, Some(1), Reason::Offline);
+
+    let mut g = copies(dir.path(), 2, b"original");
+    let placeholder = dir.path().canonicalize().unwrap().join(".cloud.icloud");
+    fs::rename(&g.files[1].path, &placeholder).unwrap();
+    g.files[1].path = placeholder.to_str().unwrap().to_string();
+    let rev = review.replace(&[g]);
+    rejected(&mut review, rev, 0, Some(1), Reason::Unavailable);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_same_content_replacements_are_not_independent_verified_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let g = copies(dir.path(), 2, b"original");
+    let a = &g.files[0].path;
+    let b = &g.files[1].path;
+    let rev = review.replace(std::slice::from_ref(&g));
+    fs::rename(a, dir.path().join("old")).unwrap();
+    write(a, b"original");
+    rejected(&mut review, rev, 0, Some(0), Reason::Changed);
+
+    let rev = review.replace(std::slice::from_ref(&g));
+    fs::rename(a, dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(b, a).unwrap();
+    rejected(&mut review, rev, 0, Some(0), Reason::Symlink);
+
+    fs::rename(a, dir.path().join("link")).unwrap();
+    fs::hard_link(b, a).unwrap();
+    let rev = review.replace(&[g]);
+    rejected(&mut review, rev, 0, Some(0), Reason::Alias);
+}
+
+#[test]
+fn keeps_the_selected_copy_and_moves_only_verified_targets_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    for len in [8, 3 * 256 * 1024, 3 * 256 * 1024 + 1, 5 * 1024 * 1024] {
+        let data = vec![9; len];
+        let g = copies(&dir.path().join(len.to_string()), 3, &data);
+        let rev = review.replace(std::slice::from_ref(&g));
+        let result = review.cleanup(rev, &[choice(1)], move_aside).pop().unwrap();
+        assert!(result.issue.is_none());
+        assert_eq!(result.moved, [0, 2]);
+        assert_eq!(fs::read(&g.files[1].path).unwrap(), data);
+        for i in result.moved {
+            let path = &g.files[i].path;
+            assert!(!Path::new(path).exists());
+            assert_eq!(fs::read(format!("{path}.trashed")).unwrap(), data);
+        }
+        rejected(&mut review, rev, 0, None, Reason::Stale);
+    }
+}
+
+#[test]
+fn rejects_stale_revisions_conflicting_choices_and_invalid_keepers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let g = copies(dir.path(), 2, b"original");
+    let old = review.replace(std::slice::from_ref(&g));
+    let rev = review.replace(&[g]);
+    rejected(&mut review, old, 0, None, Reason::Stale);
+    let results = review.cleanup(rev, &[choice(0), choice(1)], never_trash);
+    assert!(results
+        .iter()
+        .all(|r| r.issue.as_ref().unwrap().reason == Reason::Stale));
+    rejected(&mut review, rev, 2, None, Reason::Stale);
+    let rev = review.replace(&[copies(dir.path(), 1, b"only")]);
+    rejected(&mut review, rev, 0, None, Reason::Stale);
+}
+
+#[test]
+fn valid_groups_still_run_and_a_trash_error_reports_only_real_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = copies(&dir.path().join("bad"), 2, b"original");
+    let good = copies(&dir.path().join("good"), 4, b"other");
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(&[bad.clone(), good.clone()]);
+    move_aside(&bad.files[0].path).unwrap();
+    let choices = [choice(0), DuplicateChoice { group: 1, keep: 0 }];
+    let results = review.cleanup(rev, &choices, |p| {
+        if p == good.files[2].path {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        move_aside(p)
+    });
+    assert_eq!(results[0].issue.as_ref().unwrap().reason, Reason::Missing);
+    assert!(results[0].moved.is_empty());
+    assert_eq!(results[1].moved, [1]);
+    assert_eq!(results[1].issue.as_ref().unwrap().reason, Reason::TrashFailed);
+    for i in [0, 2, 3] {
+        assert_eq!(fs::read(&good.files[i].path).unwrap(), b"other");
+    }
+}
+
+#[test]
+fn rechecks_keeper_between_individual_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let g = copies(dir.path(), 3, b"original");
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(std::slice::from_ref(&g));
+    let results = review.cleanup(rev, &[choice(0)], |p| {
+        move_aside(p)?;
+        move_aside(&g.files[0].path)
+    });
+    assert_eq!(results[0].moved, [1]);
+    assert_eq!(results[0].issue.as_ref().unwrap().reason, Reason::Missing);
+    assert_eq!(fs::read(&g.files[2].path).unwrap(), b"original");
+}
+
+#[test]
+fn a_skipped_group_does_not_block_an_independent_group_or_consume_unselected_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let groups = ["first", "second", "third"].map(|name| copies(&dir.path().join(name), 2, name.as_bytes()));
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(&groups);
+    write(&groups[0].files[1].path, b"changed");
+    let choices = [choice(0), DuplicateChoice { group: 1, keep: 1 }];
+    let results = review.cleanup(rev, &choices, move_aside);
+    assert_eq!(results[0].issue.as_ref().unwrap().reason, Reason::Changed);
+    assert!(groups[0].files.iter().all(|f| Path::new(&f.path).is_file()));
+    assert_eq!(results[1].moved, [0]);
+    assert!(results[1].issue.is_none());
+    assert!(groups[2].files.iter().all(|f| Path::new(&f.path).is_file()));
+    let remaining = review.cleanup(rev, &[DuplicateChoice { group: 2, keep: 0 }], move_aside);
+    assert_eq!(remaining[0].moved, [1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinked_parents_even_when_the_file_identity_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut review = DuplicateReview::default();
+    let mut g = copies(&root.join("original"), 2, b"original");
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root.join("original"), &link).unwrap();
+    g.files[1].path = link.join("file-1").to_str().unwrap().to_string();
+    let rev = review.replace(&[g]);
+    rejected(&mut review, rev, 0, Some(1), Reason::Symlink);
+
+    let g = copies(&root.join("before"), 2, b"original");
+    let rev = review.replace(&[g]);
+    fs::rename(root.join("before"), root.join("after")).unwrap();
+    std::os::unix::fs::symlink(root.join("after"), root.join("before")).unwrap();
+    rejected(&mut review, rev, 0, Some(0), Reason::Symlink);
+}
+
+#[test]
+fn repeated_paths_are_rejected_within_and_across_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let mut g = copies(dir.path(), 2, b"original");
+    g.files[1].path = g.files[0].path.clone();
+    let rev = review.replace(&[g]);
+    rejected(&mut review, rev, 0, Some(0), Reason::Alias);
+
+    let a = copies(&dir.path().join("a"), 2, b"original");
+    let mut b = copies(&dir.path().join("b"), 2, b"original");
+    b.files[1].path = a.files[0].path.clone();
+    let rev = review.replace(&[a, b]);
+    let choices = [choice(0), DuplicateChoice { group: 1, keep: 0 }];
+    let results = review.cleanup(rev, &choices, never_trash);
+    assert!(results
+        .iter()
+        .all(|r| r.issue.as_ref().unwrap().reason == Reason::Alias));
+}
+
+#[test]
+fn same_length_edits_after_one_move_protect_the_remaining_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    for changed in [0, 2] {
+        let g = copies(&dir.path().join(changed.to_string()), 3, b"original");
+        let mut review = DuplicateReview::default();
+        let rev = review.replace(std::slice::from_ref(&g));
+        let results = review.cleanup(rev, &[choice(0)], |p| {
+            move_aside(p)?;
+            write(&g.files[changed].path, b"modified");
+            Ok::<_, io::Error>(())
+        });
+        assert_eq!(results[0].moved, [1]);
+        let issue = results[0].issue.as_ref().unwrap();
+        assert_eq!((issue.file, issue.reason), (Some(changed), Reason::Changed));
+        assert!(Path::new(&g.files[2].path).is_file());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_mount_directory_is_not_a_mounted_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mount = dir.path().join("unmounted");
+    fs::create_dir(&mount).unwrap();
+    assert_eq!(check_volume(&mount), Err(Reason::Offline));
+}
+
+#[test]
+fn stale_offline_row_cannot_let_another_group_move_its_keeper() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut offline = copies(&dir.path().join("offline"), 2, b"original");
+    let other = copies(&dir.path().join("other"), 2, b"original");
+    offline.files[0].path = other.files[1].path.clone();
+    offline.files[0].offline = true;
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(&[offline, other]);
+    let choices = [choice(0), DuplicateChoice { group: 1, keep: 0 }];
+    let results = review.cleanup(rev, &choices, never_trash);
+    assert_eq!(results[0].issue.as_ref().unwrap().reason, Reason::Offline);
+    assert_eq!(results[1].issue.as_ref().unwrap().reason, Reason::Alias);
+}

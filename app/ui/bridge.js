@@ -43,7 +43,7 @@ function realBridge() {
     open: path => invoke('open_path', { path }),
     reveal: path => invoke('reveal', { path }),
     quickLook: path => invoke('quick_look', { path }),
-    trash: paths => invoke('trash_paths', { paths }),
+    trashDuplicates: (revision, choices) => invoke('trash_duplicates', { revision, choices }),
     setOptions: opts => invoke('set_options', opts),
     setHotkey: hotkey => invoke('set_hotkey', { hotkey }),
     openFdaSettings: () => invoke('open_fda_settings'),
@@ -140,7 +140,7 @@ function mockBridge() {
   let scanned = !location.hash.includes('first'), scanning = false
   let paused = location.hash.includes('paused')
   let fdaChecks = 0
-  let dupStop = false
+  let dupStop = false, dupRevision = 0, dupGroups = []
   const listeners = {}
   const COLS = [['invoices', /发票|invoice|收据/i], ['contracts', /合同|协议|contract/i], ['ids', /证件|护照|passport|身份证/i], ['screenshots', /^(Screenshot|截屏)/], ['resumes', /简历|resume/i]]
   const opts = { excluded_names: ['node_modules', '.git', 'Caches', '*.log'], pause_on_battery: true, content_search: true, ocr: true, include_external: true, hotkey: 'Alt+Space', quick_panel: true, launch_at_login: false, theme: 'auto', semantic: true }
@@ -244,7 +244,8 @@ function mockBridge() {
         const copies = 2 + (i % 3)
         groups.push({ size: f.size, wasted: f.size * (copies - 1), files: Array.from({ length: copies }, (_, j) => ({ ...f, id: f.id * 100 + j, parent: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}`, path: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}/${f.name}` })) })
       }
-      return groups.sort((a, b) => b.wasted - a.wasted)
+      dupGroups = groups.sort((a, b) => b.wasted - a.wasted)
+      return { revision: ++dupRevision, groups: dupGroups.slice() }
     },
     startScan: async () => {
       if (scanning) return
@@ -264,7 +265,16 @@ function mockBridge() {
       }, 90)
     },
     cancelScan: async () => {},
-    trash: async paths => { await new Promise(r => setTimeout(r, 350)); return { count: paths.length, bytes: paths.length * 6.4e8 } },
+    trashDuplicates: async (revision, choices) => {
+      await new Promise(r => setTimeout(r, 350))
+      return choices.map(({ group, keep }) => {
+        const files = revision === dupRevision && dupGroups[group]?.files
+        if (!files || !files[keep]) return { group, moved: [], issue: { reason: 'stale' } }
+        dupGroups[group] = null
+        if (group === 0 && location.hash.includes('dupes-offline')) return { group, moved: [], issue: { file: keep, reason: 'offline' } }
+        return { group, moved: files.map((_, i) => i).filter(i => i !== keep), issue: null }
+      })
+    },
     setOptions: async o => {
       if (o.language !== undefined) {
         const language = languagePreference(o.language)

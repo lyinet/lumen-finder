@@ -220,6 +220,9 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1
 .list .row + .row { border-top: 1px solid var(--line); }
 .list .row:hover { background: var(--panel-2); }
 .dupe { margin-bottom: 12px; }
+.dupe-notice:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; font-size: 13px; color: var(--text-2); }
+.dupe-issue { padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; background: var(--panel-2); }
+.dupe button:disabled { cursor: default; }
 .dupe-head { display: flex; justify-content: space-between; padding: 12px 14px; color: var(--text-2); font-size: 12px; border-bottom: 1px solid var(--line); }
 .dupe-head b { color: var(--accent-2); font-weight: 650; }
 

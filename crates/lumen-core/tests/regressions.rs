@@ -622,3 +622,52 @@ fn same_samples_different_content_are_not_duplicates() {
         assert_eq!(got, ["a.img", "d.img"]);
     }
 }
+
+/// Cached grouping, the desktop cleanup plan and the disk verifier must
+/// agree for both size classes, including changes outside sampled windows.
+#[test]
+fn cleanup_uses_the_original_duplicate_digest_even_when_the_cache_is_stale() {
+    use lumen_core::cleanup::{DuplicateChoice, DuplicateReview, Reason};
+    for len in [4096, 1024 * 1024] {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let paths = [root.join("a.img"), root.join("b.img")];
+        let mut data = vec![1; len];
+        let write = |path: &Path, bytes: &[u8]| {
+            use std::io::Write;
+            let mut file = fs::File::create(path).unwrap();
+            file.write_all(bytes).unwrap();
+            file.sync_all().unwrap();
+        };
+        for path in &paths {
+            write(path, &data);
+        }
+        let rows = paths.each_ref().map(|p| nf(p.to_str().unwrap(), Kind::Archive, len as i64, 1_700_000_000));
+        index.insert_files(&rows).unwrap();
+        let mut review = DuplicateReview::default();
+        let groups = index.duplicates(1, 10).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(serde_json::to_value(&groups[0]).unwrap().get("digest").is_none());
+        let rev = review.replace(&groups);
+        let choice = [DuplicateChoice { group: 0, keep: 1 }];
+        let results = review.cleanup(rev, &choice, |p| fs::rename(p, dir.path().join("trashed")));
+        assert_eq!(results[0].moved, [0]);
+        assert!(Path::new(&groups[0].files[1].path).is_file());
+        fs::rename(dir.path().join("trashed"), &groups[0].files[0].path).unwrap();
+
+        data[if len > 4096 { 300 * 1024 } else { 0 }] = 2;
+        // Change only the keeper and leave the target intact.
+        let keeper = Path::new(&groups[0].files[1].path);
+        write(keeper, &data);
+        let cached = index.duplicates(1, 10).unwrap();
+        assert_eq!(cached.len(), 1);
+        let keep = cached[0].files.iter().position(|f| Path::new(&f.path) == keeper).unwrap();
+        let choice = [DuplicateChoice { group: 0, keep }];
+        let rev = review.replace(&cached);
+        let results = review.cleanup(rev, &choice, |_| -> std::io::Result<()> { panic!("stale group") });
+        let issue = results[0].issue.as_ref().unwrap();
+        assert_eq!((issue.file, issue.reason), (Some(keep), Reason::Changed));
+        assert!(paths.iter().all(|p| p.is_file()));
+    }
+}

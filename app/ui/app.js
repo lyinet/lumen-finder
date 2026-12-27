@@ -460,8 +460,8 @@ async function viewDupes(v) {
   // Stop ends it (v0.9); fingerprints already taken are kept.
   $('#dupe-stop', sc).onclick = () => api.cancelDuplicates()
   const r = v.dataset.r
-  let groups
-  try { groups = await api.duplicates() } catch (e) {
+  let scan
+  try { scan = await api.duplicates() } catch (e) {
     if (state.view !== 'dupes' || v.dataset.r !== r) return
     const stopped = String(e).includes('cancelled')
     sc.innerHTML = `<div class="empty" style="padding:60px"><div><div class="big">${stopped ? T.dupes_stopped : esc(String(e))}</div><button class="btn small" id="dupe-again" style="margin-top:14px">${T.dupes_retry}</button></div></div>`
@@ -470,17 +470,24 @@ async function viewDupes(v) {
   }
   // Left (or left and came back) while it loaded: the page on screen is not this one.
   if (state.view !== 'dupes' || v.dataset.r !== r) return
+  const { revision, groups } = scan
   if (!groups.length) { sc.innerHTML = `<div class="empty" style="padding:60px"><div><div class="big">${T.dupes_none}</div></div></div>`; return }
-  let wasted = groups.reduce((a, g) => a + g.wasted, 0)
+  let busy = false, problems = 0
   const keep = groups.map(() => 0)
   const head = $('#dupe-total')
+  const notice = h('<div class="dupe-notice" role="status" hidden></div>')
+  sc.before(notice)
   const drawHead = () => {
+    const live = groups.map((_, i) => i).filter(i => !groups[i].done)
+    const wasted = live.reduce((a, i) => a + groups[i].wasted, 0)
     head.innerHTML = wasted > 0 ? `<button class="btn danger" id="dupe-all">${ICON.trash}${T.dupes_trash_all(bytes(wasted))}</button>` : ''
-    const b = $('#dupe-all'); if (b) armed(b, T.dupes_all_confirm, async () => {
-      const paths = [], live = []
-      groups.forEach((g, gi) => { if (g.done) return; live.push(gi); g.files.forEach((f, i) => i !== keep[gi] && paths.push(f.path)) })
-      if (await trash(paths)) live.forEach(gi => settle(gi))
-    })
+    const b = $('#dupe-all', head)
+    if (b) armed(b, T.dupes_all_confirm, () => cleanup(live))
+    notice.hidden = !problems
+    if (problems) {
+      notice.innerHTML = `<span>${T.dupes_review(problems)}</span><button class="btn small">${T.dupes_rescan}</button>`
+      $('button', notice).onclick = () => render()
+    }
   }
   sc.innerHTML = groups.map((g, gi) => `<div class="list dupe" data-g="${gi}" style="animation:rowIn .5s var(--ease) ${gi * 60}ms both">
     <div class="dupe-head"><span>${esc(g.files[0].name)} · ${T.dupes_copies(g.files.length)}</span>
@@ -489,26 +496,61 @@ async function viewDupes(v) {
   sc.querySelectorAll('.dupe').forEach(el => {
     const gi = Number(el.dataset.g)
     el.addEventListener('click', e => {
-      const k = e.target.closest('[data-keep]'); if (!k) return
+      const k = e.target.closest('[data-keep]'); if (!k || busy || groups[gi].done) return
       e.stopPropagation(); keep[gi] = Number(k.dataset.keep)
       el.querySelectorAll('[data-keep]').forEach(b => b.classList.toggle('on', b === k))
       el.querySelectorAll('.row').forEach((r, i) => r.classList.toggle('kept', i === keep[gi]))
     })
     el.querySelectorAll('.row')[0]?.classList.add('kept')
-    armed($('[data-trash]', el), T.dupes_confirm, async () => {
-      const g = groups[gi]
-      if (await trash(g.files.filter((_, i) => i !== keep[gi]).map(f => f.path))) settle(gi)
-    })
+    armed($('[data-trash]', el), T.dupes_confirm, () => cleanup([gi]))
   })
   drawHead()
-  function settle(gi) {
-    const g = groups[gi]; if (g.done) return
-    g.done = true; wasted -= g.wasted
-    const el = $(`.dupe[data-g="${gi}"]`, sc)
-    el.querySelectorAll('.row:not(.kept)').forEach(r => r.classList.add('gone'))
-    $('.dupe-acts', el).innerHTML = `<b class="ok">${ICON.check}${T.dupes_kept}</b>`
-    setTimeout(() => el.classList.add('done'), 700)
+
+  async function cleanup(indices) {
+    if (busy) return
+    busy = true
+    const choices = indices.map(group => ({ group, keep: keep[group] }))
+    sc.querySelectorAll('button').forEach(b => { b.disabled = true })
+    head.textContent = ''
+    notice.hidden = false
+    notice.textContent = T.dupes_checking
+    let results
+    try { results = await api.trashDuplicates(revision, choices) }
+    catch { results = [] } // The outcome is unknown. Require a new scan.
+    let count = 0, total = 0, firstIssue
+    for (const { group, keep } of choices) {
+      const g = groups[group], el = $(`.dupe[data-g="${group}"]`, sc)
+      const { moved, issue } = results.find(r => r.group === group) ?? { moved: [], issue: { reason: 'unknown' } }
+      g.done = true
+      const rows = el.querySelectorAll('.row')
+      for (const i of moved) rows[i].classList.add('gone')
+      count += moved.length
+      total += moved.length * g.size
+      const header = $('.dupe-head', el), acts = $('.dupe-acts', el)
+      if (moved.length) header.firstElementChild.textContent = `${g.files[keep].name} · ${T.dupes_copies(g.files.length - moved.length)}`
+      if (issue) {
+        problems++
+        acts.textContent = moved.length ? T.dupes_partial(moved.length) : issue.reason === 'unknown' ? '' : T.dupes_skipped
+        const file = g.files[issue.file]
+        const label = issue.file === keep ? T.dupes_keeper : T.dupes_target
+        const message = T.dupes_reason[issue.reason] || T.dupes_reason.unknown
+        const note = h('<div class="dupe-issue"></div>')
+        note.textContent = file ? `${message} ${label(shortPath(file.path))}` : message
+        header.after(note)
+        firstIssue ??= note.textContent
+      } else {
+        acts.innerHTML = `<b class="ok">${ICON.check}${T.dupes_kept}</b>`
+        setTimeout(() => el.classList.add('done'), 700)
+      }
+    }
+    if (count) toast(T.trashed(count, bytes(total)))
+    if (firstIssue && (state.view !== 'dupes' || v.dataset.r !== r)) toast(firstIssue)
+    sc.querySelectorAll('.dupe').forEach(el => {
+      if (!groups[el.dataset.g].done) el.querySelectorAll('button').forEach(b => { b.disabled = false })
+    })
+    busy = false
     drawHead()
+    if (count || firstIssue) refreshSnapshot().catch(() => {})
   }
 }
 
@@ -523,11 +565,6 @@ function armed(btn, confirmText, run, icon = ICON.trash) {
     }
     clearTimeout(t); btn.disabled = true; await run()
   }
-}
-async function trash(paths) {
-  if (!paths.length) return true
-  try { const r = await api.trash(paths); toast(T.trashed(r.count, bytes(r.bytes))); refreshSnapshot(); return true }
-  catch { toast(T.trash_fail); return false }
 }
 
 // ---- settings

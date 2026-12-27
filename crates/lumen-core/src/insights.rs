@@ -41,6 +41,10 @@ pub struct DuplicateGroup {
     pub files: Vec<FileRecord>,
     /// Bytes freed by keeping one copy.
     pub wasted: i64,
+    /// The whole-content key used to form this group. Keep it in Rust,
+    /// independent of both the UI and subsequent writes to the hash cache.
+    #[serde(skip)]
+    pub(crate) digest: String,
 }
 
 /// Untouched for this long counts as forgotten.
@@ -116,8 +120,8 @@ impl Index {
     }
 
     /// Same-content files. Candidates share a size; content is compared by a
-    /// sampled BLAKE3 fingerprint (head, middle, tail + size), cached per row
-    /// and invalidated automatically when the file changes.
+    /// sampled BLAKE3 fingerprint followed by a full hash for large matches.
+    /// Cached results are for discovery only. Recheck before moving a copy.
     pub fn duplicates(&self, min_size: i64, max_groups: usize) -> Result<Vec<DuplicateGroup>> {
         self.duplicates_cancellable(min_size, max_groups, &AtomicBool::new(false))
     }
@@ -207,7 +211,7 @@ impl Index {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            for ids in by_hash.into_values().filter(|v| v.len() > 1) {
+            for (digest, ids) in by_hash.into_iter().filter(|(_, v)| v.len() > 1) {
                 let files: Vec<FileRecord> = ids.iter().filter_map(|id| self.get(*id).ok().flatten()).collect();
                 // A copy can leave the index while this runs (the watcher):
                 // one file left is not a duplicate, and none would be -size wasted.
@@ -215,7 +219,7 @@ impl Index {
                     continue;
                 }
                 let wasted = size * (files.len() as i64 - 1);
-                groups.push(DuplicateGroup { size, files, wasted });
+                groups.push(DuplicateGroup { size, files, wasted, digest });
             }
             if groups.len() >= max_groups {
                 break;
@@ -232,9 +236,21 @@ const SAMPLE: u64 = 256 * 1024;
 /// Every byte of the file, a few MB at a time, giving up (with an
 /// `Interrupted` error, never a hash) once `cancel` is set.
 pub(crate) fn full_hash(path: &str, cancel: &AtomicBool) -> std::io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
+    hash_contents(&mut std::fs::File::open(path)?, None, cancel)
+}
+
+/// Reproduce the detection key on an already checked, freshly opened file.
+/// Small files use the size-prefixed fingerprint, large files the full hash.
+pub(crate) fn duplicate_digest(file: &mut std::fs::File, size: u64) -> std::io::Result<String> {
+    hash_contents(file, (size <= SAMPLE * 3).then_some(size), &AtomicBool::new(false))
+}
+
+fn hash_contents(f: &mut std::fs::File, prefix: Option<u64>, cancel: &AtomicBool) -> std::io::Result<String> {
     let mut h = blake3::Hasher::new();
-    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    if let Some(size) = prefix {
+        h.update(&size.to_le_bytes());
+    }
+    let mut buf = vec![0u8; if prefix.is_some() { SAMPLE as usize } else { 4 * 1024 * 1024 }];
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
@@ -252,19 +268,16 @@ pub(crate) fn full_hash(path: &str, cancel: &AtomicBool) -> std::io::Result<Stri
 
 fn fingerprint(path: &str, size: u64) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
+    if size <= SAMPLE * 3 {
+        return duplicate_digest(&mut f, size);
+    }
     let mut h = blake3::Hasher::new();
     h.update(&size.to_le_bytes());
     let mut buf = vec![0u8; SAMPLE as usize];
-    if size <= SAMPLE * 3 {
-        let mut all = Vec::with_capacity(size as usize);
-        f.read_to_end(&mut all)?;
-        h.update(&all);
-    } else {
-        for off in [0, size / 2 - SAMPLE / 2, size - SAMPLE] {
-            f.seek(SeekFrom::Start(off))?;
-            f.read_exact(&mut buf)?;
-            h.update(&buf);
-        }
+    for off in [0, size / 2 - SAMPLE / 2, size - SAMPLE] {
+        f.seek(SeekFrom::Start(off))?;
+        f.read_exact(&mut buf)?;
+        h.update(&buf);
     }
     Ok(h.finalize().to_hex()[..32].to_string())
 }

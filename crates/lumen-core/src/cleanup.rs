@@ -1,0 +1,304 @@
+//! Duplicate cleanup uses a single-use, server-side copy of each displayed
+//! group. A caller chooses a keeper, never paths, sizes or expected hashes.
+
+use crate::insights::{duplicate_digest, DuplicateGroup};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, Metadata, OpenOptions};
+use std::io;
+use std::path::Path;
+use std::time::SystemTime;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateChoice {
+    pub group: usize,
+    pub keep: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CleanupResult {
+    pub group: usize,
+    /// Positions actually moved. A later OS error cannot undo earlier moves.
+    pub moved: Vec<usize>,
+    pub issue: Option<CleanupIssue>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CleanupIssue {
+    pub file: Option<usize>,
+    pub reason: Reason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Stale,
+    Missing,
+    Changed,
+    Offline,
+    Unavailable,
+    Symlink,
+    Alias,
+    TrashFailed,
+}
+
+#[derive(Default)]
+pub struct DuplicateReview {
+    revision: u64,
+    groups: Vec<Option<Group>>,
+}
+
+struct Group {
+    size: u64,
+    digest: String,
+    files: Vec<Member>,
+}
+
+struct Member {
+    path: String,
+    snapshot: Result<Stamp, Reason>,
+}
+
+#[cfg(unix)]
+type Identity = (u64, u64);
+#[cfg(not(unix))]
+type Identity = std::path::PathBuf;
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    id: Identity,
+    modified: SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl DuplicateReview {
+    /// Call before returning the matching array to the view. Reject aliases
+    /// even across groups (e.g. a scan root and a link to that same root).
+    pub fn replace(&mut self, groups: &[DuplicateGroup]) -> u64 {
+        // Count paths even for stale or offline rows without a usable identity.
+        // Another group must never be allowed to move their chosen keeper.
+        let mut paths = HashMap::new();
+        let mut identities = HashMap::new();
+        self.groups = groups
+            .iter()
+            .map(|g| {
+                let size = u64::try_from(g.size).unwrap_or(0);
+                let files = g
+                    .files
+                    .iter()
+                    .map(|f| {
+                        *paths.entry(Path::new(&f.path)).or_insert(0usize) += 1;
+                        let snapshot = if f.offline {
+                            Err(Reason::Offline)
+                        } else if f.cloud {
+                            Err(Reason::Unavailable)
+                        } else if f.size != g.size || size == 0 {
+                            Err(Reason::Changed)
+                        } else {
+                            stamp(Path::new(&f.path), size)
+                        };
+                        if let Ok(s) = &snapshot {
+                            *identities.entry(s.id.clone()).or_insert(0usize) += 1;
+                        }
+                        Member {
+                            path: f.path.clone(),
+                            snapshot,
+                        }
+                    })
+                    .collect();
+                Some(Group {
+                    size,
+                    digest: g.digest.clone(),
+                    files,
+                })
+            })
+            .collect();
+        for file in self.groups.iter_mut().flatten().flat_map(|g| &mut g.files) {
+            if let Ok(s) = &file.snapshot {
+                if paths[Path::new(&file.path)] > 1 || identities[&s.id] > 1 {
+                    file.snapshot = Err(Reason::Alias);
+                }
+            }
+        }
+        self.revision += 1;
+        self.revision
+    }
+
+    /// The shell serializes calls through this mutable review. Invalid, stale
+    /// and replayed requests cannot target files from a different preview.
+    pub fn cleanup<E>(
+        &mut self,
+        revision: u64,
+        choices: &[DuplicateChoice],
+        mut trash: impl FnMut(&str) -> Result<(), E>,
+    ) -> Vec<CleanupResult> {
+        let mut seen = HashSet::new();
+        let valid = revision == self.revision && choices.iter().all(|c| seen.insert(c.group));
+        choices
+            .iter()
+            .map(|c| {
+                let mut moved = Vec::new();
+                let group = if valid {
+                    self.groups.get_mut(c.group).and_then(Option::take)
+                } else {
+                    None
+                };
+                let issue = match group {
+                    Some(g) if g.files.len() >= 2 && c.keep < g.files.len() => {
+                        g.execute(c.keep, &mut moved, &mut trash).err()
+                    }
+                    _ => Some(CleanupIssue {
+                        file: None,
+                        reason: Reason::Stale,
+                    }),
+                };
+                CleanupResult {
+                    group: c.group,
+                    moved,
+                    issue,
+                }
+            })
+            .collect()
+    }
+}
+
+impl Group {
+    fn execute<E>(
+        &self,
+        keep: usize,
+        moved: &mut Vec<usize>,
+        trash: &mut impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), CleanupIssue> {
+        let at = |i, reason| CleanupIssue { file: Some(i), reason };
+        let others = || (0..self.files.len()).filter(|&i| i != keep);
+        // Fail fast on offline or missing members before reading large files.
+        let check = |i: usize| self.files[i].check(self.size).map_err(|e| at(i, e));
+        for i in std::iter::once(keep).chain(others()) {
+            check(i)?;
+        }
+        let verify = |i: usize| self.files[i].verify(self.size, &self.digest).map_err(|e| at(i, e));
+        // Preflight the later targets. The first pair is verified in the
+        // loop below, so even a two-copy group reads each file only once.
+        for i in others().skip(1) {
+            verify(i)?;
+        }
+        for (step, i) in others().enumerate() {
+            // A prior move can take time. On a coarse-timestamp filesystem
+            // both files can change in place without a distinguishable stamp.
+            verify(i)?;
+            verify(keep)?;
+            if step == 0 {
+                // No moves until the whole group has passed. Recheck earlier
+                // paths in case one disappeared while the last pair was read.
+                for later in others().skip(1) {
+                    check(later)?;
+                }
+            }
+            check(i)?;
+            check(keep)?;
+            trash(&self.files[i].path).map_err(|_| at(i, Reason::TrashFailed))?;
+            moved.push(i);
+        }
+        Ok(())
+    }
+}
+
+impl Member {
+    fn check(&self, size: u64) -> Result<(), Reason> {
+        let expected = self.snapshot.as_ref().map_err(|&e| e)?;
+        if stamp(Path::new(&self.path), size)? != *expected {
+            return Err(Reason::Changed);
+        }
+        Ok(())
+    }
+
+    fn verify(&self, size: u64, digest: &str) -> Result<(), Reason> {
+        self.check(size)?;
+        let path = Path::new(&self.path);
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = options.open(path).map_err(io_reason)?;
+        let opened = file_stamp(path, size, file.metadata().map_err(io_reason)?)?;
+        if self.snapshot.as_ref() != Ok(&opened) || duplicate_digest(&mut file, size).map_err(io_reason)? != digest {
+            return Err(Reason::Changed);
+        }
+        self.check(size)
+    }
+}
+
+fn io_reason(err: io::Error) -> Reason {
+    if err.kind() == io::ErrorKind::NotFound {
+        Reason::Missing
+    } else {
+        Reason::Unavailable
+    }
+}
+
+fn stamp(path: &Path, size: u64) -> Result<Stamp, Reason> {
+    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(Reason::Unavailable);
+    }
+    if crate::config::volume_offline(path) {
+        return Err(Reason::Offline);
+    }
+    #[cfg(unix)]
+    if let Some(root) = crate::config::volume_root(path) {
+        check_volume(&root)?;
+    }
+    // symlink_metadata and O_NOFOLLOW alone protect only the last component.
+    // A directory replaced by a link to its old contents preserves file IDs.
+    for parent in path.ancestors().skip(1) {
+        if fs::symlink_metadata(parent).map_err(io_reason)?.is_symlink() {
+            return Err(Reason::Symlink);
+        }
+    }
+    file_stamp(path, size, fs::symlink_metadata(path).map_err(io_reason)?)
+}
+
+// An unmounted /Volumes drive can leave an ordinary directory behind.
+#[cfg(unix)]
+fn check_volume(root: &Path) -> Result<(), Reason> {
+    use std::os::unix::fs::MetadataExt;
+    let drive = fs::symlink_metadata(root).map_err(|_| Reason::Offline)?;
+    let parent = fs::metadata(root.parent().ok_or(Reason::Offline)?).map_err(|_| Reason::Offline)?;
+    if drive.is_symlink() {
+        return Err(Reason::Symlink);
+    }
+    if !drive.is_dir() || drive.dev() == parent.dev() {
+        return Err(Reason::Offline);
+    }
+    Ok(())
+}
+
+fn file_stamp(path: &Path, size: u64, meta: Metadata) -> Result<Stamp, Reason> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    if meta.is_symlink() {
+        return Err(Reason::Symlink);
+    }
+    if !meta.is_file() || crate::index::is_cloud(path, &meta) {
+        return Err(Reason::Unavailable);
+    }
+    if meta.len() != size {
+        return Err(Reason::Changed);
+    }
+    Ok(Stamp {
+        #[cfg(unix)]
+        id: (meta.dev(), meta.ino()),
+        #[cfg(not(unix))]
+        id: path.canonicalize().map_err(io_reason)?,
+        modified: meta.modified().map_err(io_reason)?,
+        #[cfg(unix)]
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod cjk;
+pub mod cleanup;
 pub mod collections;
 pub mod content;
 pub mod index;

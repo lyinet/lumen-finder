@@ -6,6 +6,7 @@
 // menu bar icon and the configurable summon hotkey.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::UiLanguage;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
@@ -37,6 +38,7 @@ struct AppState {
     /// Stops the duplicates view's hashing (v0.9): hashing many huge
     /// same-size files in full the first time could not be stopped.
     dup_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    dup_review: Arc<Mutex<DuplicateReview>>,
     embedding: Arc<AtomicBool>,
     /// A scan was asked for (new settings, a drive plugged in, a rebuild)
     /// while one was running: run another when it ends, with the new config.
@@ -142,24 +144,32 @@ fn forgotten(state: State<AppState>, limit: Option<usize>) -> Res<Vec<FileRecord
     state.index.forgotten(limit.unwrap_or(40)).map_err(err)
 }
 
+#[derive(Serialize)]
+struct DuplicateScan {
+    revision: u64,
+    groups: Vec<DuplicateGroup>,
+}
+
 #[tauri::command]
-async fn duplicates(state: State<'_, AppState>) -> Res<Vec<DuplicateGroup>> {
+async fn duplicates(state: State<'_, AppState>) -> Res<DuplicateScan> {
     let index = state.index.clone();
+    let review = state.dup_review.clone();
     // A new look replaces (and stops) the previous one.
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(old) = state.dup_cancel.lock().unwrap().replace(cancel.clone()) {
         old.store(true, Ordering::Relaxed);
     }
-    let stop = cancel.clone();
-    let groups = tauri::async_runtime::spawn_blocking(move || index.duplicates_cancellable(1024 * 1024, 40, &stop))
-        .await
-        .map_err(err)?
-        .map_err(err)?;
-    // Stopped: what was found is incomplete, and the UI says so instead.
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled".into());
-    }
-    Ok(groups)
+    tauri::async_runtime::spawn_blocking(move || {
+        let groups = index.duplicates_cancellable(1024 * 1024, 40, &cancel).map_err(err)?;
+        let mut review = review.lock().map_err(err)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let revision = review.replace(&groups);
+        Ok(DuplicateScan { revision, groups })
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Stop the duplicates view's hashing; finished hashes stay cached.
@@ -850,23 +860,25 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Con
     Ok(cfg.clone())
 }
 
-#[derive(Serialize)]
-struct Trashed {
-    count: usize,
-    bytes: u64,
-}
-
-/// Move files to the Trash (Finder's "Put Back" restores them) and forget
-/// them. Used by the duplicates view.
-#[tauri::command(async)]
-fn trash_paths(state: State<AppState>, paths: Vec<String>) -> Res<Trashed> {
-    let present: Vec<&String> = paths.iter().filter(|p| Path::new(p).exists()).collect();
-    let bytes = present.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
-    trash::delete_all(&present).map_err(err)?;
-    for p in &paths {
-        let _ = state.index.remove_path(p);
-    }
-    Ok(Trashed { count: present.len(), bytes })
+/// Serialize verification and Trash moves across all windows. The webview
+/// cannot supply paths or fingerprints, even for a single group.
+#[tauri::command]
+async fn trash_duplicates(state: State<'_, AppState>, revision: u64, choices: Vec<DuplicateChoice>) -> Res<Vec<CleanupResult>> {
+    let index = state.index.clone();
+    let review = state.dup_review.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut review = review.lock().map_err(err)?;
+        Ok(review.cleanup(revision, &choices, |path| {
+            let result = trash::delete(path);
+            // Never forget skipped files, failed moves or a replacement.
+            if result.is_ok() && matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                let _ = index.remove_path(path);
+            }
+            result
+        }))
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Probe a file only readable with Full Disk Access. Not found anywhere means
@@ -1205,6 +1217,7 @@ fn main() {
                 reading: Arc::new(AtomicBool::new(false)),
                 read_cancel: Mutex::new(None),
                 dup_cancel: Mutex::new(None),
+                dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 embedding: Arc::new(AtomicBool::new(false)),
                 rescan: Arc::new(AtomicBool::new(false)),
                 reread: Arc::new(AtomicBool::new(false)),
@@ -1326,7 +1339,7 @@ fn main() {
             rebuild_index,
             set_options,
             set_hotkey,
-            trash_paths,
+            trash_duplicates,
             open_fda_settings,
             reveal_app,
             show_log,
