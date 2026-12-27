@@ -1,4 +1,5 @@
 import { externalSearch, keywordRequest } from './search.js'
+import { analyzeQuery } from './query-syntax.js'
 import { presetInput, presetRequest } from './presets.js'
 import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
@@ -186,6 +187,26 @@ function bindRows(container, getList) {
 // ---- search
 const SPARK = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>'
 const searchPh = () => state.semantic ? T.sem_ph : state.snapshot?.config?.content_search === false ? T.search_ph : T.search_ph2
+function syntaxIssueText(issue) {
+  if (issue.type === 'unknown_key') return T.syntax_unknown(issue.key)
+  if (issue.type === 'kind_value') return T.syntax_kind_invalid(issue.value)
+  if (issue.type === 'ext_value') return T.syntax_ext_invalid(issue.value)
+  if (issue.type === 'date_value') return T.syntax_date_invalid(issue.value)
+  if (issue.type === 'size_value') return T.syntax_size_invalid(issue.token)
+  if (issue.type === 'quotes') return T.syntax_quotes_invalid
+  return T.syntax_missing_value(issue.key)
+}
+function renderSyntaxWarning() {
+  const el = $('#syntax-warning'); if (!el) return
+  const issue = state.semantic ? null : analyzeQuery(state.query)
+  el.replaceChildren()
+  if (!issue) { el.hidden = true; return }
+  el.hidden = false
+  const text = document.createElement('span'); text.textContent = syntaxIssueText(issue); el.append(text)
+  const help = document.createElement('button'); help.type = 'button'; help.textContent = T.syntax_help
+  help.onclick = () => { const syntax = $('#syntax'); if (syntax) syntaxMenu(syntax) }
+  el.append(help)
+}
 async function refreshPresets() {
   const [savedSearches, userCollections] = await Promise.all([api.savedSearches(), api.userCollections()])
   state.savedSearches = Array.isArray(savedSearches) ? savedSearches : []
@@ -279,6 +300,7 @@ function viewSearch(v) {
       <button class="save-search btn small" id="save-search" ${state.query.trim() || state.kinds.size ? '' : 'disabled'}>${ICON.plus}${T.search_save}</button>
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
+  v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
   v.append(savedSearchesView())
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><span id="count" aria-live="polite"></span><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
@@ -291,16 +313,17 @@ function viewSearch(v) {
   q.addEventListener('input', () => {
     state.seq++; state.more = false
     state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !q.value.trim() && !state.kinds.size
+    renderSyntaxWarning()
     clearTimeout(deb); deb = setTimeout(() => runSearch(true), 60)
   })
-  $('#clear').onclick = () => { q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; runSearch(true); q.focus() }
+  $('#clear').onclick = () => { q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; renderSyntaxWarning(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   const sem = $('#sem'); if (sem) sem.onclick = () => toggleSemantic()
   const sx = $('#syntax'); if (sx) sx.onclick = () => ($('#menu.syntax') ? closeMenu() : syntaxMenu(sx))
   $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.sort = b.dataset.s; moveSeg(); runSearch(true) })
   res.addEventListener('scroll', () => { if (state.more && res.scrollTop + res.clientHeight > res.scrollHeight - 300) loadMore() })
   bindRows(res)
-  renderChips(); moveSeg(); runSearch(true)
+  renderSyntaxWarning(); renderChips(); moveSeg(); runSearch(true)
 }
 function toggleSemantic(on = !state.semantic) {
   if (on && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
@@ -1193,13 +1216,16 @@ function syntaxMenu(btn) {
   menuReturnFocus = document.activeElement
   const m = h(`<div class="menu syntax" id="menu" role="menu" aria-label="${esc(T.aria_filter_menu)}"><div class="title">${esc(T.syntax_title)}</div>
     ${T.syntax.map(([tok, d]) => `<button data-t="${esc(tok)}"><code>${esc(tok)}</code><span>${esc(d)}</span></button>`).join('')}
+    <div class="title examples-title">${esc(T.syntax_examples_title)}</div>
+    <div class="syntax-examples">${T.syntax_examples.map(example => `<button class="syntax-example" data-t="${esc(example)}">${esc(example)}</button>`).join('')}</div>
     <div class="foot">${esc(T.syntax_foot)}</div></div>`)
   document.body.append(m)
   const b = btn.getBoundingClientRect(), r = m.getBoundingClientRect()
   m.style.left = Math.max(8, Math.min(b.right - r.width, innerWidth - r.width - 8)) + 'px'; m.style.top = (b.bottom + 10) + 'px'
   m.onclick = e => {
     const x = e.target.closest('button'); if (!x) return
-    const q = $('#q'); q.value = (q.value.trim() ? q.value.trim() + ' ' : '') + x.dataset.t + ' '
+    if (x.dataset.t === '⌘J') { closeMenu(); toggleSemantic(true); return }
+    const q = $('#q'); q.value = x.classList.contains('syntax-example') ? x.dataset.t : (q.value.trim() ? q.value.trim() + ' ' : '') + x.dataset.t + ' '
     closeMenu(); q.focus(); q.dispatchEvent(new Event('input'))
   }
   focusMenu(m)
