@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Index rescans / 索引重扫 / 索引重新掃描**
+  **EN** When metadata and version stamps match, bulk rescans can update just the scan generation. New rows enter the search indexes in row ID order. With default settings, the trigram index now uses a 2 MiB write buffer and an automatic merge threshold of eight segments. The short benchmark reports outstanding FTS merges and final WAL checkpoints separately.
+  **简** 元数据和版本指纹都匹配时，批量重扫可只更新扫描代次。新增记录按行 ID 顺序写入搜索索引。采用默认设置时，三元组索引现使用 2 MiB 写入缓冲区，自动合并阈值为 8 段。短基准单独报告剩余的全文索引合并耗时和各阶段末尾的 WAL 回写耗时。
+  **繁** 中繼資料和版本指紋都相符時，批次重新掃描可只更新掃描代次。新增記錄依列 ID 順序寫入搜尋索引。採用預設設定時，三元組索引現使用 2 MiB 寫入緩衝區，自動合併門檻為 8 段。短基準單獨列出剩餘的全文索引合併時間和各階段結束時的 WAL 寫回時間。
+
 - **First-scan batch writes / 首扫批量写入 / 首次掃描批次寫入**
   **EN** Scan batches of four or more rows now suspend only the two insert triggers, bulk-fill the name and CJK indexes, then restore the triggers. Update, delete and file-version triggers stay active, and the old path remains in place at the integer row-id boundary. In an isolated SQLite 20,000-row write-path run, the median fell from 0.589 s to 0.131 s (77.7% lower). This models index writing and does not measure a physical file walk.
   **简** 首扫批次达到 4 行后，只暂时停用两条新增触发器，批量填充文件名和 CJK 索引，再恢复触发器。更新、删除和文件版本触发器继续生效，整数行 ID 接近边界时回退原路径。在隔离 SQLite 2 万行写入路径短测中，中位数从 0.589 秒降至 0.131 秒（降低 77.7%）。该测试只模拟索引写入，不测物理文件遍历。

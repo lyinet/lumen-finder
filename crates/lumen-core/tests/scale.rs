@@ -56,6 +56,131 @@ fn synth(n: usize) -> Vec<NewFile> {
         .collect()
 }
 
+/// A short write benchmark using the scanner's first and steady batch sizes.
+/// LUMEN_INDEX_FILES=10000 cargo test --locked --release -j 1 -p lumen-core --test scale \
+///   -- --ignored --exact index_write_and_merge --nocapture --test-threads=1
+#[test]
+#[ignore]
+fn index_write_and_merge() {
+    let n = std::env::var("LUMEN_INDEX_FILES")
+        .unwrap_or_else(|_| "16256".into())
+        .parse::<usize>()
+        .unwrap();
+    assert!(matches!(n, 10_000 | 16_256 | 50_000));
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("writes.db")).unwrap();
+    let files = synth(n);
+    // Include all WAL work in its phase. Report the final checkpoint
+    // separately too, since commits may already have checkpointed pages.
+    let checkpoint = || {
+        let start = Instant::now();
+        let busy: i64 = index
+            .conn()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, 0);
+        start.elapsed()
+    };
+    checkpoint();
+    let pass = || {
+        let started = Instant::now();
+        index.insert_files(&files[..256]).unwrap();
+        let first = started.elapsed();
+        for chunk in files[256..].chunks(4_000) {
+            index.insert_files(chunk).unwrap();
+        }
+        let flush = checkpoint();
+        (first, started.elapsed(), flush)
+    };
+    let segments = || {
+        let conn = index.conn();
+        let count = |table| {
+            conn.query_row(
+                &format!("SELECT count(DISTINCT segid) FROM {table}_idx"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        (count("files_fts"), count("files_cjk"))
+    };
+    let verify = || {
+        assert_eq!(index.file_count().unwrap(), n as i64);
+        let conn = index.conn();
+        for (table, column, term) in [
+            ("files_fts", "name", "invoice"),
+            ("files_fts", "name_py", "hetong"),
+            ("files_fts", "parent", "Documents"),
+            ("files_cjk", "name", "合"),
+            ("files_cjk", "name", "合同"),
+            ("files_cjk", "parent", "合同"),
+        ] {
+            let ids = |sql: &str| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([term], |r| r.get::<_, i64>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+            };
+            let expected = ids(&format!(
+                "SELECT id FROM files WHERE instr({column}, ?1) ORDER BY id"
+            ));
+            assert!(!expected.is_empty());
+            let actual = ids(&format!(
+                "SELECT rowid FROM {table} WHERE {table} MATCH ('{column} : ' || ?1) ORDER BY rowid"
+            ));
+            assert_eq!(actual, expected, "{table}.{column} {term}");
+        }
+    };
+
+    let (first, write, write_flush) = pass();
+    let before = segments();
+    verify();
+    let (_, rescan, rescan_flush) = pass();
+    assert_eq!(segments(), before);
+    verify();
+    // Charge outstanding merge work separately. Never force a full optimize
+    // on a user's index or include verification queries in these timings.
+    let start = Instant::now();
+    index
+        .conn()
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+             INSERT INTO files_fts(files_fts) VALUES('optimize');
+             INSERT INTO files_cjk(files_cjk) VALUES('optimize');
+             COMMIT;",
+        )
+        .unwrap();
+    let merge_flush = checkpoint();
+    let merge = start.elapsed();
+    let after = segments();
+    assert_eq!(after, (1, 1));
+    verify();
+    index
+        .conn()
+        .execute_batch(
+            "INSERT INTO files_fts(files_fts, rank) VALUES('integrity-check', 1);
+             INSERT INTO files_cjk(files_cjk) VALUES('integrity-check');",
+        )
+        .unwrap();
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    println!(
+        "rows={n} first256_ms={:.2} write_ms={:.2} rows_s={:.0} rescan_ms={:.2} \
+         merge_ms={:.2} write_plus_merge_ms={:.2} write_checkpoint_ms={:.2} \
+         rescan_checkpoint_ms={:.2} merge_checkpoint_ms={:.2} segments_fts_cjk={before:?}->{after:?}",
+        ms(first),
+        ms(write),
+        n as f64 / write.as_secs_f64(),
+        ms(rescan),
+        ms(merge),
+        ms(write + merge),
+        ms(write_flush),
+        ms(rescan_flush),
+        ms(merge_flush),
+    );
+}
+
 fn time<T>(label: &str, budget_ms: u64, f: impl Fn() -> T) -> Duration {
     let t = Instant::now();
     f(); // the first call also warms the page cache

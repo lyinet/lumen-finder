@@ -135,11 +135,12 @@ END;
 "#;
 
 // For tiny batches, changing the schema costs more than running the triggers.
-pub(crate) const BULK_INSERT_MIN: usize = 4;
+const BULK_INSERT_MIN: usize = 4;
+const SEEN_MISS_LIMIT: usize = 8;
 
 // Shared by schema creation and bulk writes. Update and delete triggers stay
 // installed throughout the bulk transaction.
-pub(crate) const INSERT_TRIGGERS: &str = r#"
+const INSERT_TRIGGERS: &str = r#"
 CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
     INSERT INTO files_fts(rowid, name, name_py, parent)
     VALUES (new.id, new.name, new.name_py, new.parent);
@@ -166,7 +167,7 @@ BEGIN
 END;
 "#;
 
-pub(crate) const UPSERT: &str = r#"
+const UPSERT: &str = r#"
 INSERT INTO files (path, name, name_py, parent, ext, kind, size, mtime, ctime,
                    first_gen, seen_gen, changed_gen, cloud, stamp)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10, ?11, ?12)
@@ -292,7 +293,7 @@ impl NewFile {
         self.ctime = meta.created().ok().map(unix).unwrap_or(self.mtime);
     }
 
-    pub(crate) fn upsert(
+    fn upsert(
         &self,
         stmt: &mut rusqlite::CachedStatement,
         gen: i64,
@@ -520,54 +521,23 @@ impl Index {
         backfill_cjk(&mut conn, &AtomicBool::new(false))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let gen = reserve_generation(&tx)?;
-        // The immediate transaction owns the new rowid range. UPSERT leaves
-        // names and folders of existing paths unchanged, so both indexes
-        // only need the new rows. A rollback also restores the triggers.
-        // Once rowids reach i64::MAX SQLite can reuse gaps below the maximum.
-        // Keep the normal triggers if the batch could cross that boundary.
-        let mut bulk_after = None;
-        if files.len() >= BULK_INSERT_MIN {
-            let last_id: i64 =
-                tx.query_row("SELECT coalesce(max(id), 0) FROM files", [], |r| r.get(0))?;
-            if last_id.checked_add(sql_int(files.len())).is_some() {
-                tx.execute_batch(
-                    "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
-                )?;
-                bulk_after = Some(last_id);
-            }
+        let mut batch = FileBatch::new(&tx, Some(files.len()))?;
+        for f in files {
+            // Tools can supply synthetic rows. Only a matching disk
+            // observation qualifies for background reads.
+            let path = Path::new(&f.path);
+            let stamp = std::fs::symlink_metadata(path)
+                .ok()
+                .filter(|m| {
+                    m.is_file()
+                        && m.len() as i64 == f.size
+                        && is_cloud(path, m) == f.cloud
+                        && m.modified().ok().map(unix) == Some(f.mtime)
+                })
+                .map(|m| crate::version::stamp(&m));
+            batch.upsert(f, gen, stamp.as_deref())?;
         }
-        {
-            let mut stmt = tx.prepare_cached(UPSERT)?;
-            for f in files {
-                // Tools can supply synthetic rows. Only a matching disk
-                // observation qualifies for background reads.
-                let path = Path::new(&f.path);
-                let stamp = std::fs::symlink_metadata(path)
-                    .ok()
-                    .filter(|m| {
-                        m.is_file()
-                            && m.len() as i64 == f.size
-                            && is_cloud(path, m) == f.cloud
-                            && m.modified().ok().map(unix) == Some(f.mtime)
-                    })
-                    .map(|m| crate::version::stamp(&m));
-                f.upsert(&mut stmt, gen, stamp.as_deref())?;
-            }
-        }
-        if let Some(last_id) = bulk_after {
-            tx.execute(
-                "INSERT INTO files_fts(rowid, name, name_py, parent)
-                 SELECT id, name, name_py, parent FROM files WHERE id > ?1",
-                [last_id],
-            )?;
-            index_cjk_rows(
-                &tx,
-                "SELECT id, name, parent FROM files WHERE id > ?1 ORDER BY id",
-                last_id,
-            )?;
-            tx.execute_batch(INSERT_TRIGGERS)?;
-        }
-        flush_cjk(&tx)?;
+        batch.finish()?;
         set_meta(&tx, "generation", gen)?;
         tx.commit()?;
         Ok(())
@@ -1073,17 +1043,144 @@ pub(crate) fn open_conn(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Shared by full scans and tool imports. Watcher batches can delete rows
+/// and reuse their ids, so they always use the ordinary insert triggers.
+pub(crate) struct FileBatch<'a> {
+    conn: &'a Connection,
+    bulk_after: Option<i64>,
+    seen: Option<rusqlite::CachedStatement<'a>>,
+    seen_misses: usize,
+    insert: Option<rusqlite::CachedStatement<'a>>,
+}
+
+impl<'a> FileBatch<'a> {
+    pub(crate) fn new(tx: &'a rusqlite::Transaction<'_>, scan_len: Option<usize>) -> Result<Self> {
+        // Only the immediate writer can allocate ids above this watermark.
+        // At i64::MAX SQLite may fill gaps instead, so retain the triggers.
+        let mut bulk_after = None;
+        if let Some(len) = scan_len.filter(|&n| n >= BULK_INSERT_MIN) {
+            let last: i64 =
+                tx.query_row("SELECT coalesce(max(id), 0) FROM files", [], |r| r.get(0))?;
+            if last.checked_add(sql_int(len)).is_some() {
+                bulk_after = Some(last);
+            }
+        }
+        // Only skip UPSERT when *all* mutable values match. In particular
+        // the stamp comparison must distinguish a missing stamp from a blob.
+        let seen = if bulk_after.is_some_and(|last| last > 0) {
+            Some(tx.prepare_cached(
+                "UPDATE files SET seen_gen = ?1 WHERE path = ?2
+                 AND size = ?3 AND mtime = ?4 AND ctime = ?5 AND kind = ?6
+                 AND cloud = ?7 AND stamp IS ?8",
+            )?)
+        } else {
+            None
+        };
+        Ok(Self {
+            conn: tx,
+            bulk_after,
+            seen,
+            seen_misses: 0,
+            insert: None,
+        })
+    }
+
+    pub(crate) fn upsert(
+        &mut self,
+        file: &NewFile,
+        gen: i64,
+        stamp: Option<&[u8]>,
+    ) -> Result<usize> {
+        if let Some(seen) = &mut self.seen {
+            if seen.execute(params![
+                gen,
+                file.path,
+                file.size,
+                file.mtime,
+                file.ctime,
+                file.kind.as_i64(),
+                file.cloud as i64,
+                stamp
+            ])? != 0
+            {
+                self.seen_misses = 0;
+                return Ok(1);
+            }
+            // Later chunks of a first scan also have a nonzero watermark.
+            // Avoid a second path lookup for every row of an all-new chunk.
+            self.seen_misses += 1;
+            if self.seen_misses == SEEN_MISS_LIMIT {
+                self.seen = None;
+            }
+        }
+        // Delay DDL until a real miss. A clean rescan need not change the
+        // schema or open either FTS index for writing.
+        let stmt = match &mut self.insert {
+            Some(stmt) => stmt,
+            None => {
+                if self.bulk_after.is_some() {
+                    self.conn.execute_batch(
+                        "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
+                    )?;
+                }
+                self.insert.insert(self.conn.prepare_cached(UPSERT)?)
+            }
+        };
+        Ok(file.upsert(stmt, gen, stamp)?)
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        if let Some(last) = self.bulk_after.filter(|_| self.insert.is_some()) {
+            // A 4,000-file batch can spill the default 1 MiB trigram buffer
+            // several times. Keep more of a batch together and merge eight
+            // segments at a time to avoid rewriting the same postings.
+            // FTS5 persists these settings. Only set the pair on a real
+            // append, inside its transaction, and respect existing tuning.
+            if self
+                .conn
+                .prepare_cached(
+                    "SELECT 1 WHERE NOT EXISTS (
+                         SELECT 1 FROM files_fts_config
+                         WHERE k IN ('hashsize', 'automerge', 'crisismerge')
+                     ) AND EXISTS (SELECT 1 FROM files WHERE id > ?1)",
+                )?
+                .exists([last])?
+            {
+                self.conn.execute_batch(
+                    "INSERT INTO files_fts(files_fts, rank) VALUES
+                     ('hashsize', 2097152), ('automerge', 8);",
+                )?;
+            }
+            // Feed FTS5 increasing rowids so a query plan change cannot
+            // force extra segment flushes for out-of-order inserts.
+            self.conn.execute(
+                "INSERT INTO files_fts(rowid, name, name_py, parent)
+                 SELECT id, name, name_py, parent FROM files WHERE id > ?1 ORDER BY id",
+                [last],
+            )?;
+            index_cjk_rows(
+                self.conn,
+                "SELECT id, name, parent FROM files WHERE id > ?1 ORDER BY id",
+                last,
+                "INSERT INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
+            )?;
+            self.conn.execute_batch(INSERT_TRIGGERS)?;
+        }
+        flush_cjk(self.conn)
+    }
+}
+
 /// Runs inside the file writer's transaction. The trigram and short-token
 /// indexes become visible together, including to readers on other connections.
-pub(crate) fn flush_cjk(conn: &Connection) -> Result<()> {
+fn flush_cjk(conn: &Connection) -> Result<()> {
     flush_cjk_through(conn, i64::MAX)
 }
 
-pub(crate) fn index_cjk_rows(conn: &Connection, sql: &str, bound: i64) -> Result<()> {
+// Fresh ids need no FTS5 delete lookup. Pending rows may already be
+// indexed after a partial backfill and must still be replaced.
+fn index_cjk_rows(conn: &Connection, sql: &str, bound: i64, insert: &str) -> Result<()> {
     let mut read = conn.prepare_cached(sql)?;
-    let mut put = conn.prepare_cached(
-        "INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
-    )?;
+    let mut put = conn.prepare_cached(insert)?;
     let mut rows = read.query([bound])?;
     while let Some(row) = rows.next()? {
         let name = crate::cjk::short_tokens(row.get_ref(1)?.as_str()?);
@@ -1101,6 +1198,7 @@ fn flush_cjk_through(conn: &Connection, through: i64) -> Result<()> {
         "SELECT f.id, f.name, f.parent FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
          WHERE p.id <= ?1 ORDER BY p.id",
         through,
+        "INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
     )?;
     if through == i64::MAX {
         conn.execute("DELETE FROM cjk_pending", [])?;
@@ -1317,6 +1415,150 @@ mod cjk_tests {
         assert_eq!(matches(&writer, "files_cjk", "预算"), 1);
         assert_eq!(matches(&writer, "files_fts", "invoice"), 0);
         assert_eq!(matches(&writer, "files_cjk", "合同"), 0);
+    }
+
+    #[test]
+    fn bulk_rescan_marks_only_identical_rows_without_changing_the_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("rescan.db")).unwrap();
+        let mut files = bulk_files();
+        files[2] = pdf("草案 draft.pdf");
+        index.insert_files(&files).unwrap();
+        let conn = index.writer().unwrap();
+        let scalar = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let schema = scalar("PRAGMA schema_version");
+        conn.execute("UPDATE files SET hash = 'cached'", [])
+            .unwrap();
+        index.insert_files(&files).unwrap();
+        assert_eq!(scalar("PRAGMA schema_version"), schema);
+        assert_eq!(
+            scalar(
+                "SELECT count(*) FROM files WHERE first_gen=1 AND changed_gen=1
+                 AND seen_gen=2 AND hash='cached'"
+            ),
+            4
+        );
+
+        // A stale stamp alone invalidates cached data. Kind and creation
+        // time must be refreshed too, but do not constitute a new version.
+        conn.execute("UPDATE files SET stamp=x'01' WHERE id=1", [])
+            .unwrap();
+        conn.execute("UPDATE files SET hash='cached' WHERE id=1", [])
+            .unwrap();
+        files[1].kind = Kind::Document;
+        files[2].ctime += 1;
+        files[3].cloud = true;
+        index.insert_files(&files).unwrap();
+        assert_eq!(scalar("SELECT count(*) FROM files WHERE seen_gen=3"), 4);
+        assert_eq!(
+            scalar("SELECT count(*) FROM files WHERE changed_gen=3 AND hash IS NULL"),
+            2
+        );
+        assert_eq!(scalar("SELECT stamp IS NULL FROM files WHERE id=1"), 1);
+        assert_eq!(
+            scalar("SELECT kind FROM files WHERE id=2"),
+            Kind::Document.as_i64()
+        );
+        assert_eq!(scalar("SELECT ctime FROM files WHERE id=3"), files[2].ctime);
+        assert_eq!(scalar("SELECT cloud FROM files WHERE id=4"), 1);
+        assert_eq!(scalar("SELECT count(*) FROM files WHERE hash='cached'"), 2);
+    }
+
+    #[test]
+    fn failed_commit_rolls_back_both_fts_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("fts.db")).unwrap();
+        let conn = index.writer().unwrap();
+        // Abort after both FTS writes and before commit.
+        conn.execute_batch(
+            "CREATE TRIGGER abort_generation BEFORE INSERT ON meta WHEN new.key='generation'
+             BEGIN SELECT raise(ABORT, 'interrupted'); END;",
+        )
+        .unwrap();
+        assert!(index.insert_files(&bulk_files()).is_err());
+        assert_eq!(index.file_count().unwrap(), 0);
+        assert!(!conn
+            .prepare("SELECT 1 FROM files_fts_config WHERE k IN ('hashsize','automerge')")
+            .unwrap()
+            .exists([])
+            .unwrap());
+        assert_eq!(matches(&conn, "files_fts", "invoice"), 0);
+        assert_eq!(matches(&conn, "files_cjk", "合同"), 0);
+        conn.execute_batch("DROP TRIGGER abort_generation").unwrap();
+        index.insert_files(&bulk_files()).unwrap();
+        assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "合同"), 1);
+    }
+
+    #[test]
+    fn trigram_settings_follow_bulk_appends_and_respect_existing_tuning() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("merge.db")).unwrap();
+        let conn = index.writer().unwrap();
+        let setting = |key: &str| {
+            conn.query_row("SELECT v FROM files_fts_config WHERE k=?1", [key], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()
+            .unwrap()
+        };
+        let mut files = bulk_files();
+        for file in &files {
+            index.insert_files(std::slice::from_ref(file)).unwrap();
+        }
+        files[0].size += 1;
+        index.insert_files(&files).unwrap();
+        assert_eq!(setting("automerge"), None);
+        files[2] = pdf("草案 draft.pdf");
+        index.insert_files(&files).unwrap();
+        assert_eq!(setting("hashsize"), Some(2 * 1024 * 1024));
+        assert_eq!(setting("automerge"), Some(8));
+        conn.execute(
+            "INSERT INTO files_fts(files_fts,rank) VALUES('automerge',6)",
+            [],
+        )
+        .unwrap();
+        files[2] = pdf("报价 quote.pdf");
+        index.insert_files(&files).unwrap();
+        assert_eq!(setting("automerge"), Some(6));
+        assert_eq!(matches(&conn, "files_fts", "quote"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "报价"), 1);
+    }
+
+    #[test]
+    fn mixed_batch_after_consecutive_misses_keeps_cached_and_new_rows_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("mixed.db")).unwrap();
+        let old = bulk_files();
+        index.insert_files(&old).unwrap();
+        let conn = index.writer().unwrap();
+        conn.execute("UPDATE files SET hash='cached'", []).unwrap();
+        let mut batch = vec![old[0].clone()];
+        for i in 0..SEEN_MISS_LIMIT {
+            batch.push(pdf(&format!("新增 fresh-{i}.pdf")));
+        }
+        batch.push(old[1].clone());
+        batch.push(old[3].clone());
+        batch.last_mut().unwrap().size += 1;
+        batch.push(batch[1].clone());
+        index.insert_files(&batch).unwrap();
+        let count = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count("SELECT count(*) FROM files WHERE seen_gen=2"),
+            3 + SEEN_MISS_LIMIT as i64
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM files WHERE changed_gen=1 AND hash='cached'"),
+            2
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM files WHERE first_gen=1 AND changed_gen=2 AND hash IS NULL"
+            ),
+            1
+        );
+        assert_eq!(matches(&conn, "files_fts", "fresh"), SEEN_MISS_LIMIT as i64);
+        assert_eq!(matches(&conn, "files_cjk", "新增"), SEEN_MISS_LIMIT as i64);
     }
 
     #[test]

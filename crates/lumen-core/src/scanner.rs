@@ -3,7 +3,9 @@
 //! and rows not seen at the end are files that left the disk.
 
 use crate::config::{Config, PathFilter};
-use crate::index::{get_meta_i64, now, remove_tree, reserve_generation, set_meta, Index, NewFile, UPSERT};
+use crate::index::{
+    get_meta_i64, now, remove_tree, reserve_generation, set_meta, FileBatch, Index, NewFile,
+};
 use anyhow::Result;
 use crossbeam_channel::bounded;
 use rusqlite::TransactionBehavior::Immediate;
@@ -547,28 +549,8 @@ fn write_rows(
         }
     };
     let (mut count, mut removed) = (0, 0);
-    // A scan batch is already inside one transaction. New-row triggers do the
-    // same work once per row, while the update/delete/version triggers still
-    // need to stay live for races with watcher writes and stale metadata.
-    // New rowids are above the pre-batch maximum unless the integer range is
-    // exhausted, in which case the trigger path preserves SQLite's reuse
-    // semantics.
-    let mut bulk_after = None;
-    if scan_gen.is_some() && batch.len() >= crate::index::BULK_INSERT_MIN {
-        let last_id: i64 =
-            tx.query_row("SELECT coalesce(max(id), 0) FROM files", [], |r| r.get(0))?;
-        if last_id
-            .checked_add(crate::index::sql_int(batch.len()))
-            .is_some()
-        {
-            tx.execute_batch(
-                "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
-            )?;
-            bulk_after = Some(last_id);
-        }
-    }
+    let mut files = FileBatch::new(&tx, scan_gen.map(|_| batch.len()))?;
     {
-        let mut stmt = tx.prepare_cached(UPSERT)?;
         let mut mark = if scan_gen.is_none() {
             Some(tx.prepare_cached(
                 "INSERT OR IGNORE INTO temp.lumen_touched(id) SELECT id FROM files WHERE path = ?1",
@@ -606,7 +588,7 @@ fn write_rows(
                 }
             };
             f.refresh(&meta);
-            count += f.upsert(&mut stmt, gen, Some(&crate::version::stamp(&meta)))?;
+            count += files.upsert(f, gen, Some(&crate::version::stamp(&meta)))?;
             if let Some(mark) = &mut mark {
                 mark.execute([&f.path])?;
                 // A folder replaced with a regular file has no descendants.
@@ -615,20 +597,7 @@ fn write_rows(
             }
         }
     }
-    if let Some(last_id) = bulk_after {
-        tx.execute(
-            "INSERT INTO files_fts(rowid, name, name_py, parent)
-             SELECT id, name, name_py, parent FROM files WHERE id > ?1",
-            [last_id],
-        )?;
-        crate::index::index_cjk_rows(
-            &tx,
-            "SELECT id, name, parent FROM files WHERE id > ?1 ORDER BY id",
-            last_id,
-        )?;
-        tx.execute_batch(crate::index::INSERT_TRIGGERS)?;
-    }
-    crate::index::flush_cjk(&tx)?;
+    files.finish()?;
     tx.commit()?;
     Ok((count, removed))
 }
