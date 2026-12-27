@@ -1,7 +1,7 @@
 # Lumen — product plan
 
 ## One line
-**散落各处的文件，一次全部找回来。** Find any file you own on your Mac by a fragment of its name — in Chinese, pinyin or English — in under 50 ms.
+**散落各处的文件，一次全部找回来。** Find any file you own on your Mac by a fragment of its name in Chinese, pinyin or English. The repository has bounded Linux measurements, while real-Mac latency depends on the index, storage and system load.
 
 ## Who it's for (first)
 1. **中文 Mac 用户**：文件名大量中文，Spotlight/Finder 不支持拼音、结果混杂。
@@ -28,22 +28,17 @@
 - [x] Move duplicates to Trash (Put Back from Trash), clean-up-all (v0.2)
 - [x] Settings: hotkey rebinding (v0.2); launch at login, light/dark/auto (v0.3)
 - [x] Onboarding asks for Full Disk Access with a one-click deep link (v0.2)
-- [~] English + 简体中文 + 繁體中文 (v0.4, machine-converted Traditional; needs a native review)
+- [~] English + 简体中文 + 繁體中文 (the three UI translations are present; native language review remains open)
 
-## Roadmap after launch
-- **正文搜索已在 v0.2 免费提供**（文字层：PDF/Word/Markdown/PPT/Excel/EPUB）。决策理由：这是对比 Spotlight/Finder 最直观的卖点，放进免费版拉新；Pro 改为承载更重的能力。
-- **v1.1 OCR (Pro)**：图片、截图、扫描版 PDF 的文字识别（Apple Vision 本地）。"我记得截图里写了'违约金'"。
-- **v0.4 状态**：OCR 与智能合集已上线，测试期间不设付费门槛；是否划入 Pro 在 1.0 前定。
-- **v0.5 状态**：时间线视图与分享卡片（增长回路）已上线。
-- **v0.6 状态**：本地语义搜索（测试版，Apple NaturalLanguage 句向量，经 lumen-ocr 助手，零下载）与 Homebrew cask（本仓库即 tap）已上线；语义搜索暂免费，是否入 Pro 与 OCR 一起在 1.0 前定。
-- **v0.6.1**：中文语义搜索在缺模型时向 macOS 请求苹果中文语言资源（一次性下载，仅模型）；模型变化时只重建该语言向量。
-- **v0.7 状态（生态与集成，已上线 2026-11-18）**：`lumen://` URL scheme；Raycast 扩展与 Alfred 工作流（基于随 App 安装的 CLI）；快捷指令通过 URL / Shell 脚本接入；iCloud 云盘收录，未下载文件标注且绝不触发下载。
-- **v0.8 状态（打磨，已上线 2026-11-18；v0.8.1 修复同日发布）**：首扫期间即可搜索、首扫后给出用自己文件生成的示例搜索；后台读取用后台优先级，电池/低电量/手动暂停；出错给修复按钮（完全磁盘访问、扫描失败、更新失败、索引损坏自动重建）；常打开的文件排前；自定义跳过（文件夹名、*.扩展名）；30 万文件压测，带词搜索单次扫描。
-- **v0.9 状态（上线前版本，2026-11-21）**：`~/Library/CloudStorage` 下各家云盘同步目录收录并标注服务名，`cloud:` 筛选；拉丁字母名称不分重音；所有后台读取前再次确认文件在本机、绝不触发下载；十轮测试修复（测试 30 → 93）。上线打磨：繁体筛选别名（類型:/檔名:/副檔名:/之後: 等）、搜索框筛选写法速查、设置里“在访达中显示日志”、菜单栏繁体并按首选语言切换、Info.plist 权限说明与 Apple Events 授权、首屏隐私文案改为如实说明更新检查。
-- **v1.2 智能视图**：自动整理"发票""合同""证件照""截图"等智能合集；时间线视图（"去年 11 月我在做什么"）。
-- **v1.3 语义搜索**：本地小模型 embedding，"北海道的雪景视频"。全程离线。
-- **v1.4 生态**：Raycast / Alfred 扩展、Shortcuts 动作、CLI 已有。
-- **Later**：iCloud Drive 占位文件识别、网盘同步目录标注、多台 Mac 索引合并（端到端加密）。
+## Current implementation status
+- **正文搜索**已在 v0.2 的代码中提供，支持 PDF 文字层、Word、Markdown、PPT、Excel、EPUB 等格式。是否划入 Pro 仍未决定。
+- **OCR 与智能合集**已在 v0.4 的代码中提供。图片和扫描版 PDF 使用打包 macOS 应用中的 Apple Vision 辅助程序。
+- **时间线、分享卡片和应用内更新**已在 v0.5 的代码中提供。
+- **按意思搜索与 Homebrew cask**已在 v0.6 的代码中提供。缺少语言资源时 macOS 可能请求一次 Apple 模型下载，文件内容不会离开本机。
+- **Raycast、Alfred、Shortcuts URL、CLI 和 iCloud 云盘**已在 v0.7 的代码中提供。未下载文件会保留名称和元数据，Lumen 不会为读取内容触发下载。
+- **首扫体验、后台任务、错误修复入口、常打开文件排序和自定义跳过**已在 v0.8 的代码中提供。旧版的 30 万行基准是历史证据，不能作为当前 v0.9.x 代码的验收结果。
+- **v0.9.x 仓库状态**包含 `~/Library/CloudStorage` 云盘同步目录、`cloud:` 筛选、拉丁字母名称不分重音、读取前的本地状态复核、繁体筛选别名、搜索框筛选帮助、日志入口和首屏隐私文案。
+- **仍待完成**：正式 Cargo 依赖解析、当前代码的真实 macOS 验证、Apple Developer ID 签名与公证，以及当前 v0.9.x 代码的 30 万行目标验证。多台 Mac 索引合并和端到端加密仍是未实现的想法。
 
 ## Business model
 - **免费版**：文件名搜索、增量同步、筛选、洞察 —— 足够好用，负责口碑。

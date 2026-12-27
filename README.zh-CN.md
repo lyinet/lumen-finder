@@ -1,0 +1,243 @@
+<p align="center">
+  <img src="docs/assets/hero.jpg" alt="Lumen — 散落各处的文件，一次全部找回来" width="100%">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>简体中文</b>
+</p>
+
+<p align="center">
+  <img alt="平台" src="https://img.shields.io/badge/macOS-11%2B-111?logo=apple&logoColor=white">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-engine-b7410e?logo=rust&logoColor=white">
+  <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-FTS5-003b57?logo=sqlite&logoColor=white">
+  <img alt="许可证" src="https://img.shields.io/badge/license-MIT-8b7bff">
+  <img alt="隐私" src="https://img.shields.io/badge/index-仅存本机-ff9a76">
+</p>
+
+<h3 align="center">只记得文件名里的几个字，或记得文件里的一句话，也能把它找回来。</h3>
+
+Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的文件。它在本机建立文件名、文件夹和受支持文档的正文索引，可从键盘优先的搜索小窗或完整应用中查询。中文文件名支持拼音全拼和首字母。
+
+## 发布状态
+
+仓库当前版本号为 `0.9.0`。[CHANGELOG.md](CHANGELOG.md) 中的 v0.9.x 变更正在作为未发布内容准备。
+
+- 当前 v0.9.x 切片已有 Linux 隔离搜索引擎证据，尚未完成真实 macOS 主机上的最终验证。
+- 项目尚未完成 Apple Developer ID 签名和公证。DMG 首次打开时可能需要在 macOS“隐私与安全性”中点“仍要打开”。
+- 仓库包含 macOS 构建流程和冒烟检查。存在这些流程不代表当前发布包已经通过所有真机检查。
+
+## Lumen 能做什么
+
+- **搜索文件名和文件夹**，支持子串、英文、中文、拼音全拼和拼音首字母。
+- **搜索受支持的文档正文**，正文读取在后台完成，支持纯文本、RTF、HTML、Office Open XML、OpenDocument、EPUB 和 PDF 文字层。
+- **识别图片和扫描版 PDF 中的文字**，打包的 macOS 应用开启 OCR 后使用本机 Apple Vision 辅助程序。
+- **按意思搜索**，这是测试版功能。打包的辅助程序需要可用的 Apple 本机语言模型，缺少语言资源时 macOS 可能请求下载。
+- **持续更新索引**，通过增量扫描和文件监听跟进变化。首扫期间，首批记录提交后即可按名称和元数据搜索，正文、OCR 和意思索引随后在后台继续。
+- **收录 iCloud 云盘、云盘同步文件夹和外置硬盘**，开启对应选项即可。仅在线文件仍会显示，并带云盘或未连接标记。Lumen 不会打开这类文件来读正文、做 OCR 或计算重复文件哈希。
+- **安全检查重复文件**，移到废纸篓前会重新检查文件身份、时间戳和内容。重复扫描可以停止，已经完成的哈希会缓存并在下次继续使用。
+- **连接其他工具**，包括随应用提供的 `lumen` 命令行、`lumen://` URL、仓库中的 Raycast 源码和由 CI 打包的 Alfred 工作流。
+
+默认扫描从你的用户主目录开始，并跳过系统位置、大部分 `~/Library`、应用、软件包、常见开发缓存和隐藏文件。你可以在设置中添加位置，首扫时只选一个文件夹，排除文件夹名称，或用 `*.log` 这样的模式排除文件类型。
+
+## 隐私
+
+文件索引、设置和日志都保存在本机。Lumen 没有遥测或分析代码，不会上传文件名、文件内容、OCR 结果或索引数据库。
+
+应用有两类预期的联网路径。
+
+1. 更新检查会从 GitHub Releases 读取较小的 `latest.json` 清单。开启更新检查后才会运行，只有你主动选择时才会安装更新。
+2. 开启按意思搜索时，如果本机缺少语言模型，macOS 可能请求下载 Apple 语言模型。模型下载由 macOS 处理，文件内容仍留在本机。
+
+你在 Finder 中打开仅在线的 iCloud 或云盘文件时，macOS 可能会下载它。Lumen 建索引时不会打开这类文件。完整说明见 [docs/PRIVACY.md](docs/PRIVACY.md)。
+
+## 截图
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="输入搜索词、按 PDF 筛选并用键盘选择结果" width="88%">
+</p>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/cloud-folders.jpg" alt="带云盘服务标签的云盘同步文件夹"><p align="center"><sub>带服务标签的云盘文件夹</sub></p></td>
+<td width="50%"><img src="docs/screenshots/filter-help.jpg" alt="搜索筛选写法帮助"><p align="center"><sub>搜索框中的筛选写法帮助</sub></p></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/quick.jpg" alt="键盘优先的快速搜索小窗"><p align="center"><sub>快速搜索小窗</sub></p></td>
+<td><img src="docs/screenshots/settings.jpg" alt="Lumen 设置页面"><p align="center"><sub>扫描范围、隐私和搜索选项</sub></p></td>
+</tr>
+</table>
+
+截图使用预览数据。
+
+## 搜索语法
+
+普通词会匹配文件名、父文件夹和拼音字段。受支持的文件完成正文读取后，同一个词也可以匹配正文并显示片段。普通词和筛选条件可以自由组合。
+
+| 写法 | 含义 |
+|---|---|
+| `发票` `合同` `hetong` `ht` | 文件名或文件夹子串。中文名支持拼音全拼和首字母。文件名中的拉丁字母不区分重音，因此 `resume` 能找到 `Résumé`。 |
+| `name:发票` | 只匹配文件名，不匹配正文和文件夹。 |
+| `kind:pdf` `类型:音乐` | 文件类型。支持文档、表格、演示、PDF、电子书、音频、视频、图片、压缩包和设计。 |
+| `ext:key` | 扩展名，不需要开头的点。 |
+| `in:Downloads` | 路径中包含文件夹名。值有空格时使用 `in:"Application Support"`。`folder:` 是别名。 |
+| `cloud:dropbox` `云盘:百度网盘` | 云盘服务筛选。支持 `icloud`、`dropbox`、`onedrive`、`gdrive`、`box`、`baidu` 和 `nutstore`，也支持 `CloudStorage` 中的文件夹名。`cloud:any` 查看所有云盘，`cloud:none` 排除云盘。 |
+| `>100mb` `<=2gb` | 文件大小。支持 `b`、`kb`、`mb`、`gb` 和 `tb`。`>`、`<` 不包含边界，`>=`、`<=` 包含边界。 |
+| `after:2024-03` `before:2025` | 修改日期。支持 `YYYY`、`YYYY-MM` 和 `YYYY-MM-DD`，分隔符也可以使用 `/` 或 `.`。 |
+| `"会议记录"` | 精确短语。筛选值加引号后也能保留空格。 |
+
+`type:` 和 `is:` 是 `kind:` 的别名，`since:` 是 `after:` 的别名，`until:` 是 `before:` 的别名。简体和繁体筛选键都支持，包括 `类型:`、`檔名:`、`副檔名:`、`資料夾:`、`雲端:` 和 `之後:`。搜索框里的 **?** 按钮会用当前界面语言列出可用写法。
+
+## 快捷键
+
+| 快捷键 | 操作 |
+|---|---|
+| `⌥ Space` | 全局打开快速搜索小窗，可在设置中更改。 |
+| `↑` `↓` | 移动结果选择。 |
+| `Return` | 打开选中的文件。 |
+| `⌘ Return` | 在 Finder 中显示选中的文件。 |
+| `Space` | 快速查看选中的文件。 |
+| `⌘C` | 复制选中文件的路径。 |
+| `⌘K` | 聚焦搜索框。 |
+| `⌘1`–`⌘9` | 切换应用页面。 |
+| `⌘Y` | 在快速搜索小窗中快速查看。 |
+| `⌘O` 或 `Tab` | 在主窗口中打开当前搜索。 |
+
+应用首次启动默认使用 English。设置可切换 English、简体中文、繁體中文或“自动”。选择会持久化，并同时用于主窗口、快速搜索小窗和菜单栏。
+
+## 安装
+
+### Homebrew
+
+仓库包含项目 tap 使用的 cask。发布 tag 对应的 GitHub Release 可用后，cask 会指向该版本。
+
+```bash
+brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder
+brew install --cask lumen-finder
+```
+
+### DMG
+
+当 Release 资产发布后，从 [GitHub Releases](https://github.com/lyinet/lumen-finder/releases) 下载 DMG，并把 `Lumen.app` 拖入“应用程序”。当前构建尚未经过 Apple 公证。若 macOS 拦截首次打开，请进入 **系统设置 → 隐私与安全性**，在 Lumen 的提示旁选择 **仍要打开**。
+
+Lumen 需要 macOS 11 或更高版本。完全磁盘访问权限不是必需项，但如果你希望扫描桌面、文稿、下载、iCloud 云盘或外置硬盘而少遇到单独授权提示，建议开启。
+
+### 从源码构建
+
+引擎和 CLI 使用 Cargo。macOS 应用还需要 Xcode 命令行工具、Tauri CLI 和 Swift 辅助程序。辅助程序在构建时生成，仓库中不保存编译好的文件。
+
+```bash
+xcode-select --install
+curl https://sh.rustup.rs -sSf | sh
+cargo install tauri-cli --version "^2" --locked
+git clone https://github.com/lyinet/lumen-finder.git
+cd lumen-finder
+```
+
+为当前 Mac 构建单架构应用。
+
+```bash
+T=$(rustc -vV | sed -n 's/^host: //p')
+mkdir -p app/src-tauri/binaries
+swiftc -O -target "$(uname -m)-apple-macos11" app/ocr/main.swift -o "app/src-tauri/binaries/lumen-ocr-$T"
+cargo build --release -p lumen-cli
+cp target/release/lumen "app/src-tauri/binaries/lumen-$T"
+
+cd app/src-tauri
+cargo tauri dev
+cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+CI 使用的通用构建会分别生成 arm64 和 Intel 辅助程序，为两个目标构建 CLI，用 `lipo` 合并，再运行 `cargo tauri build --target universal-apple-darwin`。完整顺序见 [.github/workflows/build.yml](.github/workflows/build.yml)。没有更新签名密钥时，可以用 `createUpdaterArtifacts:false` 跳过更新包。没有 Apple 证书时，CI 使用 ad-hoc 签名，首次打开仍可能需要选择 **仍要打开**。
+
+运行跨平台引擎测试。
+
+```bash
+cargo test --workspace
+```
+
+应用构建和 OCR 辅助程序需要 macOS。首次构建时，Cargo 必须能够下载锁定的依赖。
+
+## CLI 和集成
+
+应用包中包含 `Lumen.app/Contents/MacOS/lumen`。CLI 命令如下。
+
+```bash
+lumen scan [ROOT ...]
+lumen search "合同" kind:pdf
+lumen content
+lumen ask "北海道旅行的雪景视频"
+lumen stats
+lumen dupes
+lumen --json search 发票
+```
+
+`lumen ask` 需要打包的 `lumen-ocr` 辅助程序和可用的 macOS 语言模型。`--json` 适合自动化处理。Raycast 源码和 Alfred 工作流调用同一个 CLI。应用也支持 `lumen://search?q=…`、`lumen://ask?q=…` 和 `lumen://quick?q=…`。
+
+## 常见问题
+
+<details>
+<summary><b>首扫还没完成时可以搜索吗？</b></summary>
+
+可以。首批文件记录提交后，就能按名称和元数据搜索，扫描会继续进行。正文提取、OCR 和按意思索引是独立的后台阶段，可以稍后完成。
+</details>
+
+<details>
+<summary><b>为什么云端文件有记录，却搜不到正文？</b></summary>
+
+Lumen 可以保留仅在线的 iCloud 和云盘文件名及元数据，但不会打开它们。你在 Finder 中打开此类文件时，macOS 可能会下载文件。文件下载到本机后，如果开启相应搜索选项，下一次扫描就可以读取它。
+</details>
+
+<details>
+<summary><b>为什么建议开启完全磁盘访问权限？</b></summary>
+
+macOS 可能保护桌面、文稿、下载、iCloud 云盘和已挂载卷。打开 **系统设置 → 隐私与安全性 → 完全磁盘访问权限**，开启 Lumen，并在 macOS 提示时重新打开应用。Lumen 设置中有打开对应页面的按钮和操作指引。
+</details>
+
+<details>
+<summary><b>Lumen 会把文件发送出去吗？</b></summary>
+
+不会上传文件数据或索引。联网路径只有 [隐私说明](docs/PRIVACY.md) 中的更新检查，以及可选的 Apple 语言模型资源请求。你可以在设置中关闭更新检查。
+</details>
+
+<details>
+<summary><b>Lumen 把数据放在哪里？</b></summary>
+
+| 路径 | 内容 |
+|---|---|
+| `~/Library/Application Support/app.lumen.desktop` | SQLite 索引和保存的设置 |
+| `~/Library/Logs/app.lumen.desktop/Lumen.log` | 本地日志 |
+| `~/Library/Caches/app.lumen.desktop` | 缓存 |
+| `~/Library/WebKit/app.lumen.desktop` | 网页视图数据 |
+| `~/Library/Preferences/app.lumen.desktop.plist` | macOS 偏好设置 |
+| `~/Library/LaunchAgents/Lumen.plist` | 开机启动项，开启后才存在 |
+
+日志可能包含文件和文件夹路径，向 Issue 附件日志前请先检查内容。
+</details>
+
+<details>
+<summary><b>怎样卸载 Lumen？</b></summary>
+
+使用 Homebrew 时运行 `brew uninstall --zap --cask lumen-finder`。手动卸载时退出 Lumen，从“应用程序”移除应用，关闭“开机时启动”，再按上表删除目录即可清理索引和本地设置。
+</details>
+
+## 性能证据
+
+当前有界基准使用合成 SQLite 索引和隔离 Linux 运行环境。5 万行规模下，11 项查询在三轮测试中的预热 P95 都达到 120 ms 目标以内，记录到的最慢首次查询为 1,111 ms。该测试不代表真实 Mac、物理文件扫描、大型 OCR 队列或 30 万行结果。30 万行目标和最终 macOS 测量仍待完成。完整条件与原始数据见 [docs/search-performance.md](docs/search-performance.md)。
+
+## 架构
+
+```text
+app/ui              原生 JavaScript 和 CSS，带浏览器预览
+app/src-tauri       Tauri 2 外壳、窗口、菜单栏、快捷键和 Finder 操作
+crates/lumen-core   扫描、监听、SQLite WAL、FTS5、拼音、正文和 OCR 队列
+crates/lumen-cli    命令行与集成入口
+```
+
+设计细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，产品计划见 [docs/PRODUCT.md](docs/PRODUCT.md)。
+
+## 参与贡献
+
+欢迎提交 Issue 和 PR。引擎采用 MIT 许可证，测试可在 Linux 和 macOS 上运行。报告行为或性能问题时，请附上运行的命令和平台。
+
+<p align="center"><sub>MIT License · Made with Rust 🦀</sub></p>

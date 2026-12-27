@@ -71,17 +71,18 @@ the system list (`/Volumes/Archive`, `/opt/media`).
 Chinese characters. It costs a few bytes per row and is the feature Chinese
 users notice first.
 
-## Performance notes (2-core Linux sandbox, release build)
+## Performance notes
 
-- 120,701 files / 2,000 folders → 92,984 indexed in 4.4 s; no-change rescan 0.9 s.
-- Search over 93k rows: 20–30 ms for trigram queries, ~70 ms for 2-char CJK
-  (LIKE fallback). Most of that is the `count(*)` + facet queries.
+The 120,701-file and 93k-row figures below are a historical 2-core Linux
+sandbox baseline. They predate the v0.9.x short-CJK index and are not release
+acceptance numbers. See the [bounded search benchmark](search-performance.md)
+for the current synthetic 10k and 50k measurements, their first-call latency,
+and their limits.
 
-The figures above predate v0.9.2. See the [bounded search benchmark](search-performance.md)
-for current measurements and their limits. A separate contentless FTS5 table
-now indexes single CJK characters and adjacent pairs for names and folders.
-Chip counts and totals stay exact. The existing trigram and document indexes
-continue to serve longer terms and document text.
+A separate contentless FTS5 table now indexes single CJK characters and
+adjacent pairs for names and folders. Chip counts and totals stay exact. The
+existing trigram, pinyin and document indexes continue to serve longer terms,
+Latin text and document text.
 
 ## Testing
 
@@ -110,10 +111,12 @@ watcher.
   name-only (they would match nearly every document). Name hits rank above text-only hits. Snippets are cut in
   Rust around the first matching word for hits whose name does not explain the
   match.
-- Extraction is pure Rust: zip + markup stripping for Office/OpenDocument/EPUB,
-  `pdf-extract` for PDF text layers, a small RTF reader, and UTF-8 / UTF-16 /
-  GB18030 detection for plain text. OCR for images and scanned PDFs is left to
-  Apple Vision in a later version.
+- Extraction is pure Rust for documents: zip + markup stripping for
+  Office/OpenDocument/EPUB, `pdf-extract` for PDF text layers, a small RTF
+  reader, and UTF-8 / UTF-16 / GB18030 detection for plain text. In the
+  packaged macOS app, the bundled Swift helper uses Apple Vision for supported
+  images and scanned PDFs when OCR is enabled. The helper and its real-macOS
+  behavior are separate from the cross-platform engine tests.
 
 ## External drives (v0.2)
 
@@ -137,9 +140,10 @@ triggers a rescan.
 | `北海道雪景` | 0.9 ms | 0.8 ms |
 | index size | 163 MB | 98 MB |
 
-The bigram index trades true substring matching inside Latin words (`venue`
-no longer finds `revenue`) for word/prefix matching, which is what people
-type anyway.
+The short-token table is limited to CJK characters and adjacent CJK pairs in
+names and folders. Latin name matching continues to use the trigram and folded
+name paths, so this CJK optimization does not redefine ordinary Latin
+substring search.
 
 ## Integrations and iCloud (v0.7)
 
@@ -149,7 +153,13 @@ type anyway.
 
 ## Semantic search (v0.6, beta)
 
-- **Model**: Apple's `NLEmbedding.sentenceEmbedding` (NaturalLanguage, macOS 11+), called from the existing Swift helper as `lumen-ocr embed` (stdin `zh|en<TAB>text` lines, stdout one comma-separated vector per line). It ships with macOS: no model download, no network, no extra binary size. Apple has one model per language, so vectors are only compared within a model.
+- **Model**: the bundled Swift helper calls Apple's NaturalLanguage APIs through
+  `lumen-ocr embed` (stdin `zh|en<TAB>text` lines, stdout one comma-separated
+  vector per line). It uses the best available local backend. A missing
+  contextual language asset may be requested from macOS once, so semantic
+  search is on-device while its setup can involve an Apple model download.
+  Apple has one model per language, so vectors are only compared within a
+  model.
 - **What gets embedded**: one sentence per file: the name split into words (`_ - .` and camelCase), the last two folder names, and the first 240 characters of its text when content search read it. Han characters → Chinese model, otherwise English. Queries are embedded with both models; a match through the other language's model is weighted ×0.85.
 - **Storage**: `vectors(id, mtime, size, model, vec)`; `vec` is a 4-byte f32 scale + one i8 per dimension (~0.5 KB per file at 512 dims). Rows are refreshed when a file's size/mtime change and deleted with the file. A file the model cannot embed keeps an empty row so it is not retried.
 - **Search**: brute-force dot product over an in-memory copy, reloaded when `meta.vec_rev` changes. 100k files ≈ 50 MB and tens of milliseconds; no ANN index to keep in sync. Scores under 0.30 are dropped.
@@ -163,4 +173,8 @@ type anyway.
 - **Opens**: `opens(id, count, last)` is written by `open_path`/`reveal` (`record_open`); relevance ranks within a tier by opens in the last 30 days, then recency, then mtime. Deleted with its file by trigger.
 - **Search with words** makes one pass: `SELECT id, kind, tier, opened, last, mtime, size` for every match (kind filter not applied in SQL, so the same pass counts the chips), partial sort in memory (`select_nth_unstable` up to offset+limit), then loads only the page by id. Mtime/size bounds are written `+f.mtime` so SQLite can use candidate rowids before evaluating broad bounds. Searches without words (`kind:pdf >10mb`, empty) keep the indexed `ORDER BY … LIMIT` path; their total is the chip counts summed.
 - **Summaries** (`overview`, `timeline`, `collections`) go through `Index::memo`, keyed by `PRAGMA data_version`, which moves whenever another connection commits; the shell warms them after each scan.
-- **Load test**: `tests/scale.rs` (ignored) inserts 300 000 synthetic rows via `insert_files` and asserts budgets. Sandbox numbers: keyword searches 52–70 ms, empty 12 ms; first overview 1.8 s, timeline 0.7 s, collections 1.2 s, then cached.
+- **Load test status**: an earlier v0.8 baseline used `tests/scale.rs` (ignored)
+  with 300,000 synthetic rows. The current v0.9.x short-CJK change has bounded
+  10k and 50k isolation evidence documented in `search-performance.md`. The
+  300,000-row target and final macOS measurements remain unverified for the
+  current code.

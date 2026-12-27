@@ -1,6 +1,74 @@
 # Changelog
 
-## v0.9.0 — 2026-11-21
+All notable changes to Lumen are documented here. This project follows the structure of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The entries below describe repository work and do not by themselves mean that a tagged release or notarized DMG is available.
+
+## [Unreleased] · v0.9.x
+
+### Added · 新增
+
+- **English-first documentation**
+  **EN** The repository README is now English-first, with a synchronized Simplified Chinese version at `README.zh-CN.md`, a search syntax reference, keyboard shortcuts, installation steps, FAQ and release-status notes.
+  **简** 仓库 README 现在以英文为主，并提供同步的 `README.zh-CN.md`、搜索语法、快捷键、安装步骤、常见问题和发布状态说明。
+  **繁** 倉庫 README 現在以英文為主，並提供同步的 `README.zh-CN.md`、搜尋語法、快捷鍵、安裝步驟、常見問題和發布狀態說明。
+
+- **Privacy statement**
+  **EN** Added `docs/PRIVACY.md` with the local-index policy, the update-check path, the optional Apple language-model request and cloud-only file behavior in English, Simplified Chinese and Traditional Chinese.
+  **简** 新增 `docs/PRIVACY.md`，用英文、简体中文和繁體中文说明本地索引、更新检查、可选的 Apple 语言模型请求和仅在线文件行为。
+  **繁** 新增 `docs/PRIVACY.md`，以英文、簡體中文和繁體中文說明本機索引、更新檢查、可選的 Apple 語言模型請求和僅在線上檔案行為。
+
+### Changed · 变更
+
+- **First-run search**
+  **EN** Name and metadata search is available as soon as the first committed rows arrive during the first scan. Text extraction, OCR and semantic indexing remain separate background passes.
+  **简** 首扫期间，首批记录提交后即可按名称和元数据搜索。正文提取、OCR 和语义索引继续作为独立后台阶段运行。
+  **繁** 首次掃描期間，首批記錄提交後即可按名稱和中繼資料搜尋。正文擷取、OCR 和語意索引繼續作為獨立背景階段執行。
+
+- **Partial scans and scope changes**
+  **EN** A selected-folder scan uses its own scope and generation. It reconciles only that scope, preserves unrelated indexed files and disables automatic cloud and external roots for the single-folder onboarding choice.
+  **简** 选择文件夹扫描时使用独立的范围和代次，只校准该范围，保留其他已索引文件。首扫只选一个文件夹时会关闭自动加入云盘和外置卷。
+  **繁** 選擇資料夾掃描時使用獨立的範圍和代次，只校準該範圍並保留其他已索引檔案。首次掃描只選一個資料夾時會關閉自動加入雲端和外接卷宗。
+
+- **One search language across surfaces**
+  **EN** The app, CLI, Quick Search panel, URL links and integrations use the same core parser for free text, pinyin, `kind:`, `name:`, `ext:`, `in:`, `cloud:`, size and date filters.
+  **简** 应用、CLI、快速搜索小窗、URL 链接和集成都使用同一个核心解析器，统一支持普通词、拼音、`kind:`、`name:`、`ext:`、`in:`、`cloud:`、大小和日期筛选。
+  **繁** 應用程式、CLI、快速搜尋小窗、URL 連結和整合功能都使用同一個核心解析器，統一支援普通詞、拼音、`kind:`、`name:`、`ext:`、`in:`、`cloud:`、大小和日期篩選。
+
+### Fixed · 修复
+
+- **Duplicate cleanup safety**
+  **EN** Duplicate cleanup now uses a single-use review, rejects stale or replayed choices, detects aliases and symbolic-link paths, rechecks metadata and full content before each move, and reports a reason when a file is missing, offline, changed or unavailable. Long duplicate scans can be stopped while completed hashes remain reusable.
+  **简** 重复清理现在使用一次性复核，拒绝过期或重复提交的选择，检测别名和符号链接路径，在每次移动前复核元数据和完整内容，并在文件缺失、未连接、已变化或不可用时报告原因。较长的重复扫描可以停止，已完成的哈希仍可复用。
+  **繁** 重複清理現在使用一次性複核，拒絕過期或重複提交的選擇，檢測別名和符號連結路徑，在每次移動前複核中繼資料和完整內容，並在檔案遺失、未連線、已變更或無法使用時回報原因。較長的重複掃描可以停止，已完成的雜湊仍可重用。
+
+- **Index consistency and recovery**
+  **EN** Scan generations, watcher writes and index resets keep committed rows aligned with the selected scope. Overlapping roots, deleted files, unreadable paths, ID reuse, interrupted CJK backfills and damaged SQLite files have regression coverage. A corrupt index is set aside before a fresh scan, while a busy or permission error is not mislabeled as corruption.
+  **简** 扫描代次、监听写入和索引重建会保持已提交记录与扫描范围一致。重叠根目录、删除文件、不可读路径、ID 复用、中断的 CJK 补建和损坏 SQLite 文件都有回归覆盖。损坏索引会先隔离再重新扫描，忙碌或权限错误不会被误判为损坏。
+  **繁** 掃描代次、監聽寫入和索引重建會保持已提交記錄與掃描範圍一致。重疊根目錄、刪除檔案、無法讀取的路徑、ID 重用、中斷的 CJK 補建和損壞 SQLite 檔案都有回歸覆蓋。損壞索引會先隔離再重新掃描，忙碌或權限錯誤不會被誤判為損壞。
+
+- **Background task behavior**
+  **EN** First-scan search, document reading, OCR, semantic indexing and watcher updates use separate cancellable tasks. Background reading observes Pause, battery and Low Power Mode settings.
+  **简** 首扫搜索、正文读取、OCR、语义索引和文件监听更新使用可取消的独立任务。后台读取会遵守暂停、电池和低电量模式设置。
+  **繁** 首次掃描搜尋、正文讀取、OCR、語意索引和檔案監聽更新使用可取消的獨立工作。背景讀取會遵守暫停、電池和低耗電模式設定。
+
+### Performance · 性能
+
+- **Short CJK query path**
+  **EN** Names and folders now have a contentless FTS5 table for single CJK characters and adjacent pairs. The writer updates it transactionally and old indexes backfill in bounded, resumable batches. The existing trigram and content indexes continue to serve longer terms and document text.
+  **简** 文件名和文件夹现在使用无正文 FTS5 表索引单个 CJK 字符和相邻双字。写入会在事务中同步更新，旧索引以有上限、可恢复的批次补建。较长词和文档正文继续使用原有 trigram 与正文索引。
+  **繁** 檔名和資料夾現在使用無正文 FTS5 表索引單個 CJK 字元和相鄰雙字。寫入會在交易中同步更新，舊索引以有上限、可恢復的批次補建。較長詞和文件內文繼續使用原有 trigram 與正文索引。
+
+- **Bounded evidence**
+  **EN** In the isolated Linux benchmark, all 11 queries stayed under the 120 ms warm P95 target at 10,000 rows and in three 50,000-row trials. The slowest recorded first call was 1,111 ms. The benchmark uses synthetic database rows, does not measure a physical file walk and does not validate the 300,000-row target or a real Mac.
+  **简** 在隔离 Linux 基准中，11 项查询在 1 万行规模和三轮 5 万行测试中都低于 120 ms 预热 P95 目标。记录到的最慢首次查询为 1,111 ms。基准使用合成数据库记录，不测物理文件扫描，也没有验证 30 万行目标或真实 Mac。
+  **繁** 在隔離 Linux 基準中，11 項查詢在 1 萬筆規模和三輪 5 萬筆測試中都低於 120 ms 預熱 P95 目標。記錄到的最慢首次查詢為 1,111 ms。基準使用合成資料庫記錄，不測量實體檔案掃描，也沒有驗證 30 萬筆目標或真實 Mac。
+
+### Verification status · 验证状态
+
+- **EN** The repository still needs formal Cargo dependency resolution and final real-macOS verification for the v0.9.x release candidate. Apple Developer ID signing and notarization are also incomplete.
+  **简** v0.9.x 候选版本仍需完成正式 Cargo 依赖解析和真实 macOS 验证，Apple Developer ID 签名与公证也尚未完成。
+  **繁** v0.9.x 候選版本仍需完成正式 Cargo 依賴解析和真實 macOS 驗證，Apple Developer ID 簽名與公證也尚未完成。
+
+## [0.9.0] — 2026-11-21
 
 Cloud sync folders, accent-insensitive names, and the bug-fix rounds since 0.8.1.
 
@@ -27,7 +95,7 @@ Bug-fix rounds since 0.8.1 — ten rounds of test → fix → retest (about 75 f
 - **App**: commands run off the main thread, scans requested mid-scan are queued, watcher stops promptly, drives that come back are rescanned, Dock/tray always show the window, events reach only the window they are for, Settings errors revert switches, collection/month views show real totals.
 - **CLI**: `scan` refuses a missing folder and stores absolute paths, `--json` prints one document, Alfred shows errors, exit codes fixed.
 
-## v0.8.1 — 2026-11-18
+## [0.8.1] — 2026-11-18
 
 Fixes from the first real-Mac test of 0.8.0.
 
@@ -38,7 +106,7 @@ Fixes from the first real-Mac test of 0.8.0.
 - **Log file**: `~/Library/Logs/app.lumen.desktop/Lumen.log` (launch, index state, panics).
 - CI verifies the bundle signature and launches the built app: first launch, relaunch on the existing index, and a second instance.
 
-## v0.8.0 — 2026-11-18
+## [0.8.0] — 2026-11-18
 
 Polish: first launch, background work, errors with a fix, ranking, custom skips, and a 300 000-file load test.
 
@@ -49,7 +117,7 @@ Polish: first launch, background work, errors with a fix, ranking, custom skips,
 - **Custom skips**: Settings → "Skip by folder name or type" — folder names skipped anywhere, and `*.ext` patterns for file types (`excluded_names`).
 - **Faster on big indexes** (300 000 synthetic files, Linux aarch64 sandbox, slower than Apple silicon): searches with words now scan once instead of three times (page, total and chip counts from one pass, ranked in memory): `合同` 719 → 70 ms, `年终总结` 121 → 52 ms, `nzzj` 125 → 56 ms, `合同 >10mb after:2024` 1 343 → 63 ms. Words with 汉字 skip the pinyin column. Insights, Timeline and collections are cached until the index changes and warmed after each scan. `cargo test -p lumen-core --release --test scale -- --ignored`.
 
-## v0.7.0 — 2026-11-18
+## [0.7.0] — 2026-11-18
 
 - **Raycast extension** (`integrations/raycast`): Search Files and Search Files by Meaning, backed by `lumen --json`. Open, reveal, Quick Look, copy path, open with; iCloud / offline / relevance accessories.
 - **Alfred workflow** (`integrations/alfred`, attached to each release as `Lumen.alfredworkflow`): `lf` and `la` keywords via the new `lumen --alfred search|ask` Script Filter output. ⌘↵ reveals.
@@ -58,14 +126,14 @@ Polish: first launch, background work, errors with a fix, ranking, custom skips,
 - **iCloud Drive**: `~/Library/Mobile Documents/com~apple~CloudDocs` is scanned (Settings → Search powers → iCloud Drive) while the rest of ~/Library stays skipped. Files not on this Mac — `.name.icloud` placeholders (macOS ≤ 13) and dataless files (`SF_DATALESS`, macOS 14+, including Desktop & Documents in iCloud) — are indexed under their real name, marked “iCloud”, and never opened for content, OCR or duplicate fingerprints, so Lumen never triggers a download. Schema adds `files.cloud` in place.
 - CI builds the CLI for both architectures and checks that it and the `lumen` URL scheme are inside the bundle.
 
-## v0.6.1 — 2026-11-16
+## [0.6.1] — 2026-11-16
 
 - **Chinese search by meaning**: when this Mac has no Chinese embedding model, the helper now asks macOS for Apple's on-demand Chinese language assets (NLContextualEmbedding, macOS 14+) and waits up to 3 minutes. Only Apple's model is downloaded; no file content leaves the Mac. Set `LUMEN_NO_ASSET_REQUEST=1` to opt out.
 - Lumen checks `lumen-ocr embed-info` before every embedding pass and remembers which model each language used; when it changes (a model arrived, or macOS switched models), only that language's vectors are rebuilt.
 - Privacy copy names the one-time model download.
 - This release is also the first real-Mac test of in-app updates (0.6.0 → 0.6.1).
 
-## v0.6.0 — 2026-11-15
+## [0.6.0] — 2026-11-15
 
 - **Search by meaning (beta)**: describe a file instead of remembering its name ("北海道的雪景视频", "the lease I signed last year"). Every file gets one sentence vector built from its name, folder and first lines of text, from Apple's NaturalLanguage sentence embeddings via the bundled helper (`lumen-ocr embed`): on device, nothing to download. Chinese text uses the Chinese model, everything else the English one; queries are embedded with both. Vectors are stored as i8 (~0.5 KB per file) and searched by brute force in memory. Toggle with the ✦ button in the search bar or ⌘J; a keyword search with no results offers to retry by meaning. Settings → Search powers → Search by meaning. CLI: `lumen ask …`.
 - Each language uses the best model the Mac already has: sentence embedding, else contextual embedding (macOS 14+, only if its assets are on disk; Lumen never requests a download), else averaged word vectors. If a Mac has no Chinese model at all, Chinese files simply stay out of meaning search; keyword search is unaffected. `lumen-ocr embed-info` shows what this Mac uses.
@@ -73,7 +141,7 @@ Polish: first launch, background work, errors with a fix, ranking, custom skips,
 - **Homebrew**: `brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder && brew install --cask lumen-finder`. CI updates the cask's version and checksum after each release; the cask clears the quarantine flag until releases are notarized.
 - CI smoke-tests the embedding helper (related sentences must score closer than unrelated ones).
 
-## v0.5.0 — 2026-11-15
+## [0.5.0] — 2026-11-15
 
 - **Timeline** (sidebar, ⌘4): files grouped by the month they last changed, in local time, with the top kinds per month as a coloured bar; a month opens as a list with kind chips. Engine: `Index::timeline()` / `Index::month()`.
 - **Share card**: Insights → Share card draws a 1080×1440 PNG (file count, total size, kind mix, most scattered kind, forgotten files, files touched this week) and saves it to the Desktop.
@@ -81,7 +149,7 @@ Polish: first launch, background work, errors with a fix, ranking, custom skips,
 - CI signs the update bundle (`TAURI_SIGNING_PRIVATE_KEY` secret) and publishes `Lumen_universal.app.tar.gz`, its `.sig` and `latest.json` with each tagged release.
 - Navigation shortcuts are now ⌘1–9. Privacy copy updated: the update check is the only network request.
 
-## v0.4.0 — 2026-11-15
+## [0.4.0] — 2026-11-15
 
 - **Smart collections** (new sidebar page, ⌘3): invoices & receipts, contracts, IDs, screenshots, résumés. Each is a rule over the file name and the words inside documents, PDFs and images; counts, size and last change per collection, and a full list on click.
 - **OCR**: a small Swift helper (`lumen-ocr`, Apple Vision + PDFKit, bundled as a sidecar) reads text in JPEG/PNG/HEIC/TIFF/WebP images (20 KB–40 MB) and in PDFs whose text layer is empty, up to 30 pages. Simplified/Traditional Chinese, English, plus Japanese and Korean on macOS 13+. Images are read after documents, newest first, 60 s limit per file. Settings → Search powers → Read text in images. Snippets from images are labelled "In image".
@@ -89,7 +157,7 @@ Polish: first launch, background work, errors with a fix, ranking, custom skips,
 - **繁體中文** UI, chosen automatically for zh-TW / zh-HK / zh-MO / zh-Hant.
 - CI builds the helper for arm64 + x86_64 and smoke-tests it on a screenshot before packaging.
 
-## v0.3.0 — 2026-11-15
+## [0.3.0] — 2026-11-15
 
 - **Quick panel**: the summon shortcut (and the menu bar icon) opens a Spotlight-style search box centered on the screen with the cursor. ↵ open · ⌘↵ reveal · ⌘Y Quick Look · ⌘C copy path · ⌘O / Tab show all in the main window · Esc or clicking away hides it. Empty query shows recent files. Can be turned off in Settings to summon the main window instead.
 - **CJK text index rewritten** (schema v3): document text is indexed as overlapping two-character pieces in a contentless FTS5 table. Two-character Chinese searches 71 → 7.8 ms, index 163 → 98 MB, first read 11.2 → 8.5 s on the 4,000-document benchmark. v2 indexes re-read their documents once after upgrading.
@@ -97,7 +165,7 @@ Polish: first launch, background work, errors with a fix, ranking, custom skips,
 - **Appearance**: follow the system, or pin light or dark; applies to both windows and the native vibrancy.
 - Changing appearance or panel options no longer triggers a rescan.
 
-## v0.2.0 — 2026-11-15
+## [0.2.0] — 2026-11-15
 
 **正文搜索 / Full-text search**
 - Reads the words inside txt, md, org, rst, tex, csv, tsv, rtf, html, docx, pptx, xlsx, odt, odp, ods, epub and pdf (text layer). Pure Rust, on-device.
@@ -123,5 +191,5 @@ Polish: first launch, background work, errors with a fix, ranking, custom skips,
 **Build**
 - CI moved to `macos-latest` (macOS 14 runners retired); tagging `v*` publishes the DMG to GitHub Releases.
 
-## v0.1.0 — 2026-11-15
+## [0.1.0] — 2026-11-15
 - First version: scan + live incremental index, pinyin search, filter language, insights, duplicates, Tauri shell, CLI.
