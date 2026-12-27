@@ -4,7 +4,7 @@
 use crate::index::{now, FileRecord, Index};
 use crate::kind::Kind;
 use crate::version::Version;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior::Immediate};
 use serde::Serialize;
 use std::io::{Read, Seek, SeekFrom};
@@ -32,6 +32,8 @@ pub struct Overview {
     pub top_folders: Vec<FolderStat>,
     pub added_7d: i64,
     pub changed_7d: i64,
+    /// Created or modified in the rolling week, counting each file once.
+    pub active_7d: i64,
     pub forgotten_files: i64,
     pub forgotten_bytes: i64,
 }
@@ -54,41 +56,59 @@ const FORGOTTEN_MIN_SIZE: i64 = 50 * 1024 * 1024;
 
 impl Index {
     pub fn overview(&self) -> Result<Overview> {
-        self.memo("overview", |conn| {
+        self.overview_at(now())
+    }
+
+    fn overview_at(&self, at: i64) -> Result<Overview> {
+        self.memo_until("overview", at, |conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT kind, count(*), coalesce(sum(size),0), count(DISTINCT parent)
-                 FROM files GROUP BY kind ORDER BY sum(size) DESC",
+                "SELECT kind, count(*), sum(size), count(DISTINCT parent)
+                 FROM files GROUP BY kind ORDER BY sum(size) DESC, kind",
             )?;
-            let kinds = stmt
-                .query_map([], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })?
-                .flatten()
-                .filter_map(|(k, files, bytes, folders)| {
-                    Kind::from_i64(k).map(|kind| KindStat { kind, files, bytes, folders })
-                })
-                .collect();
+            let mut kinds = Vec::new();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                kinds.push(KindStat {
+                    kind: Kind::from_i64(row.get(0)?).context("unknown indexed file kind")?,
+                    files: row.get(1)?,
+                    bytes: row.get(2)?,
+                    folders: row.get(3)?,
+                });
+            }
 
             let mut stmt = conn.prepare_cached(
-                "SELECT parent, count(*), sum(size) FROM files GROUP BY parent ORDER BY count(*) DESC LIMIT 8",
+                "SELECT parent, count(*), sum(size) FROM files GROUP BY parent
+                 ORDER BY count(*) DESC, parent LIMIT 8",
             )?;
             let top_folders = stmt
                 .query_map([], |r| Ok(FolderStat { path: r.get(0)?, files: r.get(1)?, bytes: r.get(2)? }))?
-                .flatten()
-                .collect();
+                .collect::<rusqlite::Result<Vec<_>>>()?;
 
-            let week = now() - 7 * 86_400;
-            let (added_7d, changed_7d): (i64, i64) = conn.query_row(
-                "SELECT coalesce(sum(ctime >= ?1),0), coalesce(sum(mtime >= ?1),0) FROM files",
-                [week],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+            // Future dates enter the week at their timestamp. A file exactly
+            // seven days old leaves it one second later. The same strict
+            // boundary applies to the two-year cutoff in forgotten().
+            let week = 7 * 86_400;
+            let (added_7d, changed_7d, active_7d, forgotten_files, forgotten_bytes, until) = conn.query_row(
+                "SELECT count(*) FILTER (WHERE ctime BETWEEN ?1 AND ?2),
+                        count(*) FILTER (WHERE mtime BETWEEN ?1 AND ?2),
+                        count(*) FILTER (WHERE ctime BETWEEN ?1 AND ?2 OR mtime BETWEEN ?1 AND ?2),
+                        count(*) FILTER (WHERE mtime < ?3 AND size >= ?4 AND cloud = 0),
+                        coalesce(sum(size) FILTER (WHERE mtime < ?3 AND size >= ?4 AND cloud = 0), 0),
+                        min(CASE WHEN ctime > ?2 THEN ctime ELSE ctime + ?5 END) FILTER (WHERE ctime >= ?1),
+                        min(CASE WHEN mtime > ?2 THEN mtime ELSE mtime + ?5 END) FILTER (WHERE mtime >= ?1),
+                        min(mtime) FILTER (WHERE mtime >= ?3 AND size >= ?4 AND cloud = 0)
+                 FROM files",
+                params![at - week, at, at - FORGOTTEN_AFTER_SECS, FORGOTTEN_MIN_SIZE, week + 1],
+                |r| {
+                    let created: Option<i64> = r.get(5)?;
+                    let modified: Option<i64> = r.get(6)?;
+                    let forgotten = r.get::<_, Option<i64>>(7)?.map(|t| t.saturating_add(FORGOTTEN_AFTER_SECS + 1));
+                    let until = [created, modified, forgotten].into_iter().flatten().min().unwrap_or(i64::MAX);
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, until))
+                },
             )?;
-            let (forgotten_files, forgotten_bytes): (i64, i64) = conn.query_row(
-                "SELECT count(*), coalesce(sum(size),0) FROM files WHERE mtime < ?1 AND size >= ?2 AND cloud = 0",
-                params![now() - FORGOTTEN_AFTER_SECS, FORGOTTEN_MIN_SIZE],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            Ok(Overview { kinds, top_folders, added_7d, changed_7d, forgotten_files, forgotten_bytes })
+            let overview = Overview { kinds, top_folders, added_7d, changed_7d, active_7d, forgotten_files, forgotten_bytes };
+            Ok((overview, until))
         })
     }
 
@@ -383,6 +403,43 @@ fn fingerprint(f: &mut std::fs::File, size: u64) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_advances_without_index_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let at = 1_780_000_000;
+        let week = at - 7 * 86_400;
+        let old = at - FORGOTTEN_AFTER_SECS;
+        let size = FORGOTTEN_MIN_SIZE;
+        let empty = index.overview_at(at).unwrap();
+        assert!(empty.kinds.is_empty() && empty.top_folders.is_empty());
+        let files = [
+            (at, week, false),           // created and modified
+            (at, week - 1, false),       // created only
+            (week - 1, at, false),       // modified only
+            (at + 2, at + 2, false),     // outside the window for now
+            (old, old, false),           // exactly two years old
+            (old - 1, old - 1, false),
+            (old - 1, old - 1, true),    // cloud-only
+        ];
+        let files: Vec<_> = files.into_iter().enumerate().map(|(i, (ctime, mtime, cloud))| {
+            crate::index::NewFile {
+                path: dir.path().join(format!("{i}.pdf")).to_string_lossy().into_owned(),
+                name: format!("{i}.pdf"), name_py: String::new(), parent: "docs".into(),
+                ext: "pdf".into(), kind: Kind::Pdf, size, mtime, ctime, cloud,
+            }
+        }).collect();
+        index.insert_files(&files).unwrap();
+        let ov = index.overview_at(at).unwrap();
+        assert_eq!((ov.added_7d, ov.changed_7d, ov.active_7d), (2, 2, 3));
+        assert_eq!((ov.forgotten_files, ov.forgotten_bytes), (1, size));
+        assert_eq!((ov.kinds[0].folders, ov.top_folders[0].bytes), (1, 7 * size));
+        let later = index.overview_at(at + 1).unwrap();
+        assert_eq!((later.changed_7d, later.active_7d, later.forgotten_files), (1, 3, 2));
+        assert_eq!(index.overview_at(at + 2).unwrap().active_7d, 4);
+        assert_eq!(index.overview_at(at).unwrap().forgotten_files, 1);
+    }
 
     #[test]
     fn full_hash_stops_when_asked() {

@@ -2,6 +2,7 @@
 // plain browser (design work, screenshots, demos) it runs on a mock index so
 // every screen can be previewed without a Mac build.
 
+import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
@@ -60,7 +61,7 @@ function realBridge() {
     saveUserCollection: collection => invoke('save_user_collection', { collection }),
     deleteUserCollection: id => invoke('delete_user_collection', { id }),
     timeline: () => invoke('timeline'),
-    month: (month, kind, limit) => invoke('month', { month, kind: kind || null, limit }),
+    month: (month, kind, limit, offset = 0) => invoke('month', { month, kind: kind || null, limit, offset }),
     saveShareCard: png => invoke('save_share_card', { png: Array.from(png) }),
     checkUpdate: () => invoke('check_update'),
     installUpdate: () => invoke('install_update'),
@@ -76,7 +77,6 @@ function realBridge() {
 // ---------------------------------------------------------------- mock ----
 function mockBridge() {
   const HOME = '/Users/lin'
-  const KINDS = ['document', 'spreadsheet', 'presentation', 'pdf', 'ebook', 'audio', 'video', 'image', 'archive', 'design']
   const EXT = { document: ['docx', 'md', 'pages', 'txt'], spreadsheet: ['xlsx', 'numbers', 'csv'], presentation: ['key', 'pptx'],
     pdf: ['pdf'], ebook: ['epub', 'mobi'], audio: ['flac', 'mp3', 'm4a'], video: ['mp4', 'mov', 'mkv'],
     image: ['heic', 'jpg', 'png'], archive: ['zip', 'dmg', '7z'], design: ['psd', 'fig', 'sketch'] }
@@ -357,7 +357,7 @@ function mockBridge() {
     semantic: async req => semantic(req),
     snapshot: async () => ({
       status: {
-        files: indexed, bytes: files.reduce((a, f) => a + f.size, 0),
+        files: indexed, bytes: visible().reduce((a, f) => a + f.size, 0),
         content_files: opts.content_search ? tasks.content.status === 'done' ? indexed : tasks.content.progress?.done || 0 : 0,
         last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0,
       },
@@ -370,18 +370,13 @@ function mockBridge() {
       indexRecovery: location.hash.includes('rebuilt') ? { reason: 'corrupt', backupCreated: true } : null,
     }),
     search: async req => query(req),
-    overview: async () => {
-      const by = {}
-      files.forEach(f => { const k = by[f.kind] ||= { kind: f.kind, files: 0, bytes: 0, set: new Set() }; k.files++; k.bytes += f.size; k.set.add(f.parent) })
-      const kinds = Object.values(by).map(k => ({ kind: k.kind, files: k.files, bytes: k.bytes, folders: k.set.size })).sort((a, b) => b.bytes - a.bytes)
-      const fold = {}
-      files.forEach(f => { const x = fold[f.parent] ||= { path: f.parent, files: 0, bytes: 0 }; x.files++; x.bytes += f.size })
-      return { kinds, top_folders: Object.values(fold).sort((a, b) => b.files - a.files).slice(0, 6).map(f => ({ ...f, files: f.files })),
-        added_7d: 214, changed_7d: 389, forgotten_files: 132, forgotten_bytes: 286e9 }
-    },
+    overview: async () => previewOverview(visible()),
     recent: async n => [...files].sort((a, b) => b.mtime - a.mtime).slice(0, n || 40).map(metadata),
     largest: async n => files.filter(f => !f.cloud).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
-    forgotten: async n => files.filter(f => !f.cloud && f.mtime < now - 2 * 365 * 86400 && f.size > 5e7).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
+    forgotten: async n => {
+      const at = Math.floor(Date.now() / 1000)
+      return visible().filter(f => forgotten(f, at)).sort((a, b) => b.size - a.size).slice(0, n ?? 40).map(metadata)
+    },
     cancelDuplicates: async () => { dupStop = true },
     duplicates: async () => {
       dupStop = false
@@ -438,17 +433,8 @@ function mockBridge() {
     userCollections: async () => structuredClone(userCollections),
     saveUserCollection: async value => { const next = normalizePreset({ ...value, semantic: false }, 'collection'); const i = userCollections.findIndex(x => x.id === next.id); if (i < 0) userCollections.push(next); else userCollections[i] = next; return writePresets('user_collections', userCollections) },
     deleteUserCollection: async id => { userCollections = userCollections.filter(x => x.id !== id); return writePresets('user_collections', userCollections) },
-    timeline: async () => {
-      const ym = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
-      const by = {}
-      files.forEach(f => { const m = by[ym(f.mtime)] ||= { month: ym(f.mtime), files: 0, bytes: 0, k: {} }; m.files += 37; m.bytes += f.size * 37; m.k[f.kind] = (m.k[f.kind] || 0) + 37 })
-      return Object.values(by).sort((a, b) => b.month.localeCompare(a.month))
-        .map(m => ({ month: m.month, files: m.files, bytes: m.bytes, kinds: Object.entries(m.k).sort((a, b) => b[1] - a[1]).map(([kind, files]) => ({ kind, files })) }))
-    },
-    month: async (month, kind, limit) => {
-      const ym = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
-      return files.filter(f => ym(f.mtime) === month && (!kind || f.kind === kind)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 300).map(metadata)
-    },
+    timeline: async () => previewTimeline(visible()),
+    month: async (month, kind, limit, offset) => previewMonth(visible(), month, kind, limit, offset).map(metadata),
     saveShareCard: async () => '/Users/lin/Desktop/Lumen.png',
     checkUpdate: async () => location.hash.includes('unsigned-update')
       ? { version: '0.9.2', current: '0.9.1', notes: '', signed: false }

@@ -631,7 +631,9 @@ fn delete_user_collection(app: AppHandle, state: State<AppState>, id: String) ->
 /// Months that have files, newest first.
 #[tauri::command(async)]
 fn timeline(state: State<AppState>) -> Res<Vec<MonthStat>> {
-    state.index.timeline(240).map_err(err)
+    // The date window already bounds the number of months. Truncating at
+    // 240 can split a year and silently undercount its files.
+    state.index.timeline(usize::MAX).map_err(err)
 }
 
 #[tauri::command(async)]

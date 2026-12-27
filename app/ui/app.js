@@ -1,6 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { analyzeQuery } from './query-syntax.js'
 import { presetInput, presetRequest } from './presets.js'
+import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
@@ -77,6 +78,7 @@ const state = {
   query: '', kinds: new Set(), sort: 'relevance',
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, seq: 0,
   semantic: false, learning: null, collection: null, customCollection: null,
+  month: null, monthKind: null, monthOffset: 0,
   savedSearches: [], userCollections: [],
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
@@ -563,64 +565,108 @@ async function viewCollection(v, id) {
   $('#list', sc).innerHTML = items.map((f, i) => rowHTML(f, [], i)).join('') || `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div></div></div>`
 }
 
-// ---- timeline
+// ---- timeline and insights
+async function readSummary(sc, load, current) {
+  sc.innerHTML = `<div class="empty summary-state" role="status">${T.summary_loading}</div>`
+  try {
+    const result = await load()
+    if (!current()) return
+    sc.innerHTML = ''
+    return result
+  } catch {
+    if (!current()) return
+    sc.innerHTML = `<div class="empty summary-state" role="alert"><div>${T.summary_error}
+      <div class="empty-actions"><button class="btn small primary">${T.retry}</button></div></div></div>`
+    $('button', sc).onclick = render
+  }
+}
+
+function summaryEmpty(sc, message) {
+  const info = deriveEmptyState({ snapshot: state.snapshot, tasks: state.tasks })
+  if (info) {
+    sc.innerHTML = emptyStateHTML(info)
+    bindEmptyState(sc, info)
+  } else {
+    sc.innerHTML = `<div class="empty summary-state" role="status">${message}</div>`
+  }
+}
+
 async function viewTimeline(v) {
   if (state.month) return viewMonth(v, state.month)
   v.append(h(`<div class="head"><div><h1>${T.tl_title}</h1><p>${T.tl_sub}</p></div></div>`))
   const sc = h('<div class="scroll"></div>'); v.append(sc)
-  const months = await api.timeline()
-  if (!months.length) { sc.append(h(`<div class="empty" style="padding:60px">${T.tl_empty}</div>`)); return }
-  const max = Math.max(...months.map(m => m.files), 1)
-  const tl = h('<div class="tl"></div>'); sc.append(tl)
+  const revision = v.dataset.r
+  const months = await readSummary(sc, () => api.timeline(), () => v.dataset.r === revision)
+  if (!months) return
+  if (!months.length) return summaryEmpty(sc, T.tl_empty)
+  const { years, max } = timelineScale(months)
+  const tl = h('<div class="tl"></div>')
   let year = null, i = 0
   for (const m of months) {
     const y = m.month.slice(0, 4)
-    if (y !== year) { year = y; tl.append(h(`<div class="tl-year"><span>${T.tl_year(y)}</span><b>${T.files(fmt(months.filter(x => x.month.startsWith(y)).reduce((a, x) => a + x.files, 0)))}</b></div>`)) }
-    const top = m.kinds.slice(0, 4), total = top.reduce((a, k) => a + k.files, 0) || 1
-    const r = h(`<button class="tl-row" style="animation-delay:${Math.min(i++, 20) * 22}ms"><i class="dot"></i>
+    if (y !== year) { year = y; tl.append(h(`<div class="tl-year"><span>${T.tl_year(y)}</span><b>${T.files(fmt(years.get(y)))}</b></div>`)) }
+    const kinds = m.kinds.map(k => `${T.kind[k.kind]} ${fmt(k.files)}`).join(' · ')
+    const label = `${T.tl_month_full(m.month)} · ${T.files(fmt(m.files))} · ${bytes(m.bytes)} · ${kinds}`
+    const r = h(`<button class="tl-row" aria-label="${esc(label)}" title="${esc(kinds)}" style="animation-delay:${Math.min(i++, 20) * 22}ms"><i class="dot"></i>
       <div class="tl-m">${T.tl_month(m.month)}</div>
-      <div class="tl-bar"><div class="tl-fill" data-w="${(Math.max(m.files / max, 0.02) * 100).toFixed(1)}">${top.map(k => `<b style="--c:${kc(k.kind)};flex:${k.files / total}"></b>`).join('')}</div></div>
+      <div class="tl-bar"><div class="tl-fill" data-w="${m.files / max * 100}">${m.kinds.map(k => `<b style="--c:${kc(k.kind)};flex:${k.files}"></b>`).join('')}</div></div>
       <div class="tl-kinds">${m.kinds.slice(0, 3).map(k => `<span style="--c:${kc(k.kind)}"><i></i>${T.kind[k.kind]} ${fmt(k.files)}</span>`).join('')}</div>
       <div class="tl-n">${fmt(m.files)}</div><div class="tl-s">${bytes(m.bytes)}</div></button>`)
-    r.onclick = () => { state.month = m.month; state.monthKind = null; render() }
+    r.onclick = () => { state.month = m.month; state.monthKind = null; state.monthOffset = 0; render() }
     tl.append(r)
   }
+  sc.append(tl)
   requestAnimationFrame(() => requestAnimationFrame(() => sc.querySelectorAll('[data-w]').forEach(b => b.style.width = b.dataset.w + '%')))
 }
+
 async function viewMonth(v, month) {
   const head = h(`<div class="head"><div class="col-head" style="--c:var(--accent)"><button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button><div class="col-icon sm">${ICON.timeline}</div>
-    <div><h1>${T.tl_month_full(month)}</h1><p id="col-count"></p></div></div></div>`)
+    <div><h1>${T.tl_month_full(month)}</h1><p id="col-count" aria-live="polite"></p></div></div>
+    <div class="tl-pages"><button class="btn small" hidden>${T.tl_prev}</button><button class="btn small" hidden>${T.tl_next}</button></div></div>`)
   $('.back', head).onclick = () => { state.month = null; render() }
   v.append(head)
+  const [prev, next] = head.querySelectorAll('.tl-pages button')
   const chips = h(`<div class="chips tl-chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
-  const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
+  const sc = h('<div class="scroll"></div>'); v.append(sc)
   bindRows(sc)
-  const LIMIT = 1000
-  const r = v.dataset.r
-  const [all, months] = await Promise.all([api.month(month, null, LIMIT), api.timeline().catch(() => [])])
-  // Only the newest 1000 files are loaded: a bigger month used to say "1,000
-  // files", count kinds among those only, and filter a kind out of them.
-  const stat = months.find(m => m.month === month)
-  const full = all.length < LIMIT
-  const counts = {}; all.forEach(f => counts[f.kind] = (counts[f.kind] || 0) + 1)
-  if (!full && stat) stat.kinds.forEach(k => counts[k.kind] = Math.max(counts[k.kind] || 0, k.files))
-  const total = full ? all.length : Math.max(stat?.files ?? 0, all.length)
-  const byKind = {}
-  const draw = async () => {
-    const k = state.monthKind
-    let items = k ? all.filter(f => f.kind === k) : all
-    if (k && !full) {
-      byKind[k] ||= await api.month(month, k, LIMIT)
-      if (v.dataset.r !== r || state.monthKind !== k) return
-      items = byKind[k]
+  const revision = v.dataset.r
+  let request = 0, stat
+  async function draw(kind, offset) {
+    const id = ++request
+    state.monthKind = kind; state.monthOffset = offset
+    prev.disabled = next.disabled = true
+    $('#col-count', head).textContent = ''
+    const page = await readSummary(sc, () => monthPage(api, month, kind, offset, stat),
+      () => v.dataset.r === revision && request === id)
+    if (!page) return
+    if (!page.stat) {
+      prev.hidden = next.hidden = true; chips.innerHTML = ''
+      return summaryEmpty(sc, T.tl_month_empty)
     }
-    $('#col-count', head).textContent = T.files(fmt(k ? Math.max(counts[k] || 0, items.length) : total))
-    $('#list', sc).innerHTML = items.slice(0, 400).map((f, i) => rowHTML(f, [], i)).join('') || `<div class="empty" style="padding:40px">—</div>`
-    chips.innerHTML = [`<button class="chip ${k ? '' : 'on'}" data-k="" aria-pressed="${!k}">${T.all} <b>${fmt(total)}</b></button>`,
-      ...KINDS.filter(x => counts[x]).map(x => `<button class="chip ${k === x ? 'on' : ''}" data-k="${x}" aria-pressed="${k === x}" style="--c:${kc(x)}"><i aria-hidden="true"></i>${T.kind[x]} <b>${fmt(counts[x])}</b></button>`)].join('')
-    chips.querySelectorAll('button').forEach(b => b.onclick = () => { state.monthKind = b.dataset.k || null; draw() })
+    const { items, total } = page
+    const { kind: k, offset: start } = page
+    state.monthKind = k; state.monthOffset = start
+    const end = start + items.length
+    $('#col-count', head).textContent = total > PAGE_SIZE ? T.tl_range(fmt(start + 1), fmt(end), fmt(total)) : T.files(fmt(total))
+    prev.hidden = next.hidden = total <= PAGE_SIZE
+    prev.disabled = !start; next.disabled = end >= total
+    prev.onclick = () => draw(k, start - PAGE_SIZE)
+    next.onclick = () => draw(k, end)
+    if (stat !== page.stat) {
+      stat = page.stat
+      const counts = new Map(stat.kinds.map(c => [c.kind, c.files]))
+      chips.innerHTML = [`<button class="chip" data-k="">${T.all} <b>${fmt(stat.files)}</b></button>`,
+        ...KINDS.filter(x => counts.has(x)).map(x => `<button class="chip" data-k="${x}" style="--c:${kc(x)}"><i aria-hidden="true"></i>${T.kind[x]} <b>${fmt(counts.get(x))}</b></button>`)].join('')
+    }
+    chips.querySelectorAll('button').forEach(b => {
+      const selected = b.dataset.k || null
+      b.classList.toggle('on', k === selected); b.setAttribute('aria-pressed', k === selected)
+      b.onclick = () => draw(selected, 0)
+    })
+    sc.innerHTML = `<div class="list" id="list">${items.map((f, i) => rowHTML(f, [], i)).join('')}</div>`
+    sc.scrollTop = 0
   }
-  draw()
+  return draw(state.monthKind, state.monthOffset || 0)
 }
 
 // ---- share card: a picture of "your Mac in files" for WeChat / Xiaohongshu
@@ -634,13 +680,17 @@ async function shareCard(ov, totalFiles, totalBytes) {
   glow(200, 160, 620, 'rgba(139,124,246,.45)'); glow(980, 1300, 700, 'rgba(244,114,182,.22)'); glow(900, 420, 420, 'rgba(56,189,248,.16)')
   const font = (w, px) => `${w} ${px}px -apple-system, "PingFang SC", "PingFang TC", "Helvetica Neue", sans-serif`
   g.fillStyle = 'rgba(255,255,255,.65)'; g.font = font(600, 40); g.fillText(T.share_title, 90, 150)
-  g.fillStyle = '#fff'; g.font = font(800, 200); g.fillText(fmt(totalFiles), 84, 380)
+  g.fillStyle = '#fff'; g.font = font(800, 200); g.fillText(fmt(totalFiles), 84, 380, W - 168)
   g.fillStyle = 'rgba(255,255,255,.8)'; g.font = font(600, 46)
   g.fillText(`${T.share_files} · ${bytes(totalBytes)}`, 90, 460)
   // stacked bar by kind
   let x = 90; const bw = W - 180, top = 540
   g.save(); g.beginPath(); g.roundRect(90, top, bw, 34, 17); g.clip()
-  for (const k of ov.kinds) { const w = bw * k.bytes / (totalBytes || 1); g.fillStyle = color(k.kind); g.fillRect(x, top, w + 1, 34); x += w }
+  for (const k of ov.kinds) {
+    if (!k.bytes) continue
+    const w = bw * k.bytes / totalBytes
+    g.fillStyle = color(k.kind); g.fillRect(x, top, w, 34); x += w
+  }
   g.restore()
   // legend: top kinds with counts
   ov.kinds.slice(0, 6).forEach((k, i) => {
@@ -654,11 +704,11 @@ async function shareCard(ov, totalFiles, totalBytes) {
   const sc = [...ov.kinds].sort((a, b) => b.folders - a.folders)[0]
   if (sc) facts.push(T.share_scatter(T.kind[sc.kind], fmt(sc.folders)))
   if (ov.forgotten_files) facts.push(T.share_forgot(fmt(ov.forgotten_files)) + ' · ' + bytes(ov.forgotten_bytes))
-  if (ov.changed_7d) facts.push(T.share_week(fmt(ov.changed_7d)))
+  if (ov.active_7d) facts.push(T.share_week(fmt(ov.active_7d)))
   facts.forEach((f, i) => {
     const y = 1010 + i * 110
     g.fillStyle = 'rgba(255,255,255,.08)'; g.beginPath(); g.roundRect(90, y - 66, W - 180, 90, 24); g.fill()
-    g.fillStyle = '#fff'; g.font = font(600, 38); g.fillText(f, 130, y - 8)
+    g.fillStyle = '#fff'; g.font = font(600, 38); g.fillText(f, 130, y - 8, W - 260)
   })
   g.fillStyle = 'rgba(255,255,255,.5)'; g.font = font(500, 32); g.fillText(T.share_foot, 90, H - 90)
   g.fillStyle = 'rgba(255,255,255,.85)'; g.font = font(800, 40); const lw = g.measureText('Lumen').width; g.fillText('Lumen', W - 90 - lw, H - 90)
@@ -683,20 +733,25 @@ async function openShare(ov, totalFiles, totalBytes) {
 
 // ---- insights
 async function viewInsights(v) {
-  const head = h(`<div class="head"><div><h1>${T.ins_title}</h1><p>${T.ins_sub}</p></div><button class="btn" id="share">${ICON.share}${T.share_btn}</button></div>`)
+  const head = h(`<div class="head"><div><h1>${T.ins_title}</h1><p>${T.ins_sub}</p></div><button class="btn" id="share" hidden>${ICON.share}${T.share_btn}</button></div>`)
   v.append(head)
   const sc = h('<div class="scroll"></div>'); v.append(sc)
-  const ov = await api.overview()
-  $('#share', head).onclick = () => openShare(ov, ov.kinds.reduce((a, k) => a + k.files, 0), ov.kinds.reduce((a, k) => a + k.bytes, 0))
+  const revision = v.dataset.r
+  const ov = await readSummary(sc, () => api.overview(), () => v.dataset.r === revision)
+  if (!ov) return
   const totalFiles = ov.kinds.reduce((a, k) => a + k.files, 0), totalBytes = ov.kinds.reduce((a, k) => a + k.bytes, 0)
+  if (!totalFiles) return summaryEmpty(sc, T.ins_empty)
+  const share = $('#share', head)
+  share.onclick = () => openShare(ov, totalFiles, totalBytes)
+  share.hidden = false
   const scattered = [...ov.kinds].sort((a, b) => b.folders - a.folders)[0]
   const hero = h(`<div class="card hero-card" style="--c:var(--accent)"><div class="glow"></div>
     <div><h2>${T.ins_total}</h2><div class="n" id="ins-n">0</div><div class="s">${bytes(totalBytes)}</div>
-      <div class="stack">${ov.kinds.map(k => `<b style="--c:${kc(k.kind)}" data-w="${(k.bytes / totalBytes * 100).toFixed(2)}"></b>`).join('')}</div>
+      ${totalBytes ? `<div class="stack">${ov.kinds.filter(k => k.bytes).map(k => `<b style="--c:${kc(k.kind)}" data-w="${k.bytes / totalBytes * 100}"></b>`).join('')}</div>` : ''}
       <div class="legend">${ov.kinds.slice(0, 6).map(k => `<span style="--c:${kc(k.kind)}"><i></i>${T.kind[k.kind]} ${bytes(k.bytes)}</span>`).join('')}</div></div>
     <div class="insight-line">
       ${scattered ? `<p>${T.ins_scatter(T.kind[scattered.kind], fmt(scattered.folders))}</p>` : ''}
-      <p>${T.ins_week(fmt(ov.changed_7d))}</p>
+      <p>${T.ins_week(fmt(ov.active_7d))}</p>
       ${ov.forgotten_files ? `<p>${T.ins_forgot(fmt(ov.forgotten_files), bytes(ov.forgotten_bytes))}</p>` : ''}
     </div></div>`)
   const grid = h('<div class="grid"></div>'); grid.append(hero); sc.append(grid)
@@ -709,8 +764,9 @@ async function viewInsights(v) {
       <div class="s">${bytes(k.bytes)} · ${T.in_folders(fmt(k.folders))}</div><div class="bar"><b data-w="${(k.bytes / maxB * 100).toFixed(1)}"></b></div></div>`)
     g2.append(c); setTimeout(() => tween($('.n', c), k.files, { dur: 1100 }), 120 + i * 50)
   })
-  sc.append(h(`<div class="section-title">${T.ins_folders}</div>`))
-  const list = h('<div class="list"></div>'); sc.append(list)
+  if (ov.top_folders.length) sc.append(h(`<div class="section-title">${T.ins_folders}</div>`))
+  const list = h('<div class="list"></div>')
+  if (ov.top_folders.length) sc.append(list)
   ov.top_folders.forEach((f, i) => {
     const r = h(`<div class="row" role="button" tabindex="0" aria-label="${esc(T.aria_file_result(f.path.split('/').pop() || f.path, shortPath(f.path)))}" data-path="${esc(f.path)}" style="grid-template-columns:36px 1fr auto auto;animation-delay:${i * 40}ms">
       <div class="tile">${ICON.folder}</div><div class="txt"><div class="name">${esc(f.path.split('/').pop() || f.path)}</div><div class="path"><span>${esc(shortPath(f.path))}</span></div></div>
@@ -1360,6 +1416,23 @@ async function startScan() {
   catch { toast(T.scan_err, { label: T.retry, run: startScan }) }
 }
 
+// Coalesce watcher bursts. Do not reset an open month to the first page
+// or redraw another view after navigation.
+let summaryRefresh
+function refreshSummary() {
+  if (!['timeline', 'insights'].includes(state.view) || !$('#stage').hidden) return
+  clearTimeout(summaryRefresh)
+  const v = $('#view'), revision = v.dataset.r
+  summaryRefresh = setTimeout(async () => {
+    if (v.dataset.r !== revision || !$('#stage').hidden) return
+    const top = $('.scroll', v)?.scrollTop || 0
+    const loaded = render()
+    const next = v.dataset.r
+    await loaded
+    if (v.dataset.r === next && $('.scroll', v)) $('.scroll', v).scrollTop = top
+  }, 400)
+}
+
 let partialRefresh
 function receiveTasks(tasks) {
   const before = state.tasks
@@ -1371,6 +1444,7 @@ function receiveTasks(tasks) {
   if (!state.ready) return
   setLive(state.snapshot)
   if (state.scanning) {
+    if (!active(before?.scan) && $('#view .state-index-empty')) refreshSummary()
     if (!$('#stage').hidden && ($('#ob-go') || $('#sc-retry'))) scanningStage()
     paintScan(scan)
     // Refresh empty searches as commits arrive without moving the user's
@@ -1379,6 +1453,7 @@ function receiveTasks(tasks) {
       partialRefresh = setTimeout(() => {
         partialRefresh = null
         if (state.scanning && $('#stage').hidden && state.view === 'search' && !state.semantic && !state.hits.length) runSearch(true)
+        if (state.scanning && $('#view .state-scanning')) refreshSummary()
       }, 500)
     }
   }
@@ -1512,6 +1587,7 @@ async function finishScan(scan) {
     if (r?.full && !stopped) toast(files ? T.done_toast(fmt(files)) : T.scan_empty)
     else if (r && !stopped && (r.added || r.changed || r.removed)) toast(T.toast_scan(r.added, r.changed, r.removed))
     if ($('#stage').hidden && state.view === 'search') runSearch(true)
+    refreshSummary()
     return
   }
   if (!r || stopped || scan.status === 'failed') {
@@ -1634,6 +1710,7 @@ async function boot() {
     if (b.upserted || b.removed) toast(T.toast_changed(b.upserted, b.removed))
     await syncStatus()
     if ($('#stage').hidden && state.view === 'search') runSearch(true)
+    if (b.upserted || b.removed) refreshSummary()
   })
   // ⌘J flips between keyword and meaning search.
   addEventListener('keydown', e => { if (e.metaKey && e.key.toLowerCase() === 'j' && state.view === 'search') { e.preventDefault(); toggleSemantic() } })

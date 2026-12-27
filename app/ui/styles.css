@@ -447,7 +447,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .tl-row .dot { position: absolute; left: -17px; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 35%, #14122a); border: 2px solid var(--accent); box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 60%, transparent); }
 .tl-m { font-weight: 650; font-size: 14px; }
 .tl-bar { height: 10px; border-radius: 6px; background: var(--panel-2); overflow: hidden; }
-.tl-fill { display: flex; height: 100%; width: 0; border-radius: 6px; overflow: hidden; transition: width 1s var(--spring); }
+.tl-fill { min-width: 1px; display: flex; height: 100%; width: 0; border-radius: 6px; overflow: hidden; transition: width 1s var(--spring); }
 .tl-fill b { background: var(--c); }
 .tl-kinds { display: flex; gap: 12px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 11.5px; color: var(--text-2); }
 .tl-kinds span { display: inline-flex; align-items: center; gap: 5px; }
@@ -455,6 +455,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .tl-n { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tl-s { text-align: right; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tl-chips { margin-top: 0; }
+.tl-pages { display: flex; gap: 6px; }
+.tl-pages .btn:disabled { opacity: .45; cursor: default; }
+.summary-state { padding: 60px 16px; }
 @media (max-width: 900px) { .tl-row { grid-template-columns: 54px 1fr 64px 64px; } .tl-kinds { display: none; } }
 
 /* ---- v0.5 share card -------------------------------------------------- */

@@ -405,6 +405,8 @@ pub struct IndexRecovery {
 
 struct Memo {
     version: i64,
+    since: i64,
+    until: i64,
     value: Box<dyn std::any::Any + Send>,
 }
 
@@ -775,23 +777,39 @@ impl Index {
         key: &'static str,
         compute: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        self.memo_until(key, 0, |conn| Ok((compute(conn)?, i64::MAX)))
+    }
+
+    /// A rolling window can change even without a write. Cache until the
+    /// first timestamp that changes the result, or until the clock goes back.
+    pub(crate) fn memo_until<T: Clone + Send + 'static>(
+        &self,
+        key: &'static str,
+        at: i64,
+        compute: impl FnOnce(&Connection) -> Result<(T, i64)>,
+    ) -> Result<T> {
         let conn = self.conn();
         let version: i64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0))?;
         {
             let memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(m) = memo.get(key) {
-                if m.version == version {
+                if m.version == version && (m.since..m.until).contains(&at) {
                     if let Some(v) = m.value.downcast_ref::<T>() {
                         return Ok(v.clone());
                     }
                 }
             }
         }
-        let value = compute(&conn)?;
+        // A scan can commit between the queries for a single summary.
+        let tx = conn.unchecked_transaction()?;
+        let (value, until) = compute(&tx)?;
+        tx.commit()?;
         self.memo.lock().unwrap_or_else(|e| e.into_inner()).insert(
             key,
             Memo {
                 version,
+                since: at,
+                until,
                 value: Box::new(value.clone()),
             },
         );
