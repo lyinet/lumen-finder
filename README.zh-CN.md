@@ -21,11 +21,26 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 
 ## 发布状态
 
-仓库当前版本号为 `0.9.2`。[CHANGELOG.md](CHANGELOG.md) 中的 v0.9.2 变更正在作为未发布内容准备。
+版本 `0.9.2` 正在准备发布。详见[变更记录](CHANGELOG.md)和[候选版本说明](docs/release-notes-v0.9.2.md)。
 
-- 当前 v0.9.2 切片已有 Linux 隔离搜索引擎证据，尚未完成真实 macOS 主机上的最终验证。
-- 项目尚未完成 Apple Developer ID 签名和公证。DMG 首次打开时可能需要在 macOS“隐私与安全性”中点“仍要打开”。
-- 仓库包含 macOS 构建流程和冒烟检查。存在这些流程不代表当前发布包已经通过所有真机检查。
+## 已知限制
+
+- **Mac 真机验证尚未完成。** 菜单栏、文件监听、外置卷、Vision OCR、按意思搜索、VoiceOver 和应用内更新仍需实测。按意思搜索可能需要从 Apple 下载语言模型。
+- **性能数据来自 [Linux 合成测试](docs/search-performance.md)。** 实际文件遍历和 30 万条记录的性能目标仍待验证。
+- **安装流程仍待验证。** Developer ID 签名和 Apple 公证尚未完成，macOS 可能拦截通过 DMG 或 Homebrew 安装后的首次启动。[暂存的 Cask](Casks/lumen-finder.rb) 标为 `0.9.2`，SHA-256 仍属于上一版 DMG。请等发布 CI 验证新版 DMG 并更新校验值后再用 Homebrew 安装。
+
+<details>
+<summary>繁體中文 · 已知限制</summary>
+
+版本 `0.9.2` 正在準備發佈。詳見[變更記錄](CHANGELOG.md)和[候選版本說明](docs/release-notes-v0.9.2.md)。
+
+- **Mac 實機驗證尚未完成。** 選單列、檔案監看、外接磁碟、Vision OCR、按意思搜尋、VoiceOver 和 App 內更新仍需實測。按意思搜尋可能需要從 Apple 下載語言模型。
+- **效能資料來自 [Linux 合成測試](docs/search-performance.md)。** 實際檔案走訪和 30 萬筆記錄的效能目標仍待驗證。
+- **安裝流程仍待驗證。** Developer ID 簽署和 Apple 公證尚未完成，macOS 可能攔截透過 DMG 或 Homebrew 安裝後的首次啟動。[暫存的 Cask](Casks/lumen-finder.rb) 標示為 `0.9.2`，SHA-256 仍屬於上一版 DMG。請等發佈 CI 驗證新版 DMG 並更新校驗值後再用 Homebrew 安裝。
+
+</details>
+
+**Mac 真机验证清单** · [简体中文](docs/qa-checklist.md#简体中文) · [繁體中文實機驗證清單](docs/qa-checklist.md#繁體中文) · [English](docs/qa-checklist.md#english)
 
 ## Lumen 能做什么
 
@@ -108,7 +123,7 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 | `⌘K` | 聚焦搜索框。 |
 | `⌘1`–`⌘9` | 切换应用页面。 |
 | `⌘Y` | 在快速搜索小窗中快速查看。 |
-| `⌘O` 或 `Tab` | 在主窗口中打开当前搜索。 |
+| `⌘O` | 在主窗口中打开当前搜索。 |
 
 应用首次启动默认使用 English。设置可切换 English、简体中文、繁體中文或“自动”。选择会持久化，并同时用于主窗口、快速搜索小窗和菜单栏。
 
@@ -116,7 +131,7 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 
 ### Homebrew
 
-项目 tap 使用带版本标签的 GitHub Release 中的 DMG。Cask 保留 macOS 隔离标记，下面的首次打开说明同样适用于 Homebrew。
+安装前请先查看 [Cask 状态](#已知限制)。项目 tap 使用带版本标签的 GitHub Release 中的 DMG。Cask 保留 macOS 隔离标记，下面的首次打开说明同样适用于 Homebrew。
 
 ```bash
 brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder

@@ -21,11 +21,15 @@ Lumen is a macOS file finder for the files you create, download and keep. It ind
 
 ## Release status
 
-This repository currently reports version `0.9.2`. The v0.9.2 changes in [CHANGELOG.md](CHANGELOG.md) are being prepared as unreleased work.
+Version `0.9.2` is in preparation. See the [changelog](CHANGELOG.md) and [candidate release notes](docs/release-notes-v0.9.2.md).
 
-- The current v0.9.2 slice has Linux isolation evidence for the search engine. Final verification on a real macOS host is still pending.
-- The project has not completed Apple Developer ID signing and notarization. A DMG may require **Open Anyway** in macOS Privacy & Security settings.
-- The repository includes the macOS build workflow and smoke checks. Their presence does not mean that a current release has passed every real-device check.
+## Known limitations
+
+- **Real Mac testing is pending.** The menu bar, live file updates, external drives, Vision OCR, Search by Meaning, VoiceOver and in-app updates still need testing on macOS. Meaning search may need a language model from Apple.
+- **Performance data covers [synthetic Linux tests](docs/search-performance.md).** A physical file walk and the 300,000-row target remain unverified.
+- **Installation is pending verification.** Developer ID signing and Apple notarization are incomplete. macOS may block the first launch from a DMG or Homebrew. The [staged cask](Casks/lumen-finder.rb) lists `0.9.2` with the previous DMG’s SHA-256. Wait for release CI to verify the new DMG and update the checksum before installing via Homebrew.
+
+**Real Mac QA checklist** · [English](docs/qa-checklist.md#english) · [简体中文](docs/qa-checklist.md#简体中文) · [繁體中文](docs/qa-checklist.md#繁體中文)
 
 ## What Lumen does
 
@@ -108,7 +112,7 @@ Aliases include `type:` and `is:` for `kind:`, `since:` for `after:`, and `until
 | `⌘K` | Focus the search field. |
 | `⌘1`–`⌘9` | Switch between the app views. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
-| `⌘O` or `Tab` | Show the current Quick Search query in the main window. |
+| `⌘O` | Show the current Quick Search query in the main window. |
 
 The app starts in English. Settings can switch to 简体中文, 繁體中文 or **Auto**. The selected preference is saved and used by the main window, Quick Search and menu bar.
 
@@ -116,7 +120,7 @@ The app starts in English. Settings can switch to 简体中文, 繁體中文 or 
 
 ### Homebrew
 
-The project tap uses the DMG from a tagged GitHub Release. The cask preserves macOS quarantine, so the first-launch guidance below also applies to Homebrew.
+Check the [cask status](#known-limitations) before installing. The project tap uses the DMG from a tagged GitHub Release. The cask preserves macOS quarantine, so the first-launch guidance below also applies to Homebrew.
 
 ```bash
 brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder

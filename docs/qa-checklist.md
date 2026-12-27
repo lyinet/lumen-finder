@@ -1,0 +1,280 @@
+# Lumen 0.9.2 · Real Mac QA · Mac 真机验证 · Mac 實機驗證
+
+[English](#english) · [简体中文](#简体中文) · [繁體中文](#繁體中文) · [Commands · 命令 · 指令](#commands)
+
+## English
+
+[README — Known limitations](../README.md#known-limitations) · [Release process](releasing.md#english) · [Release notes](release-notes-v0.9.2.md)
+
+**All cases are pending.** Use the installed Tauri/WebKit app on a real Mac running macOS 11 or later. Keep separate results for Apple silicon and Intel. A CI run, browser preview or watcher simulation cannot close these cases.
+
+Keep one copy per build. Record `date / build or commit / macOS / CPU / language / case ID / result / observation / redacted evidence`. Check a box only after observing the expected result. Mark a mismatch **Failed** and missing hardware, models or release assets **Blocked**. Omit personal paths, file contents and credentials.
+
+### Install and launch
+
+Use a clean test account with Chinese as the system language and no other Lumen installation. Observe M1 during D2. Run commands from the matching checkout with Node.js 22.7+ and the macOS developer tools. Keep the download quarantine intact.
+
+- [ ] **D1 · DMG** Download the candidate to `~/Downloads`, run [D1](#d1) and compare SHA-256 with the trusted build record. Stop if either check fails. Open the DMG in Finder, copy `Lumen.app` to `/Applications` and eject the image.
+  - **Pass** when the digest matches, image verification succeeds and the installed copy remains accessible after ejecting the DMG.
+- [ ] **S1 · Bundle** Run [S1](#s1) on the installed copy.
+  - **Pass** when the app, CLI and OCR helper are executable, each contains arm64 and x86_64, strict verification succeeds and the signing identity matches the build record. Record ad hoc separately.
+- [ ] **S2 · Developer ID and notarization** Check the S1 identity and run [S2](#s2).
+  - **Pass** only with the expected Developer ID Application identity, a valid stapled ticket on the app and Gatekeeper acceptance. An ad hoc build or a manual override cannot pass S2.
+- [ ] **D2 · First launch** Open the installed app in Finder, quit and reopen it, then run [CLI](#cli).
+  - **Pass** when a normal launch shows a working window without an override, relaunch leaves one instance and the version, help, JSON and Alfred checks pass. Record any macOS block separately.
+
+### Menu and live indexing
+
+Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCloud and cloud sync sources. Plug in power, turn off Low Power Mode, resume background tasks and wait for the first scan. Use non-empty test files. Place the O1 and E1 samples in this folder too.
+
+- [ ] **M1 · Language** Start with no saved preferences on a Mac set to Chinese. Switch in Settings to 简体中文, 繁體中文 and English, quitting and reopening after each choice.
+  - **Pass** when first launch is English and the main window, Quick Search and all four menu bar items follow each choice and retain it.
+- [ ] **M2 · Menu actions** With Quick Search enabled, try a left click and `⌥ Space` from Finder. Press Esc with an empty query to dismiss the panel. Right-click the icon and try Quick Search, Open Lumen twice, Rescan Now and Quit Lumen.
+  - **Pass** when the panel takes focus, the main window stays open on the second command, a scan runs and Quit exits. Reopen for W1.
+- [ ] **W1 · FSEvents** Create `Café.txt`, change its size, rename it and move it to the Trash. Search after each change without rescanning.
+  - **Pass** when size and name follow Finder, only one current path appears and the deleted result disappears.
+- [ ] **W2 · Event burst** Run [W2](#w2) once. After activity settles, search `name:lfburst`, then rescan and compare.
+  - **Pass** when the UI stays responsive and both totals are 10,000 with the first and last files present. Record any automatic rescan. A burst alone cannot prove native event loss. Move the generated `burst` folder outside the scan root before continuing.
+- [ ] **W3 · Wake** Note the last scan, put the Mac to sleep for at least 45 seconds, wake it and add `awake.txt`.
+  - **Pass** when scan activity or a newer last-scan time confirms automatic reconciliation and the file appears without a manual refresh.
+- [ ] **W4 · Watch failure** Index a test file. Temporarily deny the test account access to the dedicated parent `~/Lumen-QA` and rescan. Restore access and rescan again.
+  - **Pass** when zero registered watches produce “Live updates unavailable” (`watch_failed`), existing rows survive, the warning clears on recovery and a new file appears automatically. If a watch still registers, record the failure case as blocked.
+- [ ] **V1 · Same mount path** Enable External drives, attach a spare volume and index `return.txt`. Eject safely, rescan while disconnected and try opening the result. Reconnect at the same path and add `back.txt`.
+  - **Pass** when the old result stays searchable as disconnected, opening prompts for reconnection, then both files appear online once without a manual scan.
+- [ ] **V2 · Changed mount path** With External drives off, explicitly add a folder on the test volume. Eject it and relaunch Lumen while it is offline. Rename the volume on another Mac and reconnect. Then enable External drives.
+  - **Pass** when the old configured path stays offline, the new path is found only after it enters scope and opening it reaches the correct file. Restore the volume name and settings.
+
+### Search and accessibility
+
+- [ ] **O1 · Vision OCR** Enable Full-text search and turn off Read text in images. Add a small local `sample.png` and an image-only `sample.pdf`, each showing `ORCHID` in large type. Once `name:sample` finds both, search `ORCHID`. Enable OCR, wait for reading to finish and repeat.
+  - **Pass** when neither matches by text at first, both match after OCR and `name:ORCHID` still returns zero.
+- [ ] **E1 · Search by Meaning (Beta)** Create the four [E1](#e1) files. Enable meaning search, allow any macOS model download, check `embed-info` and wait for indexing. Try `housing lease` and `租房合同` separately.
+  - **Pass** when each query finds the rental file for its language ahead of any matching recipe and `name:stay` finds both rentals with meaning search off. Mark a language reporting `none` as blocked.
+- [ ] **A1 · VoiceOver** Enable VoiceOver. In each language, search `name:stay` in both windows. Use ↑/↓, Tab and Shift-Tab. In Quick Search, repeat the query for each test with `⌘ Return`, `⌘O` and two presses of `Esc`.
+  - **Pass** when the field and selected file are announced, speech tracks selection and Tab moves focus freely. `⌘ Return` reveals the file in Finder and `⌘O` shows the query in the main window. The first `Esc` clears the query and the second dismisses the panel.
+- [ ] **A2 · Display** Enable Reduce Motion and Increase Contrast, then repeat keyboard navigation in both windows.
+  - **Pass** when focus and selection remain distinguishable, transitions are reduced and controls stay readable. Restore accessibility settings.
+
+### Updates and Homebrew
+
+Use separate clean installations for the upgrade and Homebrew tests. Wait for a matching published release. A preview DMG alone cannot establish either result.
+
+- [ ] **U1 · Check only** On the current release, try Check Now offline, then online.
+  - **Pass** when the manual check reports the connection error and then the current version, and neither check changes the installation.
+- [ ] **U2 · Upgrade** On the previous release save a language and index a sample. Confirm `latest.json` points to the tagged `Lumen_universal.app.tar.gz` for both Mac architectures and its signature matches the published `.sig`. Disable automatic checks, relaunch and wait over a minute. Enable checks, wait for the banner, choose Later, then Check Now and Update and Restart.
+  - **Pass** when the banner appears only after enabling checks, Later keeps the old version, only explicit approval starts installation, and relaunch shows the target version, saved language and sample result. Rerun [CLI](#cli).
+- [ ] **B1 · Homebrew** The [cask](../Casks/lumen-finder.rb) currently lists 0.9.2 with the previous DMG digest. **Blocked** until the published version and SHA-256 match D1. Then run [B1](#b1) on a clean Mac and repeat D2.
+  - **Pass** when Homebrew verifies the download, the app launches and the command on `PATH` passes the same CLI checks.
+
+## 简体中文
+
+[README 已知限制](../README.zh-CN.md#已知限制) · [发布流程](releasing.md#简体中文) · [版本说明](release-notes-v0.9.2.md)
+
+**全部用例待验。** 在 macOS 11 或更高版本的真机上安装并运行 Tauri/WebKit 应用。Apple 芯片和 Intel 分开记录。CI、浏览器预览和监听模拟均不能替代真机结果。
+
+每个构建保留一份记录，填写 `日期 / 构建或提交 / macOS / 芯片 / 语言 / 用例编号 / 结果 / 实际现象 / 脱敏证据`。只有观察到预期结果才勾选。结果不符记为**失败**，缺少硬件、模型或发布产物记为**阻塞**。隐去个人路径、文件内容和凭据。
+
+### 安装与启动
+
+使用系统语言为中文的全新测试账户，确保机上没有其他 Lumen 安装。做 D2 时同时观察 M1。在与构建匹配的仓库根目录运行命令，准备 Node.js 22.7+ 和 macOS 开发工具。保留下载文件的隔离标记。
+
+- [ ] **D1 · DMG** 将候选包下载到 `~/Downloads`，执行 [D1](#d1) 并与可信构建记录比对 SHA-256。任一检查失败就停止。用 Finder 打开 DMG，将 `Lumen.app` 拖入 `/Applications` 后推出镜像。
+  - **通过条件**为摘要一致、镜像校验成功，推出 DMG 后仍能访问安装副本。
+- [ ] **S1 · 应用包** 对安装副本执行 [S1](#s1)。
+  - **通过条件**为主程序、CLI 和 OCR 辅助程序均可执行且包含 arm64 和 x86_64，严格验签成功，签名身份与构建记录一致。临时签名需单独注明。
+- [ ] **S2 · Developer ID 与公证** 核对 S1 的身份并运行 [S2](#s2)。
+  - **通过条件**为 Developer ID Application 身份符合预期、应用附带的公证票据有效且 Gatekeeper 接受。临时签名或手动放行不能算通过 S2。
+- [ ] **D2 · 首次启动** 在 Finder 中打开已安装的应用，退出后重新打开，再执行 [CLI](#cli)。
+  - **通过条件**为无需手动放行即可打开可操作的窗口，重启后只有一个实例，版本、帮助、JSON 和 Alfred 检查均通过。单独记录 macOS 拦截提示。
+
+### 菜单与实时索引
+
+新建 `~/Lumen-QA/Files` 并只扫描这个目录。关闭自动收录外置硬盘、iCloud 和云同步文件夹的选项。接通电源，关闭低电量模式，恢复后台任务，等待首轮扫描结束。只使用非空测试文件，O1 和 E1 的样本也放在此目录内。
+
+- [ ] **M1 · 语言** 在中文系统上无历史设置首次启动，在设置中依次切换简体中文、繁體中文和 English，每次都退出并重开。
+  - **通过条件**为首次界面是英文，主窗口、快速搜索和菜单栏四个菜单项随选择切换，重启后保留。
+- [ ] **M2 · 菜单操作** 启用“快捷键打开小窗”，在 Finder 中分别左击菜单栏图标、按 `⌥ Space`，在查询为空时按 Esc 收起小窗。右击图标，依次试用快速搜索、连续两次打开 Lumen、立即重新扫描、退出 Lumen。
+  - **通过条件**为小窗获得焦点，第二次打开时主窗口仍显示，扫描启动且退出生效。重开后继续 W1。
+- [ ] **W1 · FSEvents** 新建 `Café.txt`，改变大小，重命名，再移入废纸篓。每步后搜索，不手动重扫。
+  - **通过条件**为大小和名称与 Finder 一致，只有一条当前路径，删除后结果消失。
+- [ ] **W2 · 事件风暴** 执行一次 [W2](#w2)，待活动结束搜索 `name:lfburst`，再手动重扫比对。
+  - **通过条件**为界面可响应，前后总数均为 10,000，首尾文件都在。记录有无自动重扫。大量写入本身无法证明系统丢失了事件。继续之前将生成的 `burst` 文件夹移出扫描范围。
+- [ ] **W3 · 睡眠唤醒** 记下上次扫描时间，让 Mac 睡眠至少 45 秒，唤醒后添加 `awake.txt`。
+  - **通过条件**为可观察到自动扫描或上次扫描时间更新，且无需手动刷新即可搜到新文件。
+- [ ] **W4 · 监听失败** 收录一个测试文件。暂时禁止测试账户访问专用父目录 `~/Lumen-QA` 并重扫，恢复权限后再重扫。
+  - **通过条件**为所有监听均未注册时显示“无法监听文件变化”（`watch_failed`），已有记录保留，恢复后警告消失且新增文件自动出现。若仍有监听注册成功，失败场景记为阻塞。
+- [ ] **V1 · 同名重挂** 开启外置硬盘选项，接入测试卷并收录 `return.txt`。安全推出，离线重扫并尝试打开结果。按原路径重挂，新增 `back.txt`。
+  - **通过条件**为离线时仍能搜到旧文件，标注“未连接”且打开时提示重连，重挂后无需手动重扫即可看到两个在线文件，各一条。
+- [ ] **V2 · 异名重挂** 关闭外置硬盘选项，手动添加测试卷上的文件夹。推出后在卷离线时重启 Lumen。在另一台 Mac 上给卷改名，接回后再开启外置硬盘选项。
+  - **通过条件**为原配置路径保持离线，新路径只在纳入范围后出现，打开的是正确文件。恢复卷名和设置。
+
+### 搜索与辅助功能
+
+- [ ] **O1 · Vision OCR** 开启正文搜索，关闭“识别图片里的文字”。放入小型本地图片 `sample.png` 和无文字层的 `sample.pdf`，画面都用大字写 `ORCHID`。等 `name:sample` 搜到两者后，搜索 `ORCHID`。开启 OCR，等读取结束后复查。
+  - **通过条件**为起初两者都不命中正文，识别后都命中，`name:ORCHID` 仍为零条。
+- [ ] **E1 · 按意思搜索（测试版）** 创建 [E1](#e1) 的四个样本。开启按意思搜索，允许 macOS 按需下载模型，查看 `embed-info`，等索引完成后分别搜索 `housing lease` 和 `租房合同`。
+  - **通过条件**为每次都能找到同语种租房文件，且排在任何命中的食谱之前。关闭语义搜索后 `name:stay` 应找到两个租房文件。显示 `none` 的语种记为阻塞。
+- [ ] **A1 · VoiceOver** 开启 VoiceOver，在三种语言下分别用两个窗口搜索 `name:stay`，用 ↑/↓、Tab 和 Shift-Tab 导航。在快速搜索中分三次输入同一查询，分别测试 `⌘ Return`、`⌘O` 和连按两次 `Esc`。
+  - **通过条件**为能听到搜索框和选中文件的名称，朗读跟随选择，Tab 可自由移动焦点。`⌘ Return` 在 Finder 中定位文件，`⌘O` 在主窗口显示查询。第一次按 `Esc` 清空查询，第二次关闭小窗。
+- [ ] **A2 · 显示** 开启减少动态效果和增强对比度，在两个窗口重复键盘导航。
+  - **通过条件**为焦点和选中状态可区分，过渡动效减少，控件仍可读。恢复辅助功能设置。
+
+### 更新与 Homebrew
+
+升级和 Homebrew 分别使用独立、干净的安装环境。等对应版本发布后再测，仅有预览 DMG 时两项均不能判为通过。
+
+- [ ] **U1 · 仅检查** 在当前发布版先断网再联网，各点一次“立即检查”。
+  - **通过条件**为手动检查先提示连接错误，随后提示已是最新版本，两次都不改变安装版本。
+- [ ] **U2 · 升级** 在上一发布版保存语言并收录样本。确认 `latest.json` 中两种 Mac 架构均指向对应标签的 `Lumen_universal.app.tar.gz`，签名与发布的 `.sig` 一致。关闭自动检查，重启后观察超过一分钟。开启自动检查，等提示出现后点“稍后”，再点“立即检查”和“更新并重启”。
+  - **通过条件**为仅在开启检查后自动提示，点“稍后”保留旧版本，仅明确确认后才安装，重启后版本正确、语言保留且样本仍可搜。再跑 [CLI](#cli)。
+- [ ] **B1 · Homebrew** 当前 [Cask](../Casks/lumen-finder.rb) 标为 0.9.2，摘要仍属于上一版 DMG。发布版本和 SHA-256 与 D1 一致前记为**阻塞**。之后在干净的 Mac 上运行 [B1](#b1) 并复测 D2。
+  - **通过条件**为 Homebrew 校验下载成功，应用能启动，`PATH` 中的命令也通过同一套 CLI 检查。
+
+## 繁體中文
+
+[README 已知限制](../README.zh-CN.md#已知限制) · [發佈流程](releasing.md#繁體中文) · [版本說明](release-notes-v0.9.2.md)
+
+**全部案例待驗。** 在執行 macOS 11 或以上版本的實機安裝並執行 Tauri/WebKit App。Apple 晶片和 Intel 分開記錄。CI、瀏覽器預覽和檔案監看模擬均無法取代實機結果。
+
+每個建置保留一份記錄，填寫 `日期 / 建置或提交 / macOS / 晶片 / 語言 / 案例編號 / 結果 / 實際現象 / 去識別化證據`。只有觀察到預期結果才勾選。結果不符記為**失敗**，缺少硬體、模型或發佈檔案記為**受阻**。隱去個人路徑、檔案內容和憑證。
+
+### 安裝與啟動
+
+使用系統語言為中文的全新測試帳號，確認這台 Mac 沒有安裝其他 Lumen 版本。執行 D2 時一併觀察 M1。在對應建置版本的儲存庫根目錄執行指令，準備 Node.js 22.7+ 和 macOS 開發工具。保留下載檔案的隔離標記。
+
+- [ ] **D1 · DMG** 將候選版本下載到 `~/Downloads`，執行 [D1](#d1) 並與可信任的建置記錄比對 SHA-256。任一檢查失敗就停止。用 Finder 開啟 DMG，將 `Lumen.app` 拖入 `/Applications` 後退出映像檔。
+  - **通過條件**為摘要一致、映像檔驗證成功，退出 DMG 後仍能存取安裝副本。
+- [ ] **S1 · App 套件** 對已安裝的副本執行 [S1](#s1)。
+  - **通過條件**為主程式、CLI 和 OCR 輔助程式均可執行且包含 arm64 和 x86_64，嚴格驗證簽章成功，簽署身分與建置記錄一致。臨時簽署需單獨註明。
+- [ ] **S2 · Developer ID 與公證** 核對 S1 的身分並執行 [S2](#s2)。
+  - **通過條件**為 Developer ID Application 身分符合預期、App 隨附的公證票證有效且 Gatekeeper 接受。臨時簽署或手動放行不能算通過 S2。
+- [ ] **D2 · 首次啟動** 在 Finder 中開啟已安裝的 App，結束後重新開啟，再執行 [CLI](#cli)。
+  - **通過條件**為無須手動放行即可開啟可操作的視窗，重新啟動後只有一個執行個體，版本、說明、JSON 和 Alfred 檢查均通過。單獨記錄 macOS 攔截提示。
+
+### 選單與即時索引
+
+新增 `~/Lumen-QA/Files` 並只掃描這個資料夾。關閉自動收錄外接硬碟、iCloud 和雲端同步資料夾的選項。接上電源，關閉低耗電模式，繼續背景工作，等待首次掃描結束。只使用非空白的測試檔案，O1 和 E1 的樣本也放在此資料夾。
+
+- [ ] **M1 · 語言** 在中文系統上沒有已存設定時首次啟動，在設定中依序切換简体中文、繁體中文和 English，每次都結束並重新開啟。
+  - **通過條件**為首次介面是英文，主視窗、快速搜尋和選單列四個選單項目隨選擇切換，重新啟動後保留。
+- [ ] **M2 · 選單操作** 啟用「快捷鍵開啟小窗」，在 Finder 中分別按一下選單列圖像、按 `⌥ Space`，在查詢為空時按 Esc 收起小窗。在圖像上按右鍵，依序試用快速搜尋、連續兩次開啟 Lumen、立即重新掃描、結束 Lumen。
+  - **通過條件**為小窗取得焦點，第二次開啟時主視窗仍顯示，掃描啟動且 App 能結束。重新開啟後繼續 W1。
+- [ ] **W1 · FSEvents** 新增 `Café.txt`，變更大小，重新命名，再移到垃圾桶。每個步驟後搜尋，不手動重新掃描。
+  - **通過條件**為大小和名稱與 Finder 一致，只有一筆目前的路徑，刪除後結果消失。
+- [ ] **W2 · 事件風暴** 執行一次 [W2](#w2)，待活動結束搜尋 `name:lfburst`，再手動重新掃描比對。
+  - **通過條件**為介面可回應，前後總數均為 10,000，首尾檔案都在。記錄有無自動重新掃描。大量寫入本身無法證明系統遺失了事件。繼續之前將產生的 `burst` 資料夾移出掃描範圍。
+- [ ] **W3 · 睡眠喚醒** 記下上次掃描時間，讓 Mac 睡眠至少 45 秒，喚醒後新增 `awake.txt`。
+  - **通過條件**為可觀察到自動掃描或上次掃描時間更新，且無須手動重新整理即可搜到新檔案。
+- [ ] **W4 · 監看失敗** 收錄一個測試檔案。暫時禁止測試帳號存取專用上層資料夾 `~/Lumen-QA` 並重新掃描，恢復權限後再重新掃描。
+  - **通過條件**為所有監看均未註冊時顯示「無法監看檔案變化」（`watch_failed`），已有記錄保留，恢復後警告消失且新增檔案自動出現。若仍有監看註冊成功，失敗情境記為受阻。
+- [ ] **V1 · 同名重新掛載** 開啟外接硬碟選項，接上測試卷宗並收錄 `return.txt`。安全退出，離線重新掃描並嘗試開啟結果。以原路徑重新掛載，新增 `back.txt`。
+  - **通過條件**為離線時仍能搜到舊檔案，標示「未連線」且開啟時提示重新連接，掛載後無須手動重新掃描即可看到兩個線上檔案，各一筆。
+- [ ] **V2 · 異名重新掛載** 關閉外接硬碟選項，手動加入測試卷宗上的資料夾。退出後在卷宗離線時重新啟動 Lumen。在另一台 Mac 上為卷宗重新命名，接回後再開啟外接硬碟選項。
+  - **通過條件**為原設定路徑保持離線，新路徑只在納入範圍後出現，開啟的是正確檔案。恢復卷宗名稱和設定。
+
+### 搜尋與輔助使用
+
+- [ ] **O1 · Vision OCR** 開啟正文搜尋，關閉「識別圖片裡的文字」。放入小型本機圖片 `sample.png` 和沒有文字層的 `sample.pdf`，畫面都用大字寫 `ORCHID`。等 `name:sample` 搜到兩者後，搜尋 `ORCHID`。開啟 OCR，等讀取結束後複查。
+  - **通過條件**為起初兩者都不符合正文搜尋，辨識後都符合，`name:ORCHID` 仍為零筆。
+- [ ] **E1 · 按意思搜尋（測試版）** 建立 [E1](#e1) 的四個樣本。開啟按意思搜尋，允許 macOS 視需要下載模型，查看 `embed-info`，等索引完成後分別搜尋 `housing lease` 和 `租房合同`。
+  - **通過條件**為每次都能找到同語言的租屋檔案，且排在任何符合的食譜之前。關閉語意搜尋後 `name:stay` 應找到兩個租屋檔案。顯示 `none` 的語言記為受阻。
+- [ ] **A1 · VoiceOver** 開啟 VoiceOver，在三種語言下分別用兩個視窗搜尋 `name:stay`，用 ↑/↓、Tab 和 Shift-Tab 導覽。在快速搜尋中分三次輸入同一查詢，分別測試 `⌘ Return`、`⌘O` 和連按兩次 `Esc`。
+  - **通過條件**為能聽到搜尋欄和所選檔案的名稱，朗讀跟隨選取項目，Tab 可自由移動焦點。`⌘ Return` 在 Finder 中定位檔案，`⌘O` 在主視窗顯示查詢。第一次按 `Esc` 清空查詢，第二次關閉小窗。
+- [ ] **A2 · 顯示** 開啟減少動態效果和增加對比，在兩個視窗重複鍵盤導覽。
+  - **通過條件**為焦點和選取狀態可區分，過渡動態效果減少，控制項仍可讀。恢復輔助使用設定。
+
+### 更新與 Homebrew
+
+升級和 Homebrew 分別使用獨立、乾淨的安裝環境。等對應版本發佈後再測，僅有預覽 DMG 時兩項均不能判為通過。
+
+- [ ] **U1 · 僅檢查** 在目前發佈版先離線再連線，各按一次「立即檢查」。
+  - **通過條件**為手動檢查先提示連線錯誤，隨後提示已是最新版本，兩次都不改變安裝版本。
+- [ ] **U2 · 升級** 在上一發佈版儲存語言並收錄樣本。確認 `latest.json` 中兩種 Mac 架構均指向對應標籤的 `Lumen_universal.app.tar.gz`，簽章與發佈的 `.sig` 一致。關閉自動檢查，重新啟動後觀察超過一分鐘。開啟自動檢查，等提示出現後按「稍後」，再按「立即檢查」和「更新並重新啟動」。
+  - **通過條件**為僅在開啟檢查後自動提示，按「稍後」保留舊版本，僅明確確認後才安裝，重新啟動後版本正確、語言保留且樣本仍可搜到。再執行 [CLI](#cli)。
+- [ ] **B1 · Homebrew** 目前 [Cask](../Casks/lumen-finder.rb) 標示為 0.9.2，摘要仍屬於上一版 DMG。發佈版本和 SHA-256 與 D1 一致前記為**受阻**。之後在乾淨的 Mac 上執行 [B1](#b1) 並複測 D2。
+  - **通過條件**為 Homebrew 驗證下載成功，App 能啟動，`PATH` 中的指令也通過同一套 CLI 檢查。
+
+## Commands
+
+Run each block only at its matching step. · 仅在对应步骤执行各组命令。 · 僅在對應步驟執行各組指令。
+
+### D1
+
+```sh
+dmg="$HOME/Downloads/Lumen_0.9.2_universal.dmg"
+shasum -a 256 "$dmg" && hdiutil verify "$dmg"
+```
+
+### S1
+
+```sh
+(
+  set -eu
+  app=/Applications/Lumen.app
+  main=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+  for exe in "$main" lumen lumen-ocr; do
+    executable="$app/Contents/MacOS/$exe"
+    test -x "$executable"
+    lipo "$executable" -verify_arch arm64 x86_64
+  done
+  codesign --verify --deep --strict --verbose=2 "$app"
+  codesign -dv --verbose=4 "$app"
+)
+```
+
+### S2
+
+```sh
+xcrun stapler validate /Applications/Lumen.app &&
+  spctl --assess --type execute --verbose=4 /Applications/Lumen.app
+```
+
+### CLI
+
+```sh
+LUMEN_BIN=/Applications/Lumen.app/Contents/MacOS/lumen node scripts/verify-install.mjs
+```
+
+### W2
+
+```sh
+node --input-type=module <<'JS'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+const dir = join(homedir(), 'Lumen-QA', 'Files', 'burst')
+mkdirSync(dir)
+for (let i = 1; i <= 10000; i++) {
+  writeFileSync(join(dir, `lfburst${i}.txt`), 'test\n', { flag: 'wx' })
+}
+JS
+```
+
+### E1
+
+| File · 文件 · 檔案 | UTF-8 text · 正文 · 內文 |
+| --- | --- |
+| `stay-en.txt` | The apartment rental agreement sets the monthly rent for one year. |
+| `meal-en.txt` | Simmer tomatoes and water over low heat to make soup. |
+| `stay-zh.txt` | 公寓租金按月支付，租期一年。 |
+| `meal-zh.txt` | 把番茄放入水中，用小火煮熟。 |
+
+```sh
+/Applications/Lumen.app/Contents/MacOS/lumen-ocr embed-info
+```
+
+### B1
+
+```sh
+(
+  set -eu
+  brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder
+  brew install --cask lumen-finder
+  brew list --cask --versions lumen-finder
+  cli=$(command -v lumen)
+  test -x "$cli"
+  LUMEN_BIN="$cli" node scripts/verify-install.mjs
+)
+```
+
+[English](#english) · [简体中文](#简体中文) · [繁體中文](#繁體中文)
