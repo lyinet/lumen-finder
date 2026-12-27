@@ -130,6 +130,21 @@ watcher.
   images and scanned PDFs when OCR is enabled. The helper and its real-macOS
   behavior are separate from the cross-platform engine tests.
 
+### Office text extraction · Office 正文抽取 · Office 內文擷取
+
+| Format / 格式 | Extensions / 扩展名 / 副檔名 |
+| --- | --- |
+| Word | DOCX, DOCM, DOTX, DOTM |
+| Excel | XLSX, XLSM, XLTX, XLTM |
+| PowerPoint | PPTX, PPTM, POTX, POTM, PPSX, PPSM |
+| OpenDocument | ODT, OTT, ODS, OTS, ODP, OTP |
+
+**EN** The reader buffers archives up to 256 KiB and seeks within larger files. Each XML part is limited to 32 MiB. Excel shared strings come first, followed by inline text in numeric worksheet filename order. Reading every worksheet costs extra time even if all cells use shared strings. Formulas, numeric values and macros are excluded. The first full content pass marks cached XLSX sizes as unknown (−1) so the normal queue can refresh them. Existing text remains searchable until replacement succeeds.
+
+**简** 抽取器对不超过 256 KiB 的压缩文件使用内存缓冲，较大文件按需定位。每个 XML 部件最多读取 32 MiB。Excel 先读取共享字符串，再按工作表文件名中的数字顺序读取单元格内联文字。即使全表只用共享字符串，检查各张工作表也需要额外时间。不索引公式、数值或宏。首次完整正文扫描将缓存的 XLSX 抽取大小标为未知（−1），交给原队列补读，成功写入前仍可搜索旧正文。
+
+**繁** 擷取器對不超過 256 KiB 的壓縮檔使用記憶體緩衝，較大的檔案按需定位。每個 XML 部件最多讀取 32 MiB。Excel 先讀取共用字串，再按工作表檔名中的數字順序讀取儲存格內嵌文字。即使全表只用共用字串，檢查各張工作表也需要額外時間。不索引公式、數值或巨集。首次完整內文掃描將已快取的 XLSX 擷取大小標為未知（−1），交由原佇列重新讀取，成功寫入前仍可搜尋舊內文。
+
 ## External drives (v0.2)
 
 `/Volumes/*` directories are added as roots when `include_external` is on,

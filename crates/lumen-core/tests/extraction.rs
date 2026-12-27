@@ -1,7 +1,8 @@
 //! Single-threaded, warm-file extraction. No scan, OCR, tokenizer or database.
 //! cargo test --locked --release -j 1 -p lumen-core --test extraction -- --ignored --exact extraction_throughput --nocapture --test-threads=1
 
-use lumen_core::content::{extract, MAX_TEXT_CHARS};
+use lumen_core::content::{extract, supported, EXTS, MAX_TEXT_CHARS};
+use lumen_core::Kind;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::time::Instant;
@@ -174,30 +175,287 @@ fn extraction_throughput() {
         } else {
             source.into_bytes()
         };
-        let paths: Vec<_> = (0..files)
-            .map(|i| dir.path().join(format!("{label}-{i}.{ext}")))
-            .collect();
+        measure(dir.path(), label, ext, files, &bytes, expected);
+    }
+}
+
+fn measure(
+    dir: &std::path::Path,
+    label: &str,
+    ext: &str,
+    files: usize,
+    bytes: &[u8],
+    expected: &str,
+) {
+    let paths: Vec<_> = (0..files)
+        .map(|i| dir.join(format!("{label}-{i}.{ext}")))
+        .collect();
+    for path in &paths {
+        fs::write(path, bytes).unwrap();
+        // Warm the page cache and verify all output before starting the clock.
+        assert_eq!(extract(path, ext).unwrap().as_deref(), Some(expected));
+    }
+    let mut samples = [0.0; 5];
+    for seconds in &mut samples {
+        let start = Instant::now();
+        let mut total = 0;
         for path in &paths {
-            fs::write(path, &bytes).unwrap();
-            // Warm the page cache and verify all output before starting the clock.
-            assert_eq!(extract(path, ext).unwrap().as_deref(), Some(expected));
+            let body = extract(path, ext).unwrap().unwrap();
+            total += std::hint::black_box(body).len();
         }
-        let mut samples = [0.0; 5];
-        for seconds in &mut samples {
-            let start = Instant::now();
-            let mut total = 0;
-            for path in &paths {
-                let body = extract(path, ext).unwrap().unwrap();
-                total += std::hint::black_box(body).len();
-            }
-            *seconds = start.elapsed().as_secs_f64();
-            assert_eq!(total, files * expected.len());
-        }
-        samples.sort_by(f64::total_cmp);
-        let rate = files as f64 / samples[samples.len() / 2];
-        eprintln!(
-            "{label} files={files} input_bytes={} output_bytes={} files/s={rate:.1} output_MiB/s={:.2}",
-            bytes.len(), expected.len(), rate * expected.len() as f64 / 1048576.0
+        *seconds = start.elapsed().as_secs_f64();
+        assert_eq!(total, files * expected.len());
+    }
+    samples.sort_by(f64::total_cmp);
+    let rate = files as f64 / samples[samples.len() / 2];
+    eprintln!(
+        "{label} files={files} input_bytes={} output_bytes={} files/s={rate:.1} output_MiB/s={:.2}",
+        bytes.len(),
+        expected.len(),
+        rate * expected.len() as f64 / 1048576.0
+    );
+}
+
+#[test]
+fn office_variants_use_their_document_parts_only() {
+    for &ext in EXTS {
+        assert!(
+            Kind::from_ext(ext).is_some(),
+            "{ext} must reach the scanner"
         );
     }
+    let dir = tempfile::tempdir().unwrap();
+    let data = archive(&[
+        ("word/document.xml", "<w:p>Letter</w:p>"),
+        ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+        ("ppt/slides/slide1.xml", "<a:t>Slides</a:t>"),
+        ("content.xml", "<text:p>OpenDocument</text:p>"),
+        ("word/vbaProject.bin", "ignored"),
+        ("ppt/notesSlides/notesSlide1.xml", "ignored"),
+        ("xl/externalLinks/externalLink1.xml", "ignored"),
+    ]);
+    for (exts, kind, expected) in [
+        ("docx docm dotx dotm", Kind::Document, "Letter"),
+        ("xlsx xlsm xltx xltm", Kind::Spreadsheet, "Budget"),
+        (
+            "pptx pptm potx potm ppsx ppsm",
+            Kind::Presentation,
+            "Slides",
+        ),
+        ("odt ott", Kind::Document, "OpenDocument"),
+        ("ods ots", Kind::Spreadsheet, "OpenDocument"),
+        ("odp otp", Kind::Presentation, "OpenDocument"),
+    ] {
+        for ext in exts.split_whitespace() {
+            let path = dir.path().join(format!("sample.{ext}"));
+            fs::write(&path, &data).unwrap();
+            let ext = ext.to_ascii_uppercase();
+            assert_eq!(Kind::from_ext(&ext), Some(kind), "{ext}");
+            assert!(supported(&ext), "{ext}");
+            assert_eq!(
+                extract(&path, &ext).unwrap().as_deref(),
+                Some(expected),
+                "{ext}"
+            );
+        }
+    }
+    for ext in ["doc", "xls", "ppt", "xlsb", "zip"] {
+        assert!(!supported(ext), "{ext}");
+        assert_eq!(extract(&dir.path().join("sample.docx"), ext).unwrap(), None);
+    }
+}
+
+#[test]
+fn spreadsheet_combines_shared_and_inline_text_without_formulas_or_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.xlsx");
+    let sheet = r#"<worksheet><sheetData><row>
+      <c t="s"><v>0</v></c><c><f>SUM(A1:A4)</f><v>42000</v></c>
+      <c t="inlineStr"><is><t>预算 &amp; sales</t></is></c>
+      <c t="inlineStr"><is><r><t>年</t></r><r><t>報</t></r></is></c>
+      <!-- <is><t>hidden</t></is> -->
+      </row></sheetData></worksheet>"#;
+    fs::write(&path, archive(&[("xl/worksheets/sheet2.xml", sheet)])).unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("预算 & sales 年報")
+    );
+    fs::write(
+        &path,
+        archive(&[
+            (
+                "xl/worksheets/sheet10.xml",
+                "<x:c t='inlineStr'><x:is><x:t>Last</x:t></x:is></x:c>",
+            ),
+            ("xl/worksheets/sheet2.xml", sheet),
+            ("xl/worksheets/_rels/sheet1.xml.rels", sheet),
+            (
+                "xl/sharedStrings.xml",
+                "<sst><si><t>First</t></si><si><t>Second</t></si></sst>",
+            ),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("First Second 预算 & sales 年報 Last")
+    );
+}
+
+#[test]
+#[ignore]
+fn package_throughput() {
+    let dir = tempfile::tempdir().unwrap();
+    let slides: Vec<_> = (1..=64)
+        .rev()
+        .map(|i| {
+            (
+                format!("ppt/slides/slide{i}.xml"),
+                format!("<a:p><a:t>Page {i}</a:t></a:p>"),
+            )
+        })
+        .collect();
+    let parts: Vec<_> = slides
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let expected = (1..=64)
+        .map(|i| format!("Page {i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    measure(
+        dir.path(),
+        "slides64",
+        "pptx",
+        8,
+        &archive(&parts),
+        &expected,
+    );
+
+    let sheet = "<row><c t='s'><v>0</v></c><c><v>347</v></c></row>".repeat(1500);
+    let shared = archive(&[
+        ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+        ("xl/worksheets/sheet1.xml", &sheet),
+    ]);
+    measure(dir.path(), "shared", "xlsx", 12, &shared, "Budget");
+}
+
+#[test]
+#[ignore]
+fn inline_throughput() {
+    let dir = tempfile::tempdir().unwrap();
+    let inline = "<row><c t='inlineStr'><is><t>預算</t></is></c></row>".repeat(1500);
+    let bytes = archive(&[("xl/worksheets/sheet1.xml", &inline)]);
+    measure(
+        dir.path(),
+        "inline",
+        "xlsx",
+        12,
+        &bytes,
+        "預算 ".repeat(1500).trim_end(),
+    );
+}
+
+#[test]
+fn legacy_workbooks_refresh_once_and_keep_searchable_text_until_publish() {
+    use lumen_core::{index::NewFile, index_content, Index, SearchRequest};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    index.set_content_search(true);
+    let sheet = (
+        "xl/worksheets/sheet1.xml",
+        "<c t='inlineStr'><is><t>Orchard</t></is></c>",
+    );
+    let shared = ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>");
+    for (name, data) in [
+        ("a.xlsx", archive(&[sheet])),
+        ("b.xlsx", archive(&[shared, sheet])),
+        ("c.XLSM", archive(&[sheet])),
+        ("d.txt", b"unchanged".to_vec()),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, data).unwrap();
+        fs::File::open(&path).unwrap().sync_all().unwrap();
+        let kind = Kind::from_ext(path.extension().unwrap().to_str().unwrap()).unwrap();
+        index
+            .insert_files(&[NewFile::from_path(&path, kind, &path.metadata().unwrap()).unwrap()])
+            .unwrap();
+    }
+    index.conn().execute_batch(
+        "INSERT INTO content(id,mtime,size,body)
+           SELECT id,mtime,size,CASE name WHEN 'a.xlsx' THEN '' WHEN 'b.xlsx' THEN 'Budget' ELSE 'unchanged' END
+           FROM files WHERE ext <> 'xlsm';
+         INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content WHERE body <> '';
+         INSERT INTO vectors(id,mtime,size,model,vec) SELECT id,mtime,size,1,x'01' FROM files;"
+    ).unwrap();
+    let hits = |q: &str| {
+        index
+            .search(&SearchRequest {
+                query: q.into(),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap()
+            .total
+    };
+    let run = || index_content(&index, Arc::new(AtomicBool::new(false)), |_| {});
+    assert_eq!(hits("orchard"), 0);
+    let stop = Arc::new(AtomicBool::new(false));
+    let report = index_content(&index, stop.clone(), |_| {
+        stop.store(true, Ordering::Release)
+    })
+    .unwrap();
+    assert!(report.cancelled);
+    assert_eq!(hits("budget"), 1);
+    index.conn().execute_batch(
+        "CREATE TRIGGER reject_refresh BEFORE UPDATE ON content BEGIN SELECT RAISE(ABORT, 'retry'); END;"
+    ).unwrap();
+    assert!(run().is_err());
+    assert_eq!(hits("budget"), 1);
+    assert_eq!(hits("orchard"), 0);
+    index
+        .conn()
+        .execute_batch("DROP TRIGGER reject_refresh")
+        .unwrap();
+    let report = run().unwrap();
+    assert_eq!((report.read, report.with_text, report.failed), (3, 3, 0));
+    assert_eq!(hits("orchard"), 3);
+    assert_eq!(hits("budget"), 1);
+    assert_eq!(hits("unchanged"), 1);
+    let retained: String = index
+        .conn()
+        .query_row(
+            "SELECT group_concat(name) FROM files JOIN vectors USING(id)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, "d.txt");
+    assert_eq!(run().unwrap().read, 0);
+}
+
+#[test]
+fn large_packages_still_seek_and_ignore_unrelated_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.xlsm");
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("xl/vbaProject.bin", options).unwrap();
+    zip.write_all(&vec![b'x'; 300 * 1024]).unwrap();
+    zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+    zip.write_all(b"<c t='inlineStr'><is><t>Cafe&#769;</t><rPh><t>ignore</t></rPh><r><t><![CDATA[ & tea]]></t></r></is></c>").unwrap();
+    fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+    assert_eq!(
+        extract(&path, "xlsm").unwrap().as_deref(),
+        Some("Café & tea")
+    );
+    let cloud = dir.path().join(".report.xlsm.icloud");
+    fs::rename(path, &cloud).unwrap();
+    assert!(extract(&cloud, "xlsm").is_err());
 }

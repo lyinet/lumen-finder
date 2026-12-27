@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Office files and templates / Office 文件与模板 / Office 檔案與範本**
+  **EN** Search text in 14 more file extensions, including XLSM, DOCM, PPSX and OpenDocument templates. Excel search now includes inline cell text alongside shared strings. Small archives need fewer disk seeks, especially for slide decks. Checking every worksheet adds work for shared-string-only files. Lumen never runs macros.
+  **简** 正文搜索新增 14 种扩展名，包括 XLSM、DOCM、PPSX 和 OpenDocument 模板。Excel 现在能同时搜索共享字符串和单元格内联文字。小型压缩文档减少了磁盘寻址，多页演示文稿尤其受益。逐张检查工作表会增加纯共享字符串文件的读取开销。Lumen 不执行宏。
+  **繁** 內文搜尋新增 14 種副檔名，包括 XLSM、DOCM、PPSX 和 OpenDocument 範本。Excel 現在能同時搜尋共用字串和儲存格內嵌文字。小型壓縮文件減少了磁碟定址，多頁簡報尤其受益。逐張檢查工作表會增加純共用字串檔案的讀取成本。Lumen 不執行巨集。
+
 - **Search ranking**
   **EN** When matches otherwise tie, Lumen prefers complete words in file names before comparing open history. Searching for `plan` now puts `Plan-Q3.pdf` ahead of `Planet-Q3.pdf`. Fully indexed multiword queries merge matching file IDs in order.
   **简** 原有匹配得分相同时，Lumen 先比较文件名中的完整词，再比较打开记录。搜索 `plan` 时，`Plan-Q3.pdf` 会排在 `Planet-Q3.pdf` 前面。多词查询的各个词都有索引时，按顺序合并命中的文件 ID。

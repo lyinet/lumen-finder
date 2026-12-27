@@ -3,7 +3,7 @@
 //!
 //! Extraction is local and pure Rust:
 //!   plain text      txt md markdown org rst tex csv tsv rtf html htm xhtml
-//!   Office Open XML docx pptx xlsx (and OpenDocument odt odp ods)
+//!   Office Open XML and OpenDocument documents, templates and slide shows
 //!   EPUB            the book's XHTML chapters
 //!   PDF             the text layer (scanned PDFs need OCR, a later version)
 //!
@@ -11,6 +11,7 @@
 //! files whose version changed since their text was last read, so it is
 //! effectively free once the first pass is done.
 
+use self::package::Package;
 use crate::index::Index;
 use crate::version::Version;
 use anyhow::Result;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod ocr;
+mod package;
 
 /// Files larger than this are skipped: a 500 MB PDF is a scan, not prose.
 pub const MAX_FILE_BYTES: i64 = 80 * 1024 * 1024;
@@ -32,8 +34,9 @@ pub const MAX_TEXT_CHARS: usize = 120_000;
 
 /// Extensions Lumen can read the words of.
 pub const EXTS: &[&str] = &[
-    "txt", "md", "markdown", "org", "rst", "tex", "csv", "tsv", "rtf", "html", "htm", "xhtml", "docx",
-    "pptx", "xlsx", "odt", "odp", "ods", "epub", "pdf",
+    "txt", "md", "markdown", "org", "rst", "tex", "csv", "tsv", "rtf", "html", "htm", "xhtml",
+    "docx", "docm", "dotx", "dotm", "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "xlsx", "xlsm",
+    "xltx", "xltm", "odt", "ott", "odp", "otp", "ods", "ots", "epub", "pdf",
 ];
 
 /// Images Lumen reads with OCR when a helper is set (see `set_ocr_helper`).
@@ -108,6 +111,9 @@ pub fn index_content(
     if !precompose_text_once(&mut conn, &cancel)? {
         return Ok(ContentReport { read: 0, with_text: 0, failed: 0, ocr_failed: 0, elapsed_ms: 0, cancelled: true, left: false });
     }
+    if !cancel.load(Ordering::Relaxed) {
+        refresh_workbooks_once(&mut conn)?;
+    }
     let mut report = index_pending(
         &mut conn,
         &cancel,
@@ -152,6 +158,30 @@ pub fn index_content_roots(
         scope,
         on_progress,
     )
+}
+
+/// Older readers cached only the shared string table, including successful
+/// empty reads. An unknown extraction size (-1) puts these workbooks back in
+/// the normal version-checked queue without removing searchable words on a
+/// cancelled pass, an offline volume or an I/O failure. Only a full pass may
+/// initiate this refresh. Scoped scans must not affect unrelated roots.
+fn refresh_workbooks_once(conn: &mut Connection) -> Result<()> {
+    use crate::index::{get_meta_i64, set_meta};
+    const DONE: &str = "xlsx_inline_v1";
+    if get_meta_i64(conn, DONE)?.is_none() {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if get_meta_i64(&tx, DONE)?.is_none() {
+            tx.execute(
+                "UPDATE content SET size = -1
+                 WHERE EXISTS (SELECT 1 FROM content)
+                   AND id IN (SELECT id FROM files WHERE ext = 'xlsx')",
+                [],
+            )?;
+            set_meta(&tx, DONE, 1)?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 /// Text is stored precomposed since 0.8.2 (see `crate::nfc`), but a document
@@ -592,10 +622,12 @@ fn write(conn: &mut Connection, items: &[(Version, Extraction)], ocr_enabled: &A
         let mut fts_del = tx.prepare_cached("DELETE FROM content_fts WHERE rowid = ?1")?;
         let mut fts_ins = tx.prepare_cached("INSERT INTO content_fts(rowid, toks) VALUES (?1, ?2)")?;
         // A name-only embedding can precede extraction. Its input has
-        // changed even if the file itself has not.
+        // changed even if the file itself has not. While a workbook is
+        // pending refresh (size = -1), a vector may also be name-only.
         let mut invalidate = tx.prepare_cached(
             "DELETE FROM vectors WHERE id = ?1 AND
-             coalesce((SELECT substr(body, 1, 600) FROM content WHERE id = ?1), '') <> substr(?2, 1, 600)",
+             coalesce((SELECT size = -1 OR substr(body, 1, 600) <> substr(?2, 1, 600)
+                       FROM content WHERE id = ?1), ?2 <> '')",
         )?;
         // A watcher and a background worker can both have selected the
         // same missing document. The second completion must not clobber
@@ -665,14 +697,11 @@ fn extract_marked_with_ocr(
         "txt" | "md" | "markdown" | "org" | "rst" | "tex" | "csv" | "tsv" => read_text(path, size)?,
         "rtf" => strip_rtf(&read_text(path, size)?),
         "html" | "htm" | "xhtml" => strip_markup(&read_text(path, size)?),
-        "docx" => zip_xml(path, |n| n == "word/document.xml" || n.starts_with("word/footnotes"))?,
-        "pptx" => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))?,
-        "xlsx" => zip_xml(path, |n| n == "xl/sharedStrings.xml")?,
-        "odt" | "odp" | "ods" => zip_xml(path, |n| n == "content.xml")?,
-        "epub" => zip_xml(path, |n| {
-            let n = n.to_ascii_lowercase();
-            (n.ends_with(".xhtml") || n.ends_with(".html") || n.ends_with(".htm")) && !n.contains("toc")
-        })?,
+        "docx" | "docm" | "dotx" | "dotm" => Package::Word.read(path, size)?,
+        "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppsm" => Package::Slides.read(path, size)?,
+        "xlsx" | "xlsm" | "xltx" | "xltm" => Package::Workbook.read(path, size)?,
+        "odt" | "ott" | "odp" | "otp" | "ods" | "ots" => Package::OpenDocument.read(path, size)?,
+        "epub" => Package::Epub.read(path, size)?,
         "pdf" => {
             let t = pdf_text(path).unwrap_or_default();
             if ocr_enabled && t.trim().chars().count() < SCANNED_PDF_CHARS && ocr_helper().is_some() {
@@ -762,32 +791,6 @@ fn mostly_utf8(buf: &[u8]) -> bool {
         }
     }
     wide >= 4 && bad * 8 <= wide
-}
-
-fn zip_xml(path: &Path, want: impl Fn(&str) -> bool) -> Result<String> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
-    let mut names: Vec<String> = zip.file_names().filter(|n| want(n)).map(String::from).collect();
-    // slide2 before slide10
-    names.sort_by_key(|n| {
-        let digits: String = n.chars().filter(|c| c.is_ascii_digit()).collect();
-        (digits.len(), digits, n.clone())
-    });
-    let mut out = String::new();
-    let mut xml = Vec::new();
-    for n in names {
-        let mut f = zip.by_name(&n)?;
-        xml.clear();
-        // Guard against zip bombs: no part of a document needs more than this.
-        (&mut f).take(32 * 1024 * 1024).read_to_end(&mut xml)?;
-        // Lossy: one bad byte (or the cap cutting a character in half) used
-        // to fail the whole document.
-        append_markup(&String::from_utf8_lossy(&xml), &mut out);
-        out.push('\n');
-        if out.len() > MAX_TEXT_CHARS * 4 {
-            break;
-        }
-    }
-    Ok(out)
 }
 
 fn pdf_text(path: &Path) -> Result<String> {
@@ -882,6 +885,14 @@ fn starts_with_ignore_ascii_case(s: &str, prefix: &[u8]) -> bool {
 }
 
 fn tag_separator(tag: &str) -> Option<char> {
+    // Runs and text spans account for most Word and PowerPoint tags.
+    // Their boundaries never split a word, even across formatting changes.
+    if matches!(
+        tag,
+        "w:r" | "/w:r" | "w:t" | "/w:t" | "a:r" | "/a:r" | "a:t" | "/a:t"
+    ) {
+        return None;
+    }
     let name = tag
         .trim_start_matches('/')
         .as_bytes()

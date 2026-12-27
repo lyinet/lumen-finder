@@ -76,10 +76,14 @@ impl Kind {
     pub fn from_ext(ext: &str) -> Option<Kind> {
         let e = ext.to_ascii_lowercase();
         Some(match e.as_str() {
-            "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "markdown" | "pages" | "tex" | "wps"
-            | "org" | "rst" | "html" | "htm" | "xhtml" => Kind::Document,
-            "xls" | "xlsx" | "xlsm" | "csv" | "tsv" | "numbers" | "ods" | "et" => Kind::Spreadsheet,
-            "ppt" | "pptx" | "key" | "odp" | "dps" => Kind::Presentation,
+            "doc" | "docx" | "docm" | "dotx" | "dotm" | "odt" | "ott" | "rtf" | "txt" | "md"
+            | "markdown" | "pages" | "tex" | "wps" | "org" | "rst" | "html" | "htm" | "xhtml" => {
+                Kind::Document
+            }
+            "xls" | "xlsx" | "xlsm" | "xltx" | "xltm" | "csv" | "tsv" | "numbers" | "ods"
+            | "ots" | "et" => Kind::Spreadsheet,
+            "ppt" | "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppsm" | "key" | "odp" | "otp"
+            | "dps" => Kind::Presentation,
             "pdf" => Kind::Pdf,
             "epub" | "mobi" | "azw" | "azw3" | "djvu" | "fb2" | "cbz" | "cbr" => Kind::Ebook,
             "mp3" | "flac" | "wav" | "aac" | "m4a" | "aiff" | "aif" | "ogg" | "opus" | "wma"
