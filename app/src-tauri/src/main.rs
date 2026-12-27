@@ -147,7 +147,7 @@ fn remember_error(app: &AppHandle, operation: impl Into<String>, error: impl std
 fn snapshot(app: AppHandle, window: tauri::Window, state: State<AppState>) -> Res<Snapshot> {
     // A newer event can supersede this copy while the database is queried.
     let tasks = state.tasks.lock().unwrap().clone();
-    let status = state.index.status().map_err(err)?;
+    let (status, semantic_files) = state.index.snapshot_status().map_err(err)?;
     Ok(Snapshot {
         first_run: status.generation == 0,
         status,
@@ -160,7 +160,7 @@ fn snapshot(app: AppHandle, window: tauri::Window, state: State<AppState>) -> Re
         full_disk_access: has_full_disk_access(),
         version: app.package_info().version.to_string(),
         semantic_ready: lumen_core::semantic::available(),
-        semantic_files: lumen_core::semantic::semantic_count(&state.index).unwrap_or(0),
+        semantic_files,
         hold: pace::hold(),
         // Only the main window says so (and clears it): the hidden quick panel
         // also asks for a snapshot at launch and would otherwise swallow it.
@@ -1547,7 +1547,7 @@ fn main() {
                 lumen_core::semantic::clear_vectors(&index)?;
             }
             let index = Arc::new(index);
-            let had_index = recovery.is_some() || index.status().map(|s| s.generation > 0).unwrap_or(false);
+            let had_index = recovery.is_some() || index.has_completed_scan().unwrap_or(false);
 
             // Resolve Auto once for both webviews and the menu bar.
             let locale = first_preferred_language()

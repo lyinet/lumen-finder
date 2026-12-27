@@ -484,9 +484,15 @@ fn damaged_index_is_rebuilt_and_reset_forgets() {
     let backup = fs::read_dir(dir.path())
         .unwrap()
         .flatten()
-        .find(|e| e.file_name().to_string_lossy().contains("damaged"))
+        .find(|e| {
+            e.file_name().to_string_lossy().contains("damaged")
+                && e.path().extension().is_some_and(|ext| ext == "db")
+        })
         .expect("corrupt index must be isolated");
-    assert!(Path::new(&format!("{}-wal", backup.path().display())).exists());
+    assert_eq!(
+        fs::read(format!("{}-wal", backup.path().display())).unwrap(),
+        b"old wal"
+    );
     assert!(Path::new(&format!("{}-shm", backup.path().display())).exists());
     drop(index);
     let (index, reset) = Index::open_or_reset(&path).unwrap();
@@ -549,7 +555,10 @@ fn future_index_version_is_isolated_without_deleting_the_old_cache() {
     let backup = fs::read_dir(dir.path())
         .unwrap()
         .flatten()
-        .find(|e| e.file_name().to_string_lossy().contains("damaged"))
+        .find(|e| {
+            e.file_name().to_string_lossy().contains("damaged")
+                && e.path().extension().is_some_and(|ext| ext == "db")
+        })
         .expect("future index must be preserved under a damaged backup name");
     assert!(fs::metadata(backup.path()).unwrap().len() > 0);
     let backup_conn = rusqlite::Connection::open(backup.path()).unwrap();

@@ -555,7 +555,7 @@ pub fn semantic_count(index: &Index) -> Result<i64> {
     vector_count(&index.conn(), index.content_search_enabled())
 }
 
-fn vector_count(conn: &Connection, content: bool) -> Result<i64> {
+pub(crate) fn vector_count(conn: &Connection, content: bool) -> Result<i64> {
     let table = vector_table(content);
     Ok(conn.query_row(&format!("SELECT count(*) FROM {table} WHERE length(vec) > 0"), [], |r| r.get(0))?)
 }

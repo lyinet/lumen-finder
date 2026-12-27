@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Startup and search / 启动与搜索 / 啟動與搜尋**
+  **EN** Startup checks the last completed scan without recounting files. The main window and quick panel share counts until the index or content search setting changes. Startup statistics and the background integrity check use small, separate page caches. SQLite still runs `PRAGMA quick_check` before migration. Rebuilding the index preserves the OCR setting.
+  **简** 启动时直接读取上次完成的扫描记录，省去重复统计。主窗口和快捷面板共享统计结果，索引或正文搜索设置变更后重新统计。启动统计和后台完整性复检各用独立的小型页面缓存。迁移前仍执行 SQLite 的 `PRAGMA quick_check`。重建索引时保留 OCR 设置。
+  **繁** 啟動時直接讀取上次完成的掃描記錄，省去重複統計。主視窗和快捷面板共用統計結果，索引或內文搜尋設定變更後重新統計。啟動統計和背景完整性複查各用獨立的小型頁面快取。移轉前仍執行 SQLite 的 `PRAGMA quick_check`。重建索引時保留 OCR 設定。
+
 - **Index rescans / 索引重扫 / 索引重新掃描**
   **EN** When metadata and version stamps match, bulk rescans can update just the scan generation. New rows enter the search indexes in row ID order. With default settings, the trigram index now uses a 2 MiB write buffer and an automatic merge threshold of eight segments. The short benchmark reports outstanding FTS merges and final WAL checkpoints separately.
   **简** 元数据和版本指纹都匹配时，批量重扫可只更新扫描代次。新增记录按行 ID 顺序写入搜索索引。采用默认设置时，三元组索引现使用 2 MiB 写入缓冲区，自动合并阈值为 8 段。短基准单独报告剩余的全文索引合并耗时和各阶段末尾的 WAL 回写耗时。

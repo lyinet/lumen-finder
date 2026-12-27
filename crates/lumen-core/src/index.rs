@@ -380,6 +380,9 @@ pub(crate) fn now() -> i64 {
 
 pub struct Index {
     path: PathBuf,
+    // Fields drop in declaration order. Close the read-only handle first
+    // so the writable connection can checkpoint the WAL on clean shutdown.
+    snapshot_reader: Mutex<Option<SnapshotReader>>,
     conn: Mutex<Connection>,
     pub(crate) content_search: Arc<AtomicBool>,
     /// OCR has its own preference because it changes which content jobs are
@@ -390,10 +393,12 @@ pub struct Index {
 }
 
 /// Keep the long-lived reader and short-lived writer connections bounded.
-/// SQLite counts a negative cache size in KiB, so these are hard upper bounds
-/// for each connection's page cache rather than an unbounded default.
+/// SQLite interprets a negative cache size as a target in KiB.
 pub(crate) const READER_CACHE_KIB: i64 = 32_768;
 pub(crate) const WRITER_CACHE_KIB: i64 = 8_192;
+// Sequential checks and counts have little page reuse. Keep them out of
+// the search connection's page cache and off its mutex.
+const BULK_READ_CACHE_KIB: i64 = 256;
 
 /// Why the on-disk cache was moved aside before a fresh index was created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -417,6 +422,20 @@ struct Memo {
     since: i64,
     until: i64,
     value: Box<dyn std::any::Any + Send>,
+}
+
+// PRAGMA data_version is only comparable on the same connection. This
+// reader never writes, so even commits on Index::conn invalidate the counts.
+struct SnapshotReader {
+    conn: Connection,
+    cached: Option<SnapshotCounts>,
+}
+
+struct SnapshotCounts {
+    version: i64,
+    content: bool,
+    status: IndexStatus,
+    vectors: i64,
 }
 
 impl Index {
@@ -465,7 +484,11 @@ impl Index {
     }
 
     fn recover(path: &Path, reason: RecoveryReason) -> Result<(Index, Option<IndexRecovery>)> {
-        let backup_created = if path.exists() { isolate(path)? } else { false };
+        let backup_created = if path.exists() {
+            Self::isolate(path)?
+        } else {
+            false
+        };
         let index = Index::open(path)?;
         Ok((
             index,
@@ -510,7 +533,13 @@ impl Index {
     /// `Ok(false)` means the index is damaged and should be rebuilt; a busy
     /// or locked database is an error, never "damaged".
     pub fn check_integrity(&self) -> Result<bool> {
-        check_integrity_conn(&self.conn())
+        // A damaged header can fail while configuring the new reader,
+        // before SQLite has a chance to execute quick_check.
+        match open_bulk_reader(&self.path) {
+            Ok(conn) => check_integrity_conn(&conn),
+            Err(e) if is_corrupt(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Write files straight into the index as one scan generation. For load
@@ -549,11 +578,12 @@ impl Index {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Keep both clocks monotonic across a reset. In-flight scans must
         // not regain ownership, and the vector cache must not reuse old ids.
+        // The OCR preference still applies to the rebuilt index.
         let vec_rev = get_meta_i64(&tx, "vec_rev")?.unwrap_or(0);
         let generation = reserve_generation(&tx)?;
         tx.execute_batch(
             "DELETE FROM opens; DELETE FROM vectors; DELETE FROM name_vectors; DELETE FROM content;
-             DELETE FROM files; DELETE FROM meta;",
+             DELETE FROM files; DELETE FROM meta WHERE key <> 'ocr_enabled';",
         )?;
         set_meta(&tx, "vec_rev", vec_rev + 1)?;
         set_meta(&tx, "scan_generation", generation)?;
@@ -645,9 +675,11 @@ impl Index {
         if version == 2 {
             // v2 kept a trigram index of document text. Drop it and forget the
             // text so the next pass re-reads documents into the v3 index.
+            // An interrupted upgrade may already have installed content_ad3.
             conn.execute_batch(
                 "DROP TRIGGER IF EXISTS content_ai; DROP TRIGGER IF EXISTS content_ad;
-                 DROP TRIGGER IF EXISTS content_au; DROP TABLE IF EXISTS content_fts;
+                 DROP TRIGGER IF EXISTS content_au; DROP TRIGGER IF EXISTS content_ad3;
+                 DROP TABLE IF EXISTS content_fts;
                  DELETE FROM content;",
             )?;
         }
@@ -693,7 +725,7 @@ impl Index {
         if version == 0 && !conn.prepare("SELECT 1 FROM files LIMIT 1")?.exists([])? {
             set_meta(&conn, "cjk_v1", 1)?;
         }
-        let ocr_enabled = get_meta_i64(&conn, "ocr_enabled")?.unwrap_or(1) != 0;
+        let ocr_enabled = read_ocr_enabled(&conn)?;
         // Only write when something changed: a write waits for any other
         // connection's transaction (a scan still finishing in a Lumen that is
         // quitting), and launch must not.
@@ -702,6 +734,7 @@ impl Index {
         }
         Ok(Index {
             path,
+            snapshot_reader: Default::default(),
             conn: Mutex::new(conn),
             content_search: Arc::new(AtomicBool::new(true)),
             ocr_enabled: Arc::new(AtomicBool::new(ocr_enabled)),
@@ -724,11 +757,22 @@ impl Index {
     /// the preference changes. Short PDF text-layer rows are also cleared on
     /// enable so a scanned PDF can be tried again after OCR was off.
     pub fn set_ocr_enabled(&self, enabled: bool) -> Result<()> {
+        // Another Index may have changed the persisted setting. Check the
+        // committed value without waiting for a writer or dirtying the WAL.
+        if self.ocr_enabled() == enabled {
+            let stored = match self.conn.try_lock() {
+                Ok(conn) if conn.is_autocommit() => read_ocr_enabled(&conn)?,
+                _ => read_ocr_enabled(&open_bulk_reader(&self.path)?)?,
+            };
+            if stored == enabled {
+                return Ok(());
+            }
+        }
         let mut conn = self.writer()?;
-        let was_enabled = get_meta_i64(&conn, "ocr_enabled")?.unwrap_or(1) != 0;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let was_enabled = read_ocr_enabled(&tx)?;
         let previous = self.ocr_enabled.swap(enabled, Ordering::AcqRel);
         let result = (|| {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             set_meta(&tx, "ocr_enabled", if enabled { 1 } else { 0 })?;
             if enabled && !was_enabled {
                 tx.execute(
@@ -845,25 +889,74 @@ impl Index {
             .query_row("SELECT count(*) FROM files", [], |r| r.get(0))?)
     }
 
+    /// A reserved generation may belong to a cancelled first scan.
+    pub fn has_completed_scan(&self) -> Result<bool> {
+        Ok(get_meta_i64(&self.conn(), "generation")?.unwrap_or(0) > 0)
+    }
+
+    /// Both webviews request these counts at launch. Read one consistent
+    /// snapshot without filling the interactive reader with document pages.
+    pub fn snapshot_status(&self) -> Result<(IndexStatus, i64)> {
+        let mut slot = self
+            .snapshot_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let reader = match slot.as_mut() {
+            Some(reader) => reader,
+            None => slot.insert(SnapshotReader {
+                conn: open_bulk_reader(&self.path)?,
+                cached: None,
+            }),
+        };
+        let content = self.content_search_enabled();
+        let tx = reader.conn.transaction()?;
+        let version = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        if let Some(cached) = &reader.cached {
+            if cached.version == version && cached.content == content {
+                tx.commit()?;
+                return Ok((cached.status.clone(), cached.vectors));
+            }
+        }
+        let status = Self::read_status(&tx, content)?;
+        let vectors = crate::semantic::vector_count(&tx, content);
+        tx.commit()?;
+        // Preserve the UI fallback on a vector count error, but retry it
+        // next time instead of caching a transient failure as zero.
+        if let Ok(vectors) = vectors {
+            reader.cached = Some(SnapshotCounts {
+                version,
+                content,
+                status: status.clone(),
+                vectors,
+            });
+        }
+        Ok((status, vectors.unwrap_or(0)))
+    }
+
     pub fn status(&self) -> Result<IndexStatus> {
-        let (files, bytes): (i64, i64) = self.conn().query_row(
+        Self::read_status(&self.conn(), self.content_search_enabled())
+    }
+
+    fn read_status(conn: &Connection, content: bool) -> Result<IndexStatus> {
+        let (files, bytes): (i64, i64) = conn.query_row(
             "SELECT count(*), coalesce(sum(size), 0) FROM files",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let num =
-            |k: &str| -> Result<Option<i64>> { Ok(self.meta(k)?.and_then(|v| v.parse().ok())) };
         Ok(IndexStatus {
             files,
             bytes,
-            last_scan_at: num("last_scan_at")?,
-            last_scan_ms: num("last_scan_ms")?,
-            generation: num("generation")?.unwrap_or(0),
-            content_files: if self.content_search_enabled() {
-                self.conn()
-                    .query_row("SELECT count(*) FROM content WHERE body <> ''", [], |r| {
-                        r.get(0)
-                    })?
+            last_scan_at: get_meta_i64(conn, "last_scan_at")?,
+            last_scan_ms: get_meta_i64(conn, "last_scan_ms")?,
+            generation: get_meta_i64(conn, "generation")?.unwrap_or(0),
+            content_files: if content {
+                // For a TEXT column SQLite can read the byte length from
+                // the record header without fetching the overflow pages.
+                conn.query_row(
+                    "SELECT count(*) FROM content WHERE octet_length(body) > 0",
+                    [],
+                    |r| r.get(0),
+                )?
             } else {
                 0
             },
@@ -969,18 +1062,37 @@ impl Index {
     }
 }
 
-fn read_user_version(path: &Path) -> Result<i64> {
-    let conn = Connection::open(path)
-        .with_context(|| format!("reading index version ({})", path.display()))?;
+fn open_startup_probe(path: &Path) -> Result<Connection> {
+    let conn =
+        Connection::open(path).with_context(|| format!("checking index ({})", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    // Closing the last handle normally checkpoints and removes WAL sidecars.
+    // Leave that work to the regular connection after validation, or keep
+    // the sidecars available to isolate alongside a damaged database.
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    Ok(conn)
+}
+
+fn read_user_version(path: &Path) -> Result<i64> {
+    let conn = open_startup_probe(path)?;
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
 
 fn check_integrity_at(path: &Path) -> Result<bool> {
-    let conn = Connection::open(path)
-        .with_context(|| format!("checking index integrity ({})", path.display()))?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    let conn = open_startup_probe(path)?;
+    conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
     check_integrity_conn(&conn)
+}
+
+fn open_bulk_reader(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("reading index ({})", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
+    Ok(conn)
 }
 
 fn check_integrity_conn(conn: &Connection) -> Result<bool> {
@@ -1273,6 +1385,10 @@ pub(crate) fn set_meta(conn: &Connection, key: &str, value: impl ToString) -> ru
     Ok(())
 }
 
+fn read_ocr_enabled(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(get_meta_i64(conn, "ocr_enabled")?.unwrap_or(1) != 0)
+}
+
 pub(crate) fn get_meta_i64(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
     let v: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
@@ -1306,6 +1422,180 @@ pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
         "DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
         params![trimmed, prefix, format!("{}0", trimmed)], // '0' is the byte after '/'
     )?)
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_follow_commits_preferences_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("status.db")).unwrap();
+        let counts = || {
+            let (s, vectors) = index.snapshot_status().unwrap();
+            (s.generation, s.files, s.bytes, s.content_files, vectors)
+        };
+        assert_eq!(counts(), (0, 0, 0, 0, 0));
+        let writer = index.writer().unwrap();
+        set_meta(&writer, "scan_generation", 4).unwrap();
+        assert!(!index.has_completed_scan().unwrap());
+        writer.execute_batch(
+            "BEGIN IMMEDIATE;
+             INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+             VALUES (1,'/a','a','/','txt',0,9,1,1,4,4,4),
+                    (2,'/b','b','/','txt',0,7,1,1,4,4,4),
+                    (3,'/c','c','/','txt',0,5,1,1,4,4,4);
+             INSERT INTO content(id,mtime,size,body)
+             VALUES (1,1,9,''),(2,1,7,char(0)),(3,1,5,printf('%-65536s','合同'));
+             INSERT INTO vectors VALUES (1,1,9,1,x''),(2,1,7,1,x'01');
+             INSERT INTO name_vectors VALUES (1,1,9,1,x'01'),(3,1,5,1,x'02');
+             INSERT INTO meta VALUES ('generation','4'),('last_scan_at','17'),('last_scan_ms','42');"
+        ).unwrap();
+        assert_eq!(counts(), (0, 0, 0, 0, 0));
+        writer.execute_batch("COMMIT").unwrap();
+        assert!(index.has_completed_scan().unwrap());
+        assert_eq!(counts(), (4, 3, 21, 2, 1));
+        let (status, _) = index.snapshot_status().unwrap();
+        assert_eq!(
+            (status.last_scan_at, status.last_scan_ms),
+            (Some(17), Some(42))
+        );
+        assert_eq!(index.status().unwrap().content_files, 2);
+        index.set_content_search(false);
+        assert_eq!(counts(), (4, 3, 21, 0, 2));
+        index.set_content_search(true);
+        assert_eq!(counts(), (4, 3, 21, 2, 1));
+        writer
+            .execute_batch("BEGIN; DELETE FROM files; ROLLBACK;")
+            .unwrap();
+        assert_eq!(counts(), (4, 3, 21, 2, 1));
+        index
+            .conn()
+            .execute("DELETE FROM files WHERE id=2", [])
+            .unwrap();
+        assert_eq!(counts(), (4, 2, 14, 1, 0));
+        index.reset().unwrap();
+        assert_eq!(counts(), (0, 0, 0, 0, 0));
+        assert!(!index.has_completed_scan().unwrap());
+    }
+
+    #[test]
+    fn reopening_with_unchanged_ocr_needs_no_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.db");
+        let index = Index::open(&path).unwrap();
+        index.set_ocr_enabled(false).unwrap();
+        let writer = index.writer().unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (reopened, recovery) = Index::open_or_recover(&path).unwrap();
+        assert!(recovery.is_none());
+        reopened.set_ocr_enabled(false).unwrap();
+        assert!(!reopened.ocr_enabled());
+        assert!(reopened.check_integrity().unwrap());
+        assert_eq!(reopened.snapshot_status().unwrap().0.files, 0);
+        writer.execute_batch("ROLLBACK").unwrap();
+        reopened.set_ocr_enabled(true).unwrap();
+        assert!(Index::open(&path).unwrap().ocr_enabled());
+    }
+
+    #[test]
+    fn ocr_reapplication_uses_committed_preference_across_handles_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.db");
+        let index = Index::open(&path).unwrap();
+        let other = Index::open(&path).unwrap();
+        other.set_ocr_enabled(false).unwrap();
+        index.set_ocr_enabled(true).unwrap();
+        assert!(Index::open(&path).unwrap().ocr_enabled());
+        other.set_ocr_enabled(false).unwrap();
+        other.reset().unwrap();
+        assert!(!Index::open(&path).unwrap().ocr_enabled());
+
+        // Even a pending change on our own handle must not turn a no-op
+        // into a write or block waiting for the interactive connection.
+        let conn = other.conn();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        set_meta(&conn, "ocr_enabled", 1).unwrap();
+        other.set_ocr_enabled(false).unwrap();
+        conn.execute_batch("ROLLBACK").unwrap();
+        assert!(!other.ocr_enabled());
+    }
+
+    #[test]
+    fn failed_ocr_change_restores_the_previous_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollback.db");
+        let index = Index::open(&path).unwrap();
+        index.set_ocr_enabled(false).unwrap();
+        index
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER reject_ocr AFTER UPDATE ON meta WHEN new.key='ocr_enabled'
+                 BEGIN SELECT RAISE(ABORT, 'reject preference change'); END;",
+            )
+            .unwrap();
+        assert!(index.set_ocr_enabled(true).is_err());
+        assert!(!index.ocr_enabled());
+        assert!(!Index::open(&path).unwrap().ocr_enabled());
+    }
+
+    #[test]
+    fn closing_after_a_snapshot_checkpoints_the_last_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("closing.db");
+        let wal = dir.path().join("closing.db-wal");
+        {
+            let index = Index::open(&path).unwrap();
+            index.snapshot_status().unwrap();
+            index.set_ocr_enabled(false).unwrap();
+            assert!(wal.metadata().unwrap().len() > 0);
+        }
+        assert!(!wal.exists());
+        assert!(!Index::open(&path).unwrap().ocr_enabled());
+    }
+
+    #[test]
+    fn startup_probes_see_uncheckpointed_commits_without_consuming_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.db");
+        let wal = dir.path().join("live.db-wal");
+        drop(Index::open(&path).unwrap());
+        {
+            let writer = Connection::open(&path).unwrap();
+            writer
+                .set_db_config(
+                    rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                    true,
+                )
+                .unwrap();
+            set_meta(&writer, "generation", 7).unwrap();
+        }
+        let before = std::fs::read(&wal).unwrap();
+        assert!(!before.is_empty());
+        assert_eq!(read_user_version(&path).unwrap(), SCHEMA_VERSION);
+        assert!(check_integrity_at(&path).unwrap());
+        assert_eq!(std::fs::read(&wal).unwrap(), before);
+        let (index, recovery) = Index::open_or_recover(&path).unwrap();
+        assert!(recovery.is_none());
+        assert_eq!(index.snapshot_status().unwrap().0.generation, 7);
+    }
+
+    #[test]
+    fn bulk_reads_are_bounded_read_only_and_do_not_create_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bulk.db");
+        assert!(open_bulk_reader(&path).is_err());
+        assert!(!path.exists());
+        let index = Index::open(&path).unwrap();
+        let reader = open_bulk_reader(index.path()).unwrap();
+        let kib: i64 = reader
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kib, -BULK_READ_CACHE_KIB);
+        assert!(reader.execute("DELETE FROM meta", []).is_err());
+        assert!(index.check_integrity().unwrap());
+    }
 }
 
 #[cfg(test)]
