@@ -40,6 +40,7 @@ struct AppState {
     dup_cancel: Mutex<Option<Arc<AtomicBool>>>,
     dup_review: Arc<Mutex<DuplicateReview>>,
     embedding: Arc<AtomicBool>,
+    embed_pending: AtomicBool,
     /// A scan was asked for (new settings, a drive plugged in, a rebuild)
     /// while one was running: run another when it ends, with the new config.
     rescan: Arc<AtomicBool>,
@@ -224,6 +225,9 @@ fn run_scan(app: &AppHandle, state: &AppState) -> Res<()> {
         .name("lumen-scan".into())
         .spawn(move || {
             let emitter = app.clone();
+            // Subscribe before enumerating. Restarting after a scan dropped
+            // queued changes to folders the walker had already visited.
+            restart_watcher(&app);
             let cancel_sem = cancel.clone();
             let result = scan(&index, &cfg, cancel, |p| {
                 let _ = emitter.emit("scan://progress", p);
@@ -246,7 +250,6 @@ fn run_scan(app: &AppHandle, state: &AppState) -> Res<()> {
             match result {
                 Ok(report) => {
                     let _ = app.emit("scan://done", &report);
-                    restart_watcher(&app);
                     // Warm the whole-index summaries while the user is still
                     // reading the scan result, so Insights, Timeline and the
                     // collections open instantly (they stay cached until the
@@ -337,20 +340,26 @@ fn run_semantic(app: &AppHandle, cancel: Arc<AtomicBool>) {
         return;
     }
     let state = app.state::<AppState>();
-    if state.rebuilding.load(Ordering::SeqCst) || state.embedding.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let busy = Busy(state.embedding.clone());
-    let emitter = app.clone();
-    let r = index_semantic(&state.index, cancel, |p| {
-        let _ = emitter.emit("semantic://progress", p);
-    });
-    drop(busy);
-    match r {
-        Ok(report) => {
-            let _ = app.emit("semantic://done", &report);
+    state.embed_pending.store(true, Ordering::SeqCst);
+    loop {
+        if state.rebuilding.load(Ordering::SeqCst) || state.embedding.swap(true, Ordering::SeqCst) {
+            return;
         }
-        Err(e) => log::warn!("semantic indexing failed: {e}"),
+        let busy = Busy(state.embedding.clone());
+        state.embed_pending.store(false, Ordering::SeqCst);
+        let r = index_semantic(&state.index, cancel.clone(), |p| {
+            let _ = app.emit("semantic://progress", p);
+        });
+        drop(busy);
+        match r {
+            Ok(report) => {
+                let _ = app.emit("semantic://done", &report);
+            }
+            Err(e) => log::warn!("semantic indexing failed: {e}"),
+        }
+        if cancel.load(Ordering::Relaxed) || !state.embed_pending.swap(false, Ordering::SeqCst) {
+            break;
+        }
     }
 }
 
@@ -366,17 +375,26 @@ fn restart_watcher(app: &AppHandle) {
     let mut slot = state.watcher.lock().unwrap();
     *slot = None; // stop the old stream first
     match Watcher::start(&state.index, &cfg, move |batch| {
-        let plugged = batch.volumes_changed;
+        let rescan = batch.volumes_changed || batch.needs_rescan;
+        let changed = batch.upserted > 0;
         let left = batch.content_left;
         let _ = emitter.emit("index://changed", batch);
-        if left && !plugged {
+        if left && !rescan {
             // A big folder moved in: the watcher read the first documents,
             // a paced background pass reads the rest now instead of at the
             // next scan (often the next launch).
             run_content(&emitter);
+        } else if changed && !rescan && lumen_core::semantic::available() {
+            // A live text update invalidates the old vector. Keep model
+            // work off the watcher so new filesystem events can drain.
+            let app = emitter.clone();
+            std::thread::spawn(move || {
+                pace::background_thread();
+                run_semantic(&app, Arc::new(AtomicBool::new(false)));
+            });
         }
-        if plugged {
-            // A drive came or went: pick up its files, or mark them offline.
+        if rescan {
+            // Reconcile drive changes and gaps in the native event stream.
             let app = emitter.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1219,6 +1237,7 @@ fn main() {
                 dup_cancel: Mutex::new(None),
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 embedding: Arc::new(AtomicBool::new(false)),
+                embed_pending: AtomicBool::new(false),
                 rescan: Arc::new(AtomicBool::new(false)),
                 reread: Arc::new(AtomicBool::new(false)),
                 rebuilding: AtomicBool::new(false),
@@ -1298,7 +1317,6 @@ fn main() {
                 // Returning user: watch live, and catch up on whatever changed
                 // while Lumen was closed with a quiet incremental scan.
                 let handle = app.handle().clone();
-                restart_watcher(&handle);
                 let state = handle.state::<AppState>();
                 let _ = run_scan(&handle, &state);
             }

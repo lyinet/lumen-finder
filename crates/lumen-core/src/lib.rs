@@ -19,6 +19,7 @@ pub mod scanner;
 pub mod search;
 pub mod semantic;
 pub mod timeline;
+mod version;
 pub mod watcher;
 
 pub use config::{Config, Provider};

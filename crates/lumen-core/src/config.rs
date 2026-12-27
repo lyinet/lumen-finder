@@ -148,7 +148,7 @@ pub fn external_volumes(dir: &Path) -> Vec<PathBuf> {
     for e in rd.flatten() {
         let p = e.path();
         let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if meta.file_type().is_symlink() || !meta.is_dir() || volume_offline(&p) {
             continue;
         }
         let name = e.file_name().to_string_lossy().into_owned();
@@ -175,7 +175,21 @@ pub fn external_volumes(dir: &Path) -> Vec<PathBuf> {
 
 /// A path on an external drive whose drive is not mounted right now.
 pub fn volume_offline(path: &Path) -> bool {
-    volume_root(path).map(|v| !v.is_dir()).unwrap_or(false)
+    let Some(root) = volume_root(path) else { return false };
+    let Ok(drive) = std::fs::symlink_metadata(&root) else { return true };
+    if !drive.is_dir() {
+        return true;
+    }
+    // An ejected disk can leave an empty mount point in /Volumes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(parent) = std::fs::metadata(VOLUMES) else { return true };
+        if drive.dev() == parent.dev() {
+            return true;
+        }
+    }
+    false
 }
 
 /// "/Volumes/Passport/Movies/a.mp4" → "/Volumes/Passport".

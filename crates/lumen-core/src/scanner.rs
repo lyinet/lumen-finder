@@ -1,11 +1,12 @@
 //! Full and incremental scans. Every scan is a new "generation": files seen
-//! get stamped with it, files whose size or mtime moved are marked changed,
+//! get stamped with it, files whose disk identity or timestamps moved are marked changed,
 //! and rows not seen at the end are files that left the disk.
 
 use crate::config::{Config, PathFilter};
-use crate::index::{get_meta_i64, now, remove_tree, set_meta, Index, NewFile, UPSERT};
+use crate::index::{get_meta_i64, now, remove_tree, reserve_generation, set_meta, Index, NewFile, UPSERT};
 use anyhow::Result;
 use crossbeam_channel::bounded;
+use rusqlite::TransactionBehavior::Immediate;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -68,13 +69,18 @@ pub fn scan(
     mut on_progress: impl FnMut(&ScanProgress),
 ) -> Result<ScanReport> {
     let started = Instant::now();
+    // Snapshot offline roots before enumeration and potentially long migrations.
+    // A drive that returns mid-scan may have been omitted from the walk.
+    let mut offline: Vec<PathBuf> = cfg.roots.iter().filter(|r| root_offline(r)).cloned().collect();
     let roots = cfg.effective_roots();
     let filter = cfg.filter();
     let mut writer = index.writer()?;
     precompose_names_once(&mut writer)?;
     fold_names_once(&mut writer, &cancel)?;
-    let gen = get_meta_i64(&writer, "generation")?.unwrap_or(0) + 1;
-    let full = gen == 1;
+    let tx = writer.transaction_with_behavior(Immediate)?;
+    let full = get_meta_i64(&tx, "generation")?.is_none();
+    let gen = reserve_generation(&tx)?;
+    tx.commit()?;
 
     let counters = Arc::new(Counters::default());
     let (tx, rx) = bounded::<NewFile>(BATCH * 4);
@@ -96,7 +102,7 @@ pub fn scan(
             Ok(f) => {
                 batch.push(f);
                 if batch.len() >= BATCH {
-                    write_batch(&mut writer, &batch, gen)?;
+                    write_rows(&mut writer, &mut batch, &filter, Some(gen))?;
                     batch.clear();
                 }
             }
@@ -108,11 +114,12 @@ pub fn scan(
             on_progress(&snapshot(&counters, ScanPhase::Walking, started));
         }
     }
-    write_batch(&mut writer, &batch, gen)?;
-    let _ = walk.join();
+    write_rows(&mut writer, &mut batch, &filter, Some(gen))?;
+    // An interrupted walk must never authorize a sweep.
+    let walk_failed = walk.join().is_err();
 
-    let cancelled = cancel.load(Ordering::Relaxed);
     on_progress(&snapshot(&counters, ScanPhase::Finishing, started));
+    let mut cancelled = walk_failed || cancel.load(Ordering::Relaxed);
 
     let mut removed = 0i64;
     if !cancelled {
@@ -120,36 +127,42 @@ pub fn scan(
         // are configured but not reachable right now (an unplugged drive, a
         // link to one): those are kept and shown as offline. A root that was
         // deleted is not offline: before, its files stayed in search forever.
-        let mut offline: Vec<PathBuf> = cfg.roots.iter().filter(|r| root_offline(r)).cloned().collect();
+        offline.extend(cfg.roots.iter().filter(|r| root_offline(r)).cloned());
         // Folders the walk was not allowed into keep what they had.
         offline.extend(counters.denied.lock().map(|d| d.clone()).unwrap_or_default());
-        let tx = writer.transaction()?;
-        let has_volume_rows: bool = tx
-            .query_row("SELECT 1 FROM files WHERE seen_gen < ?1 AND path LIKE '/Volumes/%' LIMIT 1", [gen], |_| Ok(true))
-            .unwrap_or(false);
-        if offline.is_empty() && !has_volume_rows {
-            removed = tx.execute("DELETE FROM files WHERE seen_gen < ?1", [gen])? as i64;
+        let tx = writer.transaction_with_behavior(Immediate)?;
+        if get_meta_i64(&tx, "scan_generation")? != Some(gen) || cancel.load(Ordering::Relaxed) {
+            cancelled = true;
         } else {
-            let mut stmt = tx.prepare("SELECT path FROM files WHERE seen_gen < ?1")?;
-            let stale: Vec<String> = stmt
-                .query_map([gen], |r| r.get(0))?
-                .filter_map(|r| r.ok())
-                .filter(|p: &String| {
-                    let p = Path::new(p);
-                    !offline.iter().any(|o| p.starts_with(o)) && !crate::config::volume_offline(p)
-                })
-                .collect();
-            drop(stmt);
-            let mut del = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
-            for p in stale {
-                removed += del.execute([p])? as i64;
+            let has_volume_rows = tx.prepare(
+                "SELECT 1 FROM files WHERE seen_gen < ?1 AND path LIKE '/Volumes/%' LIMIT 1"
+            )?.exists([gen])?;
+            if offline.is_empty() && !has_volume_rows {
+                removed = tx.execute("DELETE FROM files WHERE seen_gen < ?1", [gen])? as i64;
+            } else {
+                let mut stmt = tx.prepare("SELECT path FROM files WHERE seen_gen < ?1")?;
+                let stale = stmt.query_map([gen], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+                drop(stmt);
+                let mut del = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
+                for p in stale {
+                    let path = Path::new(&p);
+                    if offline.iter().any(|o| path.starts_with(o)) || crate::config::volume_offline(path) {
+                        continue;
+                    }
+                    if cfg.include_external && crate::config::volume_root(path).is_some()
+                        && !roots.iter().any(|r| path.starts_with(r))
+                    {
+                        continue; // reconnected since we enumerated drives
+                    }
+                    removed += del.execute([p])? as i64;
+                }
             }
+            set_meta(&tx, "generation", gen)?;
+            set_meta(&tx, "last_scan_at", now())?;
+            set_meta(&tx, "last_scan_ms", started.elapsed().as_millis())?;
+            tx.commit()?;
+            writer.execute_batch("PRAGMA optimize;")?;
         }
-        set_meta(&tx, "generation", gen)?;
-        set_meta(&tx, "last_scan_at", now())?;
-        set_meta(&tx, "last_scan_ms", started.elapsed().as_millis())?;
-        tx.commit()?;
-        writer.execute_batch("PRAGMA optimize;")?;
     }
 
     let (files, bytes, added, changed): (i64, i64, i64, i64) = writer.query_row(
@@ -260,11 +273,11 @@ fn fold_names_once(conn: &mut rusqlite::Connection, cancel: &AtomicBool) -> Resu
         let Some(last) = last else { break };
         let tx = conn.transaction()?;
         {
-            let mut put = tx.prepare_cached("UPDATE files SET name_py = ?2 WHERE id = ?1")?;
+            let mut put = tx.prepare_cached("UPDATE files SET name_py = ?2 WHERE id = ?1 AND name = ?3")?;
             for (id, name, old) in rows {
                 let key = crate::name_key(&name);
                 if key != old {
-                    put.execute(rusqlite::params![id, key])?;
+                    put.execute(rusqlite::params![id, key, name])?;
                 }
             }
         }
@@ -281,14 +294,15 @@ fn fold_names_once(conn: &mut rusqlite::Connection, cancel: &AtomicBool) -> Resu
 /// a folder Lumen may not look at). Only a root that no longer exists at all
 /// on a mounted disk is gone.
 fn root_offline(root: &Path) -> bool {
-    if root.is_dir() {
-        return false;
-    }
     if crate::config::volume_offline(root) {
         return true;
     }
+    if root.is_dir() {
+        return false;
+    }
     match std::fs::symlink_metadata(root) {
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound
+            || root.ancestors().skip(1).any(|a| a.is_symlink() && !a.is_dir()),
         // Replaced by a plain file: the folder is gone, not unplugged (its
         // files used to be kept as "offline" forever).
         Ok(m) => !m.is_file(),
@@ -332,37 +346,87 @@ fn snapshot(c: &Counters, phase: ScanPhase, started: Instant) -> ScanProgress {
     }
 }
 
-fn write_batch(conn: &mut rusqlite::Connection, batch: &[NewFile], gen: i64) -> Result<()> {
-    write_rows(conn, batch, gen, false)
-}
-
-/// `touched`: also remember the rows for the watcher's reading (see
-/// `TOUCHED`), in the same transaction: one commit per batch, not one per
-/// file.
-fn write_rows(conn: &mut rusqlite::Connection, batch: &[NewFile], gen: i64, touched: bool) -> Result<()> {
+/// The queue can be thousands of files behind the walk. Keep the computed
+/// name keys, but derive every mutable field and the stamp from one fresh
+/// stat after acquiring the SQLite writer lock. None is a watcher batch.
+fn write_rows(
+    conn: &mut rusqlite::Connection,
+    batch: &mut [NewFile],
+    filter: &PathFilter,
+    scan_gen: Option<i64>,
+) -> Result<(usize, usize)> {
     if batch.is_empty() {
-        return Ok(());
+        return Ok((0, 0));
     }
-    if touched {
+    if scan_gen.is_none() {
         conn.execute_batch(TOUCHED)?;
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(Immediate)?;
+    let reserved = get_meta_i64(&tx, "scan_generation")?;
+    let gen = if let Some(gen) = scan_gen {
+        if reserved != Some(gen) {
+            return Ok((0, 0)); // another scan or a reset owns the index now
+        }
+        gen
+    } else {
+        match reserved {
+            Some(gen) => gen,
+            // Watchers start before the first scan. Only a reservation
+            // can authorize stamping rows with generation one.
+            None => get_meta_i64(&tx, "generation")?.unwrap_or(0),
+        }
+    };
+    let (mut count, mut removed) = (0, 0);
     {
         let mut stmt = tx.prepare_cached(UPSERT)?;
-        for f in batch {
-            f.upsert(&mut stmt, gen)?;
-        }
-        if touched {
-            let mut mark = tx.prepare_cached(
+        let mut mark = if scan_gen.is_none() {
+            Some(tx.prepare_cached(
                 "INSERT OR IGNORE INTO temp.lumen_touched(id) SELECT id FROM files WHERE path = ?1",
-            )?;
-            for f in batch {
+            )?)
+        } else {
+            None
+        };
+        for f in batch {
+            let path = Path::new(&f.path);
+            if crate::config::volume_offline(path) {
+                continue;
+            }
+            let meta = match std::fs::symlink_metadata(path) {
+                Ok(m) if m.is_file() && filter.keep_size(path, &m) => m,
+                Ok(_) => {
+                    // Changed type or shrank while a watcher batch waited.
+                    // Only the exact file row is known to be obsolete.
+                    if scan_gen.is_none() {
+                        removed += tx.execute("DELETE FROM files WHERE path = ?1", [&f.path])?;
+                    }
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if scan_gen.is_none() && path.parent().is_some_and(Path::is_dir)
+                        && !crate::config::volume_offline(path)
+                    {
+                        removed += tx.execute("DELETE FROM files WHERE path = ?1", [&f.path])?;
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    // Do not sweep an unreadable file as missing.
+                    tx.execute("UPDATE files SET seen_gen = ?1 WHERE path = ?2", rusqlite::params![gen, f.path])?;
+                    continue;
+                }
+            };
+            f.refresh(&meta);
+            count += f.upsert(&mut stmt, gen, Some(&crate::version::stamp(&meta)))?;
+            if let Some(mark) = &mut mark {
                 mark.execute([&f.path])?;
+                // A folder replaced with a regular file has no descendants.
+                removed += tx.prepare_cached("DELETE FROM files WHERE path >= ?1 AND path < ?2")?
+                    .execute([format!("{}/", f.path), format!("{}0", f.path)])?;
             }
         }
     }
     tx.commit()?;
-    Ok(())
+    Ok((count, removed))
 }
 
 fn walk_parallel(
@@ -461,7 +525,9 @@ fn walk_parallel(
 
 /// Index one folder tree in place (used by the watcher when a folder is
 /// created, moved in or restored from the Trash).
-pub(crate) fn index_tree(conn: &mut rusqlite::Connection, dir: &Path, filter: &PathFilter, gen: i64) -> Result<usize> {
+fn index_tree(
+    conn: &mut rusqlite::Connection, dir: &Path, root: &Path, filter: &PathFilter,
+) -> Result<(usize, usize)> {
     let mut files = Vec::new();
     let df = filter.clone();
     let walker = ignore::WalkBuilder::new(dir)
@@ -484,11 +550,45 @@ pub(crate) fn index_tree(conn: &mut rusqlite::Connection, dir: &Path, filter: &P
             files.push(f);
         }
     }
-    let n = files.len();
-    for chunk in files.chunks(BATCH) {
-        write_rows(conn, chunk, gen, true)?;
+    let (mut n, mut removed) = (0, 0);
+    for chunk in files.chunks_mut(BATCH) {
+        let (added, gone) = write_rows(conn, chunk, filter, None)?;
+        n += added;
+        removed += gone;
     }
-    Ok(n)
+    // A coalesced directory event may be the only notification of
+    // deletions or a directory replaced in place. A walk error alone is
+    // never proof of deletion. Recheck the unobserved rows on disk.
+    let seen: std::collections::HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    let tx = conn.transaction_with_behavior(Immediate)?;
+    let key = dir.to_string_lossy();
+    let prefix = key.trim_end_matches('/');
+    {
+        let mut stmt = tx.prepare(
+            "SELECT path FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
+        )?;
+        let stale = stmt.query_map(
+            rusqlite::params![key, format!("{prefix}/"), format!("{prefix}0")],
+            |r| r.get::<_, String>(0),
+        )?.filter(|r| !matches!(r, Ok(path) if seen.contains(path.as_str())))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut del = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
+        for path in stale {
+            let p = Path::new(&path);
+            if root_offline(root) || crate::config::volume_offline(p) {
+                continue;
+            }
+            let gone = match std::fs::symlink_metadata(p) {
+                Ok(m) => !m.is_file() || !filter.keep_size(p, &m),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if gone {
+                removed += del.execute([path])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok((n, removed))
 }
 
 /// Remember (on this connection only) which rows a live update just wrote,
@@ -657,7 +757,6 @@ pub(crate) fn apply_paths(
     filter: &PathFilter,
     roots: &[PathBuf],
 ) -> Result<(usize, usize)> {
-    let gen = get_meta_i64(conn, "generation")?.unwrap_or(0).max(1);
     let (mut upserted, mut removed) = (0, 0);
     let mut listings = std::collections::HashMap::new();
     // A root that is a link (to a drive, or another folder): FSEvents reports
@@ -670,51 +769,65 @@ pub(crate) fn apply_paths(
     for p in paths {
         let p = &as_under_root(p, roots, &targets);
         let spelled = spell_as_listed(p, roots, &mut listings);
-        for s in &spelled.stale {
-            removed += remove_tree(conn, &s.to_string_lossy())?;
-        }
         let p = &spelled.path;
         if !filter.allow_path_chain(p, roots) {
             continue;
         }
-        // The root itself is unreachable: a drive was ejected (or a link to
-        // one). Removing its files here wiped an unplugged drive from the
-        // index, which a scan keeps as offline. A root that was deleted
-        // outright still has its files removed.
-        if roots.iter().filter(|r| p.starts_with(r)).max_by_key(|r| r.as_os_str().len()).is_some_and(|r| root_offline(r)) {
+        let Some(root) = roots.iter().filter(|r| p.starts_with(r)).max_by_key(|r| r.as_os_str().len()) else {
+            continue;
+        };
+        // Check before removing stale Unicode spellings too. A batch may
+        // contain both a mount notification and events from the old drive.
+        if root_offline(root) || crate::config::volume_offline(p) {
             continue;
         }
-        match std::fs::symlink_metadata(p) {
+        if p != root && p.ancestors().skip(1).take_while(|a| *a != root.as_path()).any(Path::is_symlink) {
+            continue;
+        }
+        for s in &spelled.stale {
+            removed += remove_tree(conn, &s.to_string_lossy())?;
+        }
+        // Resolve event paths against today's disk, regardless of event order.
+        // Like a walk, follow an explicit root link but no nested links.
+        let metadata = || if p == root { std::fs::metadata(p) } else { std::fs::symlink_metadata(p) };
+        match metadata() {
             Ok(meta) if meta.is_dir() => {
-                if filter.allow_dir(p) {
-                    upserted += index_tree(conn, p, filter, gen)?;
+                if p == root || filter.allow_dir(p) {
+                    let (added, gone) = index_tree(conn, p, root, filter)?;
+                    upserted += added;
+                    removed += gone;
                 }
             }
-            Ok(meta) if meta.is_file() => {
-                if let Some(kind) = filter.classify_file(p) {
-                    if filter.keep_size(p, &meta) {
-                        if let Some(f) = NewFile::from_path(p, kind, &meta) {
-                            write_rows(conn, std::slice::from_ref(&f), gen, true)?;
-                            upserted += 1;
+            Ok(meta) if meta.is_file() && filter.keep_size(p, &meta) && filter.classify_file(p).is_some() => {
+                if let Some(mut f) = filter.classify_file(p).and_then(|kind| NewFile::from_path(p, kind, &meta)) {
+                    let (added, gone) = write_rows(conn, std::slice::from_mut(&mut f), filter, None)?;
+                    upserted += added;
+                    removed += gone;
+                }
+            }
+            Ok(_) => {
+                // Emptied, excluded or replaced by a link.
+                let tx = conn.transaction_with_behavior(Immediate)?;
+                if !root_offline(root) && metadata().is_ok_and(|m| {
+                    !m.is_dir() && (!m.is_file() || !filter.keep_size(p, &m) || filter.classify_file(p).is_none())
+                }) {
+                    removed += remove_tree(&tx, &p.to_string_lossy())?;
+                }
+                tx.commit()?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let tx = conn.transaction_with_behavior(Immediate)?;
+                if !root_offline(root) {
+                    for q in gone_spellings(p, spelled.missing) {
+                        // A queued delete may now refer to a replacement.
+                        if std::fs::symlink_metadata(&q).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                            removed += remove_tree(&tx, &q.to_string_lossy())?;
                         }
-                    } else {
-                        // Emptied (or shrunk under the size floor): a full scan
-                        // would drop it, so the live update does too, rather
-                        // than keep showing its old size until then.
-                        removed += remove_tree(conn, &p.to_string_lossy())?;
                     }
                 }
+                tx.commit()?;
             }
-            Ok(_) => {}
-            // Unreadable is not gone: a folder whose access was revoked (macOS
-            // privacy settings, chmod) keeps its files listed. Only a path that
-            // no longer exists is removed.
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
-            Err(_) => {
-                for q in gone_spellings(p, spelled.missing) {
-                    removed += remove_tree(conn, &q.to_string_lossy())?;
-                }
-            }
+            Err(_) => {} // I/O errors and revoked access are not deletions.
         }
     }
     Ok((upserted, removed))
@@ -941,3 +1054,6 @@ mod tests {
         assert_eq!(rows, vec![(docs.join("Work/plan.pdf").to_string_lossy().into_owned(), 15)]);
     }
 }
+
+#[cfg(test)]
+mod versions;

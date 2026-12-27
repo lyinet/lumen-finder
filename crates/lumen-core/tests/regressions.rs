@@ -219,6 +219,14 @@ fn config_with_one_bad_field_keeps_the_rest() {
     assert_eq!(Config::load(&p).theme, "auto");
 }
 
+/// Derived data needs a real disk version, including in cache tests.
+fn disk_row(path: &Path, kind: Kind) -> NewFile {
+    if !path.exists() {
+        touch(path, b"fixture");
+    }
+    NewFile::from_path(path, kind, &path.metadata().unwrap()).unwrap()
+}
+
 /// Remembers only a "snow" concept, enough to tell two files apart.
 struct SnowEmbedder;
 impl Embedder for SnowEmbedder {
@@ -239,7 +247,7 @@ fn semantic_cache_is_not_reused_after_reset() {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("index.db")).unwrap();
     set_embedder(Some(Arc::new(SnowEmbedder)));
-    index.insert_files(&[nf("/u/a/snow day.mov", Kind::Video, 10, 1_700_000_000)]).unwrap();
+    index.insert_files(&[disk_row(&dir.path().join("snow day.mov"), Kind::Video)]).unwrap();
     index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     let top = |idx: &Index| {
         semantic_search(idx, &SemanticRequest { query: "snow".into(), ..Default::default() })
@@ -252,7 +260,7 @@ fn semantic_cache_is_not_reused_after_reset() {
     assert_eq!(top(&index), vec!["snow day.mov"]);
     index.reset().unwrap();
     // Same row id, different file, same number of embedding passes.
-    index.insert_files(&[nf("/u/a/budget.xlsx", Kind::Spreadsheet, 10, 1_700_000_000)]).unwrap();
+    index.insert_files(&[disk_row(&dir.path().join("budget.xlsx"), Kind::Spreadsheet)]).unwrap();
     index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     let hits = top(&index);
     set_embedder(None);
@@ -365,8 +373,8 @@ fn semantic_cache_drops_a_deleted_files_vector() {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("index.db")).unwrap();
     set_embedder(Some(Arc::new(SnowEmbedder)));
-    index.insert_files(&[nf("/u/a/budget.xlsx", Kind::Spreadsheet, 10, 1_600_000_000)]).unwrap();
-    index.insert_files(&[nf("/u/a/snow day.mov", Kind::Video, 10, 1_700_000_000)]).unwrap();
+    index.insert_files(&[disk_row(&dir.path().join("budget.xlsx"), Kind::Spreadsheet)]).unwrap();
+    index.insert_files(&[disk_row(&dir.path().join("snow day.mov"), Kind::Video)]).unwrap();
     index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     let top = |idx: &Index| {
         semantic_search(idx, &SemanticRequest { query: "snow".into(), ..Default::default() })
@@ -377,8 +385,10 @@ fn semantic_cache_drops_a_deleted_files_vector() {
             .collect::<Vec<_>>()
     };
     assert_eq!(top(&index), vec!["snow day.mov"]);
-    index.remove_path("/u/a/snow day.mov").unwrap();
-    index.insert_files(&[nf("/u/a/taxes.pdf", Kind::Pdf, 10, 1_700_000_000)]).unwrap();
+    let snow = dir.path().join("snow day.mov");
+    fs::remove_file(&snow).unwrap();
+    index.remove_path(snow.to_str().unwrap()).unwrap();
+    index.insert_files(&[disk_row(&dir.path().join("taxes.pdf"), Kind::Pdf)]).unwrap();
     let hits = top(&index);
     set_embedder(None);
     assert!(hits.is_empty(), "a deleted file's vector answered for another: {hits:?}");
@@ -611,7 +621,7 @@ fn same_samples_different_content_are_not_duplicates() {
     touch(&pc, &c);
     touch(&pd, &a);
     let files: Vec<NewFile> =
-        [&pa, &pb, &pc, &pd].iter().map(|p| nf(p.to_str().unwrap(), Kind::Archive, size as i64, 1_700_000_000)).collect();
+        [&pa, &pb, &pc, &pd].iter().map(|p| disk_row(p, Kind::Archive)).collect();
     index.insert_files(&files).unwrap();
     for _ in 0..2 {
         // (twice: the second run reads the cached fingerprints)
@@ -643,7 +653,7 @@ fn cleanup_uses_the_original_duplicate_digest_even_when_the_cache_is_stale() {
         for path in &paths {
             write(path, &data);
         }
-        let rows = paths.each_ref().map(|p| nf(p.to_str().unwrap(), Kind::Archive, len as i64, 1_700_000_000));
+        let rows = paths.each_ref().map(|p| disk_row(p, Kind::Archive));
         index.insert_files(&rows).unwrap();
         let mut review = DuplicateReview::default();
         let groups = index.duplicates(1, 10).unwrap();
@@ -660,11 +670,11 @@ fn cleanup_uses_the_original_duplicate_digest_even_when_the_cache_is_stale() {
         // Change only the keeper and leave the target intact.
         let keeper = Path::new(&groups[0].files[1].path);
         write(keeper, &data);
-        let cached = index.duplicates(1, 10).unwrap();
-        assert_eq!(cached.len(), 1);
-        let keep = cached[0].files.iter().position(|f| Path::new(&f.path) == keeper).unwrap();
-        let choice = [DuplicateChoice { group: 0, keep }];
-        let rev = review.replace(&cached);
+        // A fresh lookup must reject the stale cache. The UI may still
+        // hold the original group, so also test its independent safety net.
+        assert!(index.duplicates(1, 10).unwrap().is_empty());
+        let keep = 1;
+        let rev = review.replace(&groups);
         let results = review.cleanup(rev, &choice, |_| -> std::io::Result<()> { panic!("stale group") });
         let issue = results[0].issue.as_ref().unwrap();
         assert_eq!((issue.file, issue.reason), (Some(keep), Reason::Changed));

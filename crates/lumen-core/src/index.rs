@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS files (
     seen_gen    INTEGER NOT NULL,
     changed_gen INTEGER NOT NULL,
     hash        TEXT,
+    stamp       BLOB,
     cloud       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS files_kind_mtime ON files(kind, mtime DESC);
@@ -61,7 +62,7 @@ END;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 -- v2: the words inside documents. One row per readable file, keyed by the
--- file's id; size/mtime say which version of the file the text came from.
+-- file's id. files_version drops the row on a version change.
 CREATE TABLE IF NOT EXISTS content (
     id    INTEGER PRIMARY KEY,
     mtime INTEGER NOT NULL,
@@ -84,7 +85,7 @@ CREATE TRIGGER IF NOT EXISTS files_ad_content AFTER DELETE ON files BEGIN
 END;
 
 -- v0.6: one sentence vector per file for semantic search (see semantic.rs).
--- size/mtime say which version of the file it describes; an empty vec means
+-- files_version also drops stale vectors. An empty vec means
 -- the model had nothing for it.
 CREATE TABLE IF NOT EXISTS vectors (
     id    INTEGER PRIMARY KEY,
@@ -108,16 +109,29 @@ CREATE TRIGGER IF NOT EXISTS files_ad_opens AFTER DELETE ON files BEGIN
 END;
 "#;
 
+// NULL means a legacy or invalidated row awaiting the next observation.
+// Offline rows keep their last complete snapshot until they are seen again.
+const VERSION_TRIGGER: &str = r#"
+CREATE TRIGGER IF NOT EXISTS files_version AFTER UPDATE OF stamp, size, mtime, cloud ON files
+WHEN old.stamp IS NOT new.stamp OR old.size <> new.size OR old.mtime <> new.mtime OR old.cloud <> new.cloud
+BEGIN
+    UPDATE files SET hash = NULL WHERE id = new.id AND hash IS NOT NULL;
+    DELETE FROM content WHERE id = new.id;
+    DELETE FROM vectors WHERE id = new.id;
+END;
+"#;
+
 pub(crate) const UPSERT: &str = r#"
 INSERT INTO files (path, name, name_py, parent, ext, kind, size, mtime, ctime,
-                   first_gen, seen_gen, changed_gen, cloud)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10, ?11)
+                   first_gen, seen_gen, changed_gen, cloud, stamp)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10, ?11, ?12)
 ON CONFLICT(path) DO UPDATE SET
     seen_gen    = excluded.seen_gen,
     changed_gen = CASE WHEN files.size <> excluded.size OR files.mtime <> excluded.mtime
+                         OR files.stamp IS NOT excluded.stamp OR files.cloud <> excluded.cloud
                        THEN excluded.seen_gen ELSE files.changed_gen END,
-    hash        = CASE WHEN files.size <> excluded.size OR files.mtime <> excluded.mtime
-                       THEN NULL ELSE files.hash END,
+    stamp       = excluded.stamp,
+    ctime       = excluded.ctime,
     size        = excluded.size,
     mtime       = excluded.mtime,
     kind        = excluded.kind,
@@ -194,7 +208,6 @@ impl NewFile {
     pub fn from_path(path: &Path, kind: Kind, meta: &std::fs::Metadata) -> Option<NewFile> {
         let file_name = path.file_name()?.to_string_lossy().into_owned();
         let placeholder = crate::config::icloud_placeholder(&file_name).map(str::to_string);
-        let cloud = placeholder.is_some() || is_dataless(meta);
         // Shown and searched precomposed; `path` keeps the disk's spelling.
         let name = crate::nfc(&placeholder.unwrap_or(file_name)).into_owned();
         let parent = path.parent().map(|p| crate::nfc(&p.to_string_lossy()).into_owned()).unwrap_or_default();
@@ -202,25 +215,31 @@ impl NewFile {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        // A placeholder's own size is a few hundred bytes of plist, not the file's.
-        let size = if cloud && !is_dataless(meta) { 0 } else { meta.len() as i64 };
-        let mtime = meta.modified().ok().map(unix).unwrap_or(0);
-        let ctime = meta.created().ok().map(unix).unwrap_or(mtime);
-        Some(NewFile {
+        let mut file = NewFile {
             path: path.to_string_lossy().into_owned(),
             name_py: crate::name_key(&name),
             name,
             parent,
             ext,
             kind,
-            size,
-            mtime,
-            ctime,
-            cloud,
-        })
+            size: 0,
+            mtime: 0,
+            ctime: 0,
+            cloud: false,
+        };
+        file.refresh(meta);
+        Some(file)
     }
 
-    pub(crate) fn upsert(&self, stmt: &mut rusqlite::CachedStatement, gen: i64) -> rusqlite::Result<usize> {
+    pub(crate) fn refresh(&mut self, meta: &std::fs::Metadata) {
+        self.cloud = is_cloud(Path::new(&self.path), meta);
+        // A placeholder's own size is a few hundred bytes of plist, not the file's.
+        self.size = if self.cloud && !is_dataless(meta) { 0 } else { meta.len() as i64 };
+        self.mtime = meta.modified().ok().map(unix).unwrap_or(0);
+        self.ctime = meta.created().ok().map(unix).unwrap_or(self.mtime);
+    }
+
+    pub(crate) fn upsert(&self, stmt: &mut rusqlite::CachedStatement, gen: i64, stamp: Option<&[u8]>) -> rusqlite::Result<usize> {
         stmt.execute(params![
             self.path,
             self.name,
@@ -232,7 +251,8 @@ impl NewFile {
             self.mtime,
             self.ctime,
             gen,
-            self.cloud as i64
+            self.cloud as i64,
+            stamp
         ])
     }
 }
@@ -368,12 +388,19 @@ impl Index {
     #[doc(hidden)]
     pub fn insert_files(&self, files: &[NewFile]) -> Result<()> {
         let mut conn = self.writer()?;
-        let gen = get_meta_i64(&conn, "generation")?.unwrap_or(0) + 1;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let gen = reserve_generation(&tx)?;
         {
             let mut stmt = tx.prepare_cached(UPSERT)?;
             for f in files {
-                f.upsert(&mut stmt, gen)?;
+                // Tools can supply synthetic rows. Only a matching disk
+                // observation qualifies for background reads.
+                let path = Path::new(&f.path);
+                let stamp = std::fs::symlink_metadata(path).ok().filter(|m| {
+                    m.is_file() && m.len() as i64 == f.size && is_cloud(path, m) == f.cloud
+                        && m.modified().ok().map(unix) == Some(f.mtime)
+                }).map(|m| crate::version::stamp(&m));
+                f.upsert(&mut stmt, gen, stamp.as_deref())?;
             }
         }
         set_meta(&tx, "generation", gen)?;
@@ -383,19 +410,19 @@ impl Index {
 
     /// Forget everything; the next scan is a first scan again.
     pub fn reset(&self) -> Result<()> {
-        let conn = self.conn();
-        // Row ids restart from 1 after this, so the vector revision must keep
-        // counting up: restarting it too let semantic search reuse a cached
-        // copy of the old vectors under the same (path, revision) key and
-        // answer with whichever new file got an old id.
-        let vec_rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
-        conn.execute_batch(
-            "BEGIN;
-             DELETE FROM opens; DELETE FROM vectors; DELETE FROM content;
-             DELETE FROM files; DELETE FROM meta;
-             COMMIT;",
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Keep both clocks monotonic across a reset. In-flight scans must
+        // not regain ownership, and the vector cache must not reuse old ids.
+        let vec_rev = get_meta_i64(&tx, "vec_rev")?.unwrap_or(0);
+        let generation = reserve_generation(&tx)?;
+        tx.execute_batch(
+            "DELETE FROM opens; DELETE FROM vectors; DELETE FROM content;
+             DELETE FROM files; DELETE FROM meta;",
         )?;
-        set_meta(&conn, "vec_rev", vec_rev + 1)?;
+        set_meta(&tx, "vec_rev", vec_rev + 1)?;
+        set_meta(&tx, "scan_generation", generation)?;
+        tx.commit()?;
         conn.execute_batch("VACUUM;")?;
         drop(conn);
         self.forget_memos();
@@ -493,6 +520,12 @@ impl Index {
         if !has_cloud {
             conn.execute_batch("ALTER TABLE files ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0;")?;
         }
+        // Additive migration, like cloud and ocr. No destructive version
+        // reset: even the files on currently detached disks must survive.
+        if !conn.prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'stamp'")?.exists([])? {
+            conn.execute_batch("ALTER TABLE files ADD COLUMN stamp BLOB;")?;
+        }
+        conn.execute_batch(VERSION_TRIGGER)?;
         // v0.8.3: content.ocr (text read by OCR, labelled "in image").
         let has_ocr: bool = conn
             .prepare("SELECT 1 FROM pragma_table_info('content') WHERE name = 'ocr'")?
@@ -590,7 +623,20 @@ impl Index {
 
     /// Forget a file Lumen found missing when the user tried to open it.
     pub fn remove_path(&self, path: &str) -> Result<usize> {
-        let n = remove_tree(&self.conn(), path)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let p = Path::new(path);
+        // Finder actions may race a replacement, a revoked grant or a
+        // disconnected drive reached through a symlink.
+        let n = if p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && !p.ancestors().skip(1).any(|a| a.is_symlink() && !a.is_dir())
+        {
+            remove_tree(&tx, path)?
+        } else {
+            0
+        };
+        tx.commit()?;
+        drop(conn);
         // PRAGMA data_version only moves for other connections' commits, so a
         // write on this one must drop the summaries itself.
         if n > 0 {
@@ -665,8 +711,22 @@ pub(crate) fn get_meta_i64(conn: &Connection, key: &str) -> rusqlite::Result<Opt
     Ok(v.and_then(|s| s.parse().ok()))
 }
 
+/// Reserve before walking. Watcher writes use this value even while the
+/// scan is running. Cancelled and interrupted generations are never reused.
+pub(crate) fn reserve_generation(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<i64> {
+    let last = get_meta_i64(tx, "generation")?.unwrap_or(0);
+    let next = get_meta_i64(tx, "scan_generation")?.unwrap_or(last).max(last) + 1;
+    set_meta(tx, "scan_generation", next)?;
+    Ok(next)
+}
+
 /// Delete a path and, when it was a folder, everything under it.
 pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
+    if path.trim_end_matches('/').is_empty() || Path::new(path) == Path::new(crate::config::VOLUMES)
+        || crate::config::volume_offline(Path::new(path))
+    {
+        return Ok(0);
+    }
     let trimmed = path.trim_end_matches('/');
     let prefix = format!("{}/", trimmed);
     Ok(conn.execute(

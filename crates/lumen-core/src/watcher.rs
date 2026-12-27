@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 const QUIET: Duration = Duration::from_millis(700);
 const MAX_HOLD: Duration = Duration::from_secs(5);
+// A blocked document reader must not allow an unbounded event backlog.
+const MAX_PENDING: usize = 8_192;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ChangeBatch {
@@ -26,6 +28,8 @@ pub struct ChangeBatch {
     /// A drive was plugged in or ejected, or a sync folder appeared in or
     /// left ~/Library/CloudStorage: the app rescans to pick it up.
     pub volumes_changed: bool,
+    /// The native event stream lost events, or a batch could not be applied.
+    pub needs_rescan: bool,
     /// More documents arrived than one batch reads (a big folder moved in):
     /// the app starts a background reading pass for the rest.
     pub content_left: bool,
@@ -115,23 +119,36 @@ impl StorageWatch {
 /// thread finish on its own (it stops at the next file).
 const STOP_WAIT: Duration = Duration::from_secs(1);
 
+fn enqueue(tx: &crossbeam_channel::Sender<PathBuf>, lost: &AtomicBool, paths: Vec<PathBuf>) {
+    for path in paths {
+        if tx.try_send(path).is_err() {
+            lost.store(true, Ordering::Release);
+            break;
+        }
+    }
+}
+
 impl Watcher {
     pub fn start(
         index: &Index,
         cfg: &Config,
         on_change: impl Fn(ChangeBatch) + Send + 'static,
     ) -> Result<Watcher> {
-        let (tx, rx) = crossbeam_channel::unbounded::<PathBuf>();
+        let (tx, rx) = crossbeam_channel::bounded::<PathBuf>(MAX_PENDING);
+        let lost = Arc::new(AtomicBool::new(false));
+        let signal = lost.clone();
         let wake = tx.clone();
         let (done_tx, done) = crossbeam_channel::bounded::<()>(0);
         let mut inner = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(ev) = res {
-                if ev.kind.is_access() {
-                    return;
+            match res {
+                Ok(ev) if !ev.need_rescan() => {
+                    if !ev.kind.is_access() {
+                        enqueue(&tx, &signal, ev.paths);
+                    }
                 }
-                for p in ev.paths {
-                    let _ = tx.send(p);
-                }
+                // FSEvents may report loss with no path at all. The
+                // consumer also checks the flag on quiet timeouts.
+                _ => signal.store(true, Ordering::Release),
             }
         })?;
         let roots = cfg.effective_roots();
@@ -168,23 +185,24 @@ impl Watcher {
                         }
                         pending.insert(p);
                         first.get_or_insert_with(Instant::now);
-                        if first.map(|t| t.elapsed() < MAX_HOLD).unwrap_or(true) {
+                        if pending.len() < MAX_PENDING && first.is_some_and(|t| t.elapsed() < MAX_HOLD) {
                             continue;
                         }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                 }
-                if pending.is_empty() {
+                let needs_rescan = lost.swap(false, Ordering::AcqRel);
+                if pending.is_empty() && !needs_rescan {
                     continue;
                 }
                 let paths: Vec<PathBuf> = pending.drain().collect();
                 first = None;
                 let volumes_changed = paths.iter().any(|p| drives.matters(p) || storage.matters(p));
                 match apply_paths(&mut conn, &paths, &filter, &roots) {
-                    Ok((upserted, removed)) if upserted + removed > 0 || volumes_changed => {
+                    Ok((upserted, removed)) if upserted + removed > 0 || volumes_changed || needs_rescan => {
                         let (mut content_read, mut content_left) = (0, false);
-                        if content && upserted > 0 {
+                        if content && upserted > 0 && !needs_rescan && !volumes_changed {
                             // Stopping the watcher stops its reading too: an
                             // image's OCR can take a minute, and restarting
                             // the watcher used to wait for every one of them.
@@ -193,10 +211,20 @@ impl Watcher {
                                 Err(e) => log::warn!("content update failed: {e}"),
                             }
                         }
-                        on_change(ChangeBatch { upserted, removed, content_read, volumes_changed, content_left })
+                        on_change(ChangeBatch { upserted, removed, content_read, volumes_changed, needs_rescan, content_left })
                     }
                     Ok(_) => {}
-                    Err(e) => log::warn!("watcher apply failed: {e}"),
+                    Err(e) => {
+                        log::warn!("watcher apply failed: {e}");
+                        on_change(ChangeBatch {
+                            upserted: 0,
+                            removed: 0,
+                            content_read: 0,
+                            volumes_changed,
+                            needs_rescan: true,
+                            content_left: false,
+                        });
+                    }
                 }
             }
         });
@@ -207,7 +235,7 @@ impl Watcher {
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = self.wake.send(PathBuf::new());
+        let _ = self.wake.try_send(PathBuf::new());
         if let Some(t) = self.thread.take() {
             // Never block the caller (the app's restart, a settings change)
             // on a document still being parsed: wait briefly, then let the
@@ -223,6 +251,18 @@ impl Drop for Watcher {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn overflowing_the_path_queue_requests_reconciliation() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let lost = AtomicBool::new(false);
+        enqueue(&tx, &lost, vec![PathBuf::from("a"), PathBuf::from("b")]);
+        assert!(lost.swap(false, Ordering::AcqRel));
+        assert_eq!(rx.try_recv().unwrap(), PathBuf::from("a"));
+        enqueue(&tx, &lost, vec![PathBuf::from("c")]);
+        assert!(!lost.load(Ordering::Acquire));
+        assert_eq!(rx.try_recv().unwrap(), PathBuf::from("c"));
+    }
 
     #[test]
     fn drive_with_a_root_is_watched_without_external_drives() {

@@ -8,10 +8,11 @@
 //!   PDF             the text layer (scanned PDFs need OCR, a later version)
 //!
 //! Indexing runs after every scan and after watcher batches, and only touches
-//! files whose size or mtime moved since their text was last read, so it is
+//! files whose version changed since their text was last read, so it is
 //! effectively free once the first pass is done.
 
 use crate::index::Index;
+use crate::version::Version;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -159,12 +160,14 @@ fn precompose_text_once(conn: &mut Connection, cancel: &AtomicBool) -> Result<bo
         let Some(&(last, _)) = rows.last() else { break };
         let tx = conn.transaction()?;
         {
-            let mut put = tx.prepare_cached("UPDATE content SET body = ?2 WHERE id = ?1")?;
+            let mut put = tx.prepare_cached("UPDATE content SET body = ?2 WHERE id = ?1 AND body = ?3")?;
             let mut fts_del = tx.prepare_cached("DELETE FROM content_fts WHERE rowid = ?1")?;
             let mut fts_ins = tx.prepare_cached("INSERT INTO content_fts(rowid, toks) VALUES (?1, ?2)")?;
             for (id, body) in &rows {
                 if let std::borrow::Cow::Owned(fixed) = crate::nfc(body) {
-                    put.execute(params![id, fixed])?;
+                    if put.execute(params![id, fixed, body])? == 0 {
+                        continue;
+                    }
                     fts_del.execute([id])?;
                     if !fixed.is_empty() {
                         fts_ins.execute(params![id, crate::cjk::index_text(&fixed)])?;
@@ -202,28 +205,25 @@ fn mark_ocr_once(conn: &mut Connection, cancel: &Arc<AtomicBool>) -> Result<bool
         if cancel.load(Ordering::Relaxed) {
             return Ok(false);
         }
-        let rows: Vec<(i64, String, String, i64, i64)> = {
+        let rows: Vec<(Version, String)> = {
             let mut stmt = conn.prepare_cached(
-                "SELECT c.id, f.path, c.body, f.size, f.mtime FROM content c JOIN files f ON f.id = c.id
-                 WHERE c.id > ?1 AND f.ext = 'pdf' AND c.ocr = 0 AND c.body <> '' AND f.cloud = 0
+                "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, c.body FROM content c JOIN files f ON f.id = c.id
+                 WHERE c.id > ?1 AND f.ext = 'pdf' AND c.ocr = 0 AND c.body <> '' AND f.cloud = 0 AND f.stamp IS NOT NULL
                    AND c.mtime = f.mtime AND c.size = f.size
                  ORDER BY c.id LIMIT 32",
             )?;
-            let rows = stmt.query_map([at], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            let rows = stmt.query_map([at], |r| Ok((Version::from_row(r)?, r.get(6)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let Some(&(last, ..)) = rows.last() else { break };
+        let Some(last) = rows.last().map(|(v, _)| v.id) else { break };
         let mut by_ocr = Vec::new();
-        for (id, path, body, size, mtime) in rows {
+        for (version, body) in rows {
             if !crate::pace::wait(cancel) {
                 return Ok(false);
             }
-            let p = Path::new(&path);
-            let same = std::fs::metadata(p)
-                .map(|m| m.len() as i64 == size && m.modified().ok().map(crate::index::unix) == Some(mtime))
-                .unwrap_or(false);
-            if !same || !crate::index::is_local(p) {
-                continue; // changed or gone: the next pass reads it afresh
+            let p = Path::new(&version.path);
+            if version.on_disk() != Some(true) {
+                continue;
             }
             let Ok(bytes) = std::fs::read(p) else { continue };
             if bytes.windows(5).any(|w| w == b"/Font") {
@@ -232,14 +232,16 @@ fn mark_ocr_once(conn: &mut Connection, cancel: &Arc<AtomicBool>) -> Result<bool
             // The same test the reading pass makes on the raw layer.
             let raw = pdf_text_mem(bytes).unwrap_or_default();
             if raw.trim().chars().count() < SCANNED_PDF_CHARS && normalize(&raw) != body {
-                by_ocr.push(id);
+                by_ocr.push((version, body));
             }
         }
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         {
-            let mut put = tx.prepare_cached("UPDATE content SET ocr = 1 WHERE id = ?1")?;
-            for id in by_ocr {
-                put.execute([id])?;
+            let mut put = tx.prepare_cached("UPDATE content SET ocr = 1 WHERE id = ?1 AND body = ?2")?;
+            for (version, body) in by_ocr {
+                if version.validate(&tx)? {
+                    put.execute(params![version.id, body])?;
+                }
             }
         }
         set_meta(&tx, AT, last)?;
@@ -251,11 +253,44 @@ fn mark_ocr_once(conn: &mut Connection, cancel: &Arc<AtomicBool>) -> Result<bool
 }
 
 struct Job {
-    id: i64,
-    path: String,
+    version: Version,
     ext: String,
-    size: i64,
-    mtime: i64,
+}
+
+enum Extraction {
+    Read { text: Option<String>, failed: bool, by_ocr: bool },
+    Stale,
+}
+
+/// On first enabling OCR, retry short PDF text only for verified local
+/// files. Never purge an offline disk's last searchable copy.
+pub(crate) fn prepare_ocr_once(conn: &mut Connection) -> Result<()> {
+    use crate::index::{get_meta_i64, set_meta};
+    if get_meta_i64(conn, "ocr_v1")?.is_some() {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if get_meta_i64(&tx, "ocr_v1")?.is_some() {
+        return Ok(());
+    }
+    let jobs = {
+        let mut stmt = tx.prepare(
+            "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp FROM files f
+             JOIN content c ON c.id = f.id WHERE f.ext = 'pdf' AND f.cloud = 0
+             AND f.stamp IS NOT NULL AND c.ocr = 0 AND length(c.body) < 40",
+        )?;
+        let rows = stmt.query_map([], Version::from_row)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for version in jobs {
+        if version.validate(&tx)? {
+            tx.execute("DELETE FROM content WHERE id = ?1", [version.id])?;
+            tx.execute("DELETE FROM vectors WHERE id = ?1", [version.id])?;
+        }
+    }
+    set_meta(&tx, "ocr_v1", 1)?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(crate) fn index_pending(
@@ -268,16 +303,7 @@ pub(crate) fn index_pending(
 ) -> Result<ContentReport> {
     let started = Instant::now();
     if ocr_helper().is_some() {
-        // First run with OCR: scans read before had an empty text layer;
-        // forget those so they go through the helper.
-        let done: Option<String> =
-            conn.query_row("SELECT value FROM meta WHERE key = 'ocr_v1'", [], |r| r.get(0)).ok();
-        if done.is_none() {
-            conn.execute_batch(
-                "DELETE FROM content WHERE length(body) < 40 AND id IN (SELECT id FROM files WHERE ext = 'pdf');
-                 INSERT OR REPLACE INTO meta(key, value) VALUES ('ocr_v1', '1');",
-            )?;
-        }
+        prepare_ocr_once(conn)?;
     }
     let marks = EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
     let ocr_marks = OCR_EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
@@ -304,17 +330,17 @@ pub(crate) fn index_pending(
     };
     let mut jobs: Vec<Job> = {
         let mut stmt = conn.prepare(&format!(
-            "SELECT f.id, f.path, f.ext, f.size, f.mtime FROM files f
+            "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.ext FROM files f
              LEFT JOIN content c ON c.id = f.id
              WHERE ((f.ext IN ({marks}) AND f.size <= ?1) {images})
-               AND f.cloud = 0 {recent}
+               AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}
                AND (c.id IS NULL OR c.mtime <> f.mtime OR c.size <> f.size)
              ORDER BY f.ext IN ({ocr_marks}), f.mtime DESC {limit}"
         ))?;
         let rows = stmt.query_map([MAX_FILE_BYTES], |r| {
-            Ok(Job { id: r.get(0)?, path: r.get(1)?, ext: r.get(2)?, size: r.get(3)?, mtime: r.get(4)? })
+            Ok(Job { version: Version::from_row(r)?, ext: r.get(6)? })
         })?;
-        rows.filter_map(|r| r.ok()).collect()
+        rows.collect::<rusqlite::Result<_>>()?
     };
     // Over the cap: the rest is a background pass's, which the watcher
     // asks for (`left`). It used to wait for the next scan, often the next
@@ -337,7 +363,7 @@ pub(crate) fn index_pending(
     // Extract on worker threads (PDFs are CPU-bound), write on this one.
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 6);
     let (job_tx, job_rx) = crossbeam_channel::bounded::<Job>(threads * 4);
-    let (out_tx, out_rx) = crossbeam_channel::bounded::<(Job, Option<String>, bool, bool)>(threads * 4);
+    let (out_tx, out_rx) = crossbeam_channel::bounded::<(Version, Extraction)>(threads * 4);
     let mut workers = Vec::new();
     for _ in 0..threads {
         let rx = job_rx.clone();
@@ -352,13 +378,19 @@ pub(crate) fn index_pending(
                 if cancel.load(Ordering::Relaxed) || (paced && !crate::pace::wait(&cancel)) {
                     break;
                 }
-                // Evicted to the cloud since the index last looked (its
-                // `cloud` flag is older): never opened, and not recorded as
-                // read either, so it is read once it is back on this Mac.
-                if !crate::index::is_local(Path::new(&job.path)) {
-                    continue;
+                // A queued document may have grown beyond the size cap,
+                // been replaced, or been evicted. Never open that version.
+                match job.version.on_disk() {
+                    Some(true) => {}
+                    None => continue,
+                    Some(false) => {
+                        if tx.send((job.version, Extraction::Stale)).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                 }
-                let (text, failed, by_ocr) = match extract_marked(Path::new(&job.path), &job.ext, &cancel) {
+                let (text, failed, by_ocr) = match extract_marked(Path::new(&job.version.path), &job.ext, &cancel) {
                     Ok((t, o)) => (t, false, o),
                     Err(_) => (None, true, false),
                 };
@@ -367,7 +399,7 @@ pub(crate) fn index_pending(
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                if tx.send((job, text, failed, by_ocr)).is_err() {
+                if tx.send((job.version, Extraction::Read { text, failed, by_ocr })).is_err() {
                     break;
                 }
             }
@@ -385,16 +417,14 @@ pub(crate) fn index_pending(
         })
     };
 
-    let mut pending: Vec<(Job, Option<String>, bool, bool)> = Vec::new();
+    let mut pending = Vec::new();
     let mut last_tick = Instant::now() - Duration::from_secs(1);
     let mut current = String::new();
     for item in out_rx.iter() {
-        report.read += 1;
-        if item.2 {
-            report.failed += 1;
-        }
-        if item.1.as_deref().map(|t| !t.is_empty()).unwrap_or(false) {
-            report.with_text += 1;
+        if let Extraction::Read { text, failed, .. } = &item.1 {
+            report.read += 1;
+            report.failed += u64::from(*failed);
+            report.with_text += u64::from(text.as_ref().is_some_and(|s| !s.is_empty()));
         }
         current.clone_from(&item.0.path);
         pending.push(item);
@@ -418,11 +448,11 @@ pub(crate) fn index_pending(
     Ok(report)
 }
 
-fn write(conn: &mut Connection, items: &[(Job, Option<String>, bool, bool)]) -> Result<()> {
+fn write(conn: &mut Connection, items: &[(Version, Extraction)]) -> Result<()> {
     if items.is_empty() {
         return Ok(());
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO content (id, mtime, size, body, ocr) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -430,20 +460,32 @@ fn write(conn: &mut Connection, items: &[(Job, Option<String>, bool, bool)]) -> 
         )?;
         let mut fts_del = tx.prepare_cached("DELETE FROM content_fts WHERE rowid = ?1")?;
         let mut fts_ins = tx.prepare_cached("INSERT INTO content_fts(rowid, toks) VALUES (?1, ?2)")?;
-        for (job, text, _, by_ocr) in items {
-            // The file may have left the index while it was being read, and
-            // its id may since belong to another file (ids restart after a
-            // reset and the highest one is reused after a delete).
-            let exists: bool = tx
-                .query_row("SELECT 1 FROM files WHERE id = ?1 AND path = ?2", params![job.id, job.path], |_| Ok(true))
-                .unwrap_or(false);
-            if exists {
-                let body = text.as_deref().unwrap_or("");
-                stmt.execute(params![job.id, job.mtime, job.size, body, by_ocr])?;
-                fts_del.execute([job.id])?;
-                if !body.is_empty() {
-                    fts_ins.execute(params![job.id, crate::cjk::index_text(body)])?;
-                }
+        // A name-only embedding can precede extraction. Its input has
+        // changed even if the file itself has not.
+        let mut invalidate = tx.prepare_cached(
+            "DELETE FROM vectors WHERE id = ?1 AND
+             coalesce((SELECT substr(body, 1, 600) FROM content WHERE id = ?1), '') <> substr(?2, 1, 600)",
+        )?;
+        // A watcher and a background worker can both have selected the
+        // same missing document. The second completion must not clobber
+        // an already published body, OCR flag, tokens or embedding.
+        let mut published = tx.prepare_cached(
+            "SELECT 1 FROM content WHERE id = ?1 AND mtime = ?2 AND size = ?3 AND body <> ''",
+        )?;
+        for (v, extraction) in items {
+            if !v.validate(&tx)? {
+                continue;
+            }
+            let Extraction::Read { text, by_ocr, .. } = extraction else { continue };
+            if published.exists(params![v.id, v.mtime, v.size])? {
+                continue;
+            }
+            let body = text.as_deref().unwrap_or("");
+            invalidate.execute(params![v.id, body])?;
+            stmt.execute(params![v.id, v.mtime, v.size, body, by_ocr])?;
+            fts_del.execute([v.id])?;
+            if !body.is_empty() {
+                fts_ins.execute(params![v.id, crate::cjk::index_text(body)])?;
             }
         }
     }
@@ -1026,13 +1068,14 @@ mod tests {
         };
         index.insert_files(&[mk("/h/old.txt")]).unwrap();
         let id: i64 = index.conn().query_row("SELECT id FROM files", [], |r| r.get(0)).unwrap();
-        let job = Job { id, path: "/h/old.txt".into(), ext: "txt".into(), size: 5, mtime: 100 };
+        let version = Version { id, path: "/h/old.txt".into(), size: 5, mtime: 100, cloud: false, stamp: vec![1] };
         index.reset().unwrap();
         index.insert_files(&[mk("/h/new.txt")]).unwrap();
         let id2: i64 = index.conn().query_row("SELECT id FROM files", [], |r| r.get(0)).unwrap();
         assert_eq!(id, id2, "ids restart after a reset");
         let mut conn = index.writer().unwrap();
-        write(&mut conn, &[(job, Some("secret words".into()), false, false)]).unwrap();
+        let read = Extraction::Read { text: Some("secret words".into()), failed: false, by_ocr: false };
+        write(&mut conn, &[(version, read)]).unwrap();
         assert_eq!(index.content(id2).unwrap().unwrap_or_default(), "");
     }
 

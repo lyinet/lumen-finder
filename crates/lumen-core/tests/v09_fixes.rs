@@ -86,19 +86,8 @@ fn scans_read_by_ocr_before_the_ocr_column_say_in_image() {
     assert_eq!(ocr_of("Scan_0312.pdf"), 0);
 }
 
-fn nf(path: &Path, size: i64) -> index::NewFile {
-    index::NewFile {
-        path: path.to_string_lossy().into_owned(),
-        name: path.file_name().unwrap().to_string_lossy().into_owned(),
-        name_py: String::new(),
-        parent: path.parent().unwrap().to_string_lossy().into_owned(),
-        ext: "img".into(),
-        kind: Kind::Archive,
-        size,
-        mtime: 1_700_000_000,
-        ctime: 1_700_000_000,
-        cloud: false,
-    }
+fn nf(path: &Path) -> index::NewFile {
+    index::NewFile::from_path(path, Kind::Archive, &path.metadata().unwrap()).unwrap()
 }
 
 #[test]
@@ -111,7 +100,7 @@ fn duplicate_hashing_can_be_stopped_and_resumes() {
     let (a, b) = (dir.path().join("a.img"), dir.path().join("b.img"));
     touch(&a, &data);
     touch(&b, &data);
-    index.insert_files(&[nf(&a, size as i64), nf(&b, size as i64)]).unwrap();
+    index.insert_files(&[nf(&a), nf(&b)]).unwrap();
     let full_hashes = || -> i64 {
         index.conn().query_row("SELECT count(*) FROM files WHERE hash LIKE '%:%'", [], |r| r.get(0)).unwrap()
     };

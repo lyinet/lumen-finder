@@ -3,8 +3,9 @@
 
 use crate::index::{now, FileRecord, Index};
 use crate::kind::Kind;
+use crate::version::Version;
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, Connection, TransactionBehavior::Immediate};
 use serde::Serialize;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,10 +133,10 @@ impl Index {
     /// the next look resumes. When cancelled, the groups found so far are
     /// returned (complete groups only); the caller knows it asked to stop.
     pub fn duplicates_cancellable(&self, min_size: i64, max_groups: usize, cancel: &AtomicBool) -> Result<Vec<DuplicateGroup>> {
+        let mut conn = self.writer()?;
         let sizes: Vec<i64> = {
-            let conn = self.conn();
             let mut stmt = conn.prepare(
-                "SELECT size FROM files WHERE size >= ?1 AND cloud = 0 GROUP BY size HAVING count(*) > 1
+                "SELECT size FROM files WHERE size >= ?1 AND cloud = 0 AND stamp IS NOT NULL GROUP BY size HAVING count(*) > 1
                  ORDER BY size DESC LIMIT ?2",
             )?;
             // max_groups comes from callers: usize::MAX * 4 must not overflow.
@@ -148,40 +149,50 @@ impl Index {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let cands: Vec<(i64, String, Option<String>)> = {
-                let conn = self.conn();
-                let mut stmt = conn.prepare_cached("SELECT id, path, hash FROM files WHERE size = ?1 AND cloud = 0")?;
-                let v = stmt.query_map([size], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.flatten().collect();
-                v
+            let cands: Vec<(Version, Option<String>)> = {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT id, path, size, mtime, cloud, stamp, hash FROM files
+                     WHERE size = ?1 AND cloud = 0 AND stamp IS NOT NULL",
+                )?;
+                let rows = stmt.query_map([size], |r| Ok((Version::from_row(r)?, r.get(6)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
             };
             // The cached value is the sampled fingerprint, followed by
             // ":<full hash>" once the file has matched another one's samples.
-            let mut by_sample: std::collections::HashMap<String, Vec<(i64, String, Option<String>)>> = Default::default();
-            for (id, path, hash) in cands {
+            let mut by_sample: std::collections::HashMap<String, Vec<(Version, Option<String>)>> = Default::default();
+            for (version, hash) in cands {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
+                // Cached samples and complete hashes need the same check as
+                // a fresh read. Do not group an offline or evicted member.
+                if version.on_disk() != Some(true) {
+                    recheck_hash_source(&mut conn, &version)?;
+                    continue;
+                }
                 let (sample, full) = match hash.as_deref().map(|h| h.split_once(':').unwrap_or((h, ""))) {
                     Some((s, f)) => (s.to_string(), (!f.is_empty()).then(|| f.to_string())),
-                    // Only in the cloud now (evicted since the scan): reading
-                    // it would download it. Skipped, like an unreadable file.
-                    None if !crate::index::is_local(std::path::Path::new(&path)) => continue,
-                    None => match fingerprint(&path, size as u64) {
+                    None => match read_hash(&version, None) {
                         Ok(h) => {
-                            self.conn().execute("UPDATE files SET hash = ?1 WHERE id = ?2", params![h, id])?;
+                            if !cache_hash(&mut conn, &version, &h)? {
+                                continue;
+                            }
                             (h, None)
                         }
-                        Err(_) => continue, // unreadable or gone; skip
+                        Err(_) => {
+                            recheck_hash_source(&mut conn, &version)?;
+                            continue;
+                        }
                     },
                 };
-                by_sample.entry(sample).or_default().push((id, path, full));
+                by_sample.entry(sample).or_default().push((version, full));
             }
             // Samples only cover head, middle and tail: files that agree on
             // them are compared in full before they count as copies (two disk
             // images or recordings the same size often agree there).
-            let mut by_hash: std::collections::HashMap<String, Vec<i64>> = Default::default();
+            let mut by_hash: std::collections::HashMap<String, Vec<Version>> = Default::default();
             for (sample, members) in by_sample.into_iter().filter(|(_, v)| v.len() > 1) {
-                for (id, path, full) in members {
+                for (version, full) in members {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
@@ -189,21 +200,21 @@ impl Index {
                         sample.clone() // the sample was the whole file
                     } else if let Some(f) = full {
                         f
-                    } else if !crate::index::is_local(std::path::Path::new(&path)) {
-                        continue;
                     } else {
-                        match full_hash(&path, cancel) {
+                        match read_hash(&version, Some(cancel)) {
                             Ok(f) => {
-                                self.conn().execute(
-                                    "UPDATE files SET hash = ?1 WHERE id = ?2",
-                                    params![format!("{sample}:{f}"), id],
-                                )?;
+                                if !cache_hash(&mut conn, &version, &format!("{sample}:{f}"))? {
+                                    continue;
+                                }
                                 f
                             }
-                            Err(_) => continue,
+                            Err(_) => {
+                                recheck_hash_source(&mut conn, &version)?;
+                                continue;
+                            }
                         }
                     };
-                    by_hash.entry(h).or_default().push(id);
+                    by_hash.entry(h).or_default().push(version);
                 }
             }
             // Stopped part way through this size: its groups may be missing
@@ -211,8 +222,18 @@ impl Index {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            for (digest, ids) in by_hash.into_iter().filter(|(_, v)| v.len() > 1) {
-                let files: Vec<FileRecord> = ids.iter().filter_map(|id| self.get(*id).ok().flatten()).collect();
+            for (digest, versions) in by_hash.into_iter().filter(|(_, v)| v.len() > 1) {
+                let mut files = Vec::new();
+                let tx = conn.transaction_with_behavior(Immediate)?;
+                {
+                    let mut get = tx.prepare_cached(&format!("SELECT {} FROM files f WHERE f.id = ?1", FileRecord::COLS))?;
+                    for version in versions {
+                        if version.validate(&tx)? {
+                            files.push(get.query_row([version.id], FileRecord::from_row)?);
+                        }
+                    }
+                }
+                tx.commit()?;
                 // A copy can leave the index while this runs (the watcher):
                 // one file left is not a duplicate, and none would be -size wasted.
                 if files.len() < 2 {
@@ -231,10 +252,88 @@ impl Index {
     }
 }
 
+// The path may temporarily refer to a different file between the two
+// path checks. Verify the handle actually supplying the bytes, too.
+fn read_hash(version: &Version, full: Option<&AtomicBool>) -> std::io::Result<String> {
+    if version.on_disk() != Some(true) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut file = std::fs::File::open(&version.path)?;
+    hash_opened(version, &mut file, full)
+}
+
+fn hash_opened(version: &Version, file: &mut std::fs::File, full: Option<&AtomicBool>) -> std::io::Result<String> {
+    let verify = |f: &std::fs::File| -> std::io::Result<()> {
+        let meta = f.metadata()?;
+        if !meta.is_file() || crate::version::stamp(&meta) != version.stamp {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    };
+    verify(file)?;
+    let digest = match full {
+        Some(cancel) => hash_contents(file, None, cancel)?,
+        None => fingerprint(file, version.size as u64)?,
+    };
+    verify(file)?;
+    Ok(digest)
+}
+
+fn recheck_hash_source(conn: &mut Connection, version: &Version) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(Immediate)?;
+    version.validate(&tx)?;
+    tx.commit()
+}
+
+fn cache_hash(conn: &mut Connection, version: &Version, hash: &str) -> rusqlite::Result<bool> {
+    let tx = conn.transaction_with_behavior(Immediate)?;
+    let valid = version.validate(&tx)?;
+    if valid {
+        tx.execute("UPDATE files SET hash = ?1 WHERE id = ?2", params![hash, version.id])?;
+    }
+    tx.commit()?;
+    Ok(valid)
+}
+
+#[test]
+fn late_hash_neither_overwrites_nor_invalidates_the_next_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    let p = dir.path().join("a.txt");
+    let insert = || {
+        let f = crate::index::NewFile::from_path(&p, Kind::Document, &p.metadata().unwrap()).unwrap();
+        index.insert_files(&[f]).unwrap();
+    };
+    std::fs::write(&p, b"first").unwrap();
+    insert();
+    let mut conn = index.writer().unwrap();
+    let current = |conn: &Connection| {
+        conn.query_row("SELECT id, path, size, mtime, cloud, stamp FROM files", [], Version::from_row).unwrap()
+    };
+    let old = current(&conn);
+    // The path still matches but an intervening open returned another inode.
+    let other = dir.path().join("other.txt");
+    std::fs::write(&other, b"other").unwrap();
+    let mut wrong = std::fs::File::open(other).unwrap();
+    assert!(hash_opened(&old, &mut wrong, None).is_err());
+    assert!(hash_opened(&old, &mut wrong, Some(&AtomicBool::new(false))).is_err());
+    std::fs::write(&p, b"replacement").unwrap();
+    insert();
+    let new = current(&conn);
+    assert!(cache_hash(&mut conn, &new, "new:full").unwrap());
+    assert!(!cache_hash(&mut conn, &old, "old:full").unwrap());
+    let saved: String = conn.query_row("SELECT hash FROM files WHERE stamp IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(saved, "new:full");
+    std::fs::write(&p, b"edited during hash").unwrap();
+    assert!(!cache_hash(&mut conn, &new, "late").unwrap());
+    assert!(conn.prepare("SELECT 1 FROM files WHERE stamp IS NULL AND hash IS NULL").unwrap().exists([]).unwrap());
+}
+
 const SAMPLE: u64 = 256 * 1024;
 
 /// Every byte of the file, a few MB at a time, giving up (with an
 /// `Interrupted` error, never a hash) once `cancel` is set.
+#[cfg(test)]
 pub(crate) fn full_hash(path: &str, cancel: &AtomicBool) -> std::io::Result<String> {
     hash_contents(&mut std::fs::File::open(path)?, None, cancel)
 }
@@ -266,10 +365,9 @@ fn hash_contents(f: &mut std::fs::File, prefix: Option<u64>, cancel: &AtomicBool
     Ok(h.finalize().to_hex()[..32].to_string())
 }
 
-fn fingerprint(path: &str, size: u64) -> std::io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
+fn fingerprint(f: &mut std::fs::File, size: u64) -> std::io::Result<String> {
     if size <= SAMPLE * 3 {
-        return duplicate_digest(&mut f, size);
+        return duplicate_digest(f, size);
     }
     let mut h = blake3::Hasher::new();
     h.update(&size.to_le_bytes());

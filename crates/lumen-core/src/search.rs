@@ -456,7 +456,10 @@ impl Index {
         kinds.sort_by_key(|k| k.as_i64());
         kinds.dedup();
 
-        let conn = self.conn();
+        // Ranking, row lookup and snippets must agree even if a watcher
+        // commits a replacement between these queries.
+        let mut guard = self.conn();
+        let conn = guard.transaction()?;
         let has_words = !p.terms.is_empty() || !p.name_terms.is_empty();
         let (mut hits, total, kind_counts) = if has_words {
             ranked(&conn, &p, &kinds, req.sort, limit, req.offset, content)?

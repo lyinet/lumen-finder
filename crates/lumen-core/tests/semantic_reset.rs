@@ -42,11 +42,15 @@ fn vector_follows_its_file_not_its_old_id() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("i.db");
     let index = Index::open(&db).unwrap();
-    index.insert_files(&[file("/h/mine.pdf")]).unwrap();
+    let path = dir.path().join("mine.pdf");
+    std::fs::write(&path, b"pdf").unwrap();
+    let row = NewFile::from_path(&path, Kind::Pdf, &path.metadata().unwrap()).unwrap();
+    index.insert_files(&[row]).unwrap();
     set_embedder(Some(Arc::new(Resetting(Mutex::new(Some(db))))));
     let r = index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {});
     set_embedder(None);
     r.unwrap();
+    assert_eq!(index.get(1).unwrap().unwrap().name, "someone-else.pdf", "embedder ran the reset");
     let n: i64 = index.conn().query_row("SELECT count(*) FROM vectors", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 0, "the old file's vector was stored under the new file's id");
 }
