@@ -1,6 +1,7 @@
 // Run from the repository root with Node.js 22.7+. No app data or network.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { previewSearch } from '../app/ui/preview-search.js'
 import { externalSearch, keywordRequest } from '../app/ui/search.js'
 
 const store = new Map()
@@ -16,6 +17,26 @@ Date.now = () => Date.UTC(2026, 11, 27)
 const { api } = await import('../app/ui/bridge.js')
 const ids = res => res.hits.map(h => h.id)
 const find = q => api.search(keywordRequest(q, 80))
+
+// Match the native relevance checks, including an older preferred file.
+for (const [query, preferred, other] of [
+  ['plan', 'Plan-Q3.pdf', 'Planet-Q3.pdf'],
+  ['name:resume', '2026_Résumé.pdf', '2026_presumed.pdf'],
+  ['文件名：合同', '合同（草稿）.pdf', '合同书.pdf'],
+  ['檔名：預算', '年度【預算】.pdf', '年度預算表.pdf'],
+  ['alpha beta', 'alpha-beta.pdf', 'alpha-betamax.pdf'],
+  ['beta alpha', 'alpha-beta.pdf', 'alpha-betamax.pdf'],
+  ['art', 'cart-art.pdf', 'cartography.pdf'],
+  ['"a-a"', 'za-a-a.pdf', 'za-ax.pdf'],
+  ['road', 'road.pdf', 'road-map.pdf'],
+  ['draft', 'draft-01.pdf', '01-draft.pdf'],
+  ['tax form', 'old tax form.pdf', 'tax.pdf'],
+]) {
+  const { matchFilters, matchText, compare } = previewSearch({ query })
+  const files = [other, preferred].map((name, id) => ({ name, id, parent: '/Docs', text: 'form', mtime: 2 - id }))
+  assert.ok(files.every(f => matchFilters(f) && matchText(f, true)), query)
+  assert.equal(files.sort(compare)[0].name, preferred, query)
+}
 
 const stale = { semantic: true, offset: 80, sort: 'largest', kinds: new Set(['image']) }
 for (const query of [

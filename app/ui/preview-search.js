@@ -36,6 +36,17 @@ function fields(f) {
   return keys.get(f)
 }
 
+// Match the separators and overlapping occurrences in lumen-core.
+const separator = /[\p{White_Space}_.()\[\]{}–—（）【】-]/u
+function wholeComponent(name, word) {
+  if (!word) return false
+  for (let start = name.indexOf(word); start !== -1; start = name.indexOf(word, start + 1)) {
+    const end = start + word.length
+    if ((!start || separator.test(name[start - 1])) && (end === name.length || separator.test(name[end]))) return true
+  }
+  return false
+}
+
 function dateBound(value, end) {
   if (!/^\d{4}([./-]\d{1,2}){0,2}$/.test(value)) return
   const [y, m, d] = value.split(/[./-]/).map(Number)
@@ -94,17 +105,31 @@ export function previewSearch(req) {
     }
     return parent.includes(word) ? 6 : 7
   }
-  const rank = f => {
+  const ranks = new WeakMap()
+  function rank(f) {
+    if (ranks.has(f)) return ranks.get(f)
     const { name, stem } = fields(f)
-    if (!words.length || name === phrase || stem === phrase) return 0
-    const tiers = words.map(w => tier(f, w))
-    return Math.max(...tiers) * (words.length * 7 + 1) + tiers.reduce((a, b) => a + b, 0)
+    let worst = 0, sum = 0, components = 0
+    if (name !== phrase && stem !== phrase) {
+      for (const word of words) {
+        const t = tier(f, word)
+        worst = Math.max(worst, t)
+        sum += t
+        if (t <= 2 && wholeComponent(name, word)) components++
+      }
+    }
+    const result = { worst, sum, components }
+    ranks.set(f, result)
+    return result
   }
   return {
     terms,
     matchKind: f => !kinds.size || kinds.has(f.kind),
     matchFilters: f => (!exts.size || exts.has(f.ext)) && filters.every(test => test(f)) && names.every(n => tier(f, plain(n)) <= 5),
     matchText: (f, content) => terms.every(t => tier(f, plain(t)) < 7 || (content && plain(f.text || '').includes(plain(t)))),
-    compare: (a, b) => rank(a) - rank(b) || b.mtime - a.mtime || a.id - b.id,
+    compare(a, b) {
+      const x = rank(a), y = rank(b)
+      return x.worst - y.worst || x.sum - y.sum || y.components - x.components || b.mtime - a.mtime || a.id - b.id
+    },
   }
 }

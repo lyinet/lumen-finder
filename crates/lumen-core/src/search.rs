@@ -374,9 +374,8 @@ fn cloud_where(id: &str) -> (String, Vec<Value>) {
 struct Where {
     sql: Vec<String>,
     args: Vec<Value>,
-    /// FTS-only word clauses can be intersected before looking up rows in
-    /// `files`. Keeping this separate lets the ranked path use one candidate
-    /// set without changing the fallback LIKE/instr query for legacy rows.
+    /// Ranked queries can stream a unique MATCH or intersect fully indexed
+    /// words before looking up files. Literal fallbacks keep their OR clauses.
     indexed_sources: Vec<String>,
     word_clauses: usize,
 }
@@ -482,7 +481,11 @@ impl Where {
             let source = sources.join(" UNION ALL ");
             // Don't build a second copy of each subquery if the intersection
             // would exceed bundled SQLite's 500-term compound SELECT limit.
-            if ors.is_empty() && (2..=500).contains(&self.word_clauses) {
+            if ors.is_empty() && self.word_clauses == 1 && sources.len() == 1 {
+                // A single MATCH already emits unique rowids. Keep IN for a
+                // lone word with alternatives (name plus body or accents).
+                self.indexed_sources.push(source.clone());
+            } else if ors.is_empty() && (2..=500).contains(&self.word_clauses) {
                 // SQLite groups compound SELECTs left to right. Keep every
                 // alternative (including body and folded text) inside its word.
                 self.indexed_sources
@@ -496,21 +499,26 @@ impl Where {
         self.sql.push(format!("({})", ors.join(" OR ")));
     }
 
-    fn ranked_sql(&self) -> String {
-        if self.sql.is_empty() {
-            return "1".into();
-        }
+    fn ranked_sql(&self, join: &str) -> String {
         // The words precede all filters, in the same order as their bindings.
         // A literal fallback needs its original OR clause.
         let mut clauses = self.sql.as_slice();
         let mut parts = Vec::new();
-        if !self.indexed_sources.is_empty() && self.indexed_sources.len() == self.word_clauses {
-            parts.push(format!(
-                "f.id IN ({})",
-                self.indexed_sources.join(" INTERSECT ")
-            ));
+        let from = if !self.indexed_sources.is_empty()
+            && self.indexed_sources.len() == self.word_clauses
+        {
             clauses = &clauses[self.word_clauses..];
-        }
+            // LIMIT -1 keeps SQLite from dropping the ordering of a joined
+            // subquery. It can then merge sorted FTS rowids without temporary
+            // trees. Keep files on the lookup side of the join.
+            let mut source = self.indexed_sources.join(" INTERSECT ");
+            if self.word_clauses > 1 {
+                source.push_str(" ORDER BY 1 LIMIT -1");
+            }
+            format!("({source}) hits CROSS JOIN files f ON f.id = hits.rowid")
+        } else {
+            "files f".into()
+        };
         // Keep broad bounds from driving the query instead of FTS rowids.
         for clause in clauses {
             parts.push(
@@ -519,7 +527,11 @@ impl Where {
                     .replace("f.size ", "+f.size "),
             );
         }
-        parts.join(" AND ")
+        if parts.is_empty() {
+            format!("FROM {from} {join}")
+        } else {
+            format!("FROM {from} {join} WHERE {}", parts.join(" AND "))
+        }
     }
 }
 
@@ -697,6 +709,44 @@ pub(crate) fn semantic_filter(
     Ok(Some(rows.collect::<rusqlite::Result<_>>()?))
 }
 
+/// Keep the original weakest-term and total evidence ahead of component
+/// matches. More complete components win only between otherwise tied titles.
+pub(crate) type TitleRank = (u8, usize, Reverse<usize>);
+
+fn separator(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '_' | '.' | '(' | ')' | '[' | ']' | '{' | '}' | '–' | '—' | '（' | '）' | '【' | '】'
+    ) || c.is_whitespace()
+}
+
+/// A later occurrence may be a whole component even when the first
+/// match is embedded in another word (for example, "cart-art").
+fn title_match(title: &str, word: &str) -> Option<(u8, bool)> {
+    let mut start = if title.starts_with(word) {
+        0
+    } else {
+        title.find(word)?
+    };
+    let tier = if start == 0 { 1 } else { 2 };
+    loop {
+        if title[..start].chars().next_back().is_none_or(separator)
+            && title[start + word.len()..]
+                .chars()
+                .next()
+                .is_none_or(separator)
+        {
+            return Some((tier, true));
+        }
+        // Advance one scalar so overlapping matches in quoted text count.
+        start += word.chars().next()?.len_utf8();
+        let Some(next) = title[start..].find(word) else {
+            return Some((tier, false));
+        };
+        start += next;
+    }
+}
+
 /// Score the weakest term first, then the rest of the evidence. A word
 /// found only inside the file must not promote a partial title above a
 /// complete title just because the user typed the title word first.
@@ -705,7 +755,7 @@ pub(crate) struct Relevance {
     /// Full query terms plus overlapping CJK bigrams. A natural Chinese
     /// sentence rarely equals a filename, while its meaningful two-character
     /// pieces still provide useful title evidence for hybrid search.
-    keyword_terms: Vec<(String, f32)>,
+    keyword_terms: std::cell::OnceCell<Vec<(String, f32)>>,
     phrase: String,
     cjk_only: bool,
 }
@@ -713,44 +763,63 @@ pub(crate) struct Relevance {
 impl Relevance {
     pub(crate) fn new(p: &Parsed) -> Self {
         let terms: Vec<_> = p.terms.iter().chain(&p.name_terms).map(|word| crate::fold(word)).collect();
-        let mut keyword_terms = Vec::new();
-        for term in &terms {
-            keyword_terms.push((term.clone(), 1.0));
-            let chars: Vec<char> = term.chars().collect();
-            if chars.len() > 2 && chars.iter().all(|c| crate::cjk::is_cjk(*c)) {
-                for pair in chars.windows(2) {
-                    keyword_terms.push((pair.iter().collect(), 0.55));
-                }
-            }
-        }
         let phrase = terms.join(" ");
-        let cjk_only = terms.iter().all(|word| word.chars().all(crate::cjk::is_cjk));
-        Self { terms, keyword_terms, phrase, cjk_only }
+        let cjk_only = terms
+            .iter()
+            .all(|word| word.chars().all(crate::cjk::is_cjk));
+        Self {
+            terms,
+            keyword_terms: Default::default(),
+            phrase,
+            cjk_only,
+        }
     }
 
-    pub(crate) fn rank(&self, name: &str, key: &str, parent: &str) -> (u8, usize) {
+    // Plain ranking needs no extra strings or overlapping bigrams.
+    fn keyword_terms(&self) -> &[(String, f32)] {
+        self.keyword_terms.get_or_init(|| {
+            let mut keyword_terms = Vec::new();
+            for term in &self.terms {
+                keyword_terms.push((term.clone(), 1.0));
+                let chars: Vec<char> = term.chars().collect();
+                if chars.len() > 2 && chars.iter().all(|c| crate::cjk::is_cjk(*c)) {
+                    for pair in chars.windows(2) {
+                        keyword_terms.push((pair.iter().collect(), 0.55));
+                    }
+                }
+            }
+            keyword_terms
+        })
+    }
+
+    pub(crate) fn rank(&self, name: &str, key: &str, parent: &str) -> TitleRank {
         let (folded, py) = key.split_once('\t').unwrap_or(("", key));
         let lower;
         let title = if self.cjk_only {
             name
-        } else if folded.is_empty() {
+        } else if !folded.is_empty() {
+            folded
+        } else if name
+            .chars()
+            .all(|c| (c.is_ascii() && !c.is_ascii_uppercase()) || crate::cjk::is_cjk(c))
+        {
+            name
+        } else {
             lower = name.to_lowercase();
             lower.as_str()
-        } else {
-            folded
         };
         let stem = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
         if title == self.phrase || stem == self.phrase {
-            return (0, 0);
+            return (0, 0, Reverse(0));
         }
+        let mut components = 0;
         let mut folder = None;
         let mut worst = 0;
         let mut sum = 0;
         for word in &self.terms {
-            let tier = if title.starts_with(word) {
-                1
-            } else if title.contains(word) {
-                2
+            let tier = if let Some((tier, complete)) = title_match(title, word) {
+                components += usize::from(complete);
+                tier
             } else if self.cjk_only {
                 if parent.contains(word) { 6 } else { 7 }
             } else if py.split_ascii_whitespace().any(|part| part == word) {
@@ -767,7 +836,7 @@ impl Relevance {
             worst = worst.max(tier);
             sum += tier as usize;
         }
-        (worst, sum)
+        (worst, sum, Reverse(components))
     }
 
     /// Keyword evidence normalized to 0–1 for semantic/keyword blending.
@@ -776,7 +845,7 @@ impl Relevance {
     /// several pieces of a Chinese sentence beats one matching a generic
     /// pair by accident.
     pub(crate) fn keyword_score(&self, name: &str, key: &str, parent: &str) -> f32 {
-        if self.keyword_terms.is_empty() {
+        if self.terms.is_empty() {
             return 0.0;
         }
         let (folded, py) = key.split_once('\t').unwrap_or(("", key));
@@ -797,7 +866,7 @@ impl Relevance {
         let mut weighted = 0.0f32;
         let mut weight = 0.0f32;
         let parent_lower = parent.to_lowercase();
-        for (term, term_weight) in &self.keyword_terms {
+        for (term, term_weight) in self.keyword_terms() {
             let evidence = if title == term {
                 1.0
             } else if stem.starts_with(term) {
@@ -828,7 +897,7 @@ impl Relevance {
 // so a max-heap exposes the worst retained (key, file ID) pair.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum RankKey {
-    Relevance((u8, usize), Reverse<i64>, Reverse<i64>, Reverse<i64>),
+    Relevance(TitleRank, Reverse<i64>, Reverse<i64>, Reverse<i64>),
     Recent(Reverse<i64>),
     Oldest(i64),
     Largest(Reverse<i64>),
@@ -852,20 +921,31 @@ fn ranked(
     // Chip counts ignore the kind filter, so the pass does too and the kind
     // filter is applied to its rows below.
     let w = build_where(conn, p, &[], false, content)?;
-    let where_sql = w.ranked_sql();
+    let words = std::cell::LazyCell::new(|| Relevance::new(p));
     // Read only the selected sort keys. SQLite lower() only handles ASCII,
     // so the Unicode name sort still folds names in Rust.
-    let (fields, join) = match sort {
-        Sort::Relevance => (
-            "f.mtime, f.name, f.name_py, f.parent, coalesce(o.count, 0), coalesce(o.last, 0)",
-            "LEFT JOIN opens o ON o.id = f.id",
-        ),
-        Sort::Recent | Sort::Oldest => ("f.mtime", ""),
-        Sort::Largest => ("f.size", ""),
-        Sort::Name => ("f.name", ""),
+    let fields = match sort {
+        Sort::Relevance if words.cjk_only => "f.mtime, f.name, NULL, f.parent",
+        Sort::Relevance => "f.mtime, f.name, f.name_py, f.parent",
+        Sort::Recent | Sort::Oldest => "f.mtime",
+        Sort::Largest => "f.size",
+        Sort::Name => "f.name",
     };
-    let sql = format!("SELECT f.id, f.kind, {fields} FROM files f {join} WHERE {where_sql}");
-    let words = std::cell::LazyCell::new(|| Relevance::new(p));
+    // An empty history is common on a fresh index. Check once in the
+    // search snapshot instead of doing a LEFT JOIN for every candidate.
+    let history = sort == Sort::Relevance
+        && conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM opens)")?
+            .query_row([], |r| r.get::<_, bool>(0))?;
+    let (extra, join) = if history {
+        (", o.count, o.last", "LEFT JOIN opens o ON o.id = f.id")
+    } else {
+        ("", "")
+    };
+    let sql = format!(
+        "SELECT f.id, f.kind, {fields}{extra} {}",
+        w.ranked_sql(join)
+    );
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     // offset is untrusted. Never allocate from it. An overflowing window
     // is beyond the last possible page, but counts must still be exact.
@@ -887,11 +967,10 @@ fn ranked(
                 Sort::Relevance => {
                     let py = if words.cjk_only { "" } else { r.get_ref(4)?.as_str()? };
                     let tier = words.rank(r.get_ref(3)?.as_str()?, py, r.get_ref(5)?.as_str()?);
-                    let last: i64 = r.get(7)?;
-                    let (opened, last) = if opens.recent(last) {
-                        (r.get(6)?, last)
-                    } else {
-                        (0, 0)
+                    let last = if history { r.get(7)? } else { None };
+                    let (opened, last) = match last {
+                        Some(last) if opens.recent(last) => (r.get(6)?, last),
+                        _ => (0, 0),
                     };
                     RankKey::Relevance(tier, Reverse(opened), Reverse(last), Reverse(r.get(2)?))
                 }
@@ -1025,12 +1104,12 @@ mod tests {
         let sql = |query: &str| {
             build_where(&conn, &parse(query), &[], false, true)
                 .unwrap()
-                .ranked_sql()
+                .ranked_sql("")
         };
         assert!(sql("合同 invoice").contains(" INTERSECT "));
         let indexed = sql("合同 invoice name:résumé in:docs ext:pdf >10b");
         assert_eq!(indexed.matches(" INTERSECT ").count(), 3, "{indexed}");
-        assert_eq!(indexed.matches("f.id IN (").count(), 1, "{indexed}");
+        assert_eq!(indexed.matches("CROSS JOIN files").count(), 1, "{indexed}");
         assert!(
             indexed.contains("f.ext IN (?) AND +f.size >= ?"),
             "{indexed}"
@@ -1042,11 +1121,9 @@ mod tests {
             let query = parse(&"invoice ".repeat(n));
             let w = build_where(&conn, &query, &[], false, true).unwrap();
             assert_eq!(w.indexed_sources.len(), sources);
-            let predicate = w.ranked_sql();
+            let predicate = w.ranked_sql("");
             assert_eq!(predicate.contains(" INTERSECT "), n == 500);
-            let stmt = conn
-                .prepare(&format!("SELECT f.id FROM files f WHERE {predicate}"))
-                .unwrap();
+            let stmt = conn.prepare(&format!("SELECT f.id {predicate}")).unwrap();
             assert_eq!(stmt.parameter_count(), w.args.len());
         }
 
@@ -1074,10 +1151,7 @@ mod tests {
             ("合同 invoice", "files_cjk", true),
         ] {
             let w = build_where(&conn, &parse(query), &[], false, true).unwrap();
-            let sql = format!(
-                "EXPLAIN QUERY PLAN SELECT f.id FROM files f WHERE {}",
-                w.ranked_sql()
-            );
+            let sql = format!("EXPLAIN QUERY PLAN SELECT f.id {}", w.ranked_sql(""));
             let plan = conn
                 .prepare(&sql)
                 .unwrap()
@@ -1092,6 +1166,10 @@ mod tests {
                 "{plan}"
             );
             assert_eq!(plan.contains("content_fts"), body, "{plan}");
+            if query == "合同 invoice" {
+                assert!(plan.contains("MERGE (INTERSECT)"), "{plan}");
+                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            }
         }
     }
 

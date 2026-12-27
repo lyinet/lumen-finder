@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Search ranking**
+  **EN** When matches otherwise tie, Lumen prefers complete words in file names before comparing open history. Searching for `plan` now puts `Plan-Q3.pdf` ahead of `Planet-Q3.pdf`. Fully indexed multiword queries merge matching file IDs in order.
+  **简** 原有匹配得分相同时，Lumen 先比较文件名中的完整词，再比较打开记录。搜索 `plan` 时，`Plan-Q3.pdf` 会排在 `Planet-Q3.pdf` 前面。多词查询的各个词都有索引时，按顺序合并命中的文件 ID。
+  **繁** 原有比對分數相同時，Lumen 先比較檔名中的完整詞，再比較開啟紀錄。搜尋 `plan` 時，`Plan-Q3.pdf` 會排在 `Planet-Q3.pdf` 前面。多詞查詢的各個詞都有索引時，依序合併符合的檔案 ID。
+
 - **Preview rendering and highlighting / 预览渲染与高亮 / 預覽算繪與醒目標示**
   **EN** The main window and quick panel now prepare search terms once per result list. README previews reuse backgrounds and screenshots, and send repeated frames directly to FFmpeg. All 17 generated files matched the previous renderer byte for byte in the Linux comparison.
   **简** 主窗口和快捷面板每批结果只处理一次高亮词。README 预览复用背景和截图，重复帧直接送入 FFmpeg。Linux 对照中，生成的 17 个文件与原版逐字节一致。

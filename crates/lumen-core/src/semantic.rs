@@ -715,7 +715,7 @@ struct ScoreCandidate {
     score: f32,
     semantic: f32,
     keyword: f32,
-    rank: (u8, usize),
+    rank: crate::search::TitleRank,
     mtime: i64,
     id: i64,
 }
