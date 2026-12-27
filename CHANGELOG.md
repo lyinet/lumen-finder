@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Document text extraction / 正文抽取 / 內文擷取**
+  **EN** Lumen reuses the read buffer for UTF-8 text and normalizes decomposed characters without making a full copy. HTML and Office documents no longer require temporary strings for every tag. The 120,000-character limit and checks for cloud-only files remain in place.
+  **简** Lumen 复用 UTF-8 文本的读取缓冲区，在合并分解形式的字符时省去整篇文本的临时副本。解析 HTML 和 Office 文档时，无需再为每个标签创建临时字符串。保留每份文档 12 万字符的上限和仅在线文件检查。
+  **繁** Lumen 重複使用 UTF-8 文字的讀取緩衝區，在合併分解形式的字元時省去整篇文字的暫存副本。解析 HTML 和 Office 文件時，無須再為每個標籤建立暫存字串。保留每份文件 12 萬字元的上限和僅在線上檔案的檢查。
+
 - **Repeated searches / 重复查询 / 重複查詢**
   **EN** Lumen keeps up to 16 recent result pages in memory per index. The quick panel can reuse a matching page from the main window. Searches refresh after index changes, changes to content search or expiration of a file's 30-day ranking boost. Each lookup rechecks external drive availability.
   **简** 每个索引在内存中最多保留 16 个最近使用的结果页。快捷面板可复用主窗口中匹配的页面。索引变化、正文搜索开关切换或文件打开后的 30 天排序加权到期时，查询会重新计算。每次查询都会复核外接盘的在线状态。

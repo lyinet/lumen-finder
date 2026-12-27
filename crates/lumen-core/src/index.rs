@@ -330,10 +330,13 @@ pub(crate) fn home() -> Option<&'static Path> {
 /// freeing space), and opening a dataless file makes macOS download it.
 /// Looking at the metadata never does.
 pub fn is_local(path: &Path) -> bool {
-    match std::fs::metadata(path) {
-        Ok(meta) => meta.is_file() && !is_cloud(path, &meta),
-        Err(_) => false,
-    }
+    local_file_size(path).is_some()
+}
+
+/// Return a size hint from the same check that rejects cloud placeholders.
+pub(crate) fn local_file_size(path: &Path) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok()?;
+    (meta.is_file() && !is_cloud(path, &meta)).then_some(meta.len())
 }
 
 /// Not downloaded from iCloud: a ".name.icloud" placeholder (macOS 13 and

@@ -694,12 +694,14 @@ fn extract_marked_with_ocr(
 ) -> Result<Option<String>> {
     // A file that is only in the cloud (iCloud, Dropbox, OneDrive …): opening
     // it would make macOS download it. Lumen never does that to read words.
-    anyhow::ensure!(crate::index::is_local(path), "not downloaded to this Mac");
+    let Some(size) = crate::index::local_file_size(path) else {
+        anyhow::bail!("not downloaded to this Mac");
+    };
     let ext = ext.to_ascii_lowercase();
     let raw = match ext.as_str() {
-        "txt" | "md" | "markdown" | "org" | "rst" | "tex" | "csv" | "tsv" => read_text(path)?,
-        "rtf" => strip_rtf(&read_text(path)?),
-        "html" | "htm" | "xhtml" => strip_markup(&read_text(path)?),
+        "txt" | "md" | "markdown" | "org" | "rst" | "tex" | "csv" | "tsv" => read_text(path, size)?,
+        "rtf" => strip_rtf(&read_text(path, size)?),
+        "html" | "htm" | "xhtml" => strip_markup(&read_text(path, size)?),
         "docx" => zip_xml(path, |n| n == "word/document.xml" || n.starts_with("word/footnotes"))?,
         "pptx" => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))?,
         "xlsx" => zip_xml(path, |n| n == "xl/sharedStrings.xml")?,
@@ -727,15 +729,20 @@ fn extract_marked_with_ocr(
     Ok((!text.is_empty()).then_some(text))
 }
 
-fn read_text(path: &Path) -> Result<String> {
-    let mut buf = Vec::new();
-    std::fs::File::open(path)?.take((MAX_TEXT_CHARS * 4) as u64).read_to_end(&mut buf)?;
-    Ok(decode(&buf))
+fn read_text(path: &Path, size: u64) -> Result<String> {
+    let limit = (MAX_TEXT_CHARS * 4) as u64;
+    // Allow one byte for the EOF probe. Metadata is a hint only, so keep
+    // the independent read limit even if the file changes after the check.
+    let mut buf = Vec::with_capacity(size.min(limit) as usize + 1);
+    std::fs::File::open(path)?
+        .take(limit)
+        .read_to_end(&mut buf)?;
+    Ok(decode(buf))
 }
 
 /// UTF-8 first, then UTF-16 with a BOM, then GB18030 (old Chinese Windows
 /// files), whichever reads cleanly.
-fn decode(buf: &[u8]) -> String {
+fn decode(buf: Vec<u8>) -> String {
     if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(&buf[3..]).into_owned();
     }
@@ -744,27 +751,39 @@ fn decode(buf: &[u8]) -> String {
         let units: Vec<u16> = (2..buf.len().saturating_sub(1))
             .step_by(2)
             .map(|i| [buf[i], buf[i + 1]])
-            .map(|c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) })
+            .map(|c| {
+                if le {
+                    u16::from_le_bytes(c)
+                } else {
+                    u16::from_be_bytes(c)
+                }
+            })
             .collect();
         return String::from_utf16_lossy(&units);
     }
-    match std::str::from_utf8(buf) {
-        Ok(s) => s.to_string(),
-        // Cut mid-character by `take`: keep the valid prefix.
-        Err(e) if e.error_len().is_none() => String::from_utf8_lossy(&buf[..e.valid_up_to()]).into_owned(),
-        Err(_) if mostly_utf8(buf) => String::from_utf8_lossy(buf).into_owned(),
-        Err(_) => {
-            // The read cap can cut the last (two- or four-byte) character in
-            // half; that alone made a whole GBK file fall back to mojibake.
-            for cut in 0..4.min(buf.len()) {
-                let (s, bad) = encoding_rs::GB18030.decode_without_bom_handling(&buf[..buf.len() - cut]);
-                if !bad {
-                    return s.into_owned();
-                }
+    // Keep the read buffer for valid UTF-8 instead of copying the entire file.
+    let invalid = match String::from_utf8(buf) {
+        Ok(text) => return text,
+        Err(e) => e,
+    };
+    let buf = invalid.as_bytes();
+    let error = invalid.utf8_error();
+    if error.error_len().is_none() {
+        // Keep the valid prefix when the byte limit cuts through a character.
+        return String::from_utf8_lossy(&buf[..error.valid_up_to()]).into_owned();
+    }
+    if !mostly_utf8(buf) {
+        // A cut through the final GB18030 character should not make the
+        // whole document fall back to mojibake.
+        for cut in 0..4.min(buf.len()) {
+            let (s, bad) =
+                encoding_rs::GB18030.decode_without_bom_handling(&buf[..buf.len() - cut]);
+            if !bad {
+                return s.into_owned();
             }
-            String::from_utf8_lossy(buf).into_owned()
         }
     }
+    String::from_utf8_lossy(buf).into_owned()
 }
 
 /// UTF-8 with a few bad bytes (a pasted Latin-1 character, a damaged
@@ -791,14 +810,15 @@ fn zip_xml(path: &Path, want: impl Fn(&str) -> bool) -> Result<String> {
         (digits.len(), digits, n.clone())
     });
     let mut out = String::new();
+    let mut xml = Vec::new();
     for n in names {
         let mut f = zip.by_name(&n)?;
-        let mut xml = Vec::new();
+        xml.clear();
         // Guard against zip bombs: no part of a document needs more than this.
         (&mut f).take(32 * 1024 * 1024).read_to_end(&mut xml)?;
         // Lossy: one bad byte (or the cap cutting a character in half) used
         // to fail the whole document.
-        out.push_str(&strip_markup(&String::from_utf8_lossy(&xml)));
+        append_markup(&String::from_utf8_lossy(&xml), &mut out);
         out.push('\n');
         if out.len() > MAX_TEXT_CHARS * 4 {
             break;
@@ -825,114 +845,123 @@ fn pdf_text_mem(bytes: Vec<u8>) -> Result<String> {
 /// Drop tags, turn block ends into line breaks, decode the common entities.
 pub(crate) fn strip_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len() / 2);
-    let mut chars = s.char_indices().peekable();
-    let mut skip_until: Option<&str> = None;
-    while let Some((i, c)) = chars.next() {
-        if let Some(end) = skip_until {
-            // HTML tags are case-insensitive: </SCRIPT> ends <SCRIPT>. A
-            // case-sensitive match skipped everything after an upper-case
-            // script or style block.
-            let head = s.as_bytes().get(i..i + end.len());
-            if head.is_some_and(|h| h.eq_ignore_ascii_case(end.as_bytes())) {
-                skip_until = None; // fall through: the closing tag is skipped below
-                if end == "-->" {
-                    // Not a tag: step over the rest of "-->" here.
-                    chars.next();
-                    chars.next();
-                    continue;
-                }
-            } else {
-                continue;
-            }
-        }
-        // '<' opens a tag only before a name, '/', '!' or '?' ("a < b", "<5"
-        // are text in HTML).
-        let opens_tag = |i: usize| {
-            s.as_bytes().get(i + 1).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'))
-        };
-        if c == '<' && opens_tag(i) {
-            let rest = &s[i..];
-            let lower: String = rest.chars().take(8).collect::<String>().to_ascii_lowercase();
-            if lower.starts_with("<script") {
-                skip_until = Some("</script");
-                continue;
-            }
-            if lower.starts_with("<style") {
-                skip_until = Some("</style");
-                continue;
-            }
-            if lower.starts_with("<!--") {
-                // An HTML comment, often old markup ("<!-- <div>draft</div>
-                // -->"): its words are not the page's.
-                skip_until = Some("-->");
-                continue;
-            }
-            let close = match rest.find('>') {
-                Some(j) => j,
-                // Never closed: text, not a tag swallowing the rest.
-                None => {
-                    out.push(c);
-                    continue;
-                }
-            };
-            let tag = &rest[1..close];
-            let name = tag.trim_start_matches('/').split([' ', '/', '\t', '\n']).next().unwrap_or("");
-            let local = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
-            if tag.starts_with('/') && matches!(local.as_str(), "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "si" | "br" | "td" | "row") {
-                out.push('\n');
-            } else if matches!(local.as_str(), "br" | "tab" | "c" | "s") {
-                out.push(' ');
-            }
-            // skip to after '>'
-            let target = i + close;
-            while let Some(&(j, _)) = chars.peek() {
-                if j > target {
-                    break;
-                }
-                chars.next();
-            }
-            continue;
-        }
-        if c == '&' {
-            let rest = &s[i..];
-            if let Some(semi) = rest.bytes().take(10).position(|b| b == b';') {
-                let ent = &rest[1..semi];
-                let rep = match ent {
-                    "amp" => Some('&'),
-                    "lt" => Some('<'),
-                    "gt" => Some('>'),
-                    "quot" => Some('"'),
-                    "apos" => Some('\''),
-                    "nbsp" => Some(' '),
-                    // Common in saved web pages.
-                    "rsquo" => Some('\u{2019}'),
-                    "lsquo" => Some('\u{2018}'),
-                    "rdquo" => Some('\u{201d}'),
-                    "ldquo" => Some('\u{201c}'),
-                    "mdash" => Some('\u{2014}'),
-                    "ndash" => Some('\u{2013}'),
-                    "hellip" => Some('\u{2026}'),
-                    "copy" => Some('\u{a9}'),
-                    e if e.starts_with("#x") || e.starts_with("#X") => u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32),
-                    e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
-                    _ => None,
-                };
-                if let Some(r) = rep {
-                    out.push(r);
-                    let target = i + semi;
-                    while let Some(&(j, _)) = chars.peek() {
-                        if j > target {
-                            break;
-                        }
-                        chars.next();
-                    }
-                    continue;
-                }
-            }
-        }
-        out.push(c);
-    }
+    append_markup(s, &mut out);
     out
+}
+
+// Append each XML part directly to the document. '<' and '&' are ASCII, so
+// the byte offsets below always delimit complete UTF-8 strings.
+fn append_markup(mut s: &str, out: &mut String) {
+    let mut no_more_closers = false;
+    while let Some(i) = s.bytes().position(|b| matches!(b, b'<' | b'&')) {
+        out.push_str(&s[..i]);
+        s = &s[i..];
+        if s.starts_with('&') {
+            if let Some(semi) = s.bytes().take(10).position(|b| b == b';') {
+                if let Some(c) = entity(&s[1..semi]) {
+                    out.push(c);
+                    s = &s[semi + 1..];
+                    continue;
+                }
+            }
+        } else if s.starts_with("<!--") {
+            let Some((_, tail)) = s.split_once("-->") else {
+                return;
+            };
+            s = tail;
+            continue;
+        } else if s
+            .as_bytes()
+            .get(1)
+            .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'))
+        {
+            // Check only the relevant ASCII prefix, even if an HTML tag or
+            // the surrounding text is mixed case or contains non-ASCII bytes.
+            let end = match s.as_bytes()[1] {
+                b's' | b'S' if starts_with_ignore_ascii_case(s, b"<script") => Some("</script"),
+                b's' | b'S' if starts_with_ignore_ascii_case(s, b"<style") => Some("</style"),
+                _ => None,
+            };
+            if let Some(end) = end {
+                let Some(close) = s
+                    .match_indices('<')
+                    .map(|(i, _)| &s[i..])
+                    .find(|tail| starts_with_ignore_ascii_case(tail, end.as_bytes()))
+                else {
+                    return;
+                };
+                s = close;
+            }
+            if !no_more_closers {
+                if let Some((tag, tail)) = s[1..].split_once('>') {
+                    if let Some(c) = tag_separator(tag) {
+                        out.push(c);
+                    }
+                    s = tail;
+                    continue;
+                }
+                // An unterminated tag is text. Don't rescan the entire
+                // remaining document for every subsequent '<'.
+                no_more_closers = true;
+            }
+        }
+        // Literal '<' (e.g. "a < b") or an unknown entity.
+        out.push(s.as_bytes()[0] as char);
+        s = &s[1..];
+    }
+    out.push_str(s);
+}
+
+fn starts_with_ignore_ascii_case(s: &str, prefix: &[u8]) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+}
+
+fn tag_separator(tag: &str) -> Option<char> {
+    let name = tag
+        .trim_start_matches('/')
+        .as_bytes()
+        .split(|b| matches!(b, b' ' | b'/' | b'\t' | b'\n'))
+        .next()?;
+    let local = name.rsplit(|&b| b == b':').next()?;
+    // All separator names are at most three ASCII bytes. Avoid allocating
+    // a lowercase string for every opening and closing tag.
+    let mut buf = [0; 3];
+    let key = buf.get_mut(..local.len())?;
+    key.copy_from_slice(local);
+    key.make_ascii_lowercase();
+    match (&*key, tag.starts_with('/')) {
+        (b"p" | b"div" | b"li" | b"tr" | b"h1" | b"h2" | b"h3" | b"h4", true)
+        | (b"si" | b"br" | b"td" | b"row", true) => Some('\n'),
+        (b"br" | b"tab" | b"c" | b"s", _) => Some(' '),
+        _ => None,
+    }
+}
+
+fn entity(ent: &str) -> Option<char> {
+    match ent {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        // Common in saved web pages.
+        "rsquo" => Some('\u{2019}'),
+        "lsquo" => Some('\u{2018}'),
+        "rdquo" => Some('\u{201d}'),
+        "ldquo" => Some('\u{201c}'),
+        "mdash" => Some('\u{2014}'),
+        "ndash" => Some('\u{2013}'),
+        "hellip" => Some('\u{2026}'),
+        "copy" => Some('\u{a9}'),
+        e if e.starts_with("#x") || e.starts_with("#X") => u32::from_str_radix(&e[2..], 16)
+            .ok()
+            .and_then(char::from_u32),
+        e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
+        _ => None,
+    }
 }
 
 /// Good-enough RTF: drop control words and groups like fonttbl, keep text,
@@ -1170,29 +1199,61 @@ fn rtf_ansi_encoding(head: &str) -> Option<&'static encoding_rs::Encoding> {
 
 /// Collapse runs of whitespace, drop control characters, cap the length.
 pub(crate) fn normalize(s: &str) -> String {
-    // Precomposed, as queries are (a document written on a Mac can hold
-    // decomposed accents or Hangul).
-    let s = &*crate::nfc(s);
-    let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS * 3));
-    let mut count = 0usize;
-    let mut last_space = true;
-    for c in s.chars() {
-        if count >= MAX_TEXT_CHARS {
-            break;
-        }
-        if c.is_whitespace() || c.is_control() || c == '\u{fffd}' {
-            if !last_space {
-                out.push(' ');
-                count += 1;
-                last_space = true;
+    use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
+    if s.is_ascii() {
+        // ASCII controls and whitespace are 0x00..=0x20 and DEL.
+        let chars = s.bytes().map(|b| match b {
+            0..=b' ' | 0x7f => ' ',
+            _ => char::from(b),
+        });
+        collapse(chars, s.len().min(MAX_TEXT_CHARS))
+    } else {
+        let capacity = s.len().min(MAX_TEXT_CHARS * 3);
+        let clean = |c: char| {
+            if c.is_whitespace() || c.is_control() || c == '\u{fffd}' {
+                ' '
+            } else {
+                c
             }
+        };
+        // Quick-check scans past combining marks. On long decomposed text,
+        // a short sample can send us straight to the NFC iterator. Only a
+        // check of the *entire* string can let us skip composition.
+        let needs_nfc = s.len() > 4096 && is_nfc_quick(s.chars().take(128)) != IsNormalized::Yes;
+        if needs_nfc || is_nfc_quick(s.chars()) != IsNormalized::Yes {
+            // Precompose before counting, without an uncapped intermediate string.
+            collapse(s.nfc().map(clean), capacity)
+        } else {
+            collapse(s.chars().map(clean), capacity)
+        }
+    }
+}
+
+fn collapse(chars: impl Iterator<Item = char>, capacity: usize) -> String {
+    let mut out = String::with_capacity(capacity);
+    let mut count = 0;
+    let mut last_space = true;
+    for c in chars {
+        let space = c == ' ';
+        if space && last_space {
             continue;
         }
         out.push(c);
+        last_space = space;
         count += 1;
-        last_space = false;
+        if count == MAX_TEXT_CHARS {
+            break;
+        }
     }
-    out.trim_end().to_string()
+    if last_space {
+        out.pop();
+    }
+    // Batches are budgeted by text length. Don't retain a large allocation
+    // for a mostly blank document while it waits for the next write.
+    if out.capacity() > out.len() + 1024 {
+        out.shrink_to_fit();
+    }
+    out
 }
 
 /// A short excerpt of `body` around the first of `terms` it contains, for the
@@ -1472,6 +1533,6 @@ mod tests {
     #[test]
     fn gb18030() {
         let (bytes, _, _) = encoding_rs::GB18030.encode("中文测试");
-        assert_eq!(decode(&bytes), "中文测试");
+        assert_eq!(decode(bytes.into_owned()), "中文测试");
     }
 }
