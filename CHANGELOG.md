@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Repeated searches / 重复查询 / 重複查詢**
+  **EN** Lumen keeps up to 16 recent result pages in memory per index. The quick panel can reuse a matching page from the main window. Searches refresh after index changes, changes to content search or expiration of a file's 30-day ranking boost. Each lookup rechecks external drive availability.
+  **简** 每个索引在内存中最多保留 16 个最近使用的结果页。快捷面板可复用主窗口中匹配的页面。索引变化、正文搜索开关切换或文件打开后的 30 天排序加权到期时，查询会重新计算。每次查询都会复核外接盘的在线状态。
+  **繁** 每個索引在記憶體中最多保留 16 個最近使用的結果頁。快捷面板可重用主視窗中相符的頁面。索引變更、內文搜尋開關切換或檔案開啟後的 30 天排序加權到期時，查詢會重新計算。每次查詢都會複查外接磁碟的連線狀態。
+
 - **Startup and search / 启动与搜索 / 啟動與搜尋**
   **EN** Startup checks the last completed scan without recounting files. The main window and quick panel share counts until the index or content search setting changes. Startup statistics and the background integrity check use small, separate page caches. SQLite still runs `PRAGMA quick_check` before migration. Rebuilding the index preserves the OCR setting.
   **简** 启动时直接读取上次完成的扫描记录，省去重复统计。主窗口和快捷面板共享统计结果，索引或正文搜索设置变更后重新统计。启动统计和后台完整性复检各用独立的小型页面缓存。迁移前仍执行 SQLite 的 `PRAGMA quick_check`。重建索引时保留 OCR 设置。

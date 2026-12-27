@@ -185,7 +185,7 @@ ON CONFLICT(path) DO UPDATE SET
 "#;
 
 /// A file as the index knows it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileRecord {
     pub id: i64,
     pub path: String,
@@ -384,6 +384,7 @@ pub struct Index {
     // so the writable connection can checkpoint the WAL on clean shutdown.
     snapshot_reader: Mutex<Option<SnapshotReader>>,
     conn: Mutex<Connection>,
+    pub(crate) search_cache: Mutex<crate::search::SearchCache>,
     pub(crate) content_search: Arc<AtomicBool>,
     /// OCR has its own preference because it changes which content jobs are
     /// eligible while full-text search may stay enabled.
@@ -736,6 +737,7 @@ impl Index {
             path,
             snapshot_reader: Default::default(),
             conn: Mutex::new(conn),
+            search_cache: Default::default(),
             content_search: Arc::new(AtomicBool::new(true)),
             ocr_enabled: Arc::new(AtomicBool::new(ocr_enabled)),
             memo: Default::default(),
@@ -746,7 +748,9 @@ impl Index {
     /// successful settings change. Old scans must never restore an old
     /// preference from their configuration snapshot.
     pub fn set_content_search(&self, enabled: bool) {
-        self.content_search.store(enabled, Ordering::Release);
+        if self.content_search.swap(enabled, Ordering::AcqRel) != enabled {
+            self.clear_search_cache();
+        }
     }
 
     pub fn content_search_enabled(&self) -> bool {
@@ -870,6 +874,7 @@ impl Index {
 
     pub(crate) fn forget_memos(&self) {
         self.memo.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.clear_search_cache();
     }
 
     pub(crate) fn writer(&self) -> Result<Connection> {

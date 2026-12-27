@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+mod cache;
+pub(crate) use cache::SearchCache;
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Sort {
@@ -592,31 +595,78 @@ fn build_where(
 
 impl Index {
     pub fn search(&self, req: &SearchRequest) -> Result<SearchResponse> {
+        Ok(self.search_measured(req, true)?.0)
+    }
+
+    /// For benchmarks and parity tests. The flag in the result reports an
+    /// actual page hit. Bypassing the cache neither reads nor populates it.
+    #[doc(hidden)]
+    pub fn search_measured(
+        &self,
+        req: &SearchRequest,
+        use_cache: bool,
+    ) -> Result<(SearchResponse, bool)> {
         let started = std::time::Instant::now();
-        let p = parse(&req.query);
+        let mut parsed = parse(&req.query);
+        parsed.kinds.extend_from_slice(&req.kinds);
+        parsed.kinds.sort_by_key(|k| k.as_i64());
+        parsed.kinds.dedup();
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
-        let content = self.content_search_enabled() && !req.names_only;
-        let mut kinds: Vec<Kind> = p.kinds.clone();
-        kinds.extend_from_slice(&req.kinds);
-        kinds.sort_by_key(|k| k.as_i64());
-        kinds.dedup();
 
         // Ranking, row lookup and snippets must agree even if a watcher
         // commits a replacement between these queries.
         let mut guard = self.conn();
         let conn = guard.transaction()?;
+        let content = self.content_search_enabled() && !req.names_only;
+        let key = cache::Key {
+            parsed,
+            sort: req.sort,
+            content,
+        };
+        let mut window = cache::OpenWindow::new(crate::index::now());
+        let cacheable = use_cache && cache::eligible(req);
+        if cacheable {
+            let version = cache::revision(&conn)?;
+            let cached =
+                self.lock_search_cache()
+                    .get(version, &key, req.offset, limit, window.since);
+            if let Some(mut response) = cached {
+                // Mount state may change without a commit to the index.
+                for hit in &mut response.hits {
+                    hit.offline = crate::config::volume_offline(std::path::Path::new(&hit.path));
+                }
+                response.took_us = started.elapsed().as_micros() as u64;
+                return Ok((response, true));
+            }
+        }
+        let p = &key.parsed;
         let has_words = !p.terms.is_empty() || !p.name_terms.is_empty();
         // SQLite NOCASE only folds ASCII. Use the same Unicode name sort
         // whether or not the query contains free text.
         let (mut hits, total, kind_counts) = if has_words || req.sort == Sort::Name {
-            ranked(&conn, &p, &kinds, req.sort, limit, req.offset, content)?
+            ranked(&conn, p, req.sort, limit, req.offset, content, &mut window)?
         } else {
-            browse(&conn, &p, &kinds, req.sort, limit, req.offset)?
+            browse(&conn, p, req.sort, limit, req.offset)?
         };
-        if content && !p.terms.is_empty() {
-            add_snippets(&conn, &mut hits, &p.terms)?;
+        let snippets_complete = if content && !p.terms.is_empty() {
+            add_snippets(&conn, &mut hits, &p.terms)?
+        } else {
+            true
+        };
+        let mut response = SearchResponse {
+            hits,
+            total,
+            kind_counts,
+            took_us: 0,
+        };
+        if cacheable && snippets_complete {
+            let mut cache = self.lock_search_cache();
+            if !content || self.content_search_enabled() {
+                cache.insert(key, req.offset, limit, window, &response);
+            }
         }
-        Ok(SearchResponse { hits, total, kind_counts, took_us: started.elapsed().as_micros() as u64 })
+        response.took_us = started.elapsed().as_micros() as u64;
+        Ok((response, false))
     }
 }
 
@@ -793,11 +843,11 @@ enum RankKey {
 fn ranked(
     conn: &rusqlite::Connection,
     p: &Parsed,
-    kinds: &[Kind],
     sort: Sort,
     limit: usize,
     offset: usize,
     content: bool,
+    opens: &mut cache::OpenWindow,
 ) -> Result<Found> {
     // Chip counts ignore the kind filter, so the pass does too and the kind
     // filter is applied to its rows below.
@@ -816,7 +866,6 @@ fn ranked(
     };
     let sql = format!("SELECT f.id, f.kind, {fields} FROM files f {join} WHERE {where_sql}");
     let words = std::cell::LazyCell::new(|| Relevance::new(p));
-    let cutoff = crate::index::now() - 30 * 86_400;
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     // offset is untrusted. Never allocate from it. An overflowing window
     // is beyond the last possible page, but counts must still be exact.
@@ -829,7 +878,7 @@ fn ranked(
         while let Some(r) = q.next()? {
             let kind: i64 = r.get(1)?;
             *counts.entry(kind).or_default() += 1;
-            if !kinds.is_empty() && !kinds.iter().any(|k| k.as_i64() == kind) {
+            if !p.kinds.is_empty() && !p.kinds.iter().any(|k| k.as_i64() == kind) {
                 continue;
             }
             total += 1;
@@ -839,7 +888,11 @@ fn ranked(
                     let py = if words.cjk_only { "" } else { r.get_ref(4)?.as_str()? };
                     let tier = words.rank(r.get_ref(3)?.as_str()?, py, r.get_ref(5)?.as_str()?);
                     let last: i64 = r.get(7)?;
-                    let (opened, last) = if last >= cutoff { (r.get(6)?, last) } else { (0, 0) };
+                    let (opened, last) = if opens.recent(last) {
+                        (r.get(6)?, last)
+                    } else {
+                        (0, 0)
+                    };
                     RankKey::Relevance(tier, Reverse(opened), Reverse(last), Reverse(r.get(2)?))
                 }
                 Sort::Recent => RankKey::Recent(Reverse(r.get(2)?)),
@@ -874,8 +927,14 @@ fn ranked(
 
 /// Filters without words (`kind:pdf >10mb`, or nothing at all): the indexes
 /// on kind, mtime and size answer these without a scan.
-fn browse(conn: &rusqlite::Connection, p: &Parsed, kinds: &[Kind], sort: Sort, limit: usize, offset: usize) -> Result<Found> {
-    let w = build_where(conn, p, kinds, true, false)?;
+fn browse(
+    conn: &rusqlite::Connection,
+    p: &Parsed,
+    sort: Sort,
+    limit: usize,
+    offset: usize,
+) -> Result<Found> {
+    let w = build_where(conn, p, &[], true, false)?;
     let where_sql = if w.sql.is_empty() { "1".to_string() } else { w.sql.join(" AND ") };
     let order = match sort {
         Sort::Relevance | Sort::Recent => "f.mtime DESC",
@@ -904,7 +963,7 @@ fn browse(conn: &rusqlite::Connection, p: &Parsed, kinds: &[Kind], sort: Sort, l
     // The total is the chip counts summed over the chosen kinds.
     let total = counts
         .iter()
-        .filter(|(k, _)| kinds.is_empty() || kinds.iter().any(|x| x.as_i64() == *k))
+        .filter(|(k, _)| p.kinds.is_empty() || p.kinds.iter().any(|x| x.as_i64() == *k))
         .map(|(_, n)| n)
         .sum();
     Ok((hits, total, kind_map(counts)))
@@ -926,21 +985,32 @@ fn records_by_id(conn: &rusqlite::Connection, ids: &[i64]) -> Result<Vec<FileRec
 }
 
 /// For hits whose name does not show why they matched, an excerpt of the
-/// text around the first matching word.
-fn add_snippets(conn: &rusqlite::Connection, hits: &mut [FileRecord], terms: &[String]) -> Result<()> {
+/// text around the first matching word. Keep best-effort results on a
+/// snippet read error, but tell the cache to retry on the next request.
+fn add_snippets(
+    conn: &rusqlite::Connection,
+    hits: &mut [FileRecord],
+    terms: &[String],
+) -> Result<bool> {
     let mut stmt = conn.prepare_cached("SELECT body, ocr FROM content WHERE id = ?1")?;
+    let mut complete = true;
     for h in hits.iter_mut() {
         let name = crate::fold(&h.name);
         if terms.iter().all(|t| name.contains(&crate::fold(t))) {
             continue;
         }
-        let row: Option<(String, bool)> = stmt.query_row([h.id], |r| Ok((r.get(0)?, r.get(1)?))).ok();
-        if let Some((body, ocr)) = row {
-            h.snippet = crate::content::snippet(&body, terms, 28);
-            h.ocr = ocr && h.snippet.is_some();
+        match stmt.query_row([h.id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+        }) {
+            Ok((body, ocr)) => {
+                h.snippet = crate::content::snippet(&body, terms, 28);
+                h.ocr = ocr && h.snippet.is_some();
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(_) => complete = false,
         }
     }
-    Ok(())
+    Ok(complete)
 }
 
 #[cfg(test)]

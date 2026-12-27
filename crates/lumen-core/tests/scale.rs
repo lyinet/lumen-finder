@@ -214,7 +214,14 @@ fn large_index_stays_fast() {
     let s = |q: &str| {
         let q = q.to_string();
         let index = &index;
-        move || index.search(&SearchRequest { query: q.clone(), ..Default::default() }).unwrap().total
+        move || {
+            let req = SearchRequest {
+                query: q.clone(),
+                ..Default::default()
+            };
+            let (response, _) = index.search_measured(&req, false).unwrap();
+            response.total
+        }
     };
     let mut slow = Vec::new();
     let mut check = |label: &str, budget: u64, d: Duration| {
@@ -239,7 +246,8 @@ fn large_index_stays_fast() {
 }
 
 /// Bounded search-only run. Use --exact search_latency to avoid the large
-/// load test above. The measured call includes facets, ranking and snippets.
+/// load test above. Bypass the result cache so the warm SQLite timings
+/// continue to include facets, ranking and snippets.
 #[test]
 #[ignore]
 fn search_latency() {
@@ -298,7 +306,7 @@ fn search_latency() {
         };
         let search = || {
             let t = Instant::now();
-            let result = index.search(&req).unwrap();
+            let (result, _) = index.search_measured(&req, false).unwrap();
             (t.elapsed(), result)
         };
         let (first, expected) = search();
@@ -390,4 +398,98 @@ fn search_latency() {
         assert_eq!(literal, indexed);
     }
     assert!(slow.is_empty(), "p95 exceeded 120 ms at {n} files for {slow:?}");
+}
+
+/// Short repeat benchmark on a warm 10k index, starting each trace with an empty result cache.
+/// cargo test --locked --release -j 1 -p lumen-core --test scale -- --ignored --exact search_cache_latency --nocapture --test-threads=1
+#[test]
+#[ignore]
+fn search_cache_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repeat.db");
+    Index::open(&path)
+        .unwrap()
+        .insert_files(&synth(10_000))
+        .unwrap();
+
+    let request = |query: &str, limit| SearchRequest {
+        query: query.into(),
+        limit,
+        ..Default::default()
+    };
+    let mixed = [
+        ("inv", 80),
+        ("invo", 80),
+        ("invoice", 80),
+        ("invoice", 8),
+        ("invo", 80),
+        ("invoice", 80),
+        ("合同", 8),
+        ("合同", 80),
+        ("合同", 8),
+        ("invoice kind:pdf", 80),
+        ("", 80),
+        ("zzzq", 80),
+    ];
+    let traces = [
+        ("repeat", vec![request("report", 80); 24], 23),
+        (
+            "mixed",
+            mixed
+                .iter()
+                .cycle()
+                .take(48)
+                .map(|&(q, n)| request(q, n))
+                .collect(),
+            40,
+        ),
+        (
+            "unique",
+            (1..=24)
+                .map(|n| request(&format!("report >{n}mb"), 80))
+                .collect(),
+            0,
+        ),
+    ];
+    for (label, requests, expected_hits) in traces {
+        let index = Index::open(&path).unwrap();
+        let measure = |req, enabled| {
+            let start = Instant::now();
+            let (response, hit) = index.search_measured(req, enabled).unwrap();
+            (start.elapsed(), response, hit)
+        };
+        let mut baseline = Vec::new();
+        let mut cached = Vec::new();
+        let mut hits = 0;
+        for (i, req) in requests.iter().enumerate() {
+            // Alternate order on the same connection. Compare full pages
+            // outside the timer, including snippets, facets and row order.
+            let ((base_time, reference, bypass_hit), (cache_time, response, hit)) = if i % 2 == 0 {
+                (measure(req, false), measure(req, true))
+            } else {
+                let cached_run = measure(req, true);
+                (measure(req, false), cached_run)
+            };
+            assert!(!bypass_hit);
+            assert_eq!(reference.hits, response.hits);
+            assert_eq!(reference.kind_counts, response.kind_counts);
+            assert_eq!(reference.total, response.total);
+            hits += usize::from(hit);
+            baseline.push(base_time);
+            cached.push(cache_time);
+        }
+        assert_eq!(hits, expected_hits, "{label}");
+        let n = requests.len();
+        let percentiles = |mut times: Vec<Duration>| {
+            times.sort_unstable();
+            let us = |p: usize| times[(n * p).div_ceil(100) - 1].as_secs_f64() * 1e6;
+            (us(50), us(95))
+        };
+        let (base50, base95) = percentiles(baseline);
+        let (p50, p95) = percentiles(cached);
+        println!(
+            "{label} hits={hits}/{n} ({:.1}%) bypass_us={base50:.1}/{base95:.1} cache_us={p50:.1}/{p95:.1} (p50/p95)",
+            100.0 * hits as f64 / n as f64
+        );
+    }
 }
