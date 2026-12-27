@@ -1094,9 +1094,81 @@ fn read_user_version(path: &Path) -> Result<i64> {
 }
 
 fn check_integrity_at(path: &Path) -> Result<bool> {
-    let conn = open_startup_probe(path)?;
+    let mut conn = open_startup_probe(path)?;
     conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
+    prefetch_for_check(&mut conn);
     check_integrity_conn(&conn)
+}
+
+/// quick_check traverses B-trees whose pages can be scattered across a
+/// cold file. Read ahead through SQLite's own VFS before the launch check.
+/// On Unix, closing a separate descriptor for the same file can release
+/// SQLite locks held by this process.
+fn prefetch_for_check(conn: &mut Connection) {
+    use rusqlite::ffi;
+
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    // SAFETY: the private startup connection stays exclusively borrowed
+    // throughout. FILE_POINTER writes a borrowed sqlite3_file* for main.
+    // Its VFS methods and file remain live until the connection closes.
+    let (len, read) = unsafe {
+        if ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            std::ptr::addr_of_mut!(file).cast(),
+        ) != ffi::SQLITE_OK
+            || file.is_null()
+            || (*file).pMethods.is_null()
+        {
+            return;
+        }
+        let methods = &*(*file).pMethods;
+        let (Some(size), Some(read)) = (methods.xFileSize, methods.xRead) else {
+            return;
+        };
+        let mut len = 0;
+        if size(file, &mut len) != ffi::SQLITE_OK {
+            return;
+        }
+        (len, read)
+    };
+    prefetch_cold_pages(len, |offset, buf| {
+        let start = std::time::Instant::now();
+        // SAFETY: same exclusive connection and VFS file. xRead receives a
+        // live writable slice of exactly the requested length (<= 128 KiB).
+        let rc = unsafe { read(file, buf.as_mut_ptr().cast(), buf.len() as i32, offset) };
+        (rc == ffi::SQLITE_OK).then(|| start.elapsed())
+    });
+}
+
+// Probe beyond the header, which the version check has just brought in.
+// A slow 4 KiB read suggests a cache miss. Timing only affects this hint:
+// no bytes or errors from it are used to decide validity, especially when
+// newer pages may be in the WAL. Bound both extra I/O and scratch space.
+fn prefetch_cold_pages(
+    len: i64,
+    mut read: impl FnMut(i64, &mut [u8]) -> Option<std::time::Duration>,
+) {
+    const MIB: usize = 1024 * 1024;
+    let end = len.clamp(0, 32 * MIB as i64) as usize;
+    let mut sample = [0u8; 4096];
+    for offset in (MIB / 4..=end.saturating_sub(sample.len())).step_by(MIB) {
+        let Some(elapsed) = read(offset as i64, &mut sample) else {
+            return;
+        };
+        if elapsed < std::time::Duration::from_micros(100) {
+            continue;
+        }
+        let mut buf = vec![0u8; 128 * 1024];
+        for pos in (0..end).step_by(buf.len()) {
+            let n = buf.len().min(end - pos);
+            if read(pos as i64, &mut buf[..n]).is_none() {
+                return;
+            }
+        }
+        return;
+    }
 }
 
 pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
@@ -1439,6 +1511,73 @@ pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn prefetch_skips_small_files_and_only_samples_warm_pages() {
+        for len in [-1, 0, 256 * 1024] {
+            prefetch_cold_pages(len, |_, _| panic!("unexpected read"));
+        }
+        let mut probes = 0;
+        prefetch_cold_pages(i64::MAX, |offset, buf| {
+            assert_eq!(buf.len(), 4096);
+            assert_eq!(offset, 256 * 1024 + probes * 1024 * 1024);
+            probes += 1;
+            Some(Duration::from_micros(1))
+        });
+        assert_eq!(probes, 32);
+    }
+
+    #[test]
+    fn prefetch_bounds_sequential_reads_and_stops_on_io_errors() {
+        for len in [1_500_000, i64::MAX] {
+            let mut next = 0;
+            let mut sampled = false;
+            prefetch_cold_pages(len, |offset, buf| {
+                if sampled {
+                    assert_eq!(offset, next);
+                    assert!((1..=128 * 1024).contains(&buf.len()));
+                    next += buf.len() as i64;
+                } else {
+                    sampled = true;
+                }
+                Some(Duration::from_millis(1))
+            });
+            assert_eq!(next, len.min(32 * 1024 * 1024));
+        }
+        for fail_at in [1, 3] {
+            let mut calls = 0;
+            prefetch_cold_pages(i64::MAX, |_, _| {
+                calls += 1;
+                (calls != fail_at).then_some(Duration::from_millis(1))
+            });
+            assert_eq!(calls, fail_at);
+        }
+    }
+
+    #[test]
+    fn startup_still_detects_damage_beyond_a_valid_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.db");
+        {
+            let index = Index::open(&path).unwrap();
+            index
+                .conn()
+                .execute_batch(
+                    "CREATE TABLE broken(data BLOB CHECK(length(data) < 10));
+                 PRAGMA ignore_check_constraints=ON;
+                 INSERT INTO broken VALUES(zeroblob(524288));",
+                )
+                .unwrap();
+        }
+        assert_eq!(read_user_version(&path).unwrap(), SCHEMA_VERSION);
+        assert!(!check_integrity_at(&path).unwrap());
+        let (fresh, recovery) = Index::open_or_recover(&path).unwrap();
+        let recovery = recovery.unwrap();
+        assert_eq!(recovery.reason, RecoveryReason::Corrupt);
+        assert!(recovery.backup_created);
+        assert!(fresh.check_integrity().unwrap());
+    }
 
     #[test]
     fn snapshots_follow_commits_preferences_and_reset() {

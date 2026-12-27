@@ -1,7 +1,9 @@
 //! Short engine benchmark, including the two webview snapshots. Run with
 //! cargo test --locked --release -j 1 -p lumen-core --test startup -- --ignored --nocapture --test-threads=1
-//! Each sample reopens a warm on-disk fixture in a fresh process so building
-//! the fixture contributes neither time nor peak resident memory.
+//! Each sample reopens an on-disk fixture in a fresh process so building
+//! the fixture contributes neither time nor peak resident memory. On Linux,
+//! append `--exact cold_startup_to_search` for verified cold file pages or
+//! `--exact startup_to_search` for the original warm run.
 
 mod common;
 use common::peak_kib;
@@ -91,17 +93,62 @@ fn measure(path: &Path, rich: bool) {
 #[test]
 #[ignore]
 fn startup_to_search() {
-    const CHILD: &str = "LUMEN_STARTUP_SAMPLE";
-    if let Ok(mode) = std::env::var(CHILD) {
+    if let Ok(mode) = std::env::var("LUMEN_STARTUP_SAMPLE") {
         assert!(matches!(mode.as_str(), "names" | "rich"));
         let path = Path::new("startup-fixture.db");
         assert!(path.is_file());
         return measure(path, mode == "rich");
     }
+    samples("warm", |_| {});
+}
+
+// Evict only our temporary fixture. DONTNEED is advisory, so refuse to
+// report a cold result if any page is still resident. This says nothing
+// about the drive's own cache or the executable's pages.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn cold_startup_to_search() {
+    use std::os::fd::AsRawFd;
+
+    samples("cold", |path| {
+        let file = std::fs::File::open(path).unwrap();
+        file.sync_all().unwrap();
+        let fd = file.as_raw_fd();
+        let len = usize::try_from(file.metadata().unwrap().len()).unwrap();
+        // SAFETY: fd stays open throughout. mincore needs one byte per OS
+        // page, rounded up. Never dereference or fault in the mapping.
+        unsafe {
+            let page = libc::sysconf(libc::_SC_PAGESIZE);
+            assert!(page > 0 && len > 0);
+            let mut pages = vec![0u8; len.div_ceil(page as usize)];
+            let rc = libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED);
+            assert_eq!(rc, 0, "{}", std::io::Error::from_raw_os_error(rc));
+            let map = libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE,
+                fd,
+                0,
+            );
+            assert_ne!(map, libc::MAP_FAILED);
+            let rc = libc::mincore(map, len, pages.as_mut_ptr());
+            assert_eq!(libc::munmap(map, len), 0);
+            assert_eq!(rc, 0);
+            let resident = pages.iter().filter(|&&p| p & 1 != 0).count();
+            assert_eq!(resident, 0, "fixture still cached ({} pages)", pages.len());
+        }
+    });
+}
+
+fn samples(cache: &str, prepare: impl Fn(&Path)) {
     for mode in ["names", "rich"] {
         let dir = tempfile::tempdir().unwrap();
-        seed(&dir.path().join("startup-fixture.db"), mode == "rich");
+        let path = dir.path().join("startup-fixture.db");
+        seed(&path, mode == "rich");
         for _ in 0..3 {
+            prepare(&path);
             let sample = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--ignored",
@@ -111,7 +158,7 @@ fn startup_to_search() {
                     "--test-threads=1",
                 ])
                 .current_dir(dir.path())
-                .env(CHILD, mode)
+                .env("LUMEN_STARTUP_SAMPLE", mode)
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&sample.stdout);
@@ -122,7 +169,7 @@ fn startup_to_search() {
             );
             // A stale --exact filter also exits successfully with zero tests.
             let line = stdout.lines().find_map(|l| l.split_once("rich=")).unwrap();
-            println!("rich={}", line.1);
+            println!("cache={cache} rich={}", line.1);
         }
     }
 }
