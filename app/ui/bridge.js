@@ -155,13 +155,18 @@ function mockBridge() {
     include_icloud: true, include_cloud_storage: true, hotkey: 'Alt+Space', quick_panel: true, launch_at_login: false,
     language: languagePreference(), theme: 'auto', semantic: true, auto_update: true,
   }
+  const validHotkey = value => {
+    const parts = String(value || '').split('+').map(v => v.trim()).filter(Boolean)
+    const key = parts.pop()
+    return !!key && parts.length > 0 && parts.every(v => ['Alt', 'Option', 'Cmd', 'Command', 'CmdOrCtrl', 'Super', 'Ctrl', 'Control', 'Shift'].includes(v))
+  }
   const emit = (e, p) => (listeners[e] || []).forEach(cb => cb(p))
   const metadata = ({ text, ocr, snippet, ...file }) => file
   function restore(key, raw) {
     if (raw == null) return
     if (key === 'language') opts[key] = languagePreference(raw)
     else if (key === 'theme') opts[key] = ['auto', 'dark', 'light'].includes(raw) ? raw : 'auto'
-    else if (key === 'hotkey') opts[key] = raw || 'Alt+Space'
+    else if (key === 'hotkey') opts[key] = validHotkey(raw) ? raw : 'Alt+Space'
     else if (Array.isArray(opts[key])) {
       const value = JSON.parse(raw)
       if (Array.isArray(value) && value.every(v => typeof v === 'string')) opts[key] = value
@@ -373,6 +378,7 @@ function mockBridge() {
       const map = { ocr: 'ocr', contentSearch: 'content_search', includeExternal: 'include_external', quickPanel: 'quick_panel', launchAtLogin: 'launch_at_login', theme: 'theme', autoUpdate: 'auto_update', semantic: 'semantic', includeIcloud: 'include_icloud', includeCloudStorage: 'include_cloud_storage', pauseOnBattery: 'pause_on_battery' }
       const values = {}
       if (o.language !== undefined) values.language = languagePreference(o.language)
+      if (o.theme !== undefined && !['auto', 'light', 'dark'].includes(o.theme)) throw 'invalid_theme'
       for (const [k, v] of Object.entries(o)) if (map[k]) values[map[k]] = v
       save(values)
       if (o.theme !== undefined) emit('app://theme', opts.theme)
@@ -401,12 +407,14 @@ function mockBridge() {
       return files.filter(f => ym(f.mtime) === month && (!kind || f.kind === kind)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 300).map(metadata)
     },
     saveShareCard: async () => '/Users/lin/Desktop/Lumen.png',
-    checkUpdate: async () => location.hash.includes('update') ? { version: '0.9.2', current: '0.9.1', notes: '' } : null,
+    checkUpdate: async () => location.hash.includes('unsigned-update')
+      ? { version: '0.9.2', current: '0.9.1', notes: '', signed: false }
+      : location.hash.includes('update') ? { version: '0.9.2', current: '0.9.1', notes: '', signed: true } : null,
     installUpdate: async () => { for (let p = 0; p <= 1; p += 0.1) { emit('update-progress', p); await new Promise(r => setTimeout(r, 120)) } },
     quickResize: async () => {}, quickHide: async () => {}, showInMain: async () => {},
     // #link=ask:北海道 previews a lumen:// link arriving.
     takeLink: async () => { const m = location.hash.match(/^#link=(search|ask):(.*)$/); return m ? { mode: m[1], query: decodeURIComponent(m[2]) } : null },
-    setHotkey: async k => { if (k === 'Cmd+Space') throw 'taken'; save({ hotkey: k }); return config() },
+    setHotkey: async k => { if (!validHotkey(k)) throw 'invalid'; if (k === 'Cmd+Space') throw 'taken'; save({ hotkey: k }); return config() },
     openFdaSettings: async () => {},
     setRoots: async (roots, only = false) => {
       save(only ? { roots, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots })

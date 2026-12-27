@@ -419,7 +419,7 @@ impl Config {
                     match key.as_str() {
                         "roots" | "excluded_paths" | "excluded_names" | "scope_needs_review" => review = true,
                         "include_external" | "include_icloud" | "include_cloud_storage" | "content_search"
-                        | "ocr" | "semantic" => {
+                        | "ocr" | "semantic" | "auto_update" => {
                             *value = false.into();
                             return true;
                         }
@@ -437,6 +437,9 @@ impl Config {
         if !matches!(cfg.theme.as_str(), "light" | "dark" | "auto") {
             cfg.theme = "auto".into();
         }
+        if !Self::valid_hotkey(&cfg.hotkey) {
+            cfg.hotkey = DEFAULT_HOTKEY.into();
+        }
         // Drop malformed exclusions as well, so choosing a valid root
         // actually resolves recovery on the next launch.
         let before = cfg.excluded_paths.len();
@@ -451,6 +454,14 @@ impl Config {
         p.is_absolute()
             && !p.as_os_str().as_encoded_bytes().contains(&0)
             && !p.components().any(|c| c == std::path::Component::ParentDir)
+    }
+
+    fn valid_hotkey(value: &str) -> bool {
+        let mut parts = value.split('+').map(str::trim).collect::<Vec<_>>();
+        let Some(key) = parts.pop() else { return false };
+        !key.is_empty()
+            && !parts.is_empty()
+            && parts.iter().all(|modifier| matches!(*modifier, "Alt" | "Option" | "Cmd" | "Command" | "CmdOrCtrl" | "Super" | "Ctrl" | "Control" | "Shift"))
     }
 
     // Saving a language or theme alone must not release the scan guard.
@@ -474,7 +485,7 @@ impl Config {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // Use the same validation for both directions. A rejected change
         // must leave the last usable settings file and runtime scope intact.
-        if self.roots.iter().chain(&self.excluded_paths).any(|p| !Self::valid_scope_path(p)) {
+        if self.roots.iter().chain(&self.excluded_paths).any(|p| !Self::valid_scope_path(p)) || !Self::valid_hotkey(&self.hotkey) {
             return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
         }
         if let Some(dir) = path.parent() {
@@ -712,6 +723,18 @@ mod tests {
             assert_eq!(serde_json::to_value(&cfg).unwrap()["language"], tag);
             assert_eq!(Config::load(&path).language, language);
         }
+    }
+
+    #[test]
+    fn malformed_hotkey_falls_back_without_disabling_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for json in [r#"{"hotkey":""}"#, r#"{"hotkey":"not a shortcut"}"#, r#"{"hotkey":false}"#] {
+            std::fs::write(&path, json).unwrap();
+            assert_eq!(Config::load(&path).hotkey, DEFAULT_HOTKEY);
+        }
+        std::fs::write(&path, r#"{"auto_update":"maybe"}"#).unwrap();
+        assert!(!Config::load(&path).auto_update);
     }
 
     #[test]

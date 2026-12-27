@@ -21,7 +21,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -50,6 +50,8 @@ struct AppState {
     recovery: Mutex<Option<IndexRecovery>>,
     /// A bounded, privacy-safe error trail for support exports.
     recent_errors: Mutex<VecDeque<DiagnosticError>>,
+    /// Invalidates a delayed background update check when its setting changes.
+    update_check_generation: AtomicU64,
 }
 
 type Res<T> = Result<T, String>;
@@ -558,19 +560,30 @@ struct UpdateInfo {
     version: String,
     current: String,
     notes: String,
+    signed: bool,
+}
+
+fn update_error(error: impl std::fmt::Display) -> String {
+    let message = error.to_string();
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("signature") || lower.contains("public key") || lower.contains("pubkey") || lower.contains("unsigned") {
+        "update-unverified".into()
+    } else {
+        "update-unavailable".into()
+    }
 }
 
 /// Ask GitHub Releases whether a newer Lumen exists (signed latest.json).
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Res<Option<UpdateInfo>> {
-    let update = app.updater().map_err(err)?.check().await.map_err(err)?;
-    Ok(update.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone().unwrap_or_default() }))
+    let update = app.updater().map_err(update_error)?.check().await.map_err(update_error)?;
+    Ok(update.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone().unwrap_or_default(), signed: true }))
 }
 
 /// Download, verify the signature, replace the app and relaunch.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Res<()> {
-    let Some(update) = app.updater().map_err(err)?.check().await.map_err(err)? else { return Ok(()) };
+    let Some(update) = app.updater().map_err(update_error)?.check().await.map_err(update_error)? else { return Ok(()) };
     let app2 = app.clone();
     let mut got: usize = 0;
     update
@@ -584,7 +597,7 @@ async fn install_update(app: AppHandle) -> Res<()> {
             || {},
         )
         .await
-        .map_err(err)?;
+        .map_err(update_error)?;
     relaunch_soon(&app);
     Ok(())
 }
@@ -599,6 +612,33 @@ fn use_ocr(on: bool) {
 fn use_semantic(on: bool) {
     let helper = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("lumen-ocr")));
     set_embed_helper(if on { helper } else { None });
+}
+
+fn schedule_update_check(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let generation = state.update_check_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let state = handle.state::<AppState>();
+        if state.update_check_generation.load(Ordering::SeqCst) != generation || !state.config.lock().unwrap().auto_update {
+            return;
+        }
+        let result = tauri::async_runtime::block_on(check_update(handle.clone()));
+        // The request may have crossed a settings change while it was in
+        // flight. Do not publish a banner after the user disabled checks or
+        // replaced this scheduled check with a newer generation.
+        if state.update_check_generation.load(Ordering::SeqCst) != generation || !state.config.lock().unwrap().auto_update {
+            return;
+        }
+        match result {
+            Ok(Some(info)) => {
+                let _ = handle.emit("update-available", info);
+            }
+            Ok(None) => {}
+            Err(error) => log::debug!("background update check skipped: {error}"),
+        }
+    });
 }
 
 /// Content search and external drives on or off.
@@ -705,6 +745,14 @@ fn set_options(
         cfg
     };
     // Saved: now the changes take effect.
+    if let Some(enabled) = auto_update {
+        // Cancel an old delayed check when the preference changes. Enabling it
+        // schedules the same quiet check used at launch without downloading.
+        state.update_check_generation.fetch_add(1, Ordering::SeqCst);
+        if enabled {
+            schedule_update_check(&app);
+        }
+    }
     if let Some(v) = ocr {
         use_ocr(v);
         change_tasks(&app, |tasks| tasks.content.stop());
@@ -1298,6 +1346,7 @@ fn main() {
                 rebuilt: AtomicBool::new(recovery.is_some()),
                 recovery: Mutex::new(recovery),
                 recent_errors: Mutex::new(VecDeque::new()),
+                update_check_generation: AtomicU64::new(0),
             });
             if let Some(recovery) = recovery {
                 let kind = match recovery.reason {
@@ -1348,13 +1397,7 @@ fn main() {
             // Quietly look for a new version a minute after launch; the UI
             // shows a banner, nothing installs without a click.
             if app.state::<AppState>().config.lock().unwrap().auto_update {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(60));
-                    if let Ok(Some(info)) = tauri::async_runtime::block_on(check_update(handle.clone())) {
-                        let _ = handle.emit("update-available", info);
-                    }
-                });
+                schedule_update_check(app.handle());
             }
 
             if had_index {

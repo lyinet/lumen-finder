@@ -186,7 +186,7 @@ const zh = {
   fda_g_reveal: '在访达中显示 Lumen', fda_g_again: '再次打开系统设置', fda_g_relaunch: '重新打开 Lumen',
   fda_g_wait: '等待你打开开关…', fda_g_ok: '已获得权限，重新打开 Lumen 后生效',
   index_damaged: '索引文件有损坏，建议重建', rebuild: '重建', index_rebuilt_version: '索引版本不兼容，旧索引已隔离并自动重建。重新扫描期间可以照常搜索。',
-  upd_avail: v => `Lumen ${v} 已发布`, upd_install: '更新并重启', upd_later: '稍后', upd_progress: p => `正在下载 ${p}%`,
+  upd_avail: v => `Lumen ${v} 已发布`, upd_install: '更新并重启', upd_later: '稍后', upd_progress: p => `正在下载 ${p}%`, upd_unverified: '更新没有可验证的签名。Lumen 不会下载或安装它。',
   ago: { now: '刚刚', m: n => `${n} 分钟前`, h: n => `${n} 小时前`, d: n => `${n} 天前`, y: '昨天' },
 }
 
@@ -378,7 +378,7 @@ const en = {
   fda_g_reveal: 'Show Lumen in Finder', fda_g_again: 'Open System Settings again', fda_g_relaunch: 'Reopen Lumen',
   fda_g_wait: 'Waiting for access…', fda_g_ok: 'Access granted. Reopen Lumen to use it',
   index_damaged: 'The index is damaged. Rebuild it to restore search results.', rebuild: 'Rebuild', index_rebuilt_version: 'The index version was not compatible. The old index was isolated and rebuilt. You can search while it rescans.',
-  upd_avail: v => `Lumen ${v} is available`, upd_install: 'Update and Restart', upd_later: 'Later', upd_progress: p => `Downloading ${p}%`,
+  upd_avail: v => `Lumen ${v} is available`, upd_install: 'Update and Restart', upd_later: 'Later', upd_progress: p => `Downloading ${p}%`, upd_unverified: 'This update has no verifiable signature. Lumen will not download or install it.',
   ago: { now: 'just now', m: n => `${n}m ago`, h: n => `${n}h ago`, d: n => `${n}d ago`, y: 'yesterday' },
 }
 
@@ -569,7 +569,7 @@ const zhHant = {
   fda_g_reveal: '在 Finder 中顯示 Lumen', fda_g_again: '再次開啟系統設定', fda_g_relaunch: '重新開啟 Lumen',
   fda_g_wait: '等待你打開開關…', fda_g_ok: '已取得權限，重新開啟 Lumen 後生效',
   index_damaged: '索引檔案有損壞，建議重建', rebuild: '重建', index_rebuilt_version: '索引版本不相容，舊索引已隔離並自動重建。重新掃描期間可以照常搜尋。',
-  upd_avail: v => `Lumen ${v} 已發佈`, upd_install: '更新並重新啟動', upd_later: '稍後', upd_progress: p => `正在下載 ${p}%`,
+  upd_avail: v => `Lumen ${v} 已發佈`, upd_install: '更新並重新啟動', upd_later: '稍後', upd_progress: p => `正在下載 ${p}%`, upd_unverified: '更新沒有可驗證的簽署。Lumen 不會下載或安裝它。',
   ago: { now: '剛剛', m: n => `${n} 分鐘前`, h: n => `${n} 小時前`, d: n => `${n} 天前`, y: '昨天' },
 }
 

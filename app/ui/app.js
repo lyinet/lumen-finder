@@ -5,6 +5,7 @@ import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { keyboardAction, moveSelection } from './keyboard.js'
+import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
 
@@ -825,9 +826,7 @@ async function viewSettings(v) {
     const cfg = await setOption(sw, on, { autoUpdate: on }); if (!cfg) return
     state.snapshot.config = { ...state.snapshot.config, ...cfg }
   }
-  $('#upd-check', upd).onclick = async () => {
-    try { const u = await api.checkUpdate(); u ? updateBanner(u) : toast(T.upd_none) } catch { toast(T.upd_fail) }
-  }
+  $('#upd-check', upd).onclick = () => checkForUpdate(true)
   form.append(h(`<div class="field"><h3>${T.set_privacy}</h3><p>${T.set_privacy_p}</p><button class="btn primary" id="set-rescan">${T.set_rescan}</button></div>`))
   $('#set-rescan').onclick = startScan
   const lg = h(`<div class="field"><h3>${T.set_log}</h3><p>${T.set_log_p}</p><button class="btn" id="set-log">${T.set_log_btn}</button></div>`)
@@ -855,7 +854,7 @@ function bgField(snap) {
     ${toggleRow('battery', T.set_battery, T.set_battery_p, snap.config.pause_on_battery !== false)}</div>`)
   $('#bg-pause', f).onclick = pauseWork
   $('.switch', f).onclick = async e => {
-    const sw = e.currentTarget, on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
+    const sw = e.currentTarget, on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, { pauseOnBattery: on }); if (!cfg) return
     state.snapshot.config = { ...state.snapshot.config, ...cfg }
   }
@@ -980,6 +979,8 @@ function recordHotkey(btn) {
 
 // ------------------------------------------------------------ updates ----
 let updListening = false
+let updateState = createUpdateState()
+const isUnverifiedUpdateError = error => String(error) === 'update-unverified'
 function localizeUpdate(b) {
   $('.upd-txt b', b).textContent = T.upd_avail(b.dataset.version)
   const later = $('[data-a="later"]', b)
@@ -988,13 +989,23 @@ function localizeUpdate(b) {
   if (b.dataset.progress) $('.upd-txt span', b).textContent = T.upd_progress(b.dataset.progress)
 }
 function updateBanner(u) {
-  if ($('.upd-banner')) return
+  if (!u) return
+  updateState = finishUpdateCheck(updateState, u)
+  if (updateState.phase === UPDATE_PHASE.UNSIGNED) { toast(T.upd_unverified); return }
+  if (updateState.phase !== UPDATE_PHASE.AVAILABLE || $('.upd-banner')) return
   const b = h(`<div class="upd-banner"><div class="upd-icon">${ICON.spark}</div><div class="upd-txt"><b></b><span></span></div>
     <button class="btn" data-a="later"></button><button class="btn primary" data-a="go"></button></div>`)
   b.dataset.version = u.version
   localizeUpdate(b)
-  $('[data-a="later"]', b).onclick = () => { b.classList.add('out'); setTimeout(() => b.remove(), 200) }
+  $('[data-a="later"]', b).onclick = () => {
+    updateState = dismissUpdate(updateState)
+    b.classList.add('out'); setTimeout(() => b.remove(), 200)
+  }
   $('[data-a="go"]', b).onclick = async e => {
+    // Keep the banner's verified result authoritative even if a later manual
+    // check reported that there is no newer release.
+    updateState = beginUpdateInstall(finishUpdateCheck(updateState, u))
+    if (updateState.phase !== UPDATE_PHASE.INSTALLING) return toast(T.upd_unverified)
     e.currentTarget.disabled = true; $('[data-a="later"]', b).remove()
     // One listener for the app's life: a retry used to add another each time.
     if (!updListening) {
@@ -1006,9 +1017,34 @@ function updateBanner(u) {
         $('.upd-txt span', banner).textContent = T.upd_progress(banner.dataset.progress)
       })
     }
-    try { await api.installUpdate() } catch { b.remove(); toast(T.upd_fail, { label: T.retry, run: () => updateBanner(u) }) }
+    try { await api.installUpdate(); updateState = finishUpdateInstall(updateState) }
+    catch (error) {
+      updateState = failUpdateInstall(updateState, error)
+      b.remove(); toast(isUnverifiedUpdateError(error) ? T.upd_unverified : T.upd_fail, { label: T.retry, run: () => updateBanner(u) })
+    }
   }
   document.body.append(b)
+}
+async function checkForUpdate(manual = false) {
+  updateState = beginUpdateCheck(updateState, manual)
+  const button = $('#upd-check')
+  if (button) { button.disabled = true; button.setAttribute('aria-busy', 'true') }
+  try {
+    const update = await api.checkUpdate()
+    updateState = finishUpdateCheck(updateState, update)
+    if (updateState.phase === UPDATE_PHASE.AVAILABLE) updateBanner(update)
+    else if (updateState.phase === UPDATE_PHASE.UNSIGNED) toast(T.upd_unverified)
+    else if (manual && updateState.phase === UPDATE_PHASE.CURRENT) toast(T.upd_none)
+    return updateState
+  } catch (error) {
+    updateState = failUpdateCheck(updateState, error)
+    // Background checks are intentionally silent. A user-requested check
+    // gets a short explanation, while an unverified update is always explicit.
+    if (manual || isUnverifiedUpdateError(error)) toast(isUnverifiedUpdateError(error) ? T.upd_unverified : T.upd_fail)
+    return updateState
+  } finally {
+    if (button) { button.disabled = false; button.removeAttribute('aria-busy') }
+  }
 }
 
 // ------------------------------------------------------------ actions ----
@@ -1468,7 +1504,7 @@ async function boot() {
   })
   await api.on('app://theme', applyTheme)
   await api.on('update-available', updateBanner)
-  if (!isApp && location.hash.includes('update')) setTimeout(async () => updateBanner(await api.checkUpdate()), 600)
+  if (!isApp && location.hash.includes('update')) setTimeout(() => checkForUpdate(false), 600)
   const snap = await refreshSnapshot()
   applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
