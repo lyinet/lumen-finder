@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Builds and releases**
+  **EN** Preview builds use ad-hoc signing. Tagged releases require a verified updater signature. CI verifies published assets before updating Homebrew, and the cask now preserves macOS quarantine.
+  **简** 预览构建使用临时签名。标签发布须通过更新包验签。CI 在更新 Homebrew 前核对发布资产，Cask 现在保留 macOS 隔离标记。
+  **繁** 預覽建置使用臨時簽署。標籤發佈須通過更新套件驗證。CI 在更新 Homebrew 前核對發佈檔案，Cask 現在保留 macOS 隔離標記。
+
 - **First-run search**
   **EN** Name and metadata search is available as soon as the first committed rows arrive during the first scan. Text extraction, OCR and semantic indexing remain separate background passes.
   **简** 首扫期间，首批记录提交后即可按名称和元数据搜索。正文提取、OCR 和语义索引继续作为独立后台阶段运行。

@@ -3,7 +3,7 @@
 #   brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder
 #   brew install --cask lumen-finder
 #
-# CI rewrites version and sha256 after every tagged release.
+# CI updates version and sha256 after verifying the published DMG.
 cask "lumen-finder" do
   version "0.9.0"
   sha256 "c7b2829726c0b3f66cc90952b4607052a8f6659baeb777ca8571d2e2c10ae426"
@@ -24,14 +24,6 @@ cask "lumen-finder" do
 
   app "Lumen.app"
   binary "#{appdir}/Lumen.app/Contents/MacOS/lumen"
-
-  # Until releases are notarized with a Developer ID, clear the download
-  # quarantine so Gatekeeper does not block the first launch.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args:         ["-dr", "com.apple.quarantine", "#{appdir}/Lumen.app"],
-                   must_succeed: false
-  end
 
   uninstall quit: "app.lumen.desktop"
 

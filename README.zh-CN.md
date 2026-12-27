@@ -109,7 +109,7 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 
 ### Homebrew
 
-仓库包含项目 tap 使用的 cask。发布 tag 对应的 GitHub Release 可用后，cask 会指向该版本。
+项目 tap 使用带版本标签的 GitHub Release 中的 DMG。Cask 保留 macOS 隔离标记，下面的首次打开说明同样适用于 Homebrew。
 
 ```bash
 brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder
@@ -140,20 +140,24 @@ cd lumen-finder
 T=$(rustc -vV | sed -n 's/^host: //p')
 mkdir -p app/src-tauri/binaries
 swiftc -O -target "$(uname -m)-apple-macos11" app/ocr/main.swift -o "app/src-tauri/binaries/lumen-ocr-$T"
-cargo build --release -p lumen-cli
+cargo build --locked --release -p lumen-cli
 cp target/release/lumen "app/src-tauri/binaries/lumen-$T"
 
 cd app/src-tauri
 cargo tauri dev
-cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+APPLE_SIGNING_IDENTITY=- cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
 ```
 
-CI 使用的通用构建会分别生成 arm64 和 Intel 辅助程序，为两个目标构建 CLI，用 `lipo` 合并，再运行 `cargo tauri build --target universal-apple-darwin`。完整顺序见 [.github/workflows/build.yml](.github/workflows/build.yml)。没有更新签名密钥时，可以用 `createUpdaterArtifacts:false` 跳过更新包。没有 Apple 证书时，CI 使用 ad-hoc 签名，首次打开仍可能需要选择 **仍要打开**。
+[构建工作流](.github/workflows/build.yml) 用 `lipo` 合并 arm64 和 Intel 版辅助程序与 CLI。拉取请求、向 `main` 推送和手动运行会生成 **Lumen-macos-universal**，其中包含通用 DMG 和 Alfred 工作流。预览构建对 DMG 内的应用使用 ad-hoc 临时签名，跳过 Apple 公证和更新包签名。
 
-运行跨平台引擎测试。
+只有向上游仓库推送与应用版本一致的标签才能发布。即使应用使用临时签名，正式发布也必须通过更新包验签。密钥配置、资产检查和 Homebrew 重试方法见[发布指南](docs/releasing.md)。
+
+在仓库根目录使用 Node.js 24、Python 3.11+ 和 Rust 运行跨平台检查。
 
 ```bash
-cargo test --workspace
+for check in scripts/check-*.mjs; do node "$check" || exit 1; done
+python3 -B -m unittest discover -s scripts/ci -v
+cargo test --locked --workspace -- --test-threads=1
 ```
 
 应用构建和 OCR 辅助程序需要 macOS。首次构建时，Cargo 必须能够下载锁定的依赖。

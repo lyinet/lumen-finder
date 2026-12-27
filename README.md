@@ -109,7 +109,7 @@ The app starts in English. Settings can switch to 简体中文, 繁體中文 or 
 
 ### Homebrew
 
-The repository contains the cask used by the project tap. It points to a tagged GitHub Release when that release is available.
+The project tap uses the DMG from a tagged GitHub Release. The cask preserves macOS quarantine, so the first-launch guidance below also applies to Homebrew.
 
 ```bash
 brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder
@@ -140,20 +140,24 @@ Build a single-architecture app for the current Mac.
 T=$(rustc -vV | sed -n 's/^host: //p')
 mkdir -p app/src-tauri/binaries
 swiftc -O -target "$(uname -m)-apple-macos11" app/ocr/main.swift -o "app/src-tauri/binaries/lumen-ocr-$T"
-cargo build --release -p lumen-cli
+cargo build --locked --release -p lumen-cli
 cp target/release/lumen "app/src-tauri/binaries/lumen-$T"
 
 cd app/src-tauri
 cargo tauri dev
-cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+APPLE_SIGNING_IDENTITY=- cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
 ```
 
-The universal build used by CI creates arm64 and Intel helpers, builds the CLI for both targets, combines them with `lipo`, and runs `cargo tauri build --target universal-apple-darwin`. See [.github/workflows/build.yml](.github/workflows/build.yml) for the exact sequence. Setting `createUpdaterArtifacts` to `false` skips the updater archive when no updater signing key is available. Without an Apple certificate, CI uses an ad-hoc signature and the first launch can still require **Open Anyway**.
+The [build workflow](.github/workflows/build.yml) uses `lipo` to combine the arm64 and Intel helpers and CLI. Pull requests, pushes to `main` and manual runs produce a universal DMG and Alfred workflow under **Lumen-macos-universal**. These previews use an ad-hoc signature for the app inside the DMG and skip Apple notarization and updater signing.
 
-Run the cross-platform engine tests with:
+Only a matching version tag pushed to the upstream repository can publish. A release needs a verified updater signature even when the app uses ad-hoc signing. See the [release guide](docs/releasing.md) for secrets, asset checks and Homebrew retries.
+
+Run the cross-platform checks from the repository root with Node.js 24, Python 3.11+ and Rust.
 
 ```bash
-cargo test --workspace
+for check in scripts/check-*.mjs; do node "$check" || exit 1; done
+python3 -B -m unittest discover -s scripts/ci -v
+cargo test --locked --workspace -- --test-threads=1
 ```
 
 The app build and OCR helper require macOS. Cargo must be able to download the locked dependencies on the first build.
