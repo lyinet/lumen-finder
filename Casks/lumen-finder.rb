@@ -5,7 +5,9 @@
 #
 # CI updates version and sha256 after verifying the published DMG.
 cask "lumen-finder" do
-  version "0.9.0"
+  version "0.9.2"
+  # Pre-release staging. This digest belongs to the last published DMG.
+  # Release CI must replace it after verifying the 0.9.2 DMG.
   sha256 "c7b2829726c0b3f66cc90952b4607052a8f6659baeb777ca8571d2e2c10ae426"
 
   url "https://github.com/lyinet/lumen-finder/releases/download/v#{version}/Lumen_#{version}_universal.dmg"

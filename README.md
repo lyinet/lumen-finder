@@ -21,9 +21,9 @@ Lumen is a macOS file finder for the files you create, download and keep. It ind
 
 ## Release status
 
-This repository currently reports version `0.9.0`. The v0.9.x changes in [CHANGELOG.md](CHANGELOG.md) are being prepared as unreleased work.
+This repository currently reports version `0.9.2`. The v0.9.2 changes in [CHANGELOG.md](CHANGELOG.md) are being prepared as unreleased work.
 
-- The current v0.9.x slice has Linux isolation evidence for the search engine. Final verification on a real macOS host is still pending.
+- The current v0.9.2 slice has Linux isolation evidence for the search engine. Final verification on a real macOS host is still pending.
 - The project has not completed Apple Developer ID signing and notarization. A DMG may require **Open Anyway** in macOS Privacy & Security settings.
 - The repository includes the macOS build workflow and smoke checks. Their presence does not mean that a current release has passed every real-device check.
 

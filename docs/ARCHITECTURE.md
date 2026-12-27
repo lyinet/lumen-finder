@@ -74,7 +74,7 @@ users notice first.
 ## Performance notes
 
 The 120,701-file and 93k-row figures below are a historical 2-core Linux
-sandbox baseline. They predate the v0.9.x short-CJK index and are not release
+sandbox baseline. They predate the v0.9.2 short-CJK index and are not release
 acceptance numbers. See the [bounded search benchmark](search-performance.md)
 for the current synthetic 10k and 50k measurements, their first-call latency,
 and their limits.
@@ -174,7 +174,7 @@ substring search.
 - **Search with words** makes one pass: `SELECT id, kind, tier, opened, last, mtime, size` for every match (kind filter not applied in SQL, so the same pass counts the chips), partial sort in memory (`select_nth_unstable` up to offset+limit), then loads only the page by id. Mtime/size bounds are written `+f.mtime` so SQLite can use candidate rowids before evaluating broad bounds. Searches without words (`kind:pdf >10mb`, empty) keep the indexed `ORDER BY … LIMIT` path; their total is the chip counts summed.
 - **Summaries** (`overview`, `timeline`, `collections`) go through `Index::memo`, keyed by `PRAGMA data_version`, which moves whenever another connection commits; the shell warms them after each scan.
 - **Load test status**: an earlier v0.8 baseline used `tests/scale.rs` (ignored)
-  with 300,000 synthetic rows. The current v0.9.x short-CJK change has bounded
+  with 300,000 synthetic rows. The current v0.9.2 short-CJK change has bounded
   10k and 50k isolation evidence documented in `search-performance.md`. The
   300,000-row target and final macOS measurements remain unverified for the
   current code.

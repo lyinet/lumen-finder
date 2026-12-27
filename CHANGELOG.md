@@ -2,7 +2,7 @@
 
 All notable changes to Lumen are documented here. This project follows the structure of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The entries below describe repository work and do not by themselves mean that a tagged release or notarized DMG is available.
 
-## [Unreleased] · v0.9.x
+## [0.9.2] — Unreleased
 
 ### Added · 新增
 
@@ -69,9 +69,9 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Verification status · 验证状态
 
-- **EN** The repository still needs formal Cargo dependency resolution and final real-macOS verification for the v0.9.x release candidate. Apple Developer ID signing and notarization are also incomplete.
-  **简** v0.9.x 候选版本仍需完成正式 Cargo 依赖解析和真实 macOS 验证，Apple Developer ID 签名与公证也尚未完成。
-  **繁** v0.9.x 候選版本仍需完成正式 Cargo 依賴解析和真實 macOS 驗證，Apple Developer ID 簽名與公證也尚未完成。
+- **EN** The repository still needs formal Cargo dependency resolution and final real-macOS verification for the v0.9.2 release candidate. Apple Developer ID signing and notarization are also incomplete.
+  **简** v0.9.2 候选版本仍需完成正式 Cargo 依赖解析和真实 macOS 验证，Apple Developer ID 签名与公证也尚未完成。
+  **繁** v0.9.2 候選版本仍需完成正式 Cargo 依賴解析和真實 macOS 驗證，Apple Developer ID 簽名與公證也尚未完成。
 
 ## [0.9.0] — 2026-11-21
 

@@ -318,7 +318,7 @@ function mockBridge() {
     snapshot: async () => ({
       status: { files: indexed, bytes: files.reduce((a, f) => a + f.size, 0), last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0 },
       config: config(), tasks: snapshotTasks(),
-      scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: '0.9.0',
+      scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: location.hash.includes('update') ? '0.9.1' : '0.9.2',
       semanticReady: opts.semantic, semanticFiles: scanned && opts.semantic ? indexed : 0,
       // #battery / #paused preview the background-work states (v0.8).
       hold: hold(),
@@ -395,7 +395,7 @@ function mockBridge() {
       return files.filter(f => ym(f.mtime) === month && (!kind || f.kind === kind)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 300).map(metadata)
     },
     saveShareCard: async () => '/Users/lin/Desktop/Lumen.png',
-    checkUpdate: async () => location.hash.includes('update') ? { version: '0.9.1', current: '0.9.0', notes: '' } : null,
+    checkUpdate: async () => location.hash.includes('update') ? { version: '0.9.2', current: '0.9.1', notes: '' } : null,
     installUpdate: async () => { for (let p = 0; p <= 1; p += 0.1) { emit('update-progress', p); await new Promise(r => setTimeout(r, 120)) } },
     quickResize: async () => {}, quickHide: async () => {}, showInMain: async () => {},
     // #link=ask:北海道 previews a lumen:// link arriving.
