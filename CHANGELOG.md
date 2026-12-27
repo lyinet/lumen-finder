@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Preview highlighting**
+  **EN** The main window and quick panel now use only the start and end positions to highlight a single match. Both reuse accent folding for individual Latin letters and skip HTML escaping when the text needs none.
+  **简** 主窗口和快捷面板只需记录起止位置就能高亮单处命中。两处都会复用单个拉丁字母的去重音结果，并跳过不必要的 HTML 转义。
+  **繁** 主視窗和快速搜尋面板只需記錄起訖位置就能醒目標示單處相符的文字。兩處都會重用單一拉丁字母的去重音結果，並略過不必要的 HTML 跳脫處理。
+
 - **Semantic ranking**
   **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It can score two cached vectors together on one thread while preserving the order of additions for each score.
   **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。缓存中的向量可在单线程内成对计算，每个分数的累加顺序保持不变。

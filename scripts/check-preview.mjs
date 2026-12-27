@@ -1,7 +1,7 @@
 // Exercise preview text and keyboard contracts without a DOM or a macOS build.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { ageFormatter, highlight, highlighterForQuery, termsForHighlight, textSnippet } from '../app/ui/common.js'
+import { ageFormatter, esc, highlight, highlighterForQuery, termsForHighlight, textSnippet } from '../app/ui/common.js'
 import { keyboardAction } from '../app/ui/keyboard.js'
 import { setLanguage, translations } from '../app/ui/i18n.js'
 
@@ -41,6 +41,10 @@ assert.equal(highlight('Résumé 💡', ['resume']), '<mark>Résumé</mark> 💡
 assert.equal(textSnippet('e\u0301', ['é'], 0, 0), 'e\u0301')
 
 // The main window and quick panel reuse one matcher for all names and snippets.
+assert.equal(esc(`&💡<"'> &&`), '&amp;💡&lt;&quot;&#39;&gt; &amp;&amp;')
+assert.equal(esc('&amp;'), '&amp;amp;')
+assert.equal(esc(0), '0')
+assert.equal(highlighterForQuery('&')('<&&> &'), '&lt;<mark>&amp;&amp;</mark>&gt; <mark>&amp;</mark>')
 const contracts = highlighterForQuery('檔名：合同 name:"條款" 条款 kind:pdf')
 assert.equal(contracts('合同条款與條款.pdf'), '<mark>合同条款</mark>與<mark>條款</mark>.pdf')
 assert.equal(contracts('A & B <條款>'), 'A &amp; B &lt;<mark>條款</mark>&gt;')
@@ -48,8 +52,18 @@ assert.equal(contracts('PDF <已签署>'), 'PDF &lt;已签署&gt;')
 assert.equal(highlighterForQuery('kind:pdf >5mb')(`<&"'>`), '&lt;&amp;&quot;&#39;&gt;')
 assert.equal(highlighterForQuery('amp')('&amp;'), '&amp;<mark>amp</mark>;')
 assert.equal(highlighterForQuery('ab bc')('ABCabc'), '<mark>ABCabc</mark>')
+assert.equal(highlighterForQuery('bc ab')('ABC<'), '<mark>ABC</mark>&lt;')
+assert.equal(highlighterForQuery('cd ab bc')('abcd & cd'), '<mark>abcd</mark> &amp; <mark>cd</mark>')
+assert.equal(highlighterForQuery('xy xy')('xy-xyxy'), '<mark>xy</mark>-<mark>xyxy</mark>')
+assert.equal(highlighterForQuery('e 💡')('e\u0301\u0300💡!💡'), '<mark>e\u0301\u0300💡</mark>!<mark>💡</mark>')
 assert.equal(highlighterForQuery('aa')('aaa'), '<mark>aa</mark>a')
 assert.equal(highlighterForQuery('s cafe 💡')('ß Cafe\u0301💡'), '<mark>ß</mark> <mark>Cafe\u0301💡</mark>')
+const latin = highlighterForQuery('ss ae cafe')
+assert.equal(latin('ßÆẞæ'), '<mark>ßÆẞæ</mark>')
+assert.equal(latin('Café > CAFE\u0301'), '<mark>Café</mark> &gt; <mark>CAFE\u0301</mark>')
+assert.equal(latin('📁 & résumé'), '📁 &amp; résumé')
+assert.equal(highlighterForQuery('Æ 🗂')('A\u0301E🗂 & Æ'), '<mark>A\u0301E🗂</mark> &amp; <mark>Æ</mark>')
+assert.equal(textSnippet('ßÆ💡CAFÉ!', ['cafe'], 1, 0), '…💡CAFÉ…')
 assert.equal(highlighterForQuery('σ')('ΟΣ'), 'Ο<mark>Σ</mark>')
 assert.equal(highlighterForQuery('\u0301')('e\u0301 &'), 'e\u0301 &amp;')
 assert.equal(textSnippet('前言…合同條款。後記', ['條款', '合同'], 0, 0), '…合同…')

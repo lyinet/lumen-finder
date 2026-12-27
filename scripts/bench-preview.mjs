@@ -12,6 +12,8 @@ const cases = [
   ['Chinese / 简繁 / 簡繁', '合同 条款 條款 kind:pdf', '房屋租赁合同', '…合同条款及合約條款，承租方应在签字后支付首期租金。'],
   ['Accents / 重音 / 重音', 'resume strasse cafe', 'Résumé — Straße', '…Cafe\u0301 & résumé 💡 <notes>'],
   ['No match / 未命中 / 未命中', 'in:Work budget', 'Project plan', 'Quarterly figures and forecasts for the finance department.'],
+  ['Mixed / 混排 / 混排', 'report 資料', '📁 資料 Report', '…資料整理 🗂️ report № 3 — 2026年12月の更新分。'],
+  ['Repeated / 重复 / 重複', 'ab bc', 'abc & abc', 'abc abbc ab abc bc abc abcabc'],
 ]
 
 function render(api, query, rows) {

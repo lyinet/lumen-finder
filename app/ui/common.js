@@ -1,10 +1,21 @@
 // Shared by the main window and the quick-search panel.
 import { LANG, T } from './i18n.js'
 
+const needsEscape = /[&<>"']/
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 export function esc(value) {
   const s = String(value)
-  return /[&<>"']/.test(s) ? s.replace(/[&<>"']/g, c => entities[c]) : s
+  return needsEscape.test(s) ? escapeSpecial(s) : s
+}
+function escapeSpecial(s) {
+  const special = /[&<>"']/g
+  let out = '', last = 0
+  while (special.test(s)) {
+    const at = special.lastIndex - 1
+    out += s.slice(last, at) + entities[s[at]]
+    last = at + 1
+  }
+  return last ? out + s.slice(last) : s
 }
 
 export function bytes(n) {
@@ -54,11 +65,17 @@ export function selectOption(input, row, activeClass) {
 // Latin letters without accents, lower-cased, as the engine folds names
 // (lumen_core::fold); other scripts keep their marks (が stays が).
 const SPELLED = { 'ß': 'ss', 'ẞ': 'ss', 'æ': 'ae', 'Æ': 'ae', 'œ': 'oe', 'Œ': 'oe', 'ø': 'o', 'Ø': 'o', 'ł': 'l', 'Ł': 'l', 'đ': 'd', 'Đ': 'd', 'ð': 'd', 'Ð': 'd', 'þ': 'th', 'Þ': 'th', 'ı': 'i', 'ħ': 'h', 'Ħ': 'h' }
+// Key by code point, limited to the 656 characters in the two Latin ranges.
+const latinFolds = new Map()
 export function fold(c) {
   const n = c.codePointAt(0)
   if (n >= 0x300 && n <= 0x36f) return ''
   if (!((n >= 0xc0 && n <= 0x24f) || (n >= 0x1e00 && n <= 0x1eff))) return c.toLowerCase()
-  return SPELLED[c] ?? c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const known = latinFolds.get(n)
+  if (known !== undefined && c.length === 1) return known
+  const f = SPELLED[c] ?? c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  if (c.length === 1) latinFolds.set(n, f)
+  return f
 }
 // ASCII, punctuation, kana, common Han and Hangul keep their UTF-16
 // offsets when folded. Fall back to per-character folding for other scripts
@@ -67,12 +84,23 @@ function foldMap(s) {
   if (!/[^\x00-\x7f\u2000-\u206f\u3000-\u30ff\u3400-\u9fff\uac00-\ud7a3\uff01-\uff5e]/.test(s)) {
     return { text: s.toLowerCase() }
   }
-  // Each folded UTF-16 unit points back to the original character.
-  let text = ''; const from = []
+  // Reserve one slot per source unit. Expansions like ß → ss can grow
+  // the map, and both halves of a surrogate pair point to its start.
+  let text = ''
+  const from = new Array(s.length)
   for (let i = 0; i < s.length;) {
-    const c = String.fromCodePoint(s.codePointAt(i)), f = fold(c)
-    text += f; for (let k = 0; k < f.length; k++) from.push(i)
-    i += c.length
+    const n = s.codePointAt(i)
+    if (n < 0x80) {
+      from[text.length] = i
+      text += n >= 0x41 && n <= 0x5a ? String.fromCharCode(n + 0x20) : s[i]
+      i++
+    } else {
+      const c = n > 0xffff ? String.fromCodePoint(n) : s[i]
+      const f = fold(c)
+      for (let k = 0; k < f.length; k++) from[text.length + k] = i
+      text += f
+      i += c.length
+    }
   }
   return { text, from }
 }
@@ -114,32 +142,50 @@ export function highlight(name, terms) {
 function markWords(name, words) {
   if (!words.length) return esc(name)
   const { text, from } = foldMap(name)
-  let on
+  // Keep one continuous hit as two offsets. Switch to a bitmap at the
+  // first gap, since a later word can still bridge it in either direction.
+  let start = -1, end = 0, on
   for (const word of words) {
     for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length)) {
-      on ??= new Uint8Array(name.length)
-      if (from) on.fill(1, from[at], from[at + word.length - 1] + 1)
-      else on.fill(1, at, at + word.length)
+      const lo = from ? from[at] : at
+      const hi = from ? extendMark(name, from[at + word.length - 1] + 1) : at + word.length
+      if (start === -1) {
+        start = lo
+        end = hi
+      } else if (!on && lo <= end && hi >= start) {
+        start = Math.min(start, lo)
+        end = Math.max(end, hi)
+      } else {
+        on ??= new Uint8Array(name.length).fill(1, start, end)
+        on.fill(1, lo, hi)
+      }
     }
   }
-  if (!on) return esc(name)
-  // Keep surrogate pairs and decomposed accents with their marked base.
-  if (from) {
-    for (let i = 1; i < name.length; i++) {
-      const u = name.charCodeAt(i)
-      if (on[i - 1] && ((u >= 0xdc00 && u <= 0xdfff) || (u >= 0x300 && u <= 0x36f))) on[i] = 1
-    }
-  }
+  if (start === -1) return esc(name)
   // Escape only after matching so a query cannot mark part of an HTML entity.
+  const encode = needsEscape.test(name) ? escapeSpecial : String
+  if (!on) {
+    const hit = encode(name.slice(start, end))
+    return encode(name.slice(0, start)) + '<mark>' + hit + '</mark>' + encode(name.slice(end))
+  }
   let out = '', i = 0
   while (i < name.length) {
     let j = i + 1
     while (j < name.length && on[j] === on[i]) j++
-    const piece = esc(name.slice(i, j))
+    const piece = encode(name.slice(i, j))
     out += on[i] ? `<mark>${piece}</mark>` : piece
     i = j
   }
   return out
+}
+// Keep surrogate pairs and decomposed accents with their marked base.
+function extendMark(name, end) {
+  while (end < name.length) {
+    const u = name.charCodeAt(end)
+    if (!((u >= 0xdc00 && u <= 0xdfff) || (u >= 0x300 && u <= 0x36f))) break
+    end++
+  }
+  return end
 }
 function stepBack(text, index, count) {
   while (index > 0 && count-- > 0) {
