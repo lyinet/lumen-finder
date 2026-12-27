@@ -14,6 +14,8 @@
 //! Lumen.app ships this binary at Lumen.app/Contents/MacOS/lumen; the Homebrew
 //! cask links it onto PATH.
 
+mod protocol;
+
 use anyhow::Result;
 use lumen_core::*;
 use std::path::PathBuf;
@@ -179,9 +181,9 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
                 r = index.search(&req)?;
             }
             if alfred {
-                print_alfred(r.hits.iter().map(|h| (h, h.snippet.as_deref())))?;
+                protocol::print_alfred(r.hits.iter().map(|h| (h, h.snippet.as_deref())))?;
             } else if json {
-                println!("{}", serde_json::to_string_pretty(&r)?);
+                protocol::print_json(&r)?;
             } else {
                 for h in &r.hits {
                     let tag = if h.offline {
@@ -228,9 +230,9 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
                 require_semantic(&Config::load(&config_path()))?;
             }
             if alfred {
-                print_alfred(r.hits.iter().map(|h| (&h.file, None)))?;
+                protocol::print_alfred(r.hits.iter().map(|h| (&h.file, None)))?;
             } else if json {
-                println!("{}", serde_json::to_string_pretty(&r)?);
+                protocol::print_json(&r)?;
             } else {
                 for h in &r.hits {
                     println!("{:>4.0}%  {:<12} {}", h.score * 100.0, h.file.kind.slug(), h.file.path);
@@ -326,40 +328,6 @@ fn read_content(index: &Index, json: bool, scope: Option<(&Config, &[PathBuf], i
     Ok(r)
 }
 
-/// Alfred Script Filter: one item per file, ↵ opens it, ⌘↵ reveals it
-/// (Alfred's own file actions), and Alfred previews it with ⇧ / ⌘Y.
-fn print_alfred<'a>(hits: impl Iterator<Item = (&'a FileRecord, Option<&'a str>)>) -> Result<()> {
-    let items: Vec<serde_json::Value> = hits
-        .map(|(f, snippet)| {
-            let place = tilde(&f.parent, &std::env::var("HOME").unwrap_or_default());
-            let mut sub = match snippet {
-                Some(s) => format!("{s} · {place}"),
-                None => place,
-            };
-            if f.cloud {
-                sub = format!("☁ {} · {sub}", f.provider.as_ref().map(|p| p.name.as_str()).unwrap_or("iCloud"));
-            }
-            serde_json::json!({
-                "type": "file",
-                "title": f.name,
-                "subtitle": sub,
-                "arg": f.path,
-                "quicklookurl": f.path,
-                "icon": { "type": "fileicon", "path": f.path },
-                "mods": { "cmd": { "arg": f.path, "subtitle": "Reveal in Finder" } },
-            })
-        })
-        .collect();
-    let items = if items.is_empty() {
-        vec![serde_json::json!({ "title": alfred_no_matches_title(), "subtitle": alfred_no_matches_hint(), "valid": false })]
-    } else {
-        items
-    };
-    // Keep the engine's order even if Alfred has learned a past selection.
-    println!("{}", serde_json::json!({ "items": items, "skipknowledge": true }));
-    Ok(())
-}
-
 /// `lumen search x | head -1`: once the reader has what it wants it closes
 /// the pipe, and the next line printed panicked with "Broken pipe" (Rust
 /// ignores SIGPIPE, so a write fails instead). Like every Unix tool, end
@@ -391,20 +359,6 @@ fn take_opt(args: &mut Vec<String>, f: &str) -> Result<Option<String>> {
     args.remove(i);
     anyhow::ensure!(i < args.len() && args[i] != "--", "{f} needs a value");
     Ok(Some(args.remove(i)))
-}
-
-/// "/Users/a/Documents" → "~/Documents". Only a whole leading home folder:
-/// a plain `replace` turned "/Users/ab" into "~b", and with HOME unset or
-/// empty put a "~" between every character.
-fn tilde(path: &str, home: &str) -> String {
-    let home = home.trim_end_matches('/');
-    if home.is_empty() {
-        return path.to_string();
-    }
-    match path.strip_prefix(home) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
-        _ => path.to_string(),
-    }
 }
 
 /// An absolute path with "." and ".." worked out, as the app stores paths
@@ -446,19 +400,11 @@ fn alfred_failure_title() -> &'static str {
     }
 }
 
-fn alfred_no_matches_title() -> &'static str {
+fn alfred_no_matches() -> (&'static str, &'static str) {
     match integration_language() {
-        config::UiLanguage::Simplified => "没有匹配结果",
-        config::UiLanguage::Traditional => "沒有符合項目",
-        _ => "No matches",
-    }
-}
-
-fn alfred_no_matches_hint() -> &'static str {
-    match integration_language() {
-        config::UiLanguage::Simplified => "请减少关键词，或使用“la”按意思搜索。",
-        config::UiLanguage::Traditional => "請減少詞語，或使用「la」按意義搜尋。",
-        _ => "Try fewer words, or search by meaning with “la”",
+        config::UiLanguage::Simplified => ("没有匹配结果", "请减少关键词，或使用“la”按意思搜索。"),
+        config::UiLanguage::Traditional => ("沒有符合項目", "請減少詞語，或使用「la」按意義搜尋。"),
+        _ => ("No matches", "Try fewer words, or search by meaning with “la”"),
     }
 }
 
@@ -490,15 +436,6 @@ fn human(b: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn home_becomes_tilde_only_as_a_prefix() {
-        assert_eq!(tilde("/Users/a/Documents", "/Users/a"), "~/Documents");
-        assert_eq!(tilde("/Users/a", "/Users/a/"), "~");
-        assert_eq!(tilde("/Users/ab/x", "/Users/a"), "/Users/ab/x");
-        assert_eq!(tilde("/Volumes/Users/a/x", "/Users/a"), "/Volumes/Users/a/x");
-        assert_eq!(tilde("/Users/a/x", ""), "/Users/a/x");
-    }
 
     #[test]
     fn roots_are_full_and_tidy() {

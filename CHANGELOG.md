@@ -67,6 +67,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **CLI query responses**
+  **EN** `search`, `s` and `ask` now write compact, single-line JSON with `--json`. Alfred reuses each file path for opening, previewing and revealing the file. Both formats preserve result order.
+  **简** `search`、`s` 和 `ask` 使用 `--json` 时输出紧凑的单行 JSON。Alfred 在生成打开、预览和定位操作时复用同一条文件路径。两种格式都保留原有结果顺序。
+  **繁** `search`、`s` 和 `ask` 使用 `--json` 時輸出精簡的單行 JSON。Alfred 在產生開啟、預覽和顯示檔案位置的操作時重用同一個檔案路徑。兩種格式都保留原有結果順序。
+
 - **Office files and templates / Office 文件与模板 / Office 檔案與範本**
   **EN** Search text in 14 more file extensions, including XLSM, DOCM, PPSX and OpenDocument templates. Excel search now includes inline cell text alongside shared strings. Small archives need fewer disk seeks, especially for slide decks. Checking every worksheet adds work for shared-string-only files. Lumen never runs macros.
   **简** 正文搜索新增 14 种扩展名，包括 XLSM、DOCM、PPSX 和 OpenDocument 模板。Excel 现在能同时搜索共享字符串和单元格内联文字。小型压缩文档减少了磁盘寻址，多页演示文稿尤其受益。逐张检查工作表会增加纯共享字符串文件的读取开销。Lumen 不执行宏。

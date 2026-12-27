@@ -551,6 +551,7 @@ dependencies = [
  "dirs",
  "libc",
  "lumen-core",
+ "serde",
  "serde_json",
 ]
 

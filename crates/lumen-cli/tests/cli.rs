@@ -208,6 +208,10 @@ fn configured(d: &std::path::Path, args: &[&str]) -> serde_json::Value {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    if matches!(args.first().copied(), Some("search" | "s" | "--alfred")) {
+        assert_eq!(out.stdout.last(), Some(&b'\n'));
+        assert_eq!(out.stdout.iter().filter(|&&b| b == b'\n').count(), 1);
+    }
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
@@ -344,6 +348,27 @@ fn desktop_quick_cli_raycast_and_alfred_agree_on_order() {
         }
     }
     drop(desktop);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[cfg(unix)]
+#[test]
+fn alfred_empty_response_uses_one_language_for_title_and_hint() {
+    use lumen_core::{config::UiLanguage, Config};
+    let d = scratch("empty");
+    let settings = desktop_data(&d).join("config.json");
+    for (language, title, hint) in [
+        (UiLanguage::English, "No matches", "Try fewer words, or search by meaning with “la”"),
+        (UiLanguage::Simplified, "没有匹配结果", "请减少关键词，或使用“la”按意思搜索。"),
+        (UiLanguage::Traditional, "沒有符合項目", "請減少詞語，或使用「la」按意義搜尋。"),
+    ] {
+        Config { language, ..Default::default() }.save(&settings).unwrap();
+        let result = configured(&d, &["--alfred", "s", "--", "--json"]);
+        assert_eq!(result, serde_json::json!({
+            "items": [{"title": title, "subtitle": hint, "valid": false}],
+            "skipknowledge": true
+        }));
+    }
     let _ = std::fs::remove_dir_all(d);
 }
 

@@ -19,6 +19,7 @@ The self-check verifies `lumen --version`, `lumen --help`, one JSON search respo
 - `Search Files`, `lf` and `lumen search` use the same keyword query. `Search Files by Meaning`, `la` and `lumen ask` use the same meaning query.
 - `--` preserves a query that begins with `--` and keeps flags out of the query.
 - Results preserve the CLI's relevance order. Raycast uses `--json`, while Alfred uses `--alfred` Script Filter JSON.
+- With `--json`, `search`, `s` and `ask` write one compact JSON document followed by a newline. Parse the document as JSON. Line breaks within file names and snippets are escaped.
 - Empty results are shown as **No matches** with a suggestion to try fewer words or use meaning search.
 - A failed command uses the `lumen: ...` prefix. Raycast displays the command error, Alfred returns an invalid Script Filter item, and the terminal exits non-zero.
 
@@ -41,6 +42,7 @@ Raycast 和 Alfred 使用 `Lumen.app` 中打包的 `lumen` 可执行文件。因
 - `Search Files`、`lf` 和 `lumen search` 使用相同的关键词查询。`Search Files by Meaning`、`la` 和 `lumen ask` 使用相同的意思查询。
 - `--` 会保留以 `--` 开头的查询，并避免把查询内容当成选项。
 - 结果保留 CLI 的相关性顺序。Raycast 使用 `--json`，Alfred 使用 `--alfred` Script Filter JSON。
+- `search`、`s` 和 `ask` 使用 `--json` 时输出一个紧凑的 JSON 文档，末尾附加换行符。请按 JSON 解析，文件名和片段中的换行符会被转义。
 - 没有结果时显示 **No matches**，并建议减少词语或使用按意思搜索。
 - 命令失败时使用 `lumen: ...` 前缀。Raycast 显示命令错误，Alfred 返回无效的 Script Filter 项目，终端以非零状态退出。
 
@@ -63,5 +65,6 @@ Raycast 和 Alfred 使用 `Lumen.app` 中打包的 `lumen` 可執行檔。因此
 - `Search Files`、`lf` 和 `lumen search` 使用相同的關鍵字查詢。`Search Files by Meaning`、`la` 和 `lumen ask` 使用相同的意義查詢。
 - `--` 會保留以 `--` 開頭的查詢，並避免把查詢內容當成選項。
 - 結果保留 CLI 的相關性順序。Raycast 使用 `--json`，Alfred 使用 `--alfred` Script Filter JSON。
+- `search`、`s` 和 `ask` 使用 `--json` 時輸出一份精簡的 JSON 文件，結尾附加換行字元。請依 JSON 格式解析，檔名和片段中的換行字元會經過跳脫處理。
 - 沒有結果時顯示 **No matches**，並建議減少詞語或使用按意義搜尋。
 - 命令失敗時使用 `lumen: ...` 前綴。Raycast 顯示命令錯誤，Alfred 返回無效的 Script Filter 項目，終端以非零狀態退出。
