@@ -5,10 +5,15 @@ The repository's app/ui browser preview is the source of truth for the copy,
 sample paths, colors and component states.  This small renderer uses those
 same values to produce deterministic raster previews in environments without
 the macOS WebKit window or a browser binary.
+
+Use `python3 scripts/render_readme_assets.py --covers-only` for the two covers
+and their contact sheet. Requires NumPy, Pillow, DejaVu Sans and Noto Sans CJK
+at the paths below. The full render also uses FFmpeg for the demo.
 """
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs" / "assets"
 SHOTS = ROOT / "docs" / "screenshots"
 W, H = 1600, 1031
+COVER_SIZE = (1600, 900)
 
 BG = (11, 11, 20)
 PANEL = (31, 29, 48)
@@ -523,7 +529,246 @@ def save_jpg(im, path, quality=88):
     im.convert("RGB").save(path, "JPEG", quality=quality, optimize=True, progressive=True)
 
 
+def cover_background():
+    """A tilted ring of light echoes the lens in Lumen's app icon."""
+    w, h = COVER_SIZE
+    y, x = np.mgrid[:h, :w].astype(np.float32)
+    dx, dy = x - 1190, y - 330
+    u, v = (dx * .89 - dy * .454) / 602, (dx * .454 + dy * .89) / 324
+    radius = np.hypot(u, v)
+    # A wide band of reflected light with a sharp outer rim and a softer
+    # inner edge. Fade both into the dark space reserved for the headline.
+    band = np.exp(-((radius - .91) / .19) ** 2) * .43
+    band += np.exp(-abs(radius - 1) * 26) * .56
+    band += np.exp(-abs(radius - 1) * 260) * .72
+    band += np.exp(-abs(radius - .79) * 100) * .26
+    band *= np.clip((x - 590) / 300, 0, 1) * (.82 + .18 * v)
+    violet = np.exp(-((x - 860) / 570) ** 2 - ((y - 235) / 485) ** 2)
+    peach = np.exp(-((x - 1550) / 400) ** 2 - ((y - 282) / 330) ** 2)
+    mix = np.clip((x + .32 * y - 945) / 630, 0, 1)
+    # A pair of small highlights on the rim echo the spark in the search mark.
+    glint = np.zeros_like(radius)
+    for cx, cy, size in [(998, 65, 40), (1162, 690, 26)]:
+        sx, sy = np.abs(x - cx) / size, np.abs(y - cy) / size
+        glint += 65 * np.exp(-sx**2 - sy**2)
+        glint += 255 * np.exp(-3 * (sx**.5 + sy**.5)**2)
+    # Fixed, monochrome dither keeps the dark gradients smooth after encoding.
+    grain = np.random.default_rng(92).standard_normal(x.shape, dtype=np.float32) * 1.4
+    rgb = np.empty((h, w, 3), dtype=np.uint8)
+    for i, (cold, warm) in enumerate(zip(ACCENT, ACCENT_2)):
+        channel = BG[i] + violet * (52, 35, 127)[i] + peach * (157, 63, 68)[i]
+        channel += band * (cold + (warm - cold) * mix)
+        rgb[:, :, i] = np.clip(channel + glint + grain, 0, 255)
+    return Image.fromarray(rgb)
+
+
+def cover_gradient(size):
+    """The three color stops of --accent-grad in app/ui/styles.css."""
+    stops = np.array([ACCENT, (192, 139, 255), ACCENT_2])
+    xs = np.linspace(0, 1, size[0])
+    colors = [np.interp(xs, [0, .45, 1], channel) for channel in stops.T]
+    strip = np.stack(colors, axis=1).astype(np.uint8)
+    return Image.fromarray(strip[None, :, :]).resize(size)
+
+
+def cover_font(size, zh, bold=False):
+    # The Simplified Chinese face is at index 2 in the Noto CJK collections.
+    if zh:
+        return ImageFont.truetype(CJK_BOLD if bold else CJK_REG, size, index=2)
+    return fnt(size, bold)
+
+
+def cover_heading(im, zh):
+    with Image.open(ROOT / "app/src-tauri/icons/icon.png") as icon:
+        icon = icon.resize((104, 104), Image.Resampling.LANCZOS)
+        im.paste(icon, (70, 55), icon)
+    d = ImageDraw.Draw(im)
+    label = "macOS 文件搜索" if zh else "File search for macOS"
+    font = cover_font(26, zh)
+    d.text((184, 105 if zh else 107), label, TEXT, font, anchor="lm")
+    separator = 184 + round(font.getlength(label)) + 25
+    d.line((separator, 94, separator, 120), fill=LINE_2, width=2)
+    text(d, (separator + 24, 107), "v0.9.2", 25, FOCUS, mono=True, anchor="lm")
+
+    # Set the two lines by their visible bounds, with tighter display tracking.
+    font = fnt(166, bold=True)
+    for word, top in [("Lumen", 199), ("Finder", 347)]:
+        mask = Image.new("L", (680, 180))
+        md = ImageDraw.Draw(mask)
+        for i, char in enumerate(word):
+            md.text((font.getlength(word[:i]) - 9 * i, 150), char, 255, font, anchor="ls")
+        mask = mask.crop(mask.getbbox())
+        fill = cover_gradient(mask.size) if word == "Finder" else TEXT
+        im.paste(fill, (82, top, 82 + mask.width, top + mask.height), mask)
+
+    lines = ("你的所有文件，", "一键直达") if zh else ("every file you own,", "one keystroke away")
+    font = cover_font(49, zh)
+    for i, line in enumerate(lines):
+        d.text((80, 557 + i * 62), line, (232, 229, 249), font, anchor="lm")
+
+
+def cover_symbol(im, xy, name, color, size=32):
+    """Small line icons on a common grid, downsampled for smooth strokes."""
+    tile = Image.new("RGBA", (96, 96))
+    d = ImageDraw.Draw(tile)
+
+    def line(*points):
+        d.line(points, color, 7, joint="curve")
+
+    def star(x, y, r):
+        k = r * .28
+        d.polygon([(x, y-r), (x+k, y-k), (x+r, y), (x+k, y+k),
+                   (x, y+r), (x-k, y+k), (x-r, y), (x-k, y-k)], color)
+
+    if name == "pinyin":
+        text(d, (48, 53), "Ā", 82, color, bold=True, anchor="mm")
+    elif name == "ocr":
+        for x, y in [(10, 10), (86, 10), (10, 86), (86, 86)]:
+            line((30 if x == 10 else 66, y), (x, y), (x, 30 if y == 10 else 66))
+        line((25, 38), (71, 38))
+        line((25, 58), (59, 58))
+    elif name == "meaning":
+        star(38, 54, 40)
+        star(74, 21, 19)
+    elif name == "privacy":
+        d.arc((27, 8, 69, 64), 180, 360, color, 7)
+        rounded(d, (16, 35, 80, 87), 11, None, color, 7)
+        line((48, 53), (48, 69))
+    elif name == "keyboard":
+        rounded(d, (3, 16, 93, 80), 9, None, color, 6)
+        for x in range(20, 80, 14):
+            for y in [34, 49]:
+                d.ellipse((x-3, y-3, x+3, y+3), color)
+        line((29, 65), (67, 65))
+    elif name == "search":
+        d.ellipse((12, 12, 70, 70), outline=color, width=8)
+        line((62, 62), (86, 86))
+        star(41, 41, 18)
+    elif name == "video":
+        d.polygon([(27, 10), (85, 48), (27, 86)], color)
+    elif name == "pdf":
+        line((21, 87), (21, 9), (55, 9), (76, 30), (76, 87), (18, 87))
+        line((54, 10), (54, 32), (76, 32))
+        for y in [50, 66]:
+            line((35, y), (62, y))
+    elif name == "image":
+        rounded(d, (5, 12, 91, 84), 13, None, color, 7)
+        d.ellipse((22, 28, 38, 44), color)
+        line((11, 74), (32, 55), (45, 67), (68, 41), (88, 61))
+    tile = tile.resize((size, size), Image.Resampling.LANCZOS)
+    im.paste(tile, xy, tile)
+
+
+def cover_features(im, zh):
+    features = [
+        ("pinyin", "Pinyin search", "拼音搜索", (182, 166, 255)),
+        ("ocr", "Full-text & OCR", "全文搜索与 OCR", (199, 155, 255)),
+        ("meaning", "Search by meaning", "按意思搜索", (232, 155, 238)),
+        ("privacy", "On-device private", "索引仅存本机", (255, 161, 174)),
+        ("keyboard", "Keyboard-first", "键盘优先", FOCUS),
+    ]
+    d = ImageDraw.Draw(im)
+    font = cover_font(28 if zh else 25, zh)
+    labels = [cn if zh else en for _, en, cn, _ in features]
+    widths = [font.getlength(label) for label in labels]
+    x, y, gap = 82, 791, 14
+    # Distribute the space left by each translation across all five pills.
+    extra = (im.width - 2*x - gap*(len(labels) - 1) - sum(widths)) / len(labels)
+    pad = (extra - 44) / 2
+    for (symbol, _, _, color), label, width in zip(features, labels, widths):
+        end = x + width + extra
+        rounded(d, (round(x), y-34, round(end), y+34), 34, PANEL, LINE_2, 2)
+        cover_symbol(im, (round(x+pad), y-16), symbol, color)
+        d.text((round(x+pad+44), y-1), label, TEXT, font, anchor="lm")
+        x = end + gap
+
+
+def cover_quick_search(im, zh):
+    """A larger-type mockup of app/ui/quick.css, using fictional travel files."""
+    x, y, w, h = 708, 143, 810, 488
+    glass = im.crop((x, y, x+w, y+h)).filter(ImageFilter.GaussianBlur(44))
+    panel = Image.blend(Image.new("RGB", (w, h), (17, 16, 30)), glass, .15)
+    d = ImageDraw.Draw(panel, "RGBA")
+    rounded(d, (0, 0, w-1, h-1), 34, None, (245, 238, 255, 135), 2)
+
+    mark = Image.new("L", (56, 56))
+    rounded(ImageDraw.Draw(mark), (0, 0, 55, 55), 16, 255)
+    panel.paste(cover_gradient(mark.size), (34, 27), mark)
+    cover_symbol(panel, (40, 33), "search", "white", 44)
+    query = "北海道" if zh else "Hokkaido"
+    query_font = cover_font(40, zh)
+    d.text((115, 52 if zh else 54), query, TEXT, query_font, anchor="lm")
+    caret = 120 + round(query_font.getlength(query))
+    d.line((caret, 34, caret, 77), FOCUS, 3)
+    d.text((w-36, 55), "3 个结果" if zh else "3 results", TEXT_2, cover_font(21, zh), anchor="rm")
+    for top in (109, 420):
+        d.line((0, top, w, top), (255, 255, 255, 52), 2)
+
+    rows = [
+        ("video", "旅行" if zh else " trip", "mov", "影片" if zh else "Movies", "1.8 GB"),
+        ("pdf", "行程单" if zh else " itinerary", "pdf", "文稿" if zh else "Documents", "2.8 MB"),
+        ("image", "雪景" if zh else " in winter", "jpg", "图片" if zh else "Pictures", "5.2 MB"),
+    ]
+    name_font = cover_font(27, zh, bold=True)
+    match_end = 130 + round(name_font.getlength(query))
+    folder_font = cover_font(20, zh)
+    for i, (kind, suffix, ext, folder, size) in enumerate(rows):
+        cy = 168 + i * 96
+        if i == 0:
+            rounded(d, (14, cy-47, w-15, cy+47), 18, (*ACCENT, 68), (*ACCENT, 185), 2)
+        color = KIND[kind]
+        rounded(d, (36, cy-30, 94, cy+28), 15, (*color, 42), (*color, 130), 2)
+        cover_symbol(panel, (49, cy-21), kind, color)
+        rounded(d, (60, cy+10, 106, cy+31), 6, color)
+        text(d, (83, cy+20), ext.upper(), 13, BG, bold=True, anchor="mm")
+        d.text((130, cy-15), query, (196, 181, 255), name_font, anchor="lm")
+        d.text((match_end, cy-15), f"{suffix}.{ext}", TEXT, name_font, anchor="lm")
+        d.text((130, cy+18), folder, TEXT_2, folder_font, anchor="lm")
+        text(d, (w-36, cy), size, 20, TEXT_2, anchor="rm")
+
+    hint_font = cover_font(19, zh)
+    hints = ["打开", "在访达中显示", "全部结果"] if zh else ["Open", "Show in Finder", "All results"]
+    last = w - 36 - round(hint_font.getlength(hints[-1])) - 30 - text_width(d, "⌘O", 19)
+    for left, key, label in zip([36, 212, last], ["↵", "⌘↵", "⌘O"], hints):
+        right = left + text_width(d, key, 19) + 20
+        rounded(d, (left, 438, right, 471), 7, (255, 255, 255, 14), LINE_2, 1)
+        text(d, ((left+right)/2, 454), key, 19, TEXT, anchor="mm")
+        d.text((right+10, 454), label, TEXT_2, hint_font, anchor="lm")
+
+    mask = Image.new("L", (w, h))
+    rounded(ImageDraw.Draw(mask), (0, 0, w-1, h-1), 34, 255)
+    shadow = Image.new("L", im.size)
+    shadow.paste(170, (x, y+26, x+w, y+26+h), mask)
+    im.paste((5, 4, 18), (0, 0, *im.size), shadow.filter(ImageFilter.GaussianBlur(35)))
+    im.paste(panel, (x, y), mask)
+
+
+def render_covers():
+    background = cover_background()
+    # Stack at typical README width so the two localizations can be compared.
+    sheet = Image.new("RGB", (1000, 1140), PANEL)
+    for i, lang in enumerate(("en", "zh")):
+        im = background.copy()
+        zh = lang == "zh"
+        cover_heading(im, zh)
+        cover_quick_search(im, zh)
+        cover_features(im, zh)
+        path = ASSETS / f"cover-{lang}.jpg"
+        save_jpg(im, path, 93)
+        with Image.open(path) as saved:
+            sheet.paste(saved.resize((960, 540), Image.Resampling.LANCZOS), (20, 20+i*560))
+    save_jpg(sheet, ASSETS / "cover-preview.jpg", 91)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--covers-only", action="store_true",
+                        help="Render only the English and Chinese covers and their preview")
+    args = parser.parse_args()
+    render_covers()
+    if args.covers_only:
+        return
+
     ASSETS.mkdir(parents=True, exist_ok=True)
     SHOTS.mkdir(parents=True, exist_ok=True)
     # Keep the established wide hero proportion while the detailed screen

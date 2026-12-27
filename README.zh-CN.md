@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero.jpg" alt="Lumen — 散落各处的文件，一次全部找回来" width="100%">
+  <img src="docs/assets/cover-zh.jpg" alt="Lumen Finder v0.9.2，macOS 文件搜索工具。你的所有文件，一键直达。快速搜索示意窗口显示了三个与「北海道」匹配的文件。" width="100%">
 </p>
 
 <p align="center">
@@ -85,12 +85,12 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 </tr>
 <tr>
 <td><img src="docs/screenshots/v092-quick-zh.jpg" alt="带键盘选中结果的快速搜索小窗"><p align="center"><sub>键盘选择结果的快速搜索</sub></p></td>
-<td></td>
+<td><img src="docs/assets/hero.jpg" alt="主窗口搜索「contract」，选中 Contract — Northwind.pdf 并显示正文片段"><p align="center"><sub>文件搜索与正文片段</sub></p></td>
 </tr>
 </table>
 
 截图和动画使用 `app/ui` 浏览器预览 fixture 及虚构示例文件，不包含真实文件路径。
-供复核的预览拼图见 [docs/assets/preview-sheet.jpg](docs/assets/preview-sheet.jpg)。
+查看[中英文封面拼图](docs/assets/cover-preview.jpg)或[截图预览拼图](docs/assets/preview-sheet.jpg)。
 
 ## 搜索语法
 

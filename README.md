@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero-en.jpg" alt="Lumen — every file you own, one keystroke away" width="100%">
+  <img src="docs/assets/cover-en.jpg" alt="Lumen Finder v0.9.2 for macOS — every file you own, one keystroke away. A Quick Search mockup shows three results for Hokkaido." width="100%">
 </p>
 
 <p align="center">
@@ -74,12 +74,12 @@ Opening an online-only iCloud or cloud-provider file in Finder can make macOS do
 </tr>
 <tr>
 <td><img src="docs/screenshots/v092-quick-en.jpg" alt="Keyboard-first Quick Search panel with an active result"><p align="center"><sub>Quick Search with keyboard selection</sub></p></td>
-<td></td>
+<td><img src="docs/assets/hero-en.jpg" alt="Search results for “contract” with Contract — Northwind.pdf selected and a snippet of its text visible"><p align="center"><sub>File search with text snippets</sub></p></td>
 </tr>
 </table>
 
 Screenshots and the animation use the `app/ui` browser-preview fixture with fictional sample files. No real file paths are included.
-A review contact sheet is available at [docs/assets/preview-sheet.jpg](docs/assets/preview-sheet.jpg).
+Preview the [English and Chinese covers](docs/assets/cover-preview.jpg) or the [screenshot contact sheet](docs/assets/preview-sheet.jpg).
 
 ## Search syntax
 
