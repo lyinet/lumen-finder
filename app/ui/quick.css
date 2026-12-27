@@ -22,7 +22,11 @@ body.quick-body:not(.browser) .qp { width: 100%; border-radius: 16px; box-shadow
 
 .qp-list:not(:empty) { border-top: 1px solid var(--line); padding: 6px; }
 .qp-label { padding: 6px 12px 4px; font-size: 11px; color: var(--text-3); font-weight: 600; letter-spacing: .02em; }
-.qp-empty { padding: 18px; text-align: center; color: var(--text-3); }
+.qp-empty { display: grid; gap: 5px; padding: 18px; text-align: center; color: var(--text-3); }
+.qp-empty b { color: var(--text-2); font-weight: 600; }
+.qp-empty span { font-size: 11.5px; line-height: 1.45; }
+.qp-empty button { justify-self: center; margin-top: 6px; padding: 5px 10px; border-radius: 7px; color: var(--text-2); border: 1px solid var(--line-2); background: var(--panel); font-size: 11.5px; }
+.qp-empty button:hover { color: var(--text); border-color: var(--accent); }
 .qr { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 12px; padding: 7px 12px; border-radius: 10px; }
 .qr.on { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .qr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; background: var(--panel-2); }

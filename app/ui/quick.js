@@ -2,6 +2,7 @@
 // middle of the screen. Return opens, ⌘Return reveals, and ⌘O shows every
 // result in the main window. Esc (or clicking away) hides it.
 import { keywordRequest } from './search.js'
+import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, cloudPath } from './common.js'
@@ -11,7 +12,20 @@ if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
 const q = $('#qq'), list = $('#ql'), foot = $('#qfoot')
 const ROWS = 8
-let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0
+let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null
+
+function mergeTaskSnapshot(tasks) {
+  if (!snapshot) return
+  snapshot.tasks = tasks
+  snapshot.scanning = ['running', 'stopping'].includes(tasks.scan?.status)
+  const scanFiles = tasks.scan?.progress?.files_indexed ?? tasks.scan?.report?.files
+  if (typeof scanFiles === 'number') snapshot.status.files = Math.max(snapshot.status.files || 0, scanFiles)
+  const contentFiles = tasks.content?.progress?.done ?? tasks.content?.report?.with_text
+  if (typeof contentFiles === 'number') snapshot.status.content_files = Math.max(snapshot.status.content_files || 0, contentFiles)
+  const meaningFiles = tasks.semantic?.progress?.done ?? tasks.semantic?.report?.embedded
+  if (typeof meaningFiles === 'number') snapshot.semanticFiles = Math.max(snapshot.semanticFiles || 0, meaningFiles)
+  draw()
+}
 
 const shortPath = p => !home || !p.startsWith(home) ? p
   : p.slice(home.length).startsWith('/Library/Mobile Documents/com~apple~CloudDocs') ? T.icloud_drive + p.slice(home.length + 45)
@@ -21,7 +35,8 @@ function row(f, terms, i) {
   const sub = f.snippet
     ? `<span class="qs"><b>${f.kind === 'image' || f.ocr ? T.in_image : T.in_text}</b>${highlight(f.snippet, terms)}</span>`
     : `<span>${esc(shortPath(f.parent))}</span>`
-  return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, shortPath(f.parent)))}" data-i="${i}">
+  const offlineLabel = f.offline ? ` · ${T.offline_tip((f.path.match(/^\/Volumes\/([^/]+)/) || [])[1] || f.parent)}` : ''
+  return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, shortPath(f.parent)) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="qt"><div class="qn">${highlight(f.name, terms)}</div><div class="qsub">${sub}</div></div>
     <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${ago(f.mtime)}` : `${bytes(f.size)} · ${ago(f.mtime)}`}</div></div>`
@@ -30,7 +45,18 @@ function row(f, terms, i) {
 function draw() {
   const terms = q.value.trim().split(/\s+/).filter(Boolean)
   if (!hits.length) {
-    list.innerHTML = q.value.trim() ? `<div class="qp-empty">${T.quick_none}</div>` : ''
+    const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query: q.value })
+    if (stateInfo) {
+      const copy = {
+        'index-empty': ['index_empty_title', 'index_empty_sub'], scanning: ['scanning_empty_title', 'scanning_empty_sub'],
+        permission: ['permission_empty_title', 'permission_empty_sub'], scope: ['scope_empty_title', 'scope_empty_sub'],
+        'scan-error': ['scan_error_title', 'scan_error_sub'], 'content-pending': ['content_pending_title', 'content_pending_sub'],
+        'content-error': ['content_error_title', 'content_error_sub'], 'no-results': ['no_results', 'no_results_sub'],
+      }[stateInfo.id] || ['quick_none', 'no_results_sub']
+      list.innerHTML = `<div class="qp-empty"><b>${T[copy[0]]}</b><span>${T[copy[1]]}</span><button id="quick-empty-action">${T.quick_open_main}</button></div>`
+      $('#quick-empty-action').onclick = () => api.showInMain(q.value.trim()).catch(actionFailed)
+    } else list.innerHTML = q.value.trim() ? `<div class="qp-empty"><b>${T.quick_none}</b><span>${T.no_results_sub}</span><button id="quick-empty-action">${T.state_action_clear_search}</button></div>` : ''
+    if (!stateInfo && q.value.trim()) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
     q.removeAttribute('aria-activedescendant')
   } else {
     list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, terms, i)).join('')
@@ -67,7 +93,8 @@ async function run() {
     if (my !== seq) return
     hits = []; total = 0; sel = 0
     q.removeAttribute('aria-activedescendant')
-    list.innerHTML = `<div class="qp-empty" role="alert">${esc(T.search_error)}</div>`
+    list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
+    $('#quick-retry').onclick = run
     foot.hidden = true; $('#qtook').textContent = ''; fit()
     return
   }
@@ -83,7 +110,7 @@ async function openSel(reveal, preview = false) {
     else if (reveal) await api.reveal(f.path)
     else await api.open(f.path)
     if (!preview) hide()
-  } catch { await run(); actionFailed() }
+  } catch { await run(); if (f.offline) $('#qtook').textContent = T.offline_action; else actionFailed() }
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
@@ -131,14 +158,18 @@ function summon() {
     if (snap) { localize(); draw() }
   })
   // Invalidate in-flight results too. This webview stays alive while hidden.
-  await api.on('app://content-search', () => {
-    hits = []; total = 0; sel = 0; draw(); run()
+  await api.on('app://content-search', enabled => {
+    hits = []; total = 0; sel = 0; if (snapshot) snapshot.config.content_search = enabled; draw(); run()
+  })
+  await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
+  await api.on('index://changed', async () => {
+    try { snapshot = await api.snapshot(); run() } catch { draw() }
   })
   await api.on('app://theme', value => {
     theme = value
     if (snap) applyTheme(theme)
   })
-  snap = await api.snapshot()
+  snap = await api.snapshot(); snapshot = snap
   home = snap.home; applyTheme(theme ?? snap.config.theme); localize()
   await api.on('quick://show', summon)
   // lumen://quick?q=…

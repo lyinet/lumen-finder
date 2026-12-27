@@ -1,4 +1,5 @@
 import { externalSearch, keywordRequest } from './search.js'
+import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
@@ -135,11 +136,12 @@ function rowHTML(f, terms = [], i = 0, extra = '') {
   const vol = f.offline ? volName(f.path) : null
   const searchRow = state.view === 'search'
   const label = T.aria_file_result(f.name, shortPath(f.parent))
+  const offlineLabel = vol ? ` · ${T.offline_tip(vol)}` : ''
   const id = searchRow ? `id="result-${i}"` : ''
   const sub = f.snippet
     ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${highlight(f.snippet, terms)}</span></div>`
     : `<div class="path"><span>${esc(shortPath(f.parent))}</span></div>`
-  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label)}"${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
+  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${vol ? ` title="${esc(T.offline_tip(vol))}"` : ''}${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${highlight(f.name, terms)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
     <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${ago(f.mtime)}</div>${extra}</div>`
@@ -155,7 +157,7 @@ function provBadge(f) {
 }
 
 function bindRows(container, getList) {
-  container.addEventListener('dblclick', e => { const r = e.target.closest('.row'); if (r) act('open', r.dataset.path) })
+  container.addEventListener('dblclick', e => { const r = e.target.closest('.row'); if (r) act('open', r.dataset.path, r.classList.contains('offline')) })
   container.addEventListener('focusin', e => {
     const r = e.target.closest('.row'); if (!r || !container.contains(r)) return
     if (container.classList.contains('results')) { state.sel = Number(r.dataset.i); moveSel(false) }
@@ -166,14 +168,14 @@ function bindRows(container, getList) {
   })
   container.addEventListener('contextmenu', e => {
     const r = e.target.closest('.row'); if (!r) return
-    e.preventDefault(); menu(e.clientX, e.clientY, r.dataset.path)
+    e.preventDefault(); menu(e.clientX, e.clientY, r.dataset.path, r.classList.contains('offline'))
   })
   container.addEventListener('keydown', e => {
     const r = e.target.closest('.row'); if (!r || e.target.closest('button')) return
-    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); act(e.metaKey ? 'reveal' : 'open', r.dataset.path) }
-    else if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); act('ql', r.dataset.path) }
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); act(e.metaKey ? 'reveal' : 'open', r.dataset.path, r.classList.contains('offline')) }
+    else if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); act('ql', r.dataset.path, r.classList.contains('offline')) }
     else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      e.preventDefault(); e.stopPropagation(); const box = r.getBoundingClientRect(); menu(box.left + 12, box.top + 12, r.dataset.path)
+      e.preventDefault(); e.stopPropagation(); const box = r.getBoundingClientRect(); menu(box.left + 12, box.top + 12, r.dataset.path, r.classList.contains('offline'))
     }
   })
 }
@@ -191,7 +193,7 @@ function viewSearch(v) {
     $('.primary', b).onclick = () => go('settings')
     v.append(b)
   } else if (snap && !snap.fullDiskAccess && !snap.firstRun && !sessionStorage.getItem('fda-later')) {
-    const b = h(`<div class="notice">${ICON.shield}<span>${T.fda_banner}</span><button class="btn small primary">${T.fda_fix}</button><button class="btn small" data-a="later">${T.later}</button></div>`)
+    const b = h(`<div class="notice" role="alert">${ICON.shield}<span>${T.fda_banner}</span><button class="btn small primary">${T.fda_fix}</button><button class="btn small" data-a="later">${T.later}</button></div>`)
     $('.primary', b).onclick = () => grantFda()
     $('[data-a="later"]', b).onclick = () => { sessionStorage.setItem('fda-later', '1'); b.remove() }
     v.append(b)
@@ -223,7 +225,7 @@ function viewSearch(v) {
   renderChips(); moveSeg(); runSearch(true)
 }
 function toggleSemantic(on = !state.semantic) {
-  if (on && !semReady()) { toast(T.sem_unavailable); return }
+  if (on && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
   state.semantic = on; state.kinds.clear(); render()
 }
 function moveSeg() {
@@ -267,7 +269,9 @@ async function runSearch(reset) {
     if (reset) {
       state.hits = []; state.total = 0; state.counts = {}; state.more = false
       renderChips()
-      $('#rows').innerHTML = `<div class="empty">${esc(T.search_error)}</div>`
+      const emptyState = { id: 'search-error', actions: ['retry'] }
+      $('#rows').innerHTML = emptyStateHTML(emptyState)
+      bindEmptyState($('#rows'), emptyState)
       $('#q')?.removeAttribute('aria-activedescendant')
       $('#sel').style.opacity = 0; $('#meta').textContent = ''; $('#count').textContent = ''
     }
@@ -306,22 +310,59 @@ function renderRows(from) {
   if (from === 0) rows.innerHTML = ''
   if (!state.hits.length) {
     $('#q')?.removeAttribute('aria-activedescendant')
-    const tryMeaning = !state.semantic && state.query.trim() && semReady()
-      ? `<div class="tips"><button class="sem-try">${SPARK}${esc(T.sem_try(state.query.trim()))}</button></div>` : ''
-    rows.innerHTML = state.semantic
-      ? (state.query.trim()
-        ? `<div class="empty"><div><div class="orb sem" style="opacity:.4"></div><div class="big">${T.sem_none}</div><div>${T.sem_none_sub}</div></div></div>`
-        : `<div class="empty"><div><div class="orb sem"></div><div class="big">${T.sem_empty_title}</div><div>${T.sem_empty_sub}</div>
-            <div class="tips">${T.sem_tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`)
-      : state.query || state.kinds.size
-      ? `<div class="empty"><div><div class="orb" style="opacity:.4"></div><div class="big">${T.no_results}</div><div>${state.scanning ? T.scan_partial : T.no_results_sub}</div>${tryMeaning}</div></div>`
-      : emptyHTML()
-    rows.querySelectorAll('.tips button:not(.sem-try)').forEach(b => b.onclick = () => { const q = $('#q'); q.value = b.textContent; q.dispatchEvent(new Event('input')) })
-    const st = $('.sem-try', rows); if (st) st.onclick = () => toggleSemantic(true)
+    const stateInfo = deriveEmptyState({ snapshot: state.snapshot, tasks: state.tasks, query: state.query, hasFilter: state.kinds.size > 0, semantic: state.semantic })
+    if (stateInfo) {
+      const tryMeaning = !state.semantic && state.query.trim() && semReady()
+        ? `<div class="tips"><button class="sem-try">${SPARK}${esc(T.sem_try(state.query.trim()))}</button></div>` : ''
+      rows.innerHTML = emptyStateHTML(stateInfo, tryMeaning)
+      bindEmptyState(rows, stateInfo)
+    } else if (state.semantic) {
+      rows.innerHTML = `<div class="empty"><div><div class="orb sem"></div><div class="big">${T.sem_empty_title}</div><div>${T.sem_empty_sub}</div>
+          <div class="tips">${T.sem_tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`
+      rows.querySelectorAll('.tips button').forEach(b => b.onclick = () => { const q = $('#q'); q.value = b.textContent; q.dispatchEvent(new Event('input')) })
+    } else rows.innerHTML = emptyHTML()
     $('#sel').style.opacity = 0; return
   }
   rows.insertAdjacentHTML('beforeend', state.hits.slice(from).map((f, i) => rowHTML(f, terms, from + i)).join(''))
   moveSel(false)
+}
+const EMPTY_COPY = {
+  'index-empty': ['index_empty_title', 'index_empty_sub'], scanning: ['scanning_empty_title', 'scanning_empty_sub'],
+  permission: ['permission_empty_title', 'permission_empty_sub'], scope: ['scope_empty_title', 'scope_empty_sub'],
+  'scan-error': ['scan_error_title', 'scan_error_sub'], 'content-pending': ['content_pending_title', 'content_pending_sub'],
+  'content-error': ['content_error_title', 'content_error_sub'], 'semantic-pending': ['semantic_pending_title', 'semantic_pending_sub'],
+  'semantic-error': ['semantic_error_title', 'semantic_error_sub'], 'semantic-unavailable': ['semantic_unavailable_title', 'semantic_unavailable_sub'],
+  'semantic-no-results': ['sem_none', 'sem_none_sub'], 'search-error': ['search_error_title', 'search_error_sub'],
+  'no-results': ['no_results', 'no_results_sub'],
+}
+const EMPTY_ACTIONS = {
+  'start-scan': 'state_action_start', 'retry-index': 'state_action_retry_index', progress: 'state_action_progress', 'grant-access': 'state_action_grant',
+  'choose-folder': 'state_action_folder', retry: 'retry', settings: 'state_action_settings', keywords: 'state_action_keywords',
+  'clear-filters': 'state_action_clear_filters', 'clear-query': 'state_action_clear_search',
+}
+function emptyStateHTML(stateInfo, extra = '') {
+  const [title, sub] = EMPTY_COPY[stateInfo.id] || EMPTY_COPY['no-results']
+  const actions = (stateInfo.actions || []).map(action => `<button class="btn small ${['start-scan', 'retry-index', 'grant-access', 'choose-folder', 'retry', 'settings'].includes(action) ? 'primary' : ''}" data-empty-action="${action}">${esc(T[EMPTY_ACTIONS[action]])}</button>`).join('')
+  const role = /error|permission|scope/.test(stateInfo.id) ? 'alert' : 'status'
+  const orb = stateInfo.id.startsWith('semantic') ? ' sem' : ''
+  const opacity = stateInfo.id === 'no-results' || stateInfo.id === 'semantic-no-results' ? '.4' : '1'
+  return `<div class="empty state-${stateInfo.id}" role="${role}"><div><div class="orb${orb}" style="opacity:${opacity}"></div><div class="big">${T[title]}</div><div>${T[sub]}</div><div class="empty-actions">${actions}</div>${extra}</div></div>`
+}
+function bindEmptyState(root, stateInfo) {
+  root.querySelectorAll('.tips button:not(.sem-try)').forEach(b => b.onclick = () => { const q = $('#q'); q.value = b.textContent; q.dispatchEvent(new Event('input')) })
+  root.querySelector('.sem-try')?.addEventListener('click', () => toggleSemantic(true))
+  root.querySelectorAll('[data-empty-action]').forEach(button => button.onclick = () => {
+    const action = button.dataset.emptyAction
+    if (action === 'start-scan' || action === 'retry' || action === 'retry-index') return startScan()
+    if (action === 'grant-access') return grantFda()
+    if (action === 'choose-folder' || action === 'settings') return go('settings')
+    if (action === 'progress') {
+      const bar = $('#taskbar')
+      if (bar) { bar.tabIndex = -1; bar.focus({ preventScroll: true }) }
+    } else if (action === 'keywords') toggleSemantic(false)
+    else if (action === 'clear-filters') { state.kinds.clear(); renderChips(); runSearch(true) }
+    else if (action === 'clear-query') { const q = $('#q'); q.value = ''; q.dispatchEvent(new Event('input')); q.focus() }
+  })
 }
 function emptyHTML() {
   const tips = T.tips
@@ -963,7 +1004,7 @@ function updateBanner(u) {
 }
 
 // ------------------------------------------------------------ actions ----
-async function act(what, path) {
+async function act(what, path, offline = false) {
   try {
     if (what === 'open') await api.open(path)
     else if (what === 'reveal') await api.reveal(path)
@@ -971,11 +1012,12 @@ async function act(what, path) {
     else if (what === 'copy') { await navigator.clipboard.writeText(path); toast(T.copied) }
     else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.name_copied) }
   } catch (e) {
+    if (offline || state.hits.find(f => f.path === path)?.offline) { toast(T.offline_action); return }
     if (String(e).includes('moved')) { toast(T.moved); if (state.view === 'search') runSearch(true) }
     else toast(T.action_error)
   }
 }
-function menu(x, y, path) {
+function menu(x, y, path, offline = false) {
   closeMenu()
   menuReturnFocus = document.activeElement
   const m = h(`<div class="menu" id="menu" role="menu" aria-label="${esc(T.aria_menu)}">
@@ -985,7 +1027,7 @@ function menu(x, y, path) {
   document.body.append(m)
   const r = m.getBoundingClientRect()
   m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px'
-  m.onclick = e => { const b = e.target.closest('button'); if (b) { act(b.dataset.a, path); closeMenu() } }
+  m.onclick = e => { const b = e.target.closest('button'); if (b) { act(b.dataset.a, path, offline); closeMenu() } }
   focusMenu(m)
   setTimeout(() => addEventListener('mousedown', closeMenuOutside), 0)
 }
@@ -1406,7 +1448,7 @@ async function boot() {
   // Quick-panel handoff and deep links share the same fresh search state.
   const openLink = link => {
     if (!link) return
-    if (link.mode === 'ask' && !semReady()) { toast(T.sem_unavailable); return }
+    if (link.mode === 'ask' && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
     Object.assign(state, externalSearch(link))
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)
   }
