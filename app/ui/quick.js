@@ -5,7 +5,7 @@ import { keywordRequest } from './search.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
-import { ICON, esc, bytes, ago, highlight, kc, applyTheme, cloudPath } from './common.js'
+import { ICON, esc, bytes, ago, highlight, termsForHighlight, kc, applyTheme, cloudPath } from './common.js'
 import { keyboardAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -43,7 +43,7 @@ function row(f, terms, i) {
 }
 
 function draw() {
-  const terms = q.value.trim().split(/\s+/).filter(Boolean)
+  const terms = termsForHighlight(q.value)
   if (!hits.length) {
     const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query: q.value })
     if (stateInfo) {
@@ -105,12 +105,13 @@ const actionFailed = () => { $('#qtook').textContent = T.action_error }
 const hide = () => api.quickHide().catch(actionFailed)
 async function openSel(reveal, preview = false) {
   const f = hits[sel]; if (!f) return
+  if (f.offline) { $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; return }
   try {
     if (preview) await api.quickLook(f.path)
     else if (reveal) await api.reveal(f.path)
     else await api.open(f.path)
     if (!preview) hide()
-  } catch { await run(); if (f.offline) $('#qtook').textContent = T.offline_action; else actionFailed() }
+  } catch { await run(); if (f.offline) $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; else actionFailed() }
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 

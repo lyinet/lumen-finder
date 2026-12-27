@@ -3,7 +3,7 @@ import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
-import { ICON, esc, bytes, ago, highlight, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
+import { ICON, esc, bytes, ago, highlight, termsForHighlight, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { keyboardAction, moveSelection } from './keyboard.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
@@ -303,7 +303,7 @@ async function fetchResults(reset, seq) {
 async function loadMore() { if (state.loading) return; state.loading = true; state.offset = state.hits.length; await runSearch(false); state.loading = false }
 
 function renderRows(from) {
-  const rows = $('#rows'), terms = state.semantic ? [] : state.query.trim().split(/\s+/)
+  const rows = $('#rows'), terms = state.semantic ? [] : termsForHighlight(state.query)
   $('#meta').textContent = state.semantic
     ? (state.learning ? T.sem_learning(fmt(state.learning.done), fmt(state.learning.total)) : state.query ? T.sem_matches(fmt(state.total), (state.took / 1000).toFixed(1)) : '')
     : state.query || state.kinds.size ? T.matches(fmt(state.total), (state.took / 1000).toFixed(1)) : ''
@@ -1049,6 +1049,8 @@ async function checkForUpdate(manual = false) {
 
 // ------------------------------------------------------------ actions ----
 async function act(what, path, offline = false) {
+  const unavailable = offline || state.hits.find(f => f.path === path)?.offline
+  if (unavailable && ['open', 'reveal', 'ql'].includes(what)) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
   try {
     if (what === 'open') await api.open(path)
     else if (what === 'reveal') await api.reveal(path)
@@ -1056,7 +1058,7 @@ async function act(what, path, offline = false) {
     else if (what === 'copy') { await navigator.clipboard.writeText(path); toast(T.copied) }
     else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.name_copied) }
   } catch (e) {
-    if (offline || state.hits.find(f => f.path === path)?.offline) { toast(T.offline_action); return }
+    if (unavailable) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
     if (String(e).includes('moved')) { toast(T.moved); if (state.view === 'search') runSearch(true) }
     else toast(T.action_error)
   }

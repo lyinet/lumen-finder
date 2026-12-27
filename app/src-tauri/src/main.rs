@@ -10,7 +10,7 @@ mod tasks;
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
-use lumen_core::config::UiLanguage;
+use lumen_core::config::{volume_offline, UiLanguage};
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
     index_content, index_semantic, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, Suggestion,
@@ -1153,6 +1153,12 @@ fn relaunch(app: AppHandle) {
 /// moved while Lumen was closed is dropped from the index so it never shows
 /// up again, and the UI is told why the action did nothing.
 fn existing(state: &AppState, path: &str) -> Res<()> {
+    // An ejected external volume is an indexed, searchable file state. Do not
+    // pass it through the moved-file cleanup path, which would delete the row
+    // just because Quick Look or Finder cannot reach it right now.
+    if volume_offline(Path::new(path)) {
+        return Err("offline".into());
+    }
     if Path::new(path).exists() {
         Ok(())
     } else {

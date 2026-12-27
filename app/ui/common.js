@@ -38,12 +38,31 @@ function foldMap(s) {
   }
   return { text, from }
 }
-export function highlight(name, terms) {
-  // Matched on the plain name, escaped piece by piece: matching the escaped
-  // text marked inside entities ("amp" in &amp;) and inside the <mark> tags
-  // an earlier word had added ("mark").
-  name = String(name)
-  const words = terms.filter(t => !t.includes(':') && !/^[<>]/.test(t)).map(t => t.replace(/"/g, '')).filter(Boolean)
+function normalizedTerms(terms, keepSyntax = false) {
+  return (Array.isArray(terms) ? terms : [terms]).map(t => String(t ?? '').replaceAll('"', '').normalize('NFC'))
+    .filter(t => t && (keepSyntax || (!t.includes(':') && !t.includes('：'))) && !/^[<>＜＞]/.test(t))
+}
+/** Terms shown in a result are the free-text part of the query. Name filters
+ * keep their value because that value is visible in the filename. */
+export function termsForHighlight(query) {
+  const tokens = String(query ?? '').normalize('NFC').replace(/[“”]/g, '"').match(/(?:[^"\s]+)?"[^"]*"?|[^"\s]+/g) || []
+  const terms = []
+  for (const token of tokens) {
+    const plain = token.replaceAll('"', '')
+    if (!plain) continue
+    const keyed = plain.match(/^([^:：]+)[:：](.*)$/)
+    if (keyed) {
+      if (/^(name|名|文件名|檔名|檔案名稱)$/i.test(keyed[1]) && keyed[2]) terms.push(keyed[2])
+      else if (/^(kind|type|类型|類型|is|ext|后缀|後綴|副檔名|in|folder|在|資料夾|cloud|云盘|雲碟|雲端|雲端硬碟|云|雲|after|since|之后|之後|before|until|之前)$/i.test(keyed[1])) continue
+      else terms.push(plain)
+      continue
+    }
+    terms.push(plain)
+  }
+  return normalizedTerms(terms, true)
+}
+function markedCharacters(name, terms) {
+  const words = normalizedTerms(terms, true)
   const on = new Array(name.length).fill(false)
   // Accents do not matter (v0.9: "resume" matches "Résumé"): match on the
   // folded name and mark the original characters each folded one came from.
@@ -55,6 +74,13 @@ export function highlight(name, terms) {
       for (let i = from[at]; i < from[at + fw.length - 1] + 1; i++) on[i] = true
     }
   }
+  return on
+}
+export function highlight(name, terms) {
+  // Match on the plain value, then escape each piece. Escaping the whole
+  // result first would allow a query to mark text inside an HTML entity.
+  name = String(name)
+  const on = markedCharacters(name, terms)
   // The rest of a marked character: the second half of a surrogate pair,
   // or an accent stored decomposed after its letter (folded to nothing).
   for (let i = 1; i < name.length; i++) {
@@ -67,6 +93,49 @@ export function highlight(name, terms) {
     out += on[i] ? `<mark>${esc(name.slice(i, j))}</mark>` : esc(name.slice(i, j)); i = j
   }
   return out
+}
+function stepBack(text, index, count) {
+  while (index > 0 && count-- > 0) {
+    const low = text.charCodeAt(index - 1)
+    index -= low >= 0xdc00 && low <= 0xdfff ? 2 : 1
+  }
+  return index
+}
+function stepForward(text, index, count) {
+  while (index < text.length && count-- > 0) index += text.codePointAt(index) > 0xffff ? 2 : 1
+  return index
+}
+function combiningMarkAt(text, index) {
+  const code = text.codePointAt(index)
+  return code >= 0x300 && code <= 0x36f
+}
+/** Build a bounded snippet around the earliest folded text match. All window
+ * offsets are mapped back to the original UTF-16 string before slicing, so a
+ * composed accent, CJK text or an emoji cannot be cut in the middle. */
+export function textSnippet(body, terms, before = 18, after = 36) {
+  body = String(body ?? '')
+  const words = normalizedTerms(terms, true)
+  const { text, from } = foldMap(body)
+  let match = null
+  for (const word of words) {
+    const needle = foldMap(word).text
+    if (!needle) continue
+    const at = text.indexOf(needle)
+    if (at === -1) continue
+    const start = from[at], endSource = from[at + needle.length - 1]
+    if (!match || start < match.start) match = { start, end: endSource + (body.codePointAt(endSource) > 0xffff ? 2 : 1) }
+  }
+  if (!match) return undefined
+  let start = stepBack(body, match.start, before)
+  let end = stepForward(body, match.end, after)
+  // Keep decomposed accents attached to their base character when a strict
+  // context limit lands on either side of the combining mark.
+  while (start > 0 && combiningMarkAt(body, start)) start = stepBack(body, start, 1)
+  while (end < body.length && combiningMarkAt(body, end)) end = stepForward(body, end, 1)
+  let result = body.slice(start, end).trim()
+  if (start > 0) result = '…' + result
+  if (end < body.length) result += '…'
+  return result
 }
 export const kc = k => `var(--k-${k})`
 

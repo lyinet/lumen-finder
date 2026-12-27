@@ -4,6 +4,7 @@
 
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
+import { textSnippet } from './common.js'
 
 const tauri = window.__TAURI__
 
@@ -281,10 +282,8 @@ function mockBridge() {
     const hits = base.filter(matchKind).sort((a, b) => order(a, b) || a.id - b.id)
     const off = req.offset || 0
     const snip = f => {
-      if (!content || !f.text || terms.every(t => f.name.toLowerCase().includes(t))) return undefined
-      const t = terms.find(t => f.text.toLowerCase().includes(t)); if (!t) return undefined
-      const i = f.text.toLowerCase().indexOf(t), a = Math.max(0, i - 18)
-      return (a ? '…' : '') + f.text.slice(a, i + t.length + 36) + (i + t.length + 36 < f.text.length ? '…' : '')
+      if (!content || !f.text || !terms.length || terms.every(t => textSnippet(f.name, [t]))) return undefined
+      return textSnippet(f.text, terms)
     }
     // Like the core: `ocr` only rides along with a snippet it describes.
     const page = hits.slice(off, off + (req.limit || 60)).map(f => { const snippet = snip(f); return { ...f, offline: !!f.offline, cloud: !!f.cloud, snippet, ocr: !!(snippet && f.ocr) || undefined, text: undefined } })
@@ -432,7 +431,9 @@ function mockBridge() {
     exportDiagnostics: async () => '/Users/lin/Desktop/Lumen-Diagnostics.json',
     fullDiskAccess: async () => (fdaChecks = (fdaChecks || 0) + 1) > 3,
     relaunch: async () => location.reload(),
-    open: async () => {}, reveal: async () => {}, quickLook: async () => {},
+    open: async path => { if (files.find(f => f.path === path)?.offline) throw 'offline' },
+    reveal: async path => { if (files.find(f => f.path === path)?.offline) throw 'offline' },
+    quickLook: async path => { if (files.find(f => f.path === path)?.offline) throw 'offline' },
     pickFolder: async () => `${HOME}/Projects`,
     on: async (e, cb) => { (listeners[e] ||= []).push(cb) },
   }
