@@ -143,9 +143,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 掃描後，概覽、智慧型集合與時間軸共用獨立的小型頁面快取。概覽只需讀取一次即可依分類和資料夾統計檔案，僅保留檔案數最多的八個資料夾。
 
 - **Cold startup / 冷启动 / 冷啟動**
-  **EN** When the index appears cold, Lumen reads ahead within the first 32 MiB to reduce scattered disk reads before the first search. SQLite still runs `PRAGMA quick_check` on the entire index before migration.
-  **简** 如果检测到索引读取较慢，Lumen 会在文件的前 32 MiB 内顺序预读，减少首次搜索前的零散磁盘读取。迁移前仍对整个索引执行 SQLite 的 `PRAGMA quick_check`。
-  **繁** 如果偵測到索引讀取較慢，Lumen 會在檔案的前 32 MiB 內循序預讀，減少首次搜尋前的零散磁碟讀取。移轉前仍對整個索引執行 SQLite 的 `PRAGMA quick_check`。
+  **EN** When SQLite takes at least 2 ms to open the index, Lumen skips the extra random read and starts sequential read-ahead right away. Faster opens still sample the file for cold pages. Read-ahead stays within the first 32 MiB. SQLite checks the entire index before migration.
+  **简** SQLite 打开索引耗时达到 2 毫秒时，Lumen 会省去一次随机抽读，直接顺序预读。打开较快时仍会抽样检查是否有未缓存的页。预读范围仍限于前 32 MiB，迁移前仍由 SQLite 完整校验索引。
+  **繁** SQLite 開啟索引耗時達到 2 毫秒時，Lumen 會省去一次隨機抽讀，直接循序預讀。開啟較快時仍會抽樣檢查是否有未快取的頁面。預讀範圍仍限於前 32 MiB，移轉前仍由 SQLite 完整驗證索引。
 
 - **Startup and search / 启动与搜索 / 啟動與搜尋**
   **EN** Startup checks the last completed scan without recounting files. The main window and quick panel share counts until the index or content search setting changes. Startup statistics and the background integrity check use small, separate page caches. SQLite still runs `PRAGMA quick_check` before migration. Rebuilding the index preserves the OCR setting.

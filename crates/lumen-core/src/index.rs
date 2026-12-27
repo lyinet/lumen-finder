@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 pub const SCHEMA_VERSION: i64 = 3;
 
@@ -667,7 +668,7 @@ impl Index {
         // Read the version before applying WAL and other connection PRAGMAs.
         // A direct open of a future cache must refuse it without changing the
         // cache or its journal mode.
-        let (mut conn, version) = open_startup_probe(&path)?;
+        let (mut conn, version, _) = open_startup_probe(&path)?;
         if !matches!(version, 0..=SCHEMA_VERSION) {
             bail!("unsupported index schema version {version}");
         }
@@ -1113,9 +1114,13 @@ impl Index {
     }
 }
 
-fn open_startup_probe(path: &Path) -> Result<(Connection, i64)> {
+fn open_startup_probe(path: &Path) -> Result<(Connection, i64, Duration)> {
+    // SQLite reads the file header on open. Exclude the version query,
+    // which can wait for a lock or replay the WAL even on a warm file.
+    let start = std::time::Instant::now();
     let conn =
         Connection::open(path).with_context(|| format!("checking index ({})", path.display()))?;
+    let open_time = start.elapsed();
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     // Closing the last handle normally checkpoints and removes WAL sidecars.
     // Leave that work to the regular connection after validation, or keep
@@ -1125,18 +1130,18 @@ fn open_startup_probe(path: &Path) -> Result<(Connection, i64)> {
         true,
     )?;
     let version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    Ok((conn, version))
+    Ok((conn, version, open_time))
 }
 
 fn check_startup(path: &Path) -> Result<Option<RecoveryReason>> {
     // Reopening between these reads can force SQLite to replay a large WAL
     // twice. Check the version first, even if the schema is unreadable.
-    let (mut conn, version) = open_startup_probe(path)?;
+    let (mut conn, version, open_time) = open_startup_probe(path)?;
     if !matches!(version, 0..=SCHEMA_VERSION) {
         return Ok(Some(RecoveryReason::VersionMismatch));
     }
     conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
-    prefetch_for_check(&mut conn);
+    prefetch_for_check(&mut conn, open_time);
     Ok((!check_integrity_conn(&conn)?).then_some(RecoveryReason::Corrupt))
 }
 
@@ -1144,7 +1149,7 @@ fn check_startup(path: &Path) -> Result<Option<RecoveryReason>> {
 /// cold file. Read ahead through SQLite's own VFS before the launch check.
 /// On Unix, closing a separate descriptor for the same file can release
 /// SQLite locks held by this process.
-fn prefetch_for_check(conn: &mut Connection) {
+fn prefetch_for_check(conn: &mut Connection, open_time: Duration) {
     use rusqlite::ffi;
 
     let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
@@ -1173,7 +1178,7 @@ fn prefetch_for_check(conn: &mut Connection) {
         }
         (len, read)
     };
-    prefetch_cold_pages(len, |offset, buf| {
+    prefetch_cold_pages(len, open_time, |offset, buf| {
         let start = std::time::Instant::now();
         // SAFETY: same exclusive connection and VFS file. xRead receives a
         // live writable slice of exactly the requested length (<= 128 KiB).
@@ -1182,24 +1187,36 @@ fn prefetch_for_check(conn: &mut Connection) {
     });
 }
 
-// Probe beyond the header, which the version check has just brought in.
-// A slow 4 KiB read suggests a cache miss. Timing only affects this hint:
-// no bytes or errors from it are used to decide validity, especially when
-// newer pages may be in the WAL. Bound both extra I/O and scratch space.
+// A slow open already suggests a cold header. Avoid a second random
+// disk wait in that case. Otherwise sample beyond the header in case
+// only the first pages are cached. Timing and read errors affect this
+// hint alone. SQLite still checks the database and any committed WAL.
 fn prefetch_cold_pages(
     len: i64,
-    mut read: impl FnMut(i64, &mut [u8]) -> Option<std::time::Duration>,
+    open_time: Duration,
+    mut read: impl FnMut(i64, &mut [u8]) -> Option<Duration>,
 ) {
     const MIB: usize = 1024 * 1024;
+    const FIRST_PROBE: usize = MIB / 4;
+    const SAMPLE: usize = 4096;
     let end = len.clamp(0, 32 * MIB as i64) as usize;
-    let mut sample = [0u8; 4096];
-    for offset in (MIB / 4..=end.saturating_sub(sample.len())).step_by(MIB) {
+    if end < FIRST_PROBE + SAMPLE {
+        return;
+    }
+    // Opening includes connection setup, so use a higher threshold
+    // than for a single VFS read.
+    let mut cold = open_time >= Duration::from_millis(2);
+    let mut sample = [0u8; SAMPLE];
+    for offset in (FIRST_PROBE..=end - SAMPLE).step_by(MIB) {
+        if cold {
+            break;
+        }
         let Some(elapsed) = read(offset as i64, &mut sample) else {
             return;
         };
-        if elapsed < std::time::Duration::from_micros(100) {
-            continue;
-        }
+        cold = elapsed >= Duration::from_micros(100);
+    }
+    if cold {
         let mut buf = vec![0u8; 128 * 1024];
         for pos in (0..end).step_by(buf.len()) {
             let n = buf.len().min(end - pos);
@@ -1207,7 +1224,6 @@ fn prefetch_cold_pages(
                 return;
             }
         }
-        return;
     }
 }
 
@@ -1558,15 +1574,16 @@ pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn prefetch_skips_small_files_and_only_samples_warm_pages() {
-        for len in [-1, 0, 256 * 1024] {
-            prefetch_cold_pages(len, |_, _| panic!("unexpected read"));
+        for len in [-1, 0, 256 * 1024, 260 * 1024 - 1] {
+            for open in [Duration::ZERO, Duration::from_millis(2)] {
+                prefetch_cold_pages(len, open, |_, _| panic!("unexpected read"));
+            }
         }
         let mut probes = 0;
-        prefetch_cold_pages(i64::MAX, |offset, buf| {
+        prefetch_cold_pages(i64::MAX, Duration::from_micros(1999), |offset, buf| {
             assert_eq!(buf.len(), 4096);
             assert_eq!(offset, 256 * 1024 + probes * 1024 * 1024);
             probes += 1;
@@ -1580,7 +1597,7 @@ mod startup_tests {
         for len in [1_500_000, i64::MAX] {
             let mut next = 0;
             let mut sampled = false;
-            prefetch_cold_pages(len, |offset, buf| {
+            prefetch_cold_pages(len, Duration::ZERO, |offset, buf| {
                 if sampled {
                     assert_eq!(offset, next);
                     assert!((1..=128 * 1024).contains(&buf.len()));
@@ -1594,12 +1611,48 @@ mod startup_tests {
         }
         for fail_at in [1, 3] {
             let mut calls = 0;
-            prefetch_cold_pages(i64::MAX, |_, _| {
+            prefetch_cold_pages(i64::MAX, Duration::ZERO, |_, _| {
                 calls += 1;
                 (calls != fail_at).then_some(Duration::from_millis(1))
             });
             assert_eq!(calls, fail_at);
         }
+    }
+
+    #[test]
+    fn slow_open_starts_sequentially_and_honors_the_same_limits() {
+        for len in [260 * 1024, 1_500_000, i64::MAX] {
+            let mut next = 0;
+            let end = len.min(32 * 1024 * 1024);
+            prefetch_cold_pages(len, Duration::from_millis(2), |offset, buf| {
+                assert_eq!(offset, next);
+                assert_eq!(buf.len() as i64, (end - next).min(128 * 1024));
+                next += buf.len() as i64;
+                Some(Duration::ZERO)
+            });
+            assert_eq!(next, end);
+        }
+        let mut calls = 0;
+        prefetch_cold_pages(i64::MAX, Duration::from_secs(1), |offset, _| {
+            assert_eq!(offset, 0);
+            calls += 1;
+            None
+        });
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn fast_open_still_detects_a_partially_cached_file() {
+        let mut offsets = Vec::new();
+        prefetch_cold_pages(3 * 1024 * 1024, Duration::ZERO, |offset, _| {
+            offsets.push(offset);
+            match offsets.len() {
+                1 => Some(Duration::from_micros(99)),
+                2 => Some(Duration::from_micros(100)),
+                _ => None,
+            }
+        });
+        assert_eq!(offsets, [256 * 1024, 1280 * 1024, 0]);
     }
 
     #[test]

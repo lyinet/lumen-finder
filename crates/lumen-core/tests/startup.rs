@@ -118,7 +118,7 @@ fn cold_startup_to_search() {
         let len = usize::try_from(file.metadata().unwrap().len()).unwrap();
         // SAFETY: fd stays open throughout. mincore needs one byte per OS
         // page, rounded up. Never dereference or fault in the mapping.
-        unsafe {
+        let evict = || unsafe {
             let page = libc::sysconf(libc::_SC_PAGESIZE);
             assert!(page > 0 && len > 0);
             let mut pages = vec![0u8; len.div_ceil(page as usize)];
@@ -136,9 +136,19 @@ fn cold_startup_to_search() {
             let rc = libc::mincore(map, len, pages.as_mut_ptr());
             assert_eq!(libc::munmap(map, len), 0);
             assert_eq!(rc, 0);
-            let resident = pages.iter().filter(|&&p| p & 1 != 0).count();
-            assert_eq!(resident, 0, "fixture still cached ({} pages)", pages.len());
+            (pages.iter().filter(|&&p| p & 1 != 0).count(), pages.len())
+        };
+        // Pages may remain pinned briefly after the preceding process
+        // exits. Retry outside the timer, still requiring a cold file.
+        let (mut resident, total) = evict();
+        for _ in 0..2 {
+            if resident == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            resident = evict().0;
         }
+        assert_eq!(resident, 0, "fixture still cached ({total} pages)");
     });
 }
 
