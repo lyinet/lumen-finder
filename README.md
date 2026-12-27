@@ -30,13 +30,15 @@ This repository currently reports version `0.9.2`. The v0.9.2 changes in [CHANGE
 ## What Lumen does
 
 - **Search names and folders** with substrings, English text, Chinese text, full pinyin or pinyin initials.
-- **Search supported document text** after the background reading pass. Text extraction covers plain text, RTF, HTML, Office Open XML, OpenDocument, EPUB and PDF text layers.
-- **Read text in images and scanned PDFs** with the bundled Apple Vision helper when the packaged macOS app has OCR enabled.
-- **Search by meaning** in the beta feature when the bundled helper has a usable Apple language model. macOS may request a language asset for a missing language.
+- **Search during the first scan**. Name and metadata results appear as soon as the first committed rows arrive. Text extraction, OCR, semantic indexing and watcher updates continue as separate cancellable background tasks that respect Pause, battery and Low Power Mode.
+- **Search supported document text and images** after the background reading pass. Text extraction covers plain text, RTF, HTML, Office Open XML, OpenDocument, EPUB and PDF text layers. Apple Vision reads images and scanned PDFs when OCR is enabled.
+- **Search by meaning with hybrid ranking** in the beta feature. A local language model supplies the meaning score while keyword evidence keeps exact and strong name matches near the top. macOS may request a language asset for a missing language.
+- **Use the app with the keyboard and assistive technology**. Main Search and Quick Search expose roving focus, active-result semantics, VoiceOver labels, visible focus, reduced-motion handling and higher-contrast states.
 - **Keep the index current** with incremental scans and a live file watcher. New files become searchable by name as committed rows arrive during the first scan. Text, OCR and meaning indexing continue in the background.
 - **Include iCloud Drive, cloud sync folders and external drives** when enabled. Files that are online-only remain listed with a cloud or offline marker. Lumen does not open them for text, OCR or duplicate hashing.
-- **Review duplicates safely**. Lumen rechecks file identity, timestamps and content before moving selected copies to the Trash. The duplicate scan can be stopped and resumed with completed hashes cached.
-- **Use integrations** through the bundled `lumen` CLI, the `lumen://` URL scheme, the Raycast source in `integrations/raycast`, and the Alfred workflow packaged by CI.
+- **Review duplicates safely and export diagnostics**. Lumen rechecks file identity, timestamps and content before moving selected copies to the Trash. The duplicate scan can be stopped and resumed with completed hashes cached. Diagnostics include app version, index size and recent error categories without file contents, names or paths.
+- **Configure the app in Settings**. Choose language, scan locations, exclusions, search powers, background-work rules, appearance, the Quick Search shortcut and update checks. Updates are checked and installed only after you choose.
+- **Use the three integration entries** through the bundled `lumen` CLI, the Raycast source in `integrations/raycast` and the Alfred workflow packaged by CI. They share the same parser and relevance order. The `lumen://` URL scheme is also available for search, meaning search and Quick Search.
 
 The default scan starts at your home folder and skips system locations, most of `~/Library`, applications, packages, common development caches and hidden files. You can add roots, choose a single folder for a first scan, exclude folders, and exclude file types such as `*.log` in Settings.
 
@@ -54,21 +56,26 @@ Opening an online-only iCloud or cloud-provider file in Finder can make macOS do
 ## Screenshots
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="Search, filter by PDF and choose a result with the keyboard" width="88%">
+  <img src="docs/assets/demo.gif" alt="Type a query, move the active result with the keyboard and open Quick Look" width="88%">
 </p>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/cloud-folders.jpg" alt="Cloud sync folders with a provider badge"><p align="center"><sub>Cloud folders with provider labels</sub></p></td>
-<td width="50%"><img src="docs/screenshots/filter-help.jpg" alt="Search filter help"><p align="center"><sub>Search filter help in the search bar</sub></p></td>
+<td width="50%"><img src="docs/screenshots/v092-first-en.jpg" alt="First scan with name search available while background indexing continues"><p align="center"><sub>First scan with background work</sub></p></td>
+<td width="50%"><img src="docs/screenshots/v092-semantic-en.jpg" alt="Meaning search with hybrid relevance scores for a Hokkaido snow trip"><p align="center"><sub>Meaning search with hybrid ranking</sub></p></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/quick.jpg" alt="Keyboard-first quick search panel"><p align="center"><sub>Quick Search panel</sub></p></td>
-<td><img src="docs/screenshots/settings.jpg" alt="Lumen settings"><p align="center"><sub>Settings for scan scope, privacy and search options</sub></p></td>
+<td><img src="docs/screenshots/v092-settings-en.jpg" alt="Settings with search options, update checks and privacy diagnostics"><p align="center"><sub>Settings, updates and diagnostics</sub></p></td>
+<td><img src="docs/screenshots/v092-empty-en.jpg" alt="Empty search state with clear next-step actions"><p align="center"><sub>Empty state with next steps</sub></p></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/v092-quick-en.jpg" alt="Keyboard-first Quick Search panel with an active result"><p align="center"><sub>Quick Search with keyboard selection</sub></p></td>
+<td></td>
 </tr>
 </table>
 
-Screenshots use preview data.
+Screenshots and the animation use the `app/ui` browser-preview fixture with fictional sample files. No real file paths are included.
+A review contact sheet is available at [docs/assets/preview-sheet.jpg](docs/assets/preview-sheet.jpg).
 
 ## Search syntax
 

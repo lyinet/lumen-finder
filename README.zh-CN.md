@@ -30,13 +30,15 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 ## Lumen 能做什么
 
 - **搜索文件名和文件夹**，支持子串、英文、中文、拼音全拼和拼音首字母。
-- **搜索受支持的文档正文**，正文读取在后台完成，支持纯文本、RTF、HTML、Office Open XML、OpenDocument、EPUB 和 PDF 文字层。
-- **识别图片和扫描版 PDF 中的文字**，打包的 macOS 应用开启 OCR 后使用本机 Apple Vision 辅助程序。
-- **按意思搜索**，这是测试版功能。打包的辅助程序需要可用的 Apple 本机语言模型，缺少语言资源时 macOS 可能请求下载。
+- **首扫期间即可搜索**。首批记录提交后，文件名和元数据结果就会出现。正文提取、OCR、语义索引和文件监听更新使用独立的可取消后台任务，并遵守暂停、电池和低电量模式设置。
+- **搜索受支持的文档正文和图片文字**，正文读取在后台完成，支持纯文本、RTF、HTML、Office Open XML、OpenDocument、EPUB 和 PDF 文字层。开启 OCR 后，Apple Vision 会读取图片和扫描版 PDF。
+- **按意思搜索并混合排序**，这是测试版功能。本机语言模型提供意思分数，关键词证据会让精确和强文件名匹配保持较高位置。缺少语言资源时，macOS 可能请求下载。
+- **用键盘和辅助技术操作应用**。主搜索和快速搜索小窗提供循环焦点、活动结果语义、VoiceOver 标签、可见焦点、减少动效和高对比度状态。
 - **持续更新索引**，通过增量扫描和文件监听跟进变化。首扫期间，首批记录提交后即可按名称和元数据搜索，正文、OCR 和意思索引随后在后台继续。
 - **收录 iCloud 云盘、云盘同步文件夹和外置硬盘**，开启对应选项即可。仅在线文件仍会显示，并带云盘或未连接标记。Lumen 不会打开这类文件来读正文、做 OCR 或计算重复文件哈希。
-- **安全检查重复文件**，移到废纸篓前会重新检查文件身份、时间戳和内容。重复扫描可以停止，已经完成的哈希会缓存并在下次继续使用。
-- **连接其他工具**，包括随应用提供的 `lumen` 命令行、`lumen://` URL、仓库中的 Raycast 源码和由 CI 打包的 Alfred 工作流。
+- **安全检查重复文件并导出诊断信息**。移到废纸篓前会重新检查文件身份、时间戳和内容。重复扫描可以停止，已经完成的哈希会缓存并在下次继续使用。诊断信息包含应用版本、索引规模和最近错误类别，不包含文件内容、文件名或路径。
+- **在设置中配置应用**。可选择语言、扫描位置、排除项、搜索能力、后台工作规则、外观、快速搜索快捷键和更新检查。更新只会在你选择后检查和安装。
+- **使用三个集成入口**，包括随应用提供的 `lumen` CLI、`integrations/raycast` 中的 Raycast 源码和由 CI 打包的 Alfred 工作流。三者共用同一个解析器和相关性排序。`lumen://` URL 也可打开关键词搜索、按意思搜索和快速搜索小窗。
 
 默认扫描从你的用户主目录开始，并跳过系统位置、大部分 `~/Library`、应用、软件包、常见开发缓存和隐藏文件。你可以在设置中添加位置，首扫时只选一个文件夹，排除文件夹名称，或用 `*.log` 这样的模式排除文件类型。
 
@@ -54,21 +56,26 @@ Lumen 是一款 macOS 文件搜索工具，面向你创建、下载和保存的�
 ## 截图
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="输入搜索词、按 PDF 筛选并用键盘选择结果" width="88%">
+  <img src="docs/assets/demo.gif" alt="输入搜索词、用键盘移动选中项并打开快速预览" width="88%">
 </p>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/cloud-folders.jpg" alt="带云盘服务标签的云盘同步文件夹"><p align="center"><sub>带服务标签的云盘文件夹</sub></p></td>
-<td width="50%"><img src="docs/screenshots/filter-help.jpg" alt="搜索筛选写法帮助"><p align="center"><sub>搜索框中的筛选写法帮助</sub></p></td>
+<td width="50%"><img src="docs/screenshots/v092-first-zh.jpg" alt="首扫期间可按名称搜索，后台索引继续运行"><p align="center"><sub>首扫与后台工作</sub></p></td>
+<td width="50%"><img src="docs/screenshots/v092-semantic-zh.jpg" alt="针对北海道雪景旅行的按意思搜索与混合相关性分数"><p align="center"><sub>按意思搜索与混合排序</sub></p></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/quick.jpg" alt="键盘优先的快速搜索小窗"><p align="center"><sub>快速搜索小窗</sub></p></td>
-<td><img src="docs/screenshots/settings.jpg" alt="Lumen 设置页面"><p align="center"><sub>扫描范围、隐私和搜索选项</sub></p></td>
+<td><img src="docs/screenshots/v092-settings-zh.jpg" alt="包含搜索选项、更新检查和隐私诊断的设置页面"><p align="center"><sub>设置、更新和诊断</sub></p></td>
+<td><img src="docs/screenshots/v092-empty-zh.jpg" alt="带有明确下一步操作的空搜索状态"><p align="center"><sub>带下一步操作的空状态</sub></p></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/v092-quick-zh.jpg" alt="带键盘选中结果的快速搜索小窗"><p align="center"><sub>键盘选择结果的快速搜索</sub></p></td>
+<td></td>
 </tr>
 </table>
 
-截图使用预览数据。
+截图和动画使用 `app/ui` 浏览器预览 fixture 及虚构示例文件，不包含真实文件路径。
+供复核的预览拼图见 [docs/assets/preview-sheet.jpg](docs/assets/preview-sheet.jpg)。
 
 ## 搜索语法
 
