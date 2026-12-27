@@ -386,7 +386,9 @@ function mockBridge() {
       for (let i = 0; i < 8; i++) {
         const f = files.filter(x => x.size > 5e7)[i * 3]
         const copies = 2 + (i % 3)
-        groups.push({ size: f.size, wasted: f.size * (copies - 1), files: Array.from({ length: copies }, (_, j) => ({ ...metadata(f), id: f.id * 100 + j, parent: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}`, path: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}/${f.name}` })) })
+        const members = Array.from({ length: copies }, (_, j) => ({ ...metadata(f), id: f.id * 100 + j, parent: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}`, path: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}/${f.name}` }))
+        members.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : a.id - b.id)
+        groups.push({ size: f.size, wasted: f.size * (copies - 1), files: members })
       }
       dupGroups = groups.sort((a, b) => b.wasted - a.wasted)
       return { revision: ++dupRevision, groups: dupGroups.slice() }

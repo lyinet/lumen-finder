@@ -259,6 +259,11 @@ impl Index {
                 if files.len() < 2 {
                     continue;
                 }
+                // Keep the default UI choice predictable. The view selects the
+                // first member until the user chooses another one, so an
+                // unordered query would silently change which path a batch
+                // cleanup keeps after a rescan.
+                files.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.id.cmp(&b.id)));
                 let wasted = size * (files.len() as i64 - 1);
                 groups.push(DuplicateGroup { size, files, wasted, digest });
             }
@@ -266,7 +271,12 @@ impl Index {
                 break;
             }
         }
-        groups.sort_by_key(|g| std::cmp::Reverse(g.wasted));
+        groups.sort_by(|a, b| {
+            b.wasted
+                .cmp(&a.wasted)
+                .then_with(|| a.digest.cmp(&b.digest))
+                .then_with(|| a.files[0].path.cmp(&b.files[0].path))
+        });
         groups.truncate(max_groups);
         Ok(groups)
     }

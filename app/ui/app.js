@@ -781,7 +781,7 @@ async function viewInsights(v) {
 
 // ---- duplicates
 async function viewDupes(v) {
-  v.append(h(`<div class="head"><div><h1>${T.dupes_title}</h1><p>${T.dupes_sub}</p></div><div class="s" id="dupe-total"></div></div>`))
+  v.append(h(`<div class="head"><div><h1>${T.dupes_title}</h1><p>${T.dupes_sub}</p><p class="dupe-policy">${T.dupes_policy}</p></div><div class="s" id="dupe-total"></div></div>`))
   const sc = h(`<div class="scroll"><div class="empty" style="padding:60px"><div><div class="orb"></div><div class="big">${T.dupes_loading}</div><button class="btn small" id="dupe-stop" style="margin-top:14px">${T.dupes_stop}</button></div></div></div>`); v.append(sc)
   bindRows(sc)
   // The first look hashes big same-size files in full and can take minutes:

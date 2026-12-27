@@ -73,6 +73,8 @@ fn full_scan_search_and_incremental() {
     let d = index.duplicates(1024, 10).unwrap();
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].files.len(), 2);
+    let paths: Vec<_> = d[0].files.iter().map(|f| f.path.as_str()).collect();
+    assert!(paths.windows(2).all(|pair| pair[0] <= pair[1]), "duplicate members must have stable path order");
 
     // Incremental: add, change, delete
     let home = dir.path().join("home");
