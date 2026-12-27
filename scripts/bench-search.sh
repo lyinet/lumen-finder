@@ -10,7 +10,7 @@ export TMPDIR="$PWD/target/search-bench-tmp"
 mkdir -p "$TMPDIR"
 if [[ $# == 0 ]]; then set -- 10000 50000; fi
 for size in "$@"; do
-  case "$size" in 10000|50000) ;; *) echo 'Usage / 用法 / 使用方式: scripts/bench-search.sh [10000|50000] ...' >&2; exit 2 ;; esac
+  case "$size" in 10000|50000|300000) ;; *) echo 'Usage / 用法 / 使用方式: scripts/bench-search.sh [10000|50000|300000] ...' >&2; exit 2 ;; esac
 done
 for size in "$@"; do
   LUMEN_SEARCH_FILES="$size" "$timer" -k 5s 540s cargo test --release --locked -j 1 -p lumen-core --test scale \

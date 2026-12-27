@@ -25,7 +25,8 @@ use crate::kind::Kind;
 use anyhow::Result;
 use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -731,11 +732,22 @@ impl Relevance {
     }
 }
 
+// Every candidate in a query has the same variant. Smaller keys sort first,
+// so a max-heap exposes the worst retained (key, file ID) pair.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum RankKey {
+    Relevance((u8, usize), Reverse<i64>, Reverse<i64>, Reverse<i64>),
+    Recent(Reverse<i64>),
+    Oldest(i64),
+    Largest(Reverse<i64>),
+    Name(String),
+}
+
 /// Searches with words. Matching a word means scanning names (or the
 /// full-text index), so this makes that pass once: it reads every match's
-/// sort keys and kind, counts the kinds, ranks in memory, and only then
-/// loads the page of records it shows. Before v0.8 the same scan ran three
-/// times (page, total, chip counts), which at 300 000 files cost ~0.7 s.
+/// sort keys and kind, counts the kinds, and retains only the requested page
+/// window before loading records. Before v0.8 the same scan ran three times
+/// (page, total, chip counts), which at 300 000 files cost ~0.7 s.
 fn ranked(
     conn: &rusqlite::Connection,
     p: &Parsed,
@@ -753,27 +765,26 @@ fn ranked(
     let w_sql: Vec<String> =
         w.sql.iter().map(|c| c.replace("f.mtime ", "+f.mtime ").replace("f.size ", "+f.size ")).collect();
     let where_sql = if w_sql.is_empty() { "1".to_string() } else { w_sql.join(" AND ") };
-    let relevance = matches!(sort, Sort::Relevance).then(|| Relevance::new(p));
-    // Rank in Rust: SQLite lower() only handles ASCII. Read the already
-    // indexed folded name and pinyin, never transliterate each candidate.
+    // Read only the selected sort keys. SQLite lower() only handles ASCII,
+    // so the Unicode name sort still folds names in Rust.
     let (fields, join) = match sort {
-        Sort::Relevance => ("f.name, f.name_py, f.parent, coalesce(o.count, 0), coalesce(o.last, 0)", "LEFT JOIN opens o ON o.id = f.id"),
+        Sort::Relevance => (
+            "f.mtime, f.name, f.name_py, f.parent, coalesce(o.count, 0), coalesce(o.last, 0)",
+            "LEFT JOIN opens o ON o.id = f.id",
+        ),
+        Sort::Recent | Sort::Oldest => ("f.mtime", ""),
+        Sort::Largest => ("f.size", ""),
         Sort::Name => ("f.name", ""),
-        _ => ("NULL", ""),
     };
-    let sql = format!("SELECT f.id, f.kind, f.mtime, f.size, {fields} FROM files f {join} WHERE {where_sql}");
+    let sql = format!("SELECT f.id, f.kind, {fields} FROM files f {join} WHERE {where_sql}");
+    let words = std::cell::LazyCell::new(|| Relevance::new(p));
     let cutoff = crate::index::now() - 30 * 86_400;
-    struct Row {
-        id: i64,
-        tier: (u8, usize),
-        opened: i64,
-        last: i64,
-        mtime: i64,
-        size: i64,
-        name: String,
-    }
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
-    let mut rows: Vec<Row> = Vec::new();
+    // offset is untrusted. Never allocate from it. An overflowing window
+    // is beyond the last possible page, but counts must still be exact.
+    let window = offset.checked_add(limit);
+    let mut total = 0i64;
+    let mut rows = BinaryHeap::new();
     {
         let mut stmt = conn.prepare_cached(&sql)?;
         let mut q = stmt.query(rusqlite::params_from_iter(w.args.iter()))?;
@@ -783,50 +794,42 @@ fn ranked(
             if !kinds.is_empty() && !kinds.iter().any(|k| k.as_i64() == kind) {
                 continue;
             }
-            let (tier, opened, last) = if let Some(words) = &relevance {
-                let key = if words.cjk_only { "" } else { r.get_ref(5)?.as_str()? };
-                let tier = words.rank(r.get_ref(4)?.as_str()?, key, r.get_ref(6)?.as_str()?);
-                let last: i64 = r.get(8)?;
-                if last >= cutoff { (tier, r.get(7)?, last) } else { (tier, 0, 0) }
-            } else {
-                ((0, 0), 0, 0)
+            total += 1;
+            let Some(window) = window else { continue };
+            let key = match sort {
+                Sort::Relevance => {
+                    let py = if words.cjk_only { "" } else { r.get_ref(4)?.as_str()? };
+                    let tier = words.rank(r.get_ref(3)?.as_str()?, py, r.get_ref(5)?.as_str()?);
+                    let last: i64 = r.get(7)?;
+                    let (opened, last) = if last >= cutoff { (r.get(6)?, last) } else { (0, 0) };
+                    RankKey::Relevance(tier, Reverse(opened), Reverse(last), Reverse(r.get(2)?))
+                }
+                Sort::Recent => RankKey::Recent(Reverse(r.get(2)?)),
+                Sort::Oldest => RankKey::Oldest(r.get(2)?),
+                Sort::Largest => RankKey::Largest(Reverse(r.get(2)?)),
+                Sort::Name => RankKey::Name(r.get_ref(2)?.as_str()?.to_lowercase()),
             };
-            rows.push(Row {
-                id: r.get(0)?,
-                tier,
-                opened,
-                last,
-                mtime: r.get(2)?,
-                size: r.get(3)?,
-                name: if matches!(sort, Sort::Name) { r.get_ref(4)?.as_str()?.to_lowercase() } else { String::new() },
-            });
+            let candidate = (key, r.get::<_, i64>(0)?);
+            if rows.len() < window {
+                rows.push(candidate);
+            } else if let Some(mut worst) = rows.peek_mut() {
+                if candidate < *worst {
+                    *worst = candidate;
+                }
+            }
         }
     }
-    let total = rows.len() as i64;
-    // offset comes from the app's JSON: usize::MAX must not overflow.
-    let end = offset.saturating_add(limit).min(rows.len());
-    if offset < end {
-        let cmp = |a: &Row, b: &Row| match sort {
-            Sort::Relevance => a
-                .tier
-                .cmp(&b.tier)
-                .then(b.opened.cmp(&a.opened))
-                .then(b.last.cmp(&a.last))
-                .then(b.mtime.cmp(&a.mtime)),
-            Sort::Recent => b.mtime.cmp(&a.mtime),
-            Sort::Oldest => a.mtime.cmp(&b.mtime),
-            Sort::Largest => b.size.cmp(&a.size),
-            Sort::Name => a.name.cmp(&b.name),
+    // Partition away previous pages and sort at most limit entries.
+    let mut rows = rows.into_vec();
+    let ids = if offset < rows.len() {
+        if offset != 0 {
+            rows.select_nth_unstable(offset);
         }
-        .then(a.id.cmp(&b.id));
-        // Only the page needs to be in order.
-        if end < rows.len() {
-            rows.select_nth_unstable_by(end - 1, cmp);
-            rows.truncate(end);
-        }
-        rows.sort_unstable_by(cmp);
-    }
-    let ids: Vec<i64> = rows.get(offset..end).unwrap_or(&[]).iter().map(|r| r.id).collect();
+        rows[offset..].sort_unstable();
+        rows[offset..].iter().map(|&(_, id)| id).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let hits = records_by_id(conn, &ids)?;
     Ok((hits, total, kind_map(counts)))
 }

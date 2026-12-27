@@ -6,7 +6,8 @@
 //!
 //! The data is deliberately unkind: names are built from 25 words, so a
 //! common word like 合同 matches ~8% of all files. Use scripts/bench-search.sh
-//! for the bounded 10k/50k benchmark. Timings depend on the machine and cache.
+//! for the bounded 10k/50k/300k benchmark. Timings depend on the machine and
+//! cache.
 
 use lumen_core::index::NewFile;
 use lumen_core::*;
@@ -123,7 +124,7 @@ fn search_latency() {
         .unwrap_or_else(|_| "10000".into())
         .parse()
         .unwrap();
-    assert!(matches!(n, 10_000 | 50_000));
+    assert!(matches!(n, 10_000 | 50_000 | 300_000));
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("index.db")).unwrap();
     let files = synth(n);

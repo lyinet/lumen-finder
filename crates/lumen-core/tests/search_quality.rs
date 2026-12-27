@@ -191,6 +191,61 @@ fn filter_only_and_ranked_pages_use_stable_ties() {
     }
 }
 
+#[test]
+fn ranked_pages_keep_late_matches_and_count_all_kinds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let index = Index::open(tmp.path().join("index.db")).unwrap();
+    index
+        .insert_files(&[
+            file("/Docs/plan-C.pdf", 40, 30),
+            file("/Docs/plan-A.pdf", 20, 40),
+            file("/More/Plan-A.pdf", 20, 40),
+            file("/Docs/plan-B.pdf", 50, 10),
+            file("/Docs/plan.pdf", 10, 15),
+            file("/Docs/x-plan.pdf", 60, 100),
+            file("/Docs/plan.txt", 70, 200),
+            file("/Docs/other.pdf", 80, 300),
+            file("/Docs/plan-D.pdf", 20, 40),
+        ])
+        .unwrap();
+    // Recent opens break relevance ties. A stale open must have no effect.
+    index
+        .conn()
+        .execute_batch(
+            "INSERT INTO opens(id, count, last) VALUES
+                (1, 3, unixepoch() - 60), (4, 3, unixepoch() - 120),
+                (2, 1, unixepoch()), (9, 99, 1);",
+        )
+        .unwrap();
+
+    for (sort, expected) in [
+        (Sort::Relevance, [5, 1, 4, 2, 3, 9, 6]),
+        (Sort::Recent, [6, 2, 3, 9, 1, 5, 4]),
+        (Sort::Oldest, [4, 5, 1, 2, 3, 9, 6]),
+        (Sort::Largest, [6, 4, 1, 2, 3, 9, 5]),
+        (Sort::Name, [2, 3, 4, 1, 9, 5, 6]),
+    ] {
+        for offset in [0, 1, 3, 6, 7, 8, usize::MAX - 3, usize::MAX] {
+            let result = index
+                .search(&SearchRequest {
+                    query: "plan".into(),
+                    kinds: vec![Kind::Pdf],
+                    sort,
+                    offset,
+                    limit: 3,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(result.total, 7);
+            assert_eq!(result.kind_counts["pdf"], 7);
+            assert_eq!(result.kind_counts["document"], 1);
+            let ids: Vec<_> = result.hits.iter().map(|hit| hit.id).collect();
+            let page: Vec<_> = expected.iter().copied().skip(offset).take(3).collect();
+            assert_eq!(ids, page, "{sort:?}, offset={offset}");
+        }
+    }
+}
+
 struct Model;
 impl Embedder for Model {
     fn embed(&self, items: &[(semantic::Model, String)]) -> anyhow::Result<Vec<Option<Vec<f32>>>> {
