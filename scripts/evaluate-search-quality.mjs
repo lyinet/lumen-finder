@@ -47,7 +47,7 @@ const dot = (a, b) => a.reduce((sum, value, i) => sum + value * b[i], 0)
 const norm = a => Math.sqrt(dot(a, a))
 const cosine = (a, b) => dot(a, b) / (norm(a) * norm(b))
 
-// Mirrors the production evidence shape in Relevance::keyword_score. The
+// Mirrors the production evidence shape in Relevance::semantic_rank. The
 // harness deliberately has no folder or pinyin fields, so those signals are 0.
 function keywordScore(query, name) {
   const cjkOnly = [...query].every(char => {

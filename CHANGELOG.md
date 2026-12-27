@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Semantic ranking**
+  **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It can score two cached vectors together on one thread while preserving the order of additions for each score.
+  **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。缓存中的向量可在单线程内成对计算，每个分数的累加顺序保持不变。
+  **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。快取中的向量可在單一執行緒內成對計算，每個分數的累加順序維持不變。
+
 - **Duplicate cleanup**
   **EN** Each cleanup batch now reuses one 256 KiB read buffer across groups. Before each move to the Trash, Lumen still checks the metadata and reads the full contents of both the selected keeper and the copy to be moved.
   **简** 每批重复文件清理会在各组间复用一个 256 KiB 读取缓冲区。每次移入废纸篓前，Lumen 仍会检查保留文件和待移副本的元数据，并完整读取两份文件核对内容。

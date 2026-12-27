@@ -828,9 +828,28 @@ pub(crate) struct Relevance {
     /// Full query terms plus overlapping CJK bigrams. A natural Chinese
     /// sentence rarely equals a filename, while its meaningful two-character
     /// pieces still provide useful title evidence for hybrid search.
-    keyword_terms: std::cell::OnceCell<Vec<(String, f32)>>,
+    keyword_terms: std::cell::OnceCell<Vec<KeywordTerm>>,
     phrase: String,
     cjk_only: bool,
+}
+
+struct KeywordTerm {
+    text: String,
+    bigram: bool,
+}
+
+fn pinyin_tier(py: &str, word: &str) -> Option<u8> {
+    if !py.contains(word) {
+        return None;
+    }
+    let mut prefix = false;
+    for part in py.split_ascii_whitespace() {
+        if part == word {
+            return Some(3);
+        }
+        prefix |= part.starts_with(word);
+    }
+    Some(if prefix { 4 } else { 5 })
 }
 
 impl Relevance {
@@ -849,15 +868,21 @@ impl Relevance {
     }
 
     // Plain ranking needs no extra strings or overlapping bigrams.
-    fn keyword_terms(&self) -> &[(String, f32)] {
+    fn keyword_terms(&self) -> &[KeywordTerm] {
         self.keyword_terms.get_or_init(|| {
             let mut keyword_terms = Vec::new();
             for term in &self.terms {
-                keyword_terms.push((term.clone(), 1.0));
+                keyword_terms.push(KeywordTerm {
+                    text: term.clone(),
+                    bigram: false,
+                });
                 let chars: Vec<char> = term.chars().collect();
                 if chars.len() > 2 && chars.iter().all(|c| crate::cjk::is_cjk(*c)) {
                     for pair in chars.windows(2) {
-                        keyword_terms.push((pair.iter().collect(), 0.55));
+                        keyword_terms.push(KeywordTerm {
+                            text: pair.iter().collect(),
+                            bigram: true,
+                        });
                     }
                 }
             }
@@ -866,6 +891,32 @@ impl Relevance {
     }
 
     pub(crate) fn rank(&self, name: &str, key: &str, parent: &str) -> TitleRank {
+        self.rank_terms::<false>(
+            name,
+            key,
+            parent,
+            self.terms.iter().map(|s| (s.as_str(), false)),
+        )
+        .0
+    }
+
+    /// The semantic heap needs both signals, even when only the title rank
+    /// will break a tie. Match each original word once for both purposes.
+    pub(crate) fn semantic_rank(&self, name: &str, key: &str, parent: &str) -> (TitleRank, f32) {
+        let terms = self
+            .keyword_terms()
+            .iter()
+            .map(|t| (t.text.as_str(), t.bigram));
+        self.rank_terms::<true>(name, key, parent, terms)
+    }
+
+    fn rank_terms<'a, const HYBRID: bool>(
+        &self,
+        name: &str,
+        key: &str,
+        parent: &str,
+        terms: impl Iterator<Item = (&'a str, bool)>,
+    ) -> (TitleRank, f32) {
         let (folded, py) = key.split_once('\t').unwrap_or(("", key));
         let lower;
         let title = if self.cjk_only {
@@ -883,86 +934,82 @@ impl Relevance {
         };
         let stem = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
         if title == self.phrase || stem == self.phrase {
-            return (0, 0, Reverse(0));
+            let keyword = if self.terms.is_empty() { 0.0 } else { 1.0 };
+            return ((0, 0, Reverse(0)), keyword);
         }
+
         let mut components = 0;
         let mut folder = None;
         let mut worst = 0;
         let mut sum = 0;
-        for word in &self.terms {
-            let tier = if let Some((tier, complete)) = title_match(title, word) {
+        let mut best = 0.0f32;
+        let mut weighted = 0.0f32;
+        let mut weight = 0.0f32;
+        for (word, bigram) in terms {
+            // Most semantic candidates have no literal match. The fast
+            // substring check avoids locating boundaries in those names.
+            let matched = if HYBRID && !title.contains(word) {
+                None
+            } else if bigram {
+                Some((if title.starts_with(word) { 1 } else { 2 }, false))
+            } else {
+                title_match(title, word)
+            };
+            let tier = if let Some((tier, complete)) = matched {
                 components += usize::from(complete);
                 tier
             } else if self.cjk_only {
-                if parent.contains(word) { 6 } else { 7 }
-            } else if py.split_ascii_whitespace().any(|part| part == word) {
-                3
-            } else if py.split_ascii_whitespace().any(|part| part.starts_with(word)) {
-                4
-            } else if py.contains(word) {
-                5
-            } else if folder.get_or_insert_with(|| parent.to_lowercase()).contains(word) {
+                if parent.contains(word) {
+                    6
+                } else {
+                    7
+                }
+            } else if let Some(tier) = pinyin_tier(py, word) {
+                tier
+            } else if folder
+                .get_or_insert_with(|| parent.to_lowercase())
+                .contains(word)
+            {
                 6
             } else {
                 7
             };
-            worst = worst.max(tier);
-            sum += tier as usize;
-        }
-        (worst, sum, Reverse(components))
-    }
-
-    /// Keyword evidence normalized to 0–1 for semantic/keyword blending.
-    /// Name and pinyin matches carry more weight than a folder match. The
-    /// score uses both the strongest signal and coverage, so a title matching
-    /// several pieces of a Chinese sentence beats one matching a generic
-    /// pair by accident.
-    pub(crate) fn keyword_score(&self, name: &str, key: &str, parent: &str) -> f32 {
-        if self.terms.is_empty() {
-            return 0.0;
-        }
-        let (folded, py) = key.split_once('\t').unwrap_or(("", key));
-        let lower;
-        let title = if self.cjk_only {
-            name
-        } else if folded.is_empty() {
-            lower = name.to_lowercase();
-            lower.as_str()
-        } else {
-            folded
-        };
-        let stem = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
-        if title == self.phrase || stem == self.phrase {
-            return 1.0;
-        }
-        let mut best = 0.0f32;
-        let mut weighted = 0.0f32;
-        let mut weight = 0.0f32;
-        let parent_lower = parent.to_lowercase();
-        for (term, term_weight) in self.keyword_terms() {
-            let evidence = if title == term {
-                1.0
-            } else if stem.starts_with(term) {
-                0.92
-            } else if title.contains(term) {
-                0.82
-            } else if py.split_ascii_whitespace().any(|part| part == term) {
-                0.72
-            } else if py.split_ascii_whitespace().any(|part| part.starts_with(term)) {
-                0.60
-            } else if py.contains(term) {
-                0.48
-            } else if parent_lower.contains(term) {
-                0.30
-            } else {
-                0.0
-            };
-            best = best.max(evidence);
-            weighted += evidence * *term_weight;
-            weight += *term_weight;
+            // Overlapping CJK pairs contribute to coverage only. Keep the
+            // full terms in their original order for the title tie-break.
+            if !bigram {
+                worst = worst.max(tier);
+                sum += tier as usize;
+            }
+            if HYBRID {
+                // A mixed name can retain non-Han CJK characters in its
+                // pinyin key. Only keyword evidence uses that key for CJK.
+                let signal = if self.cjk_only && tier > 2 {
+                    pinyin_tier(py, word).unwrap_or(tier)
+                } else {
+                    tier
+                };
+                let evidence = match signal {
+                    _ if title == word => 1.0,
+                    // Folding can leave an empty term. A prefix extending
+                    // into the extension counts as a substring instead.
+                    _ if word.is_empty() => 0.92,
+                    1 if word.len() <= stem.len() => 0.92,
+                    1 | 2 => 0.82,
+                    3 => 0.72,
+                    4 => 0.60,
+                    5 => 0.48,
+                    6 => 0.30,
+                    _ => 0.0,
+                };
+                let term_weight = if bigram { 0.55 } else { 1.0 };
+                best = best.max(evidence);
+                weighted += evidence * term_weight;
+                weight += term_weight;
+            }
         }
         let coverage = if weight > 0.0 { weighted / weight } else { 0.0 };
-        (best * 0.65 + coverage * 0.35).min(1.0)
+        let keyword = (best * 0.65 + coverage * 0.35).min(1.0);
+        ((worst, sum, Reverse(components)), keyword)
     }
 }
 
@@ -1168,6 +1215,37 @@ fn add_snippets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_rank_keeps_keyword_evidence_separate_from_title_ties() {
+        let cases = [
+            ("resume", "Résumé.pdf", "resume.pdf\t", "", 1.0),
+            ("plan", "Planet-Q3.pdf", "", "", 0.92),
+            ("plan.p", "Plan.pdf", "", "", 0.82),
+            ("art", "cart-art.pdf", "", "", 0.82),
+            ("ht", "合同.pdf", "htdraft ht", "", 0.72),
+            ("he", "合同.pdf", "hetong ht", "", 0.60),
+            ("ton", "合同.pdf", "hetong ht", "", 0.48),
+            ("tax", "other.pdf", "", "/Tax", 0.30),
+            ("雪", "other.pdf", "", "/docs", 0.0),
+            // The pinyin field can join kana across a separator.
+            ("カナ", "中カ-ナ.pdf", "zhongカナ zカナ", "", 0.48),
+        ];
+        for (query, name, key, parent, evidence) in cases {
+            let words = Relevance::new(&parse(query));
+            let (rank, keyword) = words.semantic_rank(name, key, parent);
+            assert_eq!(rank, words.rank(name, key, parent), "{query}");
+            assert_eq!(keyword, evidence * 0.65 + evidence * 0.35, "{query}");
+        }
+
+        // Two overlapping pairs, only the first present. Neither pair
+        // should promote a partial match into a full title word.
+        let words = Relevance::new(&parse("成績單"));
+        let (rank, keyword) = words.semantic_rank("成績.pdf", "", "");
+        assert_eq!(rank, (7, 7, Reverse(0)));
+        let coverage = (0.92f32 * 0.55) / (1.0 + 0.55 + 0.55);
+        assert_eq!(keyword, 0.92 * 0.65 + coverage * 0.35);
+    }
 
     #[test]
     fn ranked_intersects_only_fully_indexed_words() {

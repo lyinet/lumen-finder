@@ -331,12 +331,27 @@ fn dequant_dot(blob: &[u8], q: &[f32]) -> f32 {
     if blob.len() != 4 + q.len() {
         return 0.0;
     }
-    let scale = f32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]);
-    let mut s = 0f32;
-    for (b, x) in blob[4..].iter().zip(q) {
-        s += (*b as i8) as f32 * x;
+    dot_batch([blob], [q])[0]
+}
+
+// Interleave independent accumulators on one thread. Never split a single
+// sum into partial sums, which would change rounding and close rankings.
+fn dot_batch<const N: usize>(blobs: [&[u8]; N], queries: [&[f32]; N]) -> [f32; N] {
+    let dims = queries[0].len();
+    for row in 0..N {
+        assert_eq!(blobs[row].len(), dims + 4);
+        assert_eq!(queries[row].len(), dims);
     }
-    s * scale
+    let mut sums = [0.0; N];
+    for i in 0..dims {
+        for row in 0..N {
+            sums[row] += blobs[row][i + 4] as i8 as f32 * queries[row][i];
+        }
+    }
+    for (sum, blob) in sums.iter_mut().zip(blobs) {
+        *sum *= f32::from_le_bytes(blob[..4].try_into().unwrap());
+    }
+    sums
 }
 
 /// The sentence Lumen embeds for a file: a readable name, where it lives and
@@ -764,12 +779,12 @@ struct Scorer<'a> {
     allowed: Option<&'a std::collections::HashSet<i64>>,
     limit: usize,
     best: BinaryHeap<Reverse<ScoreCandidate>>,
-    // Equal descriptions can produce identical quantized vectors. Keep
-    // just the last dot per model within this query, never the file rank.
+    // SQLite invalidates the borrowed blob on the next step. Keep just
+    // the last vector and dot per model, never the file rank.
     last_dot: [(Vec<u8>, f32); 2],
 }
 
-impl Scorer<'_> {
+impl<'a> Scorer<'a> {
     fn cutoff(&self) -> f32 {
         if self.best.len() == self.limit {
             self.best.peek().unwrap().0.score
@@ -778,7 +793,7 @@ impl Scorer<'_> {
         }
     }
 
-    fn similarity(&mut self, id: i64, model: Model, blob: &[u8]) -> Option<f32> {
+    fn query(&self, id: i64, model: Model, blob: &[u8]) -> Option<&'a [f32]> {
         if self.allowed.is_some_and(|ids| !ids.contains(&id)) {
             return None;
         }
@@ -788,13 +803,22 @@ impl Scorer<'_> {
         if blob.len() != q.len() + 4 {
             return None;
         }
+        Some(q)
+    }
+
+    fn similarity(&mut self, id: i64, model: Model, blob: &[u8]) -> Option<f32> {
+        let q = self.query(id, model, blob)?;
         let (last, dot) = &mut self.last_dot[model as usize];
         if last.as_slice() != blob {
             *dot = dequant_dot(blob, q);
             last.clear();
             last.extend_from_slice(blob);
         }
-        let mut semantic = *dot;
+        let value = *dot;
+        self.adjusted(model, value)
+    }
+
+    fn adjusted(&self, model: Model, mut semantic: f32) -> Option<f32> {
         if model != self.own {
             semantic *= 0.85;
         }
@@ -804,6 +828,60 @@ impl Scorer<'_> {
             return None;
         }
         Some(semantic)
+    }
+
+    fn consider_cached(&mut self, file: &CachedFile, dot: f32) {
+        if let Some(semantic) = self.adjusted(file.model, dot) {
+            self.consider(
+                file.id,
+                semantic,
+                &file.name,
+                &file.name_py,
+                &file.parent,
+                file.mtime,
+            );
+        }
+    }
+
+    fn scan_cached(&mut self, rows: &CachedRows) {
+        // Cached blobs stay valid for the whole scan, so the last dot per
+        // model can borrow its bytes. SQLite rows still need an owned copy.
+        let mut last = [(&[][..], 0.0); 2];
+        let mut start = 0;
+        let mut files = rows.files.iter();
+        let mut next = |scores: &Self| {
+            files.find_map(|file| {
+                let blob = &rows.vectors[start..file.end as usize];
+                start = file.end as usize;
+                let q = scores.query(file.id, file.model, blob)?;
+                Some((file, blob, q))
+            })
+        };
+        while let Some((a, va, qa)) = next(self) {
+            let ma = a.model as usize;
+            if last[ma].0 == va {
+                self.consider_cached(a, last[ma].1);
+                continue;
+            }
+            let Some((b, vb, qb)) = next(self) else {
+                self.consider_cached(a, dequant_dot(va, qa));
+                break;
+            };
+            let mb = b.model as usize;
+            let [x, y] = if ma == mb && va == vb {
+                [dequant_dot(va, qa); 2]
+            } else if ma != mb && last[mb].0 == vb {
+                [dequant_dot(va, qa), last[mb].1]
+            } else if qa.len() == qb.len() {
+                dot_batch([va, vb], [qa, qb])
+            } else {
+                [dequant_dot(va, qa), dequant_dot(vb, qb)]
+            };
+            last[ma] = (va, x);
+            last[mb] = (vb, y);
+            self.consider_cached(a, x);
+            self.consider_cached(b, y);
+        }
     }
 
     fn scan_row(&mut self, r: &rusqlite::Row<'_>) -> Result<()> {
@@ -833,7 +911,7 @@ impl Scorer<'_> {
         parent: &str,
         mtime: i64,
     ) {
-        let keyword = self.words.keyword_score(name, key, parent);
+        let (rank, keyword) = self.words.semantic_rank(name, key, parent);
         let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
         if score < self.cutoff() {
             return;
@@ -842,7 +920,7 @@ impl Scorer<'_> {
             score,
             semantic,
             keyword,
-            rank: self.words.rank(name, key, parent),
+            rank,
             mtime,
             id,
         });
@@ -942,21 +1020,7 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
         last_dot: Default::default(),
     };
     if let Some(rows) = &snapshot.rows {
-        let mut start = 0;
-        for file in &rows.files {
-            let blob = &rows.vectors[start..file.end as usize];
-            start = file.end as usize;
-            if let Some(semantic) = scores.similarity(file.id, file.model, blob) {
-                scores.consider(
-                    file.id,
-                    semantic,
-                    &file.name,
-                    &file.name_py,
-                    &file.parent,
-                    file.mtime,
-                );
-            }
-        }
+        scores.scan_cached(rows);
         drop(cache);
     } else {
         drop(cache);
@@ -1039,6 +1103,88 @@ mod tests {
         let exact: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
         let approx = dequant_dot(&quantize(&a), &b);
         assert!((exact - approx).abs() < 0.01, "{exact} vs {approx}");
+    }
+
+    #[test]
+    fn paired_dots_keep_scalar_order_and_each_vectors_scale() {
+        let a = quantize(&[0.5, -0.1, -0.5, 0.25, -0.25]);
+        let b = quantize(&[-0.3, 0.4, 0.3, 1.0, 0.0]);
+        let queries: [&[f32]; 2] = [&[1.0, 1e-8, 1.0, 0.2, -0.1], &[0.3, 0.1, 0.2, -0.5, 1.0]];
+        let blobs = [a.as_slice(), b.as_slice()];
+        let dots = dot_batch(blobs, queries);
+        for ((bytes, q), actual) in blobs.into_iter().zip(queries).zip(dots) {
+            let mut sum = 0.0f32;
+            for (b, x) in bytes[4..].iter().zip(q) {
+                sum += *b as i8 as f32 * x;
+            }
+            let scale = f32::from_le_bytes(bytes[..4].try_into().unwrap());
+            assert_eq!(actual.to_bits(), (sum * scale).to_bits());
+        }
+    }
+
+    #[test]
+    fn cached_pairs_and_streaming_agree_after_filters_and_dimension_changes() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, name, name_py, parent, mtime);
+             CREATE TABLE vectors(id INTEGER PRIMARY KEY, model, vec);
+             INSERT INTO vectors VALUES
+                (1,1,x'0000803f0100'), (2,0,x'0000803f0001'),
+                (3,1,x'0000803f0100'), (4,1,x'00'),
+                (5,1,x'0000803f0101'), (6,0,x'0000803f0001'),
+                (7,0,x'0000803f000001'), (8,1,x'0000803f0100'),
+                (9,1,x'0000803f0100'), (10,0,x'0000803f000001');
+             INSERT INTO files SELECT id, CASE WHEN id=9 THEN 'snow.txt' ELSE 'a' END,
+                '', '/docs', id FROM vectors;",
+        )
+        .unwrap();
+        let cached = load_rows(&db, "vectors", 10, 64, 4096).unwrap().unwrap();
+        let words = crate::search::Relevance::new(&crate::search::parse("snow"));
+        let subset = [1, 3, 4, 5, 6, 7, 9, 10].into_iter().collect();
+        for zh in [Some(vec![0.0, 1.0]), Some(vec![0.6, 0.0, 0.8]), None] {
+            let queries = [zh, Some(vec![0.8, -0.6])];
+            for allowed in [None, Some(&subset)] {
+                for limit in [1, 10] {
+                    let run = |packed| {
+                        let mut scores = Scorer {
+                            words: &words,
+                            queries: &queries,
+                            own: Model::En,
+                            allowed,
+                            limit,
+                            best: BinaryHeap::with_capacity(limit),
+                            last_dot: Default::default(),
+                        };
+                        if packed {
+                            scores.scan_cached(&cached);
+                        } else {
+                            let mut stmt = db.prepare(&select_vectors("vectors")).unwrap();
+                            let mut rows = stmt.query([]).unwrap();
+                            while let Some(row) = rows.next().unwrap() {
+                                scores.scan_row(row).unwrap();
+                            }
+                        }
+                        scores
+                            .best
+                            .into_sorted_vec()
+                            .into_iter()
+                            .map(|Reverse(h)| {
+                                (
+                                    h.id,
+                                    h.rank,
+                                    h.score.to_bits(),
+                                    h.semantic.to_bits(),
+                                    h.keyword.to_bits(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let packed = run(true);
+                    assert_eq!(packed, run(false));
+                    assert_eq!(packed[0].0, 9);
+                }
+            }
+        }
     }
 
     #[test]
