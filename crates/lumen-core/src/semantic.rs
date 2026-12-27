@@ -9,9 +9,9 @@
 //! Chinese model when its text has Chinese in it and with the English model
 //! otherwise, and a query is embedded with both.
 //!
-//! Vectors are stored quantized to i8 (one f32 scale + N bytes), searched by
-//! brute force over an in-memory copy: 100k files × 512 dims is ~50 MB and a
-//! query is a few tens of milliseconds, with no extra index to keep in sync.
+//! Vectors are stored quantized to i8 (one f32 scale + N bytes). Search
+//! scans a bounded snapshot or streams larger indexes from SQLite. Both
+//! paths retain only the requested page while scoring.
 
 use crate::index::{get_meta_i64, set_meta, FileRecord, Index};
 use crate::kind::Kind;
@@ -19,6 +19,8 @@ use crate::version::Version;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -598,26 +600,115 @@ pub struct SemanticResponse {
     pub took_us: u64,
 }
 
-type CachedRow = (i64, Model, Vec<u8>, String, String, String);
-
-struct Cache {
-    /// Index file, vector revision and how many vectors there are: deleting a
-    /// file deletes its vector by trigger without a new revision, and a file
-    /// added after it can get the same row id.
-    /// `data_version` catches a writer replacing a file and reusing its row
-    /// id while the vector count and semantic revision stay unchanged.
-    key: (PathBuf, i64, i64, i64, bool),
-    cacheable: bool,
-    rows: Vec<CachedRow>,
+/// A dedicated read-only handle keeps sequential scans out of the main
+/// search page cache. A new handle gets a fresh identity even at the same
+/// path: SQLite data_version values are local to a connection.
+pub(crate) struct Reader {
+    conn: Connection,
+    identity: Arc<()>,
 }
 
-static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&self.identity, &c.owner))
+        {
+            *cache = None;
+        }
+    }
+}
 
-/// A cached row owns its vector and three metadata strings. Bound the total
-/// estimated allocation, and stream larger indexes during a query instead of
-/// retaining an unbounded copy of the semantic index in the process.
+impl Index {
+    pub(crate) fn clear_semantic_cache(&self) {
+        self.semantic_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+}
+
+struct Cache {
+    owner: Arc<()>,
+    revision: i64,
+    data_version: i64,
+    content: bool,
+    indexed: i64,
+    // None remembers the streaming decision for this snapshot.
+    rows: Option<CachedRows>,
+}
+
+// Only one index may retain vectors in this process, even with several
+// handles open. Release the previous allocation before building another.
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 const SEMANTIC_CACHE_BYTES: i64 = 32 * 1024 * 1024;
-const STREAM_SCORE_WINDOW: usize = 512;
+const MAX_SEMANTIC_HITS: usize = 200;
+// Limit random lookups on large indexes to one full page of candidates.
+const MAX_POINT_LOOKUPS: usize = MAX_SEMANTIC_HITS;
+
+struct CachedRows {
+    vectors: Vec<u8>,
+    files: Vec<CachedFile>,
+}
+
+struct CachedFile {
+    id: i64,
+    mtime: i64,
+    model: Model,
+    // Exclusive end of this blob in the packed, at most 32 MiB buffer.
+    end: u32,
+    name: Box<str>,
+    name_py: Box<str>,
+    parent: Box<str>,
+}
+
+fn select_vectors(table: &str) -> String {
+    format!(
+        "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent, f.mtime
+         FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
+    )
+}
+
+fn load_rows(
+    conn: &Connection,
+    table: &str,
+    indexed: i64,
+    vector_bytes: i64,
+    budget: i64,
+) -> Result<Option<CachedRows>> {
+    let mut remaining = budget - vector_bytes - indexed * std::mem::size_of::<CachedFile>() as i64;
+    if remaining < 0 {
+        return Ok(None);
+    }
+    let mut vectors = Vec::with_capacity(vector_bytes as usize);
+    let mut files = Vec::with_capacity(indexed as usize);
+    let mut stmt = conn.prepare(&select_vectors(table))?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let Some(model) = Model::from_i64(r.get(1)?) else {
+            continue;
+        };
+        let name = r.get_ref(3)?.as_str()?;
+        let name_py = r.get_ref(4)?.as_str()?;
+        let parent = r.get_ref(5)?.as_str()?;
+        remaining -= (name.len() + name_py.len() + parent.len()) as i64;
+        if remaining < 0 {
+            return Ok(None);
+        }
+        vectors.extend_from_slice(r.get_ref(2)?.as_blob()?);
+        files.push(CachedFile {
+            id: r.get(0)?,
+            mtime: r.get(6)?,
+            model,
+            end: vectors.len() as u32,
+            name: name.into(),
+            name_py: name_py.into(),
+            parent: parent.into(),
+        });
+    }
+    Ok(Some(CachedRows { vectors, files }))
+}
 
 #[derive(Debug)]
 struct ScoreCandidate {
@@ -626,14 +717,6 @@ struct ScoreCandidate {
     keyword: f32,
     rank: (u8, usize),
     mtime: i64,
-    id: i64,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ScoredHit {
-    score: f32,
-    semantic: f32,
-    keyword: f32,
     id: i64,
 }
 
@@ -674,14 +757,121 @@ const MIN_SCORE: f32 = 0.30;
 pub(crate) const SEMANTIC_WEIGHT: f32 = 0.75;
 pub(crate) const KEYWORD_WEIGHT: f32 = 0.25;
 
+struct Scorer<'a> {
+    words: &'a crate::search::Relevance,
+    queries: &'a [Option<Vec<f32>>; 2],
+    own: Model,
+    allowed: Option<&'a std::collections::HashSet<i64>>,
+    limit: usize,
+    best: BinaryHeap<Reverse<ScoreCandidate>>,
+    // Equal descriptions can produce identical quantized vectors. Keep
+    // just the last dot per model within this query, never the file rank.
+    last_dot: [(Vec<u8>, f32); 2],
+}
+
+impl Scorer<'_> {
+    fn cutoff(&self) -> f32 {
+        if self.best.len() == self.limit {
+            self.best.peek().unwrap().0.score
+        } else {
+            MIN_SCORE
+        }
+    }
+
+    fn similarity(&mut self, id: i64, model: Model, blob: &[u8]) -> Option<f32> {
+        if self.allowed.is_some_and(|ids| !ids.contains(&id)) {
+            return None;
+        }
+        let q = self.queries[model as usize].as_ref()?;
+        // A dimension mismatch has zero similarity. Even a perfect
+        // title contributes only 0.25, below MIN_SCORE. Never copy such a blob.
+        if blob.len() != q.len() + 4 {
+            return None;
+        }
+        let (last, dot) = &mut self.last_dot[model as usize];
+        if last.as_slice() != blob {
+            *dot = dequant_dot(blob, q);
+            last.clear();
+            last.extend_from_slice(blob);
+        }
+        let mut semantic = *dot;
+        if model != self.own {
+            semantic *= 0.85;
+        }
+        // Even perfect keyword evidence cannot rescue a weaker row.
+        // Keep equality: a tie can still win on title, time or ID.
+        if semantic * SEMANTIC_WEIGHT + KEYWORD_WEIGHT < self.cutoff() {
+            return None;
+        }
+        Some(semantic)
+    }
+
+    fn scan_row(&mut self, r: &rusqlite::Row<'_>) -> Result<()> {
+        let id = r.get(0)?;
+        let Some(model) = Model::from_i64(r.get(1)?) else {
+            return Ok(());
+        };
+        if let Some(semantic) = self.similarity(id, model, r.get_ref(2)?.as_blob()?) {
+            self.consider(
+                id,
+                semantic,
+                r.get_ref(3)?.as_str()?,
+                r.get_ref(4)?.as_str()?,
+                r.get_ref(5)?.as_str()?,
+                r.get(6)?,
+            );
+        }
+        Ok(())
+    }
+
+    fn consider(
+        &mut self,
+        id: i64,
+        semantic: f32,
+        name: &str,
+        key: &str,
+        parent: &str,
+        mtime: i64,
+    ) {
+        let keyword = self.words.keyword_score(name, key, parent);
+        let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
+        if score < self.cutoff() {
+            return;
+        }
+        let candidate = Reverse(ScoreCandidate {
+            score,
+            semantic,
+            keyword,
+            rank: self.words.rank(name, key, parent),
+            mtime,
+            id,
+        });
+        if self.best.len() < self.limit {
+            self.best.push(candidate);
+        } else if candidate < *self.best.peek().unwrap() {
+            *self.best.peek_mut().unwrap() = candidate;
+        }
+    }
+}
+
 pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticResponse> {
     let started = Instant::now();
-    let limit = if req.limit == 0 { 40 } else { req.limit.min(200) };
+    let limit = if req.limit == 0 {
+        40
+    } else {
+        req.limit.min(MAX_SEMANTIC_HITS)
+    };
     let mut filters = crate::search::parse(&req.query);
     let words = crate::search::Relevance::new(&filters);
     let query = std::mem::take(&mut filters.terms).join(" ");
-    let empty = |indexed| SemanticResponse { hits: vec![], indexed, took_us: started.elapsed().as_micros() as u64 };
-    let Some(emb) = embedder() else { return Ok(empty(semantic_count(index)?)) };
+    let empty = |indexed| SemanticResponse {
+        hits: vec![],
+        indexed,
+        took_us: started.elapsed().as_micros() as u64,
+    };
+    let Some(emb) = embedder() else {
+        return Ok(empty(semantic_count(index)?));
+    };
     if query.is_empty() {
         return Ok(empty(semantic_count(index)?));
     }
@@ -696,178 +886,122 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     // model is a weaker signal.
     let own = Model::for_text(&query);
 
-    // Read the cache key, vector rows and hit metadata from one WAL
-    // snapshot. A deletion can otherwise reuse an id after scoring.
-    let mut guard = index.conn();
-    let conn = guard.transaction()?;
+    // All writers, including Index::conn, are external to this read-only
+    // connection. Check its version, filters, scores and files in one WAL snapshot.
+    let mut slot = index
+        .semantic_reader
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let reader = match slot.as_mut() {
+        Some(reader) => reader,
+        None => slot.insert(Reader {
+            conn: crate::index::open_bulk_reader(index.path())?,
+            identity: Arc::new(()),
+        }),
+    };
+    let conn = reader.conn.transaction()?;
     let content = index.content_search_enabled();
     let table = vector_table(content);
-    let rev = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
+    let revision = get_meta_i64(&conn, "vec_rev")?.unwrap_or(0);
     let data_version: i64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0))?;
     let allowed = crate::search::semantic_filter(&conn, &filters, &req.kinds)?;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let cache_hit = match cache.as_ref().map(|c| &c.key) {
-        Some((path, revision, count, version, bodies))
-            if path == index.path() && *revision == rev && *version == data_version && *bodies == content =>
-        {
-            *count == vector_count(&conn, content)?
-        }
-        _ => false,
-    };
-    if !cache_hit {
-        // Count and size the vectors in a single pass on a new snapshot.
-        // Often the vectors alone exceed the budget, so avoid a sizing
-        // join altogether. A hit above only checks the usable count.
+    let current = cache.as_ref().is_some_and(|c| {
+        Arc::ptr_eq(&reader.identity, &c.owner)
+            && c.revision == revision
+            && c.data_version == data_version
+            && c.content == content
+    });
+    if !current {
+        *cache = None;
         let (indexed, vector_bytes): (i64, i64) = conn.query_row(
-            &format!("SELECT count(*), coalesce(sum(length(vec)), 0) FROM {table} WHERE length(vec) > 0"),
+            &format!(
+                "SELECT count(*), coalesce(sum(length(vec)), 0) FROM {table} WHERE length(vec) > 0"
+            ),
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let key = (index.path().to_path_buf(), rev, indexed, data_version, content);
-        let mut remaining = SEMANTIC_CACHE_BYTES - vector_bytes - indexed * std::mem::size_of::<CachedRow>() as i64;
-        let mut cacheable = remaining >= 0;
-        let rows = if cacheable {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent
-                 FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
-            ))?;
-            let mut cached = Vec::with_capacity(indexed as usize);
-            let mut rows = stmt.query([])?;
-            while let Some(r) = rows.next()? {
-                let Some(model) = Model::from_i64(r.get(1)?) else { continue };
-                let name = r.get_ref(3)?.as_str()?;
-                let name_py = r.get_ref(4)?.as_str()?;
-                let parent = r.get_ref(5)?.as_str()?;
-                // Count UTF-8 bytes before copying. Never publish a partial cache.
-                remaining -= (name.len() + name_py.len() + parent.len()) as i64;
-                if remaining < 0 {
-                    cacheable = false;
-                    cached = Vec::new();
-                    break;
-                }
-                cached.push((r.get(0)?, model, r.get(2)?, name.to_owned(), name_py.to_owned(), parent.to_owned()));
-            }
-            cached
-        } else {
-            Vec::new()
-        };
-        *cache = Some(Cache { key, cacheable, rows });
+        *cache = Some(Cache {
+            owner: reader.identity.clone(),
+            revision,
+            data_version,
+            content,
+            indexed,
+            rows: load_rows(&conn, table, indexed, vector_bytes, SEMANTIC_CACHE_BYTES)?,
+        });
     }
     let snapshot = cache.as_ref().unwrap();
-    let indexed = snapshot.key.2;
-    let mut scored: Vec<ScoredHit> = if snapshot.cacheable {
-        let scores = snapshot
-            .rows
-            .iter()
-            .filter_map(|(id, m, blob, name, name_py, parent)| {
-                if allowed.as_ref().is_some_and(|ids| !ids.contains(id)) {
-                    return None;
-                }
-                let q = qs[*m as usize].as_ref()?;
-                let mut semantic = dequant_dot(blob, q);
-                if *m != own {
-                    semantic *= 0.85;
-                }
-                let keyword = words.keyword_score(name, name_py, parent);
-                let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
-                (score >= MIN_SCORE).then_some(ScoredHit { score, semantic, keyword, id: *id })
-            })
-            .collect();
-        drop(cache);
-        scores
-    } else {
-        // Large indexes take the same snapshot but never materialize every
-        // vector and metadata string. The bounded heap retains enough rows
-        // for the requested page and its tie-break pass.
-        drop(cache);
-        let mut stmt = conn.prepare(&format!(
-            "SELECT v.id, v.model, v.vec, f.name, f.name_py, f.parent, f.mtime
-             FROM {table} v JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
-        ))?;
-        let window = limit.min(STREAM_SCORE_WINDOW);
-        let mut best = std::collections::BinaryHeap::with_capacity(window);
-        let mut rows = stmt.query([])?;
-        while let Some(r) = rows.next()? {
-            // Score while the SQLite row is borrowed. The previous path
-            // allocated a BLOB and three Strings for every row before the
-            // candidate could be rejected by the top-k heap.
-            let id = r.get::<_, i64>(0)?;
-            if allowed.as_ref().is_some_and(|ids| !ids.contains(&id)) {
-                continue;
-            }
-            let Some(model) = Model::from_i64(r.get::<_, i64>(1)?) else { continue };
-            let Some(q) = qs[model as usize].as_ref() else { continue };
-            let blob = r.get_ref(2)?.as_blob()?;
-            let name = r.get_ref(3)?.as_str()?;
-            let name_py = r.get_ref(4)?.as_str()?;
-            let parent = r.get_ref(5)?.as_str()?;
-            let mut semantic = dequant_dot(blob, q);
-            if model != own {
-                semantic *= 0.85;
-            }
-            let keyword = words.keyword_score(name, name_py, parent);
-            let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
-            if score < MIN_SCORE {
-                continue;
-            }
-            let candidate = std::cmp::Reverse(ScoreCandidate {
-                score,
-                semantic,
-                keyword,
-                rank: words.rank(name, name_py, parent),
-                mtime: r.get(6)?,
-                id,
-            });
-            if best.len() < window {
-                best.push(candidate);
-            } else if candidate < *best.peek().unwrap() {
-                best.pop();
-                best.push(candidate);
-            }
-        }
-        best.into_iter()
-            .map(|std::cmp::Reverse(c)| ScoredHit { score: c.score, semantic: c.semantic, keyword: c.keyword, id: c.id })
-            .collect()
+    let indexed = snapshot.indexed;
+    let mut scores = Scorer {
+        words: &words,
+        queries: &qs,
+        own,
+        allowed: allowed.as_ref(),
+        limit,
+        best: BinaryHeap::with_capacity(limit),
+        last_dot: Default::default(),
     };
-    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
-
-    // Finish a tie even when it crosses the page boundary. Use the same
-    // title/pinyin/folder evidence as keyword search, then recency and id.
-    let mut top = Vec::new();
-    let mut get = conn.prepare("SELECT name, name_py, parent, mtime FROM files WHERE id = ?1")?;
-    for group in scored.chunk_by(|a, b| a.score == b.score) {
-        if top.len() >= limit {
-            break;
+    if let Some(rows) = &snapshot.rows {
+        let mut start = 0;
+        for file in &rows.files {
+            let blob = &rows.vectors[start..file.end as usize];
+            start = file.end as usize;
+            if let Some(semantic) = scores.similarity(file.id, file.model, blob) {
+                scores.consider(
+                    file.id,
+                    semantic,
+                    &file.name,
+                    &file.name_py,
+                    &file.parent,
+                    file.mtime,
+                );
+            }
         }
-        if group.len() == 1 {
-            top.push(group[0]);
-            continue;
+        drop(cache);
+    } else {
+        drop(cache);
+        let sql = select_vectors(table);
+        // Selective filters already give us row IDs. Avoid reading the
+        // entire vector table for a handful of matches on a large index.
+        if let Some(ids) = allowed
+            .as_ref()
+            .filter(|ids| ids.len() <= MAX_POINT_LOOKUPS)
+        {
+            let mut stmt = conn.prepare(&format!("{sql} AND v.id = ?1"))?;
+            for id in ids {
+                if let Some(row) = stmt.query([id])?.next()? {
+                    scores.scan_row(row)?;
+                }
+            }
+        } else {
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                scores.scan_row(row)?;
+            }
         }
-        let mut ties = Vec::with_capacity(group.len());
-        for hit in group {
-            ties.push(get.query_row([hit.id], |row| {
-                let rank = words.rank(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?, &row.get::<_, String>(2)?);
-                Ok((rank, std::cmp::Reverse(row.get::<_, i64>(3)?), *hit))
-            })?);
-        }
-        ties.sort_unstable_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.id.cmp(&b.2.id))
-        });
-        let remaining = limit - top.len();
-        top.extend(ties.into_iter().take(remaining).map(|(_, _, hit)| hit));
     }
-    let mut get = conn.prepare(&format!("SELECT {} FROM files f WHERE f.id = ?1", FileRecord::COLS))?;
-    let mut hits = Vec::with_capacity(top.len());
-    for hit in top {
+
+    let mut get = conn.prepare(&format!(
+        "SELECT {} FROM files f WHERE f.id = ?1",
+        FileRecord::COLS
+    ))?;
+    let mut hits = Vec::with_capacity(scores.best.len());
+    for Reverse(hit) in scores.best.into_sorted_vec() {
         hits.push(SemanticHit {
             file: get.query_row([hit.id], FileRecord::from_row)?,
             score: hit.score,
-            evidence: SemanticEvidence { semantic: hit.semantic, keyword: hit.keyword },
+            evidence: SemanticEvidence {
+                semantic: hit.semantic,
+                keyword: hit.keyword,
+            },
         });
     }
-    Ok(SemanticResponse { hits, indexed, took_us: started.elapsed().as_micros() as u64 })
+    Ok(SemanticResponse {
+        hits,
+        indexed,
+        took_us: started.elapsed().as_micros() as u64,
+    })
 }
 
 /// Drop every vector (when the user turns the feature off, or the model
@@ -879,6 +1013,7 @@ pub fn clear_vectors(index: &Index) -> Result<()> {
     tx.execute("DELETE FROM name_vectors", [])?;
     bump_rev(&tx)?;
     tx.commit()?;
+    index.clear_semantic_cache();
     Ok(())
 }
 
@@ -907,20 +1042,60 @@ mod tests {
     }
 
     #[test]
-    fn streaming_window_keeps_highest_scores() {
-        let mut best = std::collections::BinaryHeap::new();
-        for (id, score) in [(1, 0.31), (2, 0.91), (3, 0.72), (4, 0.99)] {
-            let candidate = std::cmp::Reverse(ScoreCandidate { score, semantic: score, keyword: 0.0, rank: (0, 0), mtime: 0, id });
-            if best.len() < 2 {
-                best.push(candidate);
-            } else if candidate < *best.peek().unwrap() {
-                best.pop();
-                best.push(candidate);
-            }
+    fn top_k_keeps_cutoff_ties_and_exact_evidence() {
+        let words = crate::search::Relevance::new(&crate::search::parse("snow"));
+        let queries = [Some(vec![-1.0]), Some(vec![1.0])];
+        let mut scores = Scorer {
+            words: &words,
+            queries: &queries,
+            own: Model::En,
+            allowed: None,
+            limit: 2,
+            best: BinaryHeap::with_capacity(2),
+            last_dot: Default::default(),
+        };
+        let same = quantize(&[1.0]);
+        assert_eq!(scores.similarity(1, Model::En, &same), Some(1.0));
+        assert_eq!(scores.similarity(1, Model::Zh, &same), None);
+        assert_eq!(scores.similarity(2, Model::En, &same), Some(1.0));
+        // A low similarity alone does not disqualify an exact title.
+        assert!(scores
+            .similarity(1, Model::En, &quantize(&[0.05]))
+            .is_none());
+        let weak = scores.similarity(2, Model::En, &quantize(&[0.10])).unwrap();
+        scores.consider(2, weak, "snow.txt", "", "", 10);
+        assert_eq!(scores.best.peek().unwrap().0.keyword, 1.0);
+        for (id, time) in [(7, 10), (5, 20), (1, 10), (3, 20), (2, 5)] {
+            scores.consider(id, 0.9, "note", "", "", time);
+            assert!(scores.best.len() <= 2);
         }
-        let mut scores: Vec<_> = best.into_iter().map(|std::cmp::Reverse(c)| c.score).collect();
-        scores.sort_by(f32::total_cmp);
-        assert_eq!(scores, vec![0.91, 0.99]);
+        let hits = scores.best.into_sorted_vec();
+        assert_eq!((hits[0].0.id, hits[1].0.id), (3, 5));
+        assert_eq!((hits[0].0.semantic, hits[0].0.keyword), (0.9, 0.0));
+    }
+
+    #[test]
+    fn packed_cache_counts_utf8_bytes_and_never_publishes_a_prefix() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(id PRIMARY KEY, name, name_py, parent, mtime);
+             CREATE TABLE vectors(id PRIMARY KEY, model, vec);
+             INSERT INTO files VALUES (1,'雪','','/a',5),(2,'花','hua','/b',7);
+             INSERT INTO vectors VALUES (1,0,x'11'),(2,1,x'2233');",
+        )
+        .unwrap();
+        let budget = 2 * std::mem::size_of::<CachedFile>() as i64 + 3 + 5 + 8;
+        assert!(load_rows(&db, "vectors", 2, 3, budget - 1)
+            .unwrap()
+            .is_none());
+        let rows = load_rows(&db, "vectors", 2, 3, budget).unwrap().unwrap();
+        assert_eq!(rows.files.len(), 2);
+        let mut start = 0;
+        for file in rows.files {
+            let expected: &[u8] = if file.id == 1 { &[0x11] } else { &[0x22, 0x33] };
+            assert_eq!(&rows.vectors[start..file.end as usize], expected);
+            start = file.end as usize;
+        }
     }
 
     #[cfg(unix)]

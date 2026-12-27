@@ -386,6 +386,7 @@ pub struct Index {
     // Fields drop in declaration order. Close the read-only handle first
     // so the writable connection can checkpoint the WAL on clean shutdown.
     snapshot_reader: Mutex<Option<SnapshotReader>>,
+    pub(crate) semantic_reader: Mutex<Option<crate::semantic::Reader>>,
     conn: Mutex<Connection>,
     pub(crate) search_cache: Mutex<crate::search::SearchCache>,
     pub(crate) content_search: Arc<AtomicBool>,
@@ -595,6 +596,7 @@ impl Index {
         tx.commit()?;
         conn.execute_batch("VACUUM;")?;
         drop(conn);
+        self.clear_semantic_cache();
         self.forget_memos();
         Ok(())
     }
@@ -739,6 +741,7 @@ impl Index {
         Ok(Index {
             path,
             snapshot_reader: Default::default(),
+            semantic_reader: Default::default(),
             conn: Mutex::new(conn),
             search_cache: Default::default(),
             content_search: Arc::new(AtomicBool::new(true)),
@@ -753,6 +756,7 @@ impl Index {
     pub fn set_content_search(&self, enabled: bool) {
         if self.content_search.swap(enabled, Ordering::AcqRel) != enabled {
             self.clear_search_cache();
+            self.clear_semantic_cache();
         }
     }
 
@@ -1095,7 +1099,7 @@ fn check_integrity_at(path: &Path) -> Result<bool> {
     check_integrity_conn(&conn)
 }
 
-fn open_bulk_reader(path: &Path) -> Result<Connection> {
+pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("reading index ({})", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;

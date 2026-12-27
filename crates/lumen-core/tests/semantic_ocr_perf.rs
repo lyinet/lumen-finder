@@ -6,6 +6,7 @@
 //! Equal vectors deliberately stress tie-breaking. This measures retrieval
 //! and queue overhead, not NaturalLanguage or Vision inference.
 
+mod common;
 use lumen_core::{
     index::NewFile, index_content, index_semantic, semantic_search, set_embedder, set_ocr_helper,
     Embedder, Index, Kind, SemanticRequest,
@@ -65,11 +66,20 @@ impl Embedder for BenchEmbedder {
 #[test]
 #[ignore]
 fn semantic_latency() {
+    const CHILD: &str = "LUMEN_SEMANTIC_SAMPLE";
     let count = std::env::var("LUMEN_SEMANTIC_FILES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(40_000);
     assert!(count > 0);
+    if std::env::var_os(CHILD).is_some() {
+        let path = Path::new("index.db");
+        assert!(path.is_file());
+        let index = Index::open(path).unwrap();
+        index.set_content_search(false);
+        set_embedder(Some(Arc::new(BenchEmbedder)));
+        return measure_semantic(&index, count);
+    }
     let dir = tempfile::tempdir().unwrap();
     let files = fixture_files(&dir.path().join("files"), count, "txt", 32);
     let index = Index::open(dir.path().join("index.db")).unwrap();
@@ -80,13 +90,44 @@ fn semantic_latency() {
     assert!(!indexed.cancelled && indexed.failed == 0);
     assert_eq!(indexed.embedded, count as u64);
 
+    // Build and close the fixture before starting the measurement process.
+    // Its RSS high-water mark must exclude file creation and embedding.
+    drop(index);
+    drop(files);
+    set_embedder(None);
+    let sample = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "semantic_latency",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .current_dir(dir.path())
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&sample.stdout);
+    assert!(
+        sample.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&sample.stderr)
+    );
+    let (_, line) = stdout
+        .lines()
+        .find_map(|l| l.split_once("semantic files="))
+        .unwrap();
+    println!("semantic files={line}");
+}
+
+fn measure_semantic(index: &Index, count: usize) {
     let request = SemanticRequest {
         query: "semantic files".into(),
         limit: 40,
         ..Default::default()
     };
     let started = Instant::now();
-    let result = semantic_search(&index, &request).unwrap();
+    let result = semantic_search(index, &request).unwrap();
     let first = started.elapsed();
     assert_eq!(result.indexed, count as i64);
     assert_eq!(result.hits.len(), 40.min(count));
@@ -94,7 +135,7 @@ fn semantic_latency() {
     let mut samples = Vec::with_capacity(21);
     for _ in 0..21 {
         let started = Instant::now();
-        let result = semantic_search(&index, &request).unwrap();
+        let result = semantic_search(index, &request).unwrap();
         samples.push(started.elapsed());
         assert_eq!(result.indexed, count as i64);
         assert!(result
@@ -103,6 +144,22 @@ fn semantic_latency() {
             .map(|hit| hit.file.id)
             .eq(expected.iter().copied()));
     }
+    let peak = common::peak_kib();
+    // Every mock score and title tier is identical. Check page boundaries
+    // independently of the first response, including recency and ID ties.
+    let ordered = {
+        let conn = index.conn();
+        let mut ids = conn
+            .prepare("SELECT id FROM files ORDER BY mtime DESC, id LIMIT 40")
+            .unwrap();
+        let ordered: Vec<i64> = ids
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        ordered
+    };
+    assert_eq!(expected, ordered);
     // Exercise filtering before the top-k cut in both cache and streaming runs.
     let name = format!("semantic-{}.txt", count - 1);
     let filtered = SemanticRequest {
@@ -110,14 +167,14 @@ fn semantic_latency() {
         limit: 1,
         ..Default::default()
     };
-    let hits = semantic_search(&index, &filtered).unwrap().hits;
+    let hits = semantic_search(index, &filtered).unwrap().hits;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].file.name, name);
     samples.sort_unstable();
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0

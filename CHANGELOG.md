@@ -57,6 +57,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Semantic retrieval / 语义检索 / 語意檢索**
+  **EN** Semantic search keeps only the requested top results while comparing vectors. It reuses unchanged vector counts and reads large indexes through a separate small SQLite page cache. Equal scores still use title, pinyin and folder matches, then modification time and file ID.
+  **简** 语义检索在比较向量时只保留请求数量的最佳结果。索引未变时复用向量计数，大索引通过独立的小型 SQLite 页缓存读取。同分时仍按标题、拼音和目录匹配情况排序，再比较修改时间和文件 ID。
+  **繁** 語意檢索在比較向量時只保留所要求數量的最佳結果。索引未變時重用向量計數，大型索引透過獨立的小型 SQLite 頁面快取讀取。同分時仍依標題、拼音及資料夾的符合程度排序，再比較修改時間與檔案 ID。
+
 - **Live indexing / 增量索引 / 即時索引**
   **EN** Lumen starts updating file names and metadata after 100 ms of quiet. During continuous changes, each batch collects events for up to 700 ms. Lumen rechecks files before writing and commits up to 256 changed paths together. Directory walks use separate transactions.
   **简** 连续 100 毫秒没有新事件时，Lumen 开始更新文件名和元数据。事件持续到来时，每批最多收集 700 毫秒。写入前会再次核对文件状态，每次最多一起提交 256 条变更路径。目录遍历使用独立事务。

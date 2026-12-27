@@ -3,6 +3,8 @@
 //! Each sample reopens a warm on-disk fixture in a fresh process so building
 //! the fixture contributes neither time nor peak resident memory.
 
+mod common;
+use common::peak_kib;
 use lumen_core::{index::NewFile, Index, Kind, SearchRequest};
 use std::path::Path;
 use std::time::Instant;
@@ -49,29 +51,6 @@ fn seed(path: &Path, rich: bool) {
             )
             .unwrap();
     }
-}
-
-#[cfg(target_os = "linux")]
-fn peak_kib() -> i64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let peak = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
-    peak.split_whitespace().nth(1).unwrap().parse().unwrap()
-}
-
-#[cfg(target_os = "macos")]
-fn peak_kib() -> i64 {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: getrusage initializes the whole struct on success. Darwin
-    // reports ru_maxrss in bytes.
-    unsafe {
-        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);
-        usage.assume_init().ru_maxrss / 1024
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn peak_kib() -> i64 {
-    -1
 }
 
 fn measure(path: &Path, rich: bool) {

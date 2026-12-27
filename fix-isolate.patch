@@ -1,0 +1,11 @@
+--- a/crates/lumen-core/src/index.rs
++++ b/crates/lumen-core/src/index.rs
+@@ -467,3 +467,7 @@
+     fn recover(path: &Path, reason: RecoveryReason) -> Result<(Index, Option<IndexRecovery>)> {
+-        let backup_created = if path.exists() { isolate(path)? } else { false };
++        let backup_created = if path.exists() {
++            Self::isolate(path)?
++        } else {
++            false
++        };
+         let index = Index::open(path)?;

@@ -14,7 +14,7 @@ const INDEX_BYTES = INDEX_MB * 1024 * 1024
 const VECTOR_COUNT = Number(process.env.STARTUP_VECTORS || 100_000)
 const VECTOR_BYTES = 516 // 512 quantized dimensions plus the f32 scale.
 const CACHE_LIMIT = 32 * 1024 * 1024
-const STREAM_WINDOW = 512
+const MAX_SEMANTIC_HITS = 200
 
 assert.ok(Number.isInteger(INDEX_MB) && INDEX_MB > 0)
 assert.ok(Number.isInteger(TRIALS) && TRIALS >= 3)
@@ -79,12 +79,13 @@ assert.equal(optimized.every(x => x.events.indexOf('first-frame') < x.events.ind
 assert.equal(optimized.every(x => x.events.indexOf('integrity-gate') < x.events.indexOf('first-frame')), true)
 assert.ok(optimizedFrame <= baselineFrame * 1.1, `${optimizedFrame}ms exceeded baseline ${baselineFrame}ms`)
 
-const estimatedSemanticBytes = VECTOR_COUNT * (VECTOR_BYTES + 64 + 80 + 80 + 80)
+// 64-bit CachedFile plus estimated UTF-8 metadata. The scoring estimate
+// includes one 48-byte heap entry per hit and the last blob for each model.
+const estimatedSemanticBytes = VECTOR_COUNT * (VECTOR_BYTES + 72 + 80 + 80 + 80)
 const cacheMode = estimatedSemanticBytes <= CACHE_LIMIT ? 'bounded cache' : 'streaming scorer'
-const workingSetBytes = cacheMode === 'bounded cache'
-  ? Math.min(estimatedSemanticBytes, CACHE_LIMIT)
-  : STREAM_WINDOW * 24
-assert.ok(workingSetBytes <= CACHE_LIMIT)
+const retainedBytes = cacheMode === 'bounded cache' ? estimatedSemanticBytes : 0
+const workingSetBytes = retainedBytes + MAX_SEMANTIC_HITS * 48 + 2 * VECTOR_BYTES
+assert.ok(retainedBytes <= CACHE_LIMIT)
 
 const indexSource = readFileSync(new URL('../crates/lumen-core/src/index.rs', import.meta.url), 'utf8')
 const semanticSource = readFileSync(new URL('../crates/lumen-core/src/semantic.rs', import.meta.url), 'utf8')
@@ -99,7 +100,10 @@ assert.match(indexSource, /one synchronous safety gate/)
 assert.match(indexSource, /READER_CACHE_KIB: i64 = 32_768/)
 assert.match(indexSource, /WRITER_CACHE_KIB: i64 = 8_192/)
 assert.match(semanticSource, /SEMANTIC_CACHE_BYTES: i64 = 32 \* 1024 \* 1024/)
-assert.match(semanticSource, /STREAM_SCORE_WINDOW: usize = 512/)
+assert.match(semanticSource, /MAX_SEMANTIC_HITS: usize = 200/)
+assert.match(semanticSource, /req\.limit\.min\(MAX_SEMANTIC_HITS\)/)
+assert.match(semanticSource, /best: BinaryHeap::with_capacity\(limit\)/)
+assert.match(semanticSource, /open_bulk_reader\(index\.path\(\)\)/)
 assert.match(mainSource, /fn schedule_integrity_recheck\(app: AppHandle, state: State<AppState>\)/)
 const frameCall = appSource.lastIndexOf('\nstartupFrame()')
 assert.ok(frameCall > appSource.indexOf('async function boot'))
@@ -112,5 +116,5 @@ console.log(`Startup simulation OK — synthetic index ${INDEX_MB} MiB, ${TRIALS
 console.log(`first frame median: baseline ${baselineFrame.toFixed(2)} ms → optimized ${optimizedFrame.toFixed(2)} ms (${saved.toFixed(1)}% lower in this run)`)
 console.log(`optimized sequence: ${optimized[0].events.join(' → ')}`)
 console.log(`integrity: startup gate 1 pass, diagnostic recheck ${median(optimized.map(x => x.recheckMs)).toFixed(2)} ms after first frame`)
-console.log(`semantic: ${optimized[0].semanticModelLoadsBeforeFirstFrame} model loads before first frame, estimated ${ (estimatedSemanticBytes / 1024 / 1024).toFixed(2) } MiB, ${cacheMode}, scorer state ≤ ${(workingSetBytes / 1024 / 1024).toFixed(2)} MiB`)
+console.log(`semantic: ${optimized[0].semanticModelLoadsBeforeFirstFrame} model loads before first frame, estimated ${ (estimatedSemanticBytes / 1024 / 1024).toFixed(2) } MiB, ${cacheMode}, estimated cache and scorer state ${(workingSetBytes / 1024 / 1024).toFixed(2)} MiB`)
 console.log('memory policy: SQLite reader cache ≤ 32.00 MiB per connection, writer cache ≤ 8.00 MiB per connection, semantic retained cache ≤ 32.00 MiB')
