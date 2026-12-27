@@ -54,6 +54,68 @@ pub struct DuplicateGroup {
 pub const FORGOTTEN_AFTER_SECS: i64 = 2 * 365 * 86_400;
 const FORGOTTEN_MIN_SIZE: i64 = 50 * 1024 * 1024;
 
+// The parent index keeps each folder contiguous in binary path order.
+// Count each kind once per folder without a DISTINCT set of every path.
+fn folder_stats(conn: &Connection) -> Result<(Vec<KindStat>, Vec<FolderStat>)> {
+    let mut kinds = Kind::ALL.map(|kind| KindStat {
+        kind,
+        files: 0,
+        bytes: 0,
+        folders: 0,
+    });
+    let mut seen = [false; Kind::ALL.len()];
+    let mut top: Vec<FolderStat> = Vec::with_capacity(8);
+    let mut retain = |folder: FolderStat| {
+        // Earlier paths win ties, matching ORDER BY count(*) DESC, parent.
+        let pos = top.partition_point(|f| f.files >= folder.files);
+        if pos < 8 {
+            if top.len() == 8 {
+                top.pop();
+            }
+            top.insert(pos, folder);
+        }
+    };
+
+    let mut stmt = conn.prepare_cached("SELECT parent, kind, size FROM files ORDER BY parent")?;
+    let mut rows = stmt.query([])?;
+    let mut current: Option<FolderStat> = None;
+    while let Some(row) = rows.next()? {
+        let path = row.get_ref(0)?.as_str()?;
+        if current.as_ref().map(|f| f.path.as_str()) != Some(path) {
+            if let Some(folder) = current.take() {
+                retain(folder);
+            }
+            current = Some(FolderStat {
+                path: path.to_owned(),
+                files: 0,
+                bytes: 0,
+            });
+            seen.fill(false);
+        }
+        let folder = current.as_mut().unwrap();
+        let kind = Kind::from_i64(row.get(1)?).context("unknown indexed file kind")? as usize;
+        let size: i64 = row.get(2)?;
+        folder.files += 1;
+        folder.bytes = folder
+            .bytes
+            .checked_add(size)
+            .context("folder size overflow")?;
+        let stat = &mut kinds[kind];
+        stat.files += 1;
+        stat.bytes = stat.bytes.checked_add(size).context("kind size overflow")?;
+        if !seen[kind] {
+            stat.folders += 1;
+            seen[kind] = true;
+        }
+    }
+    if let Some(folder) = current {
+        retain(folder);
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().filter(|k| k.files > 0).collect();
+    kinds.sort_by_key(|k| (std::cmp::Reverse(k.bytes), k.kind.as_i64()));
+    Ok((kinds, top))
+}
+
 impl Index {
     pub fn overview(&self) -> Result<Overview> {
         self.overview_at(now())
@@ -61,28 +123,7 @@ impl Index {
 
     fn overview_at(&self, at: i64) -> Result<Overview> {
         self.memo_until("overview", at, |conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT kind, count(*), sum(size), count(DISTINCT parent)
-                 FROM files GROUP BY kind ORDER BY sum(size) DESC, kind",
-            )?;
-            let mut kinds = Vec::new();
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                kinds.push(KindStat {
-                    kind: Kind::from_i64(row.get(0)?).context("unknown indexed file kind")?,
-                    files: row.get(1)?,
-                    bytes: row.get(2)?,
-                    folders: row.get(3)?,
-                });
-            }
-
-            let mut stmt = conn.prepare_cached(
-                "SELECT parent, count(*), sum(size) FROM files GROUP BY parent
-                 ORDER BY count(*) DESC, parent LIMIT 8",
-            )?;
-            let top_folders = stmt
-                .query_map([], |r| Ok(FolderStat { path: r.get(0)?, files: r.get(1)?, bytes: r.get(2)? }))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let (kinds, top_folders) = folder_stats(conn)?;
 
             // Future dates enter the week at their timestamp. A file exactly
             // seven days old leaves it one second later. The same strict

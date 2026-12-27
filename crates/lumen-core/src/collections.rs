@@ -92,11 +92,36 @@ impl Index {
     pub fn collections(&self) -> Result<Vec<CollectionStat>> {
         let content = self.content_search_enabled();
         self.memo(if content { "collections" } else { "collections_names" }, |conn| {
+            // The covering kind index gives cheap counts. For common kinds,
+            // following it in mtime order repeatedly evicts table pages from
+            // the small summary cache. Keep indexed lookups for sparse rules.
+            let mut counts = [0i64; Kind::ALL.len()];
+            let mut total = 0;
+            {
+                let mut stmt = conn.prepare("SELECT kind, count(*) FROM files GROUP BY kind")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let count: i64 = row.get(1)?;
+                    total += count;
+                    if let Some(kind) = Kind::from_i64(row.get(0)?) {
+                        counts[kind as usize] = count;
+                    }
+                }
+            }
             let mut out = Vec::with_capacity(RULES.len());
             for r in RULES {
+                let candidates: i64 = r.kinds.iter().map(|&k| counts[k as usize]).sum();
+                let plan = if candidates > total / 10 {
+                    "NOT INDEXED"
+                } else {
+                    ""
+                };
                 let (w, args) = r.filter(content);
                 let (files, bytes, latest) = conn.query_row(
-                    &format!("SELECT count(*), coalesce(sum(f.size),0), coalesce(max(f.mtime),0) FROM files f WHERE {w}"),
+                    &format!(
+                        "SELECT count(*), coalesce(sum(f.size),0), coalesce(max(f.mtime),0)
+                         FROM files f {plan} WHERE {w}"
+                    ),
                     rusqlite::params_from_iter(args),
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;

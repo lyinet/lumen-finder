@@ -383,9 +383,10 @@ pub(crate) fn now() -> i64 {
 
 pub struct Index {
     path: PathBuf,
-    // Fields drop in declaration order. Close the read-only handle first
+    // Fields drop in declaration order. Close the read-only handles first
     // so the writable connection can checkpoint the WAL on clean shutdown.
     snapshot_reader: Mutex<Option<SnapshotReader>>,
+    summary_reader: Mutex<Option<SummaryReader>>,
     pub(crate) semantic_reader: Mutex<Option<crate::semantic::Reader>>,
     conn: Mutex<Connection>,
     pub(crate) search_cache: Mutex<crate::search::SearchCache>,
@@ -393,8 +394,6 @@ pub struct Index {
     /// OCR has its own preference because it changes which content jobs are
     /// eligible while full-text search may stay enabled.
     pub(crate) ocr_enabled: Arc<AtomicBool>,
-    /// Whole-index summaries (insights, timeline, collections) by name.
-    memo: Mutex<std::collections::HashMap<&'static str, Memo>>,
 }
 
 /// Keep the long-lived reader and short-lived writer connections bounded.
@@ -420,6 +419,13 @@ pub enum RecoveryReason {
 pub struct IndexRecovery {
     pub reason: RecoveryReason,
     pub backup_created: bool,
+}
+
+// Keep the versioned entries with the connection that produced them.
+// Long summary scans must not evict search pages or block status snapshots.
+struct SummaryReader {
+    conn: Connection,
+    memo: std::collections::HashMap<&'static str, Memo>,
 }
 
 struct Memo {
@@ -741,12 +747,12 @@ impl Index {
         Ok(Index {
             path,
             snapshot_reader: Default::default(),
+            summary_reader: Default::default(),
             semantic_reader: Default::default(),
             conn: Mutex::new(conn),
             search_cache: Default::default(),
             content_search: Arc::new(AtomicBool::new(true)),
             ocr_enabled: Arc::new(AtomicBool::new(ocr_enabled)),
-            memo: Default::default(),
         })
     }
 
@@ -833,8 +839,8 @@ impl Index {
     }
 
     /// `compute` once per change of the index, shared by every caller.
-    /// SQLite's data_version moves whenever another connection (the scanner,
-    /// the watcher) commits, which is exactly when a summary goes stale.
+    /// The summary reader sees commits from both the shared connection
+    /// and background writers through SQLite's data_version.
     pub(crate) fn memo<T: Clone + Send + 'static>(
         &self,
         key: &'static str,
@@ -851,23 +857,36 @@ impl Index {
         at: i64,
         compute: impl FnOnce(&Connection) -> Result<(T, i64)>,
     ) -> Result<T> {
-        let conn = self.conn();
-        let version: i64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        {
-            let memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(m) = memo.get(key) {
-                if m.version == version && (m.since..m.until).contains(&at) {
-                    if let Some(v) = m.value.downcast_ref::<T>() {
-                        return Ok(v.clone());
-                    }
+        let mut slot = self
+            .summary_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let reader = match slot.as_mut() {
+            Some(reader) => reader,
+            None => {
+                let conn = open_bulk_reader(&self.path)?;
+                // Keep temporary grouping data in memory as on the main connection.
+                conn.pragma_update(None, "temp_store", "MEMORY")?;
+                slot.insert(SummaryReader {
+                    conn,
+                    memo: Default::default(),
+                })
+            }
+        };
+        // The revision and all queries for this summary share a WAL snapshot.
+        let tx = reader.conn.transaction()?;
+        let version: i64 = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        if let Some(m) = reader.memo.get(key) {
+            if m.version == version && (m.since..m.until).contains(&at) {
+                if let Some(v) = m.value.downcast_ref::<T>() {
+                    tx.commit()?;
+                    return Ok(v.clone());
                 }
             }
         }
-        // A scan can commit between the queries for a single summary.
-        let tx = conn.unchecked_transaction()?;
         let (value, until) = compute(&tx)?;
         tx.commit()?;
-        self.memo.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        reader.memo.insert(
             key,
             Memo {
                 version,
@@ -880,7 +899,10 @@ impl Index {
     }
 
     pub(crate) fn forget_memos(&self) {
-        self.memo.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.summary_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         self.clear_search_cache();
     }
 
@@ -1001,8 +1023,6 @@ impl Index {
         };
         tx.commit()?;
         drop(conn);
-        // PRAGMA data_version only moves for other connections' commits, so a
-        // write on this one must drop the summaries itself.
         if n > 0 {
             self.forget_memos();
         }
@@ -1580,6 +1600,36 @@ mod startup_tests {
     }
 
     #[test]
+    fn summaries_pin_the_revision_and_observe_commits_from_either_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("summaries.db")).unwrap();
+        assert!(index.summary_reader.lock().unwrap().is_none());
+        let writer = index.writer().unwrap();
+        let read = |conn: &Connection| -> Result<_> { Ok(get_meta_i64(conn, "probe")?) };
+        let value = index
+            .memo("probe", |conn| {
+                let cache: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+                assert_eq!(cache, -BULK_READ_CACHE_KIB);
+                assert!(conn.is_readonly(rusqlite::DatabaseName::Main)?);
+                set_meta(&writer, "probe", 1)?;
+                read(conn)
+            })
+            .unwrap();
+        assert_eq!(value, None);
+        assert_eq!(index.memo("probe", read).unwrap(), Some(1));
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        set_meta(&writer, "probe", 2).unwrap();
+        let cached = |_: &Connection| -> Result<Option<i64>> { panic!("unexpected cache miss") };
+        assert_eq!(index.memo("probe", cached).unwrap(), Some(1));
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(index.memo("probe", cached).unwrap(), Some(1));
+        set_meta(&index.conn(), "probe", 3).unwrap();
+        assert_eq!(index.memo("probe", read).unwrap(), Some(3));
+        index.reset().unwrap();
+        assert_eq!(index.memo("probe", read).unwrap(), None);
+    }
+
+    #[test]
     fn snapshots_follow_commits_preferences_and_reset() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("status.db")).unwrap();
@@ -1700,6 +1750,7 @@ mod startup_tests {
             let index = Index::open(&path).unwrap();
             index.snapshot_status().unwrap();
             index.set_ocr_enabled(false).unwrap();
+            index.overview().unwrap();
             assert!(wal.metadata().unwrap().len() > 0);
         }
         assert!(!wal.exists());

@@ -87,6 +87,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 每个索引在内存中最多保留 16 个最近使用的结果页。快捷面板可复用主窗口中匹配的页面。索引变化、正文搜索开关切换或文件打开后的 30 天排序加权到期时，查询会重新计算。每次查询都会复核外接盘的在线状态。
   **繁** 每個索引在記憶體中最多保留 16 個最近使用的結果頁。快捷面板可重用主視窗中相符的頁面。索引變更、內文搜尋開關切換或檔案開啟後的 30 天排序加權到期時，查詢會重新計算。每次查詢都會複查外接磁碟的連線狀態。
 
+- **Large indexes / 大型索引 / 大型索引**
+  **EN** After a scan, the overview, smart collections and timeline now use a separate small page cache. The overview counts files by kind and folder in one pass, keeping only the eight busiest folders.
+  **简** 扫描后，概览、智能集合和时间线共用独立的小型页缓存。概览一次读取就能按分类和文件夹统计文件，只保留文件数最多的八个文件夹。
+  **繁** 掃描後，概覽、智慧型集合與時間軸共用獨立的小型頁面快取。概覽只需讀取一次即可依分類和資料夾統計檔案，僅保留檔案數最多的八個資料夾。
+
 - **Cold startup / 冷启动 / 冷啟動**
   **EN** When the index appears cold, Lumen reads ahead within the first 32 MiB to reduce scattered disk reads before the first search. SQLite still runs `PRAGMA quick_check` on the entire index before migration.
   **简** 如果检测到索引读取较慢，Lumen 会在文件的前 32 MiB 内顺序预读，减少首次搜索前的零散磁盘读取。迁移前仍对整个索引执行 SQLite 的 `PRAGMA quick_check`。
