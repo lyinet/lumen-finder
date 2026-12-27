@@ -57,6 +57,16 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **First-scan batch writes / 首扫批量写入 / 首次掃描批次寫入**
+  **EN** Scan batches of four or more rows now suspend only the two insert triggers, bulk-fill the name and CJK indexes, then restore the triggers. Update, delete and file-version triggers stay active, and the old path remains in place at the integer row-id boundary. In an isolated SQLite 20,000-row write-path run, the median fell from 0.589 s to 0.131 s (77.7% lower). This models index writing and does not measure a physical file walk.
+  **简** 首扫批次达到 4 行后，只暂时停用两条新增触发器，批量填充文件名和 CJK 索引，再恢复触发器。更新、删除和文件版本触发器继续生效，整数行 ID 接近边界时回退原路径。在隔离 SQLite 2 万行写入路径短测中，中位数从 0.589 秒降至 0.131 秒（降低 77.7%）。该测试只模拟索引写入，不测物理文件遍历。
+  **繁** 首次掃描批次達到 4 筆後，只暫時停用兩條新增觸發器，批次填入檔名和 CJK 索引，再恢復觸發器。更新、刪除和檔案版本觸發器繼續生效，整數列 ID 接近邊界時回退原路徑。在隔離 SQLite 2 萬筆寫入路徑短測中，中位數從 0.589 秒降至 0.131 秒（降低 77.7%）。此測試只模擬索引寫入，不測量實體檔案遍歷。
+
+- **Preview asset generation / 预览资产生成 / 預覽資產產生**
+  **EN** The Pillow renderer caches repeated font objects while producing the README preview assets. Five `--covers-only` runs moved from a 1.054 s median to 0.916 s, 13.1% lower, with the same output paths and text.
+  **简** Pillow 渲染器在生成 README 预览资产时缓存重复字体对象。`--covers-only` 运行 5 次的中位数从 1.054 秒降至 0.916 秒，降低 13.1%，输出路径和文案保持不变。
+  **繁** Pillow 渲染器在產生 README 預覽資產時快取重複字型物件。`--covers-only` 執行 5 次的中位數從 1.054 秒降至 0.916 秒，降低 13.1%，輸出路徑和文案保持不變。
+
 - **Short CJK query path**
   **EN** Names and folders now have a contentless FTS5 table for single CJK characters and adjacent pairs. The writer updates it transactionally and old indexes backfill in bounded, resumable batches. The existing trigram and content indexes continue to serve longer terms and document text.
   **简** 文件名和文件夹现在使用无正文 FTS5 表索引单个 CJK 字符和相邻双字。写入会在事务中同步更新，旧索引以有上限、可恢复的批次补建。较长词和文档正文继续使用原有 trigram 与正文索引。

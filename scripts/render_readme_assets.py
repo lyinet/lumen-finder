@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -55,6 +56,7 @@ CJK_REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 CJK_BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
 
 
+@lru_cache(maxsize=None)
 def fnt(size: int, bold: bool = False, mono: bool = False, zh: bool = False):
     if zh:
         return ImageFont.truetype(CJK_BOLD if bold else CJK_REG, size, index=0)
@@ -571,6 +573,7 @@ def cover_gradient(size):
     return Image.fromarray(strip[None, :, :]).resize(size)
 
 
+@lru_cache(maxsize=None)
 def cover_font(size, zh, bold=False):
     # The Simplified Chinese face is at index 2 in the Noto CJK collections.
     if zh:

@@ -135,11 +135,11 @@ END;
 "#;
 
 // For tiny batches, changing the schema costs more than running the triggers.
-const BULK_INSERT_MIN: usize = 4;
+pub(crate) const BULK_INSERT_MIN: usize = 4;
 
 // Shared by schema creation and bulk writes. Update and delete triggers stay
 // installed throughout the bulk transaction.
-const INSERT_TRIGGERS: &str = r#"
+pub(crate) const INSERT_TRIGGERS: &str = r#"
 CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
     INSERT INTO files_fts(rowid, name, name_py, parent)
     VALUES (new.id, new.name, new.name_py, new.parent);
@@ -1079,7 +1079,7 @@ pub(crate) fn flush_cjk(conn: &Connection) -> Result<()> {
     flush_cjk_through(conn, i64::MAX)
 }
 
-fn index_cjk_rows(conn: &Connection, sql: &str, bound: i64) -> Result<()> {
+pub(crate) fn index_cjk_rows(conn: &Connection, sql: &str, bound: i64) -> Result<()> {
     let mut read = conn.prepare_cached(sql)?;
     let mut put = conn.prepare_cached(
         "INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
