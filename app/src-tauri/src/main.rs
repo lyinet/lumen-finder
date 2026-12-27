@@ -14,9 +14,11 @@ use lumen_core::config::UiLanguage;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
     index_content, index_semantic, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, Suggestion,
-    SearchRequest, SearchResponse, SemanticRequest, SemanticResponse, Watcher,
+    IndexDiagnostics, IndexRecovery, RecoveryReason, SearchRequest, SearchResponse, SemanticRequest, SemanticResponse, Watcher,
 };
 use serde::Serialize;
+use std::collections::VecDeque;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +46,10 @@ struct AppState {
     rebuilding: AtomicBool,
     /// The index file was damaged at launch and has been started over (v0.8).
     rebuilt: AtomicBool,
+    /// The launch recovery reason is shown once in the main window.
+    recovery: Mutex<Option<IndexRecovery>>,
+    /// A bounded, privacy-safe error trail for support exports.
+    recent_errors: Mutex<VecDeque<DiagnosticError>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -75,6 +81,62 @@ struct Snapshot {
     hold: Option<Hold>,
     /// The index was damaged and is being rebuilt: say so once, skip onboarding.
     index_rebuilt: bool,
+    /// Why the cache was isolated, if launch recovery happened.
+    index_recovery: Option<IndexRecovery>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticError {
+    occurred_at: i64,
+    operation: String,
+    kind: &'static str,
+    message: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticsExport {
+    format_version: u8,
+    app_version: String,
+    exported_at: i64,
+    index: IndexDiagnostics,
+    recent_errors: Vec<DiagnosticError>,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn classify_error(error: &str) -> (&'static str, &'static str) {
+    let text = error.to_ascii_lowercase();
+    if text.contains("no space") || text.contains("disk full") || text.contains("database or disk is full") {
+        ("disk-full", "The index could not write because storage was full.")
+    } else if text.contains("permission denied") || text.contains("read-only") || text.contains("readonly") || text.contains("operation not permitted") {
+        ("permission", "The index location is not writable.")
+    } else if text.contains("busy") || text.contains("locked") {
+        ("busy", "The index was busy or locked by another process.")
+    } else if text.contains("corrupt") || text.contains("not a database") {
+        ("corrupt", "The index failed an integrity check.")
+    } else if text.contains("version-mismatch") {
+        ("version-mismatch", "The index schema was not supported by this app version.")
+    } else {
+        ("operation-failed", "The indexing operation failed.")
+    }
+}
+
+fn remember_error(app: &AppHandle, operation: impl Into<String>, error: impl std::fmt::Display) {
+    let error = error.to_string();
+    let (kind, message) = classify_error(&error);
+    let state = app.state::<AppState>();
+    let mut recent = state.recent_errors.lock().unwrap();
+    if recent.len() >= 20 {
+        recent.pop_front();
+    }
+    recent.push_back(DiagnosticError { occurred_at: unix_now(), operation: operation.into(), kind, message });
 }
 
 #[tauri::command(async)]
@@ -99,6 +161,11 @@ fn snapshot(app: AppHandle, window: tauri::Window, state: State<AppState>) -> Re
         // Only the main window says so (and clears it): the hidden quick panel
         // also asks for a snapshot at launch and would otherwise swallow it.
         index_rebuilt: if window.label() == "main" { state.rebuilt.swap(false, Ordering::Relaxed) } else { state.rebuilt.load(Ordering::Relaxed) },
+        index_recovery: if window.label() == "main" {
+            state.recovery.lock().unwrap().take()
+        } else {
+            state.recovery.lock().unwrap().clone()
+        },
     })
 }
 
@@ -251,8 +318,16 @@ fn schedule(app: &AppHandle, job: Job, fresh: bool, manual: bool) {
             };
             let report = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
                 Ok(Ok(report)) => Some(report),
-                Ok(Err(e)) => { log::warn!("{job:?} indexing failed: {e}"); None }
-                Err(_) => { log::error!("{job:?} worker panicked"); None }
+                Ok(Err(e)) => {
+                    remember_error(&handle, format!("{job:?} indexing"), &e);
+                    log::warn!("{job:?} indexing failed: {e}");
+                    None
+                }
+                Err(_) => {
+                    remember_error(&handle, format!("{job:?} indexing"), "worker panicked");
+                    log::error!("{job:?} worker panicked");
+                    None
+                }
             };
             let next = change_tasks(&handle, |tasks| tasks.task(job).finish(report.clone()));
             if let Some(token) = next {
@@ -281,6 +356,7 @@ fn schedule(app: &AppHandle, job: Job, fresh: bool, manual: bool) {
         }
     });
     if let Err(e) = spawn {
+        remember_error(app, format!("{job:?} worker"), &e);
         log::error!("cannot start {job:?}: {e}");
         change_tasks(app, |tasks| tasks.task(job).spawn_failed());
     }
@@ -313,7 +389,10 @@ fn restart_watcher(app: &AppHandle) {
         }
     }) {
         Ok(w) => *slot = Some(w),
-        Err(e) => log::warn!("watcher failed to start: {e}"),
+        Err(e) => {
+            remember_error(app, "file watcher", &e);
+            log::warn!("watcher failed to start: {e}")
+        }
     }
     change_tasks(app, |tasks| tasks.watch_failed = slot.is_none());
 }
@@ -964,6 +1043,44 @@ fn full_disk_access() -> bool {
     has_full_disk_access()
 }
 
+/// Export only operational facts. The JSON contains no indexed paths, names,
+/// snippets, document contents or configured roots.
+#[tauri::command(async)]
+fn export_diagnostics(app: AppHandle, state: State<AppState>) -> Res<String> {
+    let index = match state.index.diagnostics() {
+        Ok(index) => index,
+        Err(e) => {
+            remember_error(&app, "diagnostic export", &e);
+            return Err(err(e));
+        }
+    };
+    let recent_errors = state.recent_errors.lock().unwrap().iter().cloned().collect();
+    let payload = DiagnosticsExport {
+        format_version: 1,
+        app_version: app.package_info().version.to_string(),
+        exported_at: unix_now(),
+        index,
+        recent_errors,
+    };
+    let home = std::env::var("HOME").map_err(err)?;
+    let home = PathBuf::from(home);
+    let desktop = home.join("Desktop");
+    let dir = if desktop.is_dir() { desktop } else { home };
+    let stamp = unix_now();
+    let path = (0..1000)
+        .map(|n| {
+            let suffix = if n == 0 { String::new() } else { format!("-{n}") };
+            dir.join(format!("Lumen-Diagnostics-{stamp}{suffix}.json"))
+        })
+        .find(|path| !path.exists())
+        .ok_or_else(|| "could not choose a diagnostics filename".to_string())?;
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(err)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(err)?;
+    file.write_all(&bytes).map_err(err)?;
+    file.sync_all().map_err(err)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Quit and start again, so a new grant applies to every part of Lumen.
 #[tauri::command]
 fn relaunch(app: AppHandle) {
@@ -1141,11 +1258,12 @@ fn main() {
             use_semantic(config.semantic);
             pace::set_pause_on_battery(config.pause_on_battery);
             pace::set_paused(config.background_paused);
-            // A damaged index is set aside and rebuilt rather than failing to launch.
-            // A Lumen that is still quitting may hold the file for a moment.
+            // Check the complete SQLite file before the UI and isolate only
+            // corruption or an unsupported future schema. Other I/O failures
+            // remain visible launch errors and never cause data loss.
             let mut tries = 0;
-            let (index, rebuilt) = loop {
-                match Index::open_or_reset(data.join("index.db")) {
+            let (index, recovery) = loop {
+                match Index::open_or_recover(data.join("index.db")) {
                     Ok(v) => break v,
                     Err(e) if tries < 3 => {
                         log::warn!("index not ready ({e:#}); retrying");
@@ -1158,10 +1276,10 @@ fn main() {
                     }
                 }
             };
-            log::info!("index open (rebuilt: {rebuilt})");
+            log::info!("index open (recovered: {})", recovery.is_some());
             index.set_content_search(config.content_search);
             let index = Arc::new(index);
-            let had_index = rebuilt || index.status().map(|s| s.generation > 0).unwrap_or(false);
+            let had_index = recovery.is_some() || index.status().map(|s| s.generation > 0).unwrap_or(false);
 
             // Resolve Auto once for both webviews and the menu bar.
             let locale = first_preferred_language()
@@ -1177,26 +1295,16 @@ fn main() {
                 dup_cancel: Mutex::new(None),
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 rebuilding: AtomicBool::new(false),
-                rebuilt: AtomicBool::new(rebuilt),
+                rebuilt: AtomicBool::new(recovery.is_some()),
+                recovery: Mutex::new(recovery),
+                recent_errors: Mutex::new(VecDeque::new()),
             });
-
-            // The full integrity check, off the launch path. A damaged index
-            // is reported to the UI, which offers Rebuild.
-            {
-                let handle = app.handle().clone();
-                let index = app.state::<AppState>().index.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(20));
-                    pace::background_thread();
-                    match index.check_integrity() {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            log::warn!("index failed its integrity check");
-                            let _ = handle.emit("index://damaged", ());
-                        }
-                        Err(e) => log::info!("integrity check skipped: {e:#}"),
-                    }
-                });
+            if let Some(recovery) = recovery {
+                let kind = match recovery.reason {
+                    RecoveryReason::Corrupt => "corrupt",
+                    RecoveryReason::VersionMismatch => "version-mismatch",
+                };
+                remember_error(app.handle(), "index startup recovery", kind);
             }
 
             // Tell the UI when background reading starts or stops holding
@@ -1298,6 +1406,7 @@ fn main() {
             show_log,
             full_disk_access,
             relaunch,
+            export_diagnostics,
             quick_resize,
             collections,
             collection,

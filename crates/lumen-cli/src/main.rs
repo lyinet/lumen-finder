@@ -59,7 +59,14 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
         eprintln!("lumen: unknown command “{cmd}”\n{USAGE}");
         std::process::exit(2);
     }
-    let index = Index::open(&db)?;
+    let (index, recovery) = Index::open_or_recover(&db)?;
+    if let Some(recovery) = recovery {
+        let reason = match recovery.reason {
+            lumen_core::RecoveryReason::Corrupt => "damaged",
+            lumen_core::RecoveryReason::VersionMismatch => "incompatible version",
+        };
+        eprintln!("lumen: the {reason} index was isolated and rebuilt");
+    }
     let cfg = Config::load(&config_path());
     index.set_content_search(cfg.content_search);
     if cmd == "ask" {

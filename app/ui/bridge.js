@@ -39,6 +39,7 @@ function realBridge() {
     rebuildIndex: () => invoke('rebuild_index'),
     revealApp: () => invoke('reveal_app'),
     showLog: () => invoke('show_log'),
+    exportDiagnostics: () => invoke('export_diagnostics'),
     fullDiskAccess: () => invoke('full_disk_access'),
     relaunch: () => invoke('relaunch'),
     open: path => invoke('open_path', { path }),
@@ -327,6 +328,7 @@ function mockBridge() {
       // #battery / #paused preview the background-work states (v0.8).
       hold: hold(),
       indexRebuilt: location.hash.includes('rebuilt'),
+      indexRecovery: location.hash.includes('rebuilt') ? { reason: 'corrupt', backupCreated: true } : null,
     }),
     search: async req => query(req),
     overview: async () => {
@@ -419,6 +421,7 @@ function mockBridge() {
     rebuildIndex: async () => { cancelScan(); scanned = false; indexed = 0; startScan() },
     revealApp: async () => {},
     showLog: async () => {},
+    exportDiagnostics: async () => '/Users/lin/Desktop/Lumen-Diagnostics.json',
     fullDiskAccess: async () => (fdaChecks = (fdaChecks || 0) + 1) > 3,
     relaunch: async () => location.reload(),
     open: async () => {}, reveal: async () => {}, quickLook: async () => {},

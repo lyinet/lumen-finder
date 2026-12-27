@@ -129,9 +129,10 @@ fn index_from_a_newer_lumen_forgets_old_text() {
         assert_eq!(names(&index, "pineapple"), vec!["secret.md"]);
         index.conn().pragma_update(None, "user_version", 99).unwrap();
     }
-    // Opening drops the files table; a different file gets the reused id and
-    // must not inherit the old file's words.
-    let index = Index::open(&db).unwrap();
+    // Recovery isolates the old cache before a fresh index is opened, so a
+    // different file must not inherit the old file's words.
+    let (index, recovery) = Index::open_or_recover(&db).unwrap();
+    assert_eq!(recovery.unwrap().reason, RecoveryReason::VersionMismatch);
     index.insert_files(&[nf("/u/b/other.pdf", Kind::Pdf, 10, 1_700_000_000)]).unwrap();
     assert!(names(&index, "pineapple").is_empty());
 }

@@ -833,6 +833,14 @@ async function viewSettings(v) {
   const lg = h(`<div class="field"><h3>${T.set_log}</h3><p>${T.set_log_p}</p><button class="btn" id="set-log">${T.set_log_btn}</button></div>`)
   form.append(lg)
   $('#set-log', lg).onclick = () => api.showLog().catch(() => toast(T.action_error))
+  const dg = h(`<div class="field"><h3>${T.set_diagnostics}</h3><p>${T.set_diagnostics_p}</p><button class="btn" id="set-diagnostics">${T.set_diagnostics_btn}</button></div>`)
+  form.append(dg)
+  $('#set-diagnostics', dg).onclick = async button => {
+    button.currentTarget.disabled = true
+    try { await api.exportDiagnostics(); toast(T.diagnostics_saved) }
+    catch { toast(T.diagnostics_error) }
+    finally { button.currentTarget.disabled = false }
+  }
   const rb = h(`<div class="field"><h3>${T.set_rebuild}</h3><p>${T.set_rebuild_p}</p><button class="btn danger" id="set-rebuild">${ICON.refresh || ''}${T.set_rebuild}</button></div>`)
   form.append(rb)
   armed($('#set-rebuild', rb), T.set_rebuild_confirm, async () => {
@@ -1467,7 +1475,10 @@ async function boot() {
   state.ready = true
   // Reconcile notifications missed while the webview was suspended.
   addEventListener('focus', () => syncStatus())
-  if (snap.indexRebuilt) { render(); toast(T.index_rebuilt) }
+  if (snap.indexRebuilt) {
+    render()
+    toast(snap.indexRecovery?.reason === 'version-mismatch' ? T.index_rebuilt_version : T.index_rebuilt)
+  }
   else if (snap.firstRun && state.scanning) scanningStage()
   else if (snap.firstRun && state.tasks?.scan.status === 'done' && !state.tasks.scan.report?.cancelled) {
     scanningStage()

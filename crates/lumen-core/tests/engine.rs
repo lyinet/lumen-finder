@@ -446,10 +446,18 @@ fn damaged_index_is_rebuilt_and_reset_forgets() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("index.db");
     fs::write(&path, b"this is not a database, it is a crash").unwrap();
+    fs::write(format!("{}-wal", path.display()), b"old wal").unwrap();
+    fs::write(format!("{}-shm", path.display()), b"old shm").unwrap();
     let (index, reset) = Index::open_or_reset(&path).unwrap();
     assert!(reset);
     assert_eq!(index.file_count().unwrap(), 0);
-    assert!(fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("damaged")));
+    let backup = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().contains("damaged"))
+        .expect("corrupt index must be isolated");
+    assert!(Path::new(&format!("{}-wal", backup.path().display())).exists());
+    assert!(Path::new(&format!("{}-shm", backup.path().display())).exists());
     drop(index);
     let (index, reset) = Index::open_or_reset(&path).unwrap();
     assert!(!reset, "a healthy index opens as is");
@@ -462,7 +470,10 @@ fn damaged_index_is_rebuilt_and_reset_forgets() {
     assert!(!reset);
     drop(again);
     holder.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("damaged")).count(), 1);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().flatten().filter(|e| {
+        e.file_name().to_string_lossy().contains("damaged")
+            && e.path().extension().and_then(|x| x.to_str()) == Some("db")
+    }).count(), 1);
 
     let (_d, idx2, cfg) = setup();
     scan(&idx2, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
@@ -474,6 +485,120 @@ fn damaged_index_is_rebuilt_and_reset_forgets() {
     assert!(r.full);
     assert_eq!(q(&idx2, "nzzj"), vec!["2024年终总结.key"]);
     drop(index);
+}
+
+#[test]
+fn future_index_version_is_isolated_without_deleting_the_old_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.db");
+    {
+        let index = Index::open(&path).unwrap();
+        index.insert_files(&[lumen_core::index::NewFile {
+            path: "/private/keep-me.txt".into(),
+            name: "keep-me.txt".into(),
+            name_py: String::new(),
+            parent: "/private".into(),
+            ext: "txt".into(),
+            kind: Kind::Document,
+            size: 4,
+            mtime: 1,
+            ctime: 1,
+            cloud: false,
+        }]).unwrap();
+        index.conn().pragma_update(None, "user_version", 99).unwrap();
+    }
+    assert!(Index::open(&path).is_err(), "direct open must refuse a future schema");
+    assert!(fs::metadata(&path).unwrap().len() > 0, "refusal must not truncate the old cache");
+    let (fresh, recovery) = Index::open_or_recover(&path).unwrap();
+    let recovery = recovery.unwrap();
+    assert_eq!(recovery.reason, RecoveryReason::VersionMismatch);
+    let recovery_json = serde_json::to_value(recovery).unwrap();
+    assert_eq!(recovery_json["backupCreated"], true);
+    assert!(recovery_json.get("backup_created").is_none());
+    assert_eq!(fresh.file_count().unwrap(), 0);
+    let backup = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().contains("damaged"))
+        .expect("future index must be preserved under a damaged backup name");
+    assert!(fs::metadata(backup.path()).unwrap().len() > 0);
+    let backup_conn = rusqlite::Connection::open(backup.path()).unwrap();
+    assert_eq!(
+        backup_conn
+            .query_row("SELECT count(*) FROM files WHERE path = '/private/keep-me.txt'", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1,
+        "the isolated cache must retain the old row"
+    );
+}
+
+#[test]
+fn supported_legacy_version_migrates_without_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    {
+        let index = Index::open(&path).unwrap();
+        index.insert_files(&[lumen_core::index::NewFile {
+            path: "/private/legacy.txt".into(),
+            name: "legacy.txt".into(),
+            name_py: String::new(),
+            parent: "/private".into(),
+            ext: "txt".into(),
+            kind: Kind::Document,
+            size: 6,
+            mtime: 1,
+            ctime: 1,
+            cloud: false,
+        }]).unwrap();
+        index.conn().pragma_update(None, "user_version", 2).unwrap();
+    }
+    let (index, recovery) = Index::open_or_recover(&path).unwrap();
+    assert!(recovery.is_none());
+    assert_eq!(index.file_count().unwrap(), 1);
+    assert!(!fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("damaged")));
+}
+
+#[test]
+fn diagnostics_contain_scale_but_no_index_paths_or_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private-index.db");
+    let index = Index::open(&path).unwrap();
+    index.insert_files(&[lumen_core::index::NewFile {
+        path: "/Users/alice/Private/secret.txt".into(),
+        name: "secret.txt".into(),
+        name_py: String::new(),
+        parent: "/Users/alice/Private".into(),
+        ext: "txt".into(),
+        kind: Kind::Document,
+        size: 12,
+        mtime: 1,
+        ctime: 1,
+        cloud: false,
+    }]).unwrap();
+    let json = serde_json::to_string(&index.diagnostics().unwrap()).unwrap();
+    assert!(json.contains("files") && json.contains("database_bytes"));
+    assert!(!json.contains("/Users/alice") && !json.contains("secret.txt"));
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_index_location_is_an_error_without_isolation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    let path = locked.join("index.db");
+    let index = Index::open(&path).unwrap();
+    drop(index);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let can_write = fs::OpenOptions::new().write(true).open(&path).is_ok();
+    if can_write {
+        // Root can bypass directory mode bits in the test sandbox.
+        return;
+    }
+    let result = Index::open_or_recover(&path);
+    assert!(result.is_err());
+    assert!(!fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("damaged")));
 }
 
 #[cfg(unix)]

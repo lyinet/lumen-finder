@@ -3,14 +3,14 @@
 //! language is instant.
 
 use crate::kind::Kind;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS files (
@@ -204,7 +204,8 @@ pub struct FileRecord {
 }
 
 impl FileRecord {
-    pub(crate) const COLS: &'static str = "f.id, f.path, f.name, f.parent, f.ext, f.kind, f.size, f.mtime, f.cloud";
+    pub(crate) const COLS: &'static str =
+        "f.id, f.path, f.name, f.parent, f.ext, f.kind, f.size, f.mtime, f.cloud";
 
     pub(crate) fn from_row(r: &rusqlite::Row) -> rusqlite::Result<FileRecord> {
         let path: String = r.get(1)?;
@@ -247,7 +248,10 @@ impl NewFile {
         let placeholder = crate::config::icloud_placeholder(&file_name).map(str::to_string);
         // Shown and searched precomposed; `path` keeps the disk's spelling.
         let name = crate::nfc(&placeholder.unwrap_or(file_name)).into_owned();
-        let parent = path.parent().map(|p| crate::nfc(&p.to_string_lossy()).into_owned()).unwrap_or_default();
+        let parent = path
+            .parent()
+            .map(|p| crate::nfc(&p.to_string_lossy()).into_owned())
+            .unwrap_or_default();
         let ext = Path::new(&name)
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -271,12 +275,21 @@ impl NewFile {
     pub(crate) fn refresh(&mut self, meta: &std::fs::Metadata) {
         self.cloud = is_cloud(Path::new(&self.path), meta);
         // A placeholder's own size is a few hundred bytes of plist, not the file's.
-        self.size = if self.cloud && !is_dataless(meta) { 0 } else { meta.len() as i64 };
+        self.size = if self.cloud && !is_dataless(meta) {
+            0
+        } else {
+            meta.len() as i64
+        };
         self.mtime = meta.modified().ok().map(unix).unwrap_or(0);
         self.ctime = meta.created().ok().map(unix).unwrap_or(self.mtime);
     }
 
-    pub(crate) fn upsert(&self, stmt: &mut rusqlite::CachedStatement, gen: i64, stamp: Option<&[u8]>) -> rusqlite::Result<usize> {
+    pub(crate) fn upsert(
+        &self,
+        stmt: &mut rusqlite::CachedStatement,
+        gen: i64,
+        stamp: Option<&[u8]>,
+    ) -> rusqlite::Result<usize> {
         stmt.execute(params![
             self.path,
             self.name,
@@ -321,7 +334,11 @@ pub fn is_local(path: &Path) -> bool {
 /// make macOS download it, so Lumen never opens these.
 pub fn is_cloud(path: &Path, meta: &std::fs::Metadata) -> bool {
     is_dataless(meta)
-        || path.file_name().and_then(|n| n.to_str()).and_then(crate::config::icloud_placeholder).is_some()
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(crate::config::icloud_placeholder)
+            .is_some()
 }
 
 #[cfg(target_os = "macos")]
@@ -360,11 +377,27 @@ pub struct Index {
     memo: Mutex<std::collections::HashMap<&'static str, Memo>>,
 }
 
+/// Why the on-disk cache was moved aside before a fresh index was created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecoveryReason {
+    Corrupt,
+    VersionMismatch,
+}
+
+/// The old database remains available under a timestamped damaged name. The
+/// index is a cache, so rebuilding it never touches the user's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRecovery {
+    pub reason: RecoveryReason,
+    pub backup_created: bool,
+}
+
 struct Memo {
     version: i64,
     value: Box<dyn std::any::Any + Send>,
 }
-
 
 impl Index {
     /// Open the index, or, when the file is damaged (a crash mid-write, a
@@ -372,53 +405,101 @@ impl Index {
     /// cache of the disk, so a rescan rebuilds everything. `true` means it
     /// was rebuilt.
     pub fn open_or_reset(path: impl AsRef<Path>) -> Result<(Index, bool)> {
-        // v0.8.0 ran `PRAGMA quick_check` here, which reads the whole file
-        // before the window can appear: seconds on a big index, and on a busy
-        // or locked file (a previous Lumen still quitting) it failed and set a
-        // healthy index aside. Launch now only opens the file and reads its
-        // schema; it starts over only when SQLite itself says the file is not
-        // a database or is corrupt. `check_integrity` runs the full check
-        // later, in the background.
+        let (index, recovery) = Self::open_or_recover(path)?;
+        Ok((index, recovery.is_some()))
+    }
+
+    /// Open an index after checking its schema version and full SQLite
+    /// integrity. Damaged or unsupported databases are isolated first, then a
+    /// clean cache is created. Permission, busy and disk-full errors are
+    /// returned unchanged, so they can never trigger a destructive fallback.
+    pub fn open_or_recover(path: impl AsRef<Path>) -> Result<(Index, Option<IndexRecovery>)> {
         let path = path.as_ref();
-        match Index::open(path).and_then(|idx| {
-            idx.conn().query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0))?;
-            Ok(idx)
-        }) {
-            Ok(idx) => Ok((idx, false)),
+        if path.is_file() {
+            let version = match read_user_version(path) {
+                Ok(version) => version,
+                Err(e) if is_corrupt(&e) => return Self::recover(path, RecoveryReason::Corrupt),
+                Err(e) => return Err(e),
+            };
+            if !matches!(version, 0..=SCHEMA_VERSION) {
+                return Self::recover(path, RecoveryReason::VersionMismatch);
+            }
+            match check_integrity_at(path) {
+                Ok(true) => {}
+                Ok(false) => return Self::recover(path, RecoveryReason::Corrupt),
+                Err(e) if is_corrupt(&e) => return Self::recover(path, RecoveryReason::Corrupt),
+                Err(e) => return Err(e),
+            }
+        }
+
+        let index = match Index::open(path) {
+            Ok(index) => index,
+            Err(e) if is_corrupt(&e) && path.is_file() => {
+                return Self::recover(path, RecoveryReason::Corrupt)
+            }
+            Err(e) => return Err(e),
+        };
+        match index.check_integrity() {
+            Ok(true) => Ok((index, None)),
+            Ok(false) => {
+                drop(index);
+                Self::recover(path, RecoveryReason::Corrupt)
+            }
             Err(e) if is_corrupt(&e) => {
-                log::warn!("index at {} is damaged ({e:#}); starting a new one", path.display());
-                Index::set_aside(path);
-                Ok((Index::open(path)?, true))
+                drop(index);
+                Self::recover(path, RecoveryReason::Corrupt)
             }
             Err(e) => Err(e),
         }
     }
 
-    fn set_aside(path: &Path) {
-        let aside = path.with_extension(format!("damaged-{}.db", now()));
-        let _ = std::fs::rename(path, &aside);
-        for ext in ["db-wal", "db-shm"] {
-            let _ = std::fs::remove_file(path.with_extension(ext));
-        }
+    fn recover(path: &Path, reason: RecoveryReason) -> Result<(Index, Option<IndexRecovery>)> {
+        let backup_created = if path.exists() { isolate(path)? } else { false };
+        let index = Index::open(path)?;
+        Ok((
+            index,
+            Some(IndexRecovery {
+                reason,
+                backup_created,
+            }),
+        ))
     }
 
-    /// The full integrity check, for a background thread after launch.
+    /// Move the database and any SQLite sidecars together. If a sidecar cannot
+    /// be moved, roll back the earlier moves and leave the original untouched.
+    fn isolate(path: &Path) -> Result<bool> {
+        let aside = unique_backup_path(path);
+        let wal = PathBuf::from(format!("{}-wal", path.display()));
+        let shm = PathBuf::from(format!("{}-shm", path.display()));
+        let aside_wal = PathBuf::from(format!("{}-wal", aside.display()));
+        let aside_shm = PathBuf::from(format!("{}-shm", aside.display()));
+        let mut moved = Vec::new();
+        for (source, target) in [(&wal, &aside_wal), (&shm, &aside_shm)] {
+            if source.exists() {
+                if let Err(e) = std::fs::rename(source, target) {
+                    for (from, to) in moved.into_iter().rev() {
+                        let _ = std::fs::rename(from, to);
+                    }
+                    return Err(e).with_context(|| format!("isolating {}", path.display()));
+                }
+                moved.push((target.clone(), source.clone()));
+            }
+        }
+        if let Err(e) = std::fs::rename(path, &aside) {
+            for (from, to) in moved.into_iter().rev() {
+                let _ = std::fs::rename(from, to);
+            }
+            return Err(e).with_context(|| format!("isolating {}", path.display()));
+        }
+        log::warn!("isolated index backup at {}", aside.display());
+        Ok(true)
+    }
+
+    /// The full integrity check used by startup recovery and diagnostics.
     /// `Ok(false)` means the index is damaged and should be rebuilt; a busy
     /// or locked database is an error, never "damaged".
     pub fn check_integrity(&self) -> Result<bool> {
-        let r: rusqlite::Result<String> = self.conn().query_row("PRAGMA quick_check", [], |r| r.get(0));
-        match r {
-            Ok(ok) => Ok(ok == "ok"),
-            Err(e)
-                if matches!(
-                    e.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(e) => Err(e.into()),
-        }
+        check_integrity_conn(&self.conn())
     }
 
     /// Write files straight into the index as one scan generation. For load
@@ -435,10 +516,15 @@ impl Index {
                 // Tools can supply synthetic rows. Only a matching disk
                 // observation qualifies for background reads.
                 let path = Path::new(&f.path);
-                let stamp = std::fs::symlink_metadata(path).ok().filter(|m| {
-                    m.is_file() && m.len() as i64 == f.size && is_cloud(path, m) == f.cloud
-                        && m.modified().ok().map(unix) == Some(f.mtime)
-                }).map(|m| crate::version::stamp(&m));
+                let stamp = std::fs::symlink_metadata(path)
+                    .ok()
+                    .filter(|m| {
+                        m.is_file()
+                            && m.len() as i64 == f.size
+                            && is_cloud(path, m) == f.cloud
+                            && m.modified().ok().map(unix) == Some(f.mtime)
+                    })
+                    .map(|m| crate::version::stamp(&m));
                 f.upsert(&mut stmt, gen, stamp.as_deref())?;
             }
         }
@@ -510,13 +596,19 @@ impl Index {
             // (After the folded name of an accented one, see `crate::name_key`.)
             let py = py.rsplit_once('\t').map(|(_, p)| p).unwrap_or(&py);
             let initials = py.rsplit(' ').next().unwrap_or("");
-            if !(3..=8).contains(&n) || !(3..=6).contains(&initials.len()) || !initials.chars().all(|c| c.is_ascii_lowercase()) {
+            if !(3..=8).contains(&n)
+                || !(3..=6).contains(&initials.len())
+                || !initials.chars().all(|c| c.is_ascii_lowercase())
+            {
                 continue;
             }
             if out.iter().any(|s| s.query == initials) {
                 continue;
             }
-            out.push(Suggestion { query: initials.to_string(), name });
+            out.push(Suggestion {
+                query: initials.to_string(),
+                name,
+            });
             if out.len() >= limit {
                 break;
             }
@@ -529,12 +621,18 @@ impl Index {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        // Read the version before applying WAL and other connection PRAGMAs.
+        // A direct open of a future cache must refuse it without changing the
+        // cache or its journal mode.
+        let version = read_user_version(&path)?;
+        if !matches!(version, 0..=SCHEMA_VERSION) {
+            bail!("unsupported index schema version {version}");
+        }
         let conn = open_conn(&path)?;
         // Common hits are spread over most files pages (~54 MiB for 300k
         // synthetic rows). Let only this long-lived reader retain a larger
         // working set. SQLite grows the cache on demand.
         conn.execute_batch("PRAGMA cache_size = -98304;")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // v1 → v2 only added tables, which SCHEMA creates below.
         if version == 2 {
             // v2 kept a trigram index of document text. Drop it and forget the
@@ -543,19 +641,6 @@ impl Index {
                 "DROP TRIGGER IF EXISTS content_ai; DROP TRIGGER IF EXISTS content_ad;
                  DROP TRIGGER IF EXISTS content_au; DROP TABLE IF EXISTS content_fts;
                  DELETE FROM content;",
-            )?;
-        }
-        if version != 0 && version != SCHEMA_VERSION && version != 1 && version != 2 {
-            // Future migrations go here. The index is a cache of the disk, so
-            // the safe fallback is always "drop and rescan".
-            // Everything keyed by a file id goes too: ids restart once `files`
-            // is recreated, and leftover text, vectors or opens would be
-            // attached to whichever new file got the old id.
-            conn.execute_batch(
-                "DROP TABLE IF EXISTS files_cjk; DROP TABLE IF EXISTS cjk_pending;
-                 DROP TABLE IF EXISTS files_fts; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS name_vectors; DROP TABLE IF EXISTS files;
-                 DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS content_fts; DROP TABLE IF EXISTS content;
-                 DROP TABLE IF EXISTS opens;",
             )?;
         }
         // Invalidate progress *before* recreating either auxiliary table.
@@ -580,7 +665,10 @@ impl Index {
         }
         // Additive migration, like cloud and ocr. No destructive version
         // reset: even the files on currently detached disks must survive.
-        if !conn.prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'stamp'")?.exists([])? {
+        if !conn
+            .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'stamp'")?
+            .exists([])?
+        {
             conn.execute_batch("ALTER TABLE files ADD COLUMN stamp BLOB;")?;
         }
         conn.execute_batch(VERSION_TRIGGER)?;
@@ -652,10 +740,13 @@ impl Index {
             }
         }
         let value = compute(&conn)?;
-        self.memo
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, Memo { version, value: Box::new(value.clone()) });
+        self.memo.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            key,
+            Memo {
+                version,
+                value: Box::new(value.clone()),
+            },
+        );
         Ok(value)
     }
 
@@ -675,7 +766,9 @@ impl Index {
     }
 
     pub fn file_count(&self) -> Result<i64> {
-        Ok(self.conn().query_row("SELECT count(*) FROM files", [], |r| r.get(0))?)
+        Ok(self
+            .conn()
+            .query_row("SELECT count(*) FROM files", [], |r| r.get(0))?)
     }
 
     pub fn status(&self) -> Result<IndexStatus> {
@@ -684,7 +777,8 @@ impl Index {
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let num = |k: &str| -> Result<Option<i64>> { Ok(self.meta(k)?.and_then(|v| v.parse().ok())) };
+        let num =
+            |k: &str| -> Result<Option<i64>> { Ok(self.meta(k)?.and_then(|v| v.parse().ok())) };
         Ok(IndexStatus {
             files,
             bytes,
@@ -692,7 +786,10 @@ impl Index {
             last_scan_ms: num("last_scan_ms")?,
             generation: num("generation")?.unwrap_or(0),
             content_files: if self.content_search_enabled() {
-                self.conn().query_row("SELECT count(*) FROM content WHERE body <> ''", [], |r| r.get(0))?
+                self.conn()
+                    .query_row("SELECT count(*) FROM content WHERE body <> ''", [], |r| {
+                        r.get(0)
+                    })?
             } else {
                 0
             },
@@ -701,7 +798,10 @@ impl Index {
 
     pub fn get(&self, id: i64) -> Result<Option<FileRecord>> {
         let sql = format!("SELECT {} FROM files f WHERE f.id = ?1", FileRecord::COLS);
-        Ok(self.conn().query_row(&sql, [id], FileRecord::from_row).optional()?)
+        Ok(self
+            .conn()
+            .query_row(&sql, [id], FileRecord::from_row)
+            .optional()?)
     }
 
     /// Forget a file Lumen found missing when the user tried to open it.
@@ -711,7 +811,9 @@ impl Index {
         let p = Path::new(path);
         // Finder actions may race a replacement, a revoked grant or a
         // disconnected drive reached through a symlink.
-        let n = if p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        let n = if p
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             && !p.ancestors().skip(1).any(|a| a.is_symlink() && !a.is_dir())
         {
             remove_tree(&tx, path)?
@@ -732,7 +834,11 @@ impl Index {
     pub fn content(&self, id: i64) -> Result<Option<String>> {
         Ok(self
             .conn()
-            .query_row("SELECT body FROM content WHERE id = ?1 AND body <> ''", [id], |r| r.get(0))
+            .query_row(
+                "SELECT body FROM content WHERE id = ?1 AND body <> ''",
+                [id],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 }
@@ -755,12 +861,96 @@ pub struct IndexStatus {
     pub content_files: i64,
 }
 
+/// Safe-to-share index facts. This intentionally contains no database path,
+/// file names, file contents or user-configured scan roots.
+#[derive(Debug, Clone, Serialize)]
+pub struct IndexDiagnostics {
+    pub schema_version: i64,
+    pub files: i64,
+    pub bytes: i64,
+    pub content_files: i64,
+    pub generation: i64,
+    pub database_bytes: u64,
+}
+
+impl Index {
+    pub fn diagnostics(&self) -> Result<IndexDiagnostics> {
+        let status = self.status()?;
+        let database_bytes = [
+            self.path.clone(),
+            PathBuf::from(format!("{}-wal", self.path.display())),
+            PathBuf::from(format!("{}-shm", self.path.display())),
+        ]
+        .into_iter()
+        .filter_map(|path| std::fs::metadata(path).ok().map(|m| m.len()))
+        .fold(0u64, u64::saturating_add);
+        Ok(IndexDiagnostics {
+            schema_version: SCHEMA_VERSION,
+            files: status.files,
+            bytes: status.bytes,
+            content_files: status.content_files,
+            generation: status.generation,
+            database_bytes,
+        })
+    }
+}
+
+fn read_user_version(path: &Path) -> Result<i64> {
+    let conn = Connection::open(path)
+        .with_context(|| format!("reading index version ({})", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+fn check_integrity_at(path: &Path) -> Result<bool> {
+    let conn = Connection::open(path)
+        .with_context(|| format!("checking index integrity ({})", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    check_integrity_conn(&conn)
+}
+
+fn check_integrity_conn(conn: &Connection) -> Result<bool> {
+    let r: rusqlite::Result<String> = conn.query_row("PRAGMA quick_check", [], |r| r.get(0));
+    match r {
+        Ok(ok) => Ok(ok == "ok"),
+        Err(e)
+            if matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn unique_backup_path(path: &Path) -> PathBuf {
+    let stamp = now();
+    for n in 0..1000 {
+        let suffix = if n == 0 {
+            format!("damaged-{stamp}.db")
+        } else {
+            format!("damaged-{stamp}-{n}.db")
+        };
+        let candidate = path.with_extension(suffix);
+        if !candidate.exists()
+            && !PathBuf::from(format!("{}-wal", candidate.display())).exists()
+            && !PathBuf::from(format!("{}-shm", candidate.display())).exists()
+        {
+            return candidate;
+        }
+    }
+    path.with_extension(format!("damaged-{}-{}.db", stamp, std::process::id()))
+}
+
 /// SQLite says the file is not a database, or is corrupt. Busy, locked,
 /// permission and disk-full errors are not damage.
 fn is_corrupt(e: &anyhow::Error) -> bool {
     e.chain().any(|c| {
         matches!(
-            c.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()),
+            c.downcast_ref::<rusqlite::Error>()
+                .and_then(|e| e.sqlite_error_code()),
             Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
         )
     })
@@ -790,7 +980,9 @@ fn flush_cjk_through(conn: &Connection, through: i64) -> Result<()> {
         "SELECT f.id, f.name, f.parent FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
          WHERE p.id <= ?1 ORDER BY p.id",
     )?;
-    let mut put = conn.prepare_cached("INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)")?;
+    let mut put = conn.prepare_cached(
+        "INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
+    )?;
     let mut rows = read.query([through])?;
     while let Some(row) = rows.next()? {
         let name = crate::cjk::short_tokens(row.get_ref(1)?.as_str()?);
@@ -883,14 +1075,18 @@ pub(crate) fn get_meta_i64(conn: &Connection, key: &str) -> rusqlite::Result<Opt
 /// scan is running. Cancelled and interrupted generations are never reused.
 pub(crate) fn reserve_generation(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<i64> {
     let last = get_meta_i64(tx, "generation")?.unwrap_or(0);
-    let next = get_meta_i64(tx, "scan_generation")?.unwrap_or(last).max(last) + 1;
+    let next = get_meta_i64(tx, "scan_generation")?
+        .unwrap_or(last)
+        .max(last)
+        + 1;
     set_meta(tx, "scan_generation", next)?;
     Ok(next)
 }
 
 /// Delete a path and, when it was a folder, everything under it.
 pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
-    if path.trim_end_matches('/').is_empty() || Path::new(path) == Path::new(crate::config::VOLUMES)
+    if path.trim_end_matches('/').is_empty()
+        || Path::new(path) == Path::new(crate::config::VOLUMES)
         || crate::config::volume_offline(Path::new(path))
     {
         return Ok(0);
@@ -931,7 +1127,9 @@ mod cjk_tests {
                 .query_row("SELECT count(*) FROM cjk_pending", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(pending, 1);
-            writer.execute_batch("DROP TRIGGER interrupt_queue").unwrap();
+            writer
+                .execute_batch("DROP TRIGGER interrupt_queue")
+                .unwrap();
         }
         let index = Index::open(&db).unwrap();
         let req = crate::SearchRequest {
@@ -949,7 +1147,10 @@ mod cjk_tests {
     fn cache_sizes_are_connection_local() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("cache.db")).unwrap();
-        let cache = |conn: &Connection| conn.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0)).unwrap();
+        let cache = |conn: &Connection| {
+            conn.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
         assert_eq!(cache(&index.conn()), -98_304);
         assert_eq!(cache(&index.writer().unwrap()), -32_000);
     }

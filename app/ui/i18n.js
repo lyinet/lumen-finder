@@ -157,6 +157,7 @@ const zh = {
     ['after:2025-03', '这个日期及以后修改的'], ['before:2024', '到这一年（月、日）底为止修改的'], ['>10mb', '大于 10 MB。用 >= 或 <= 包含边界值'], ['"季度 报告"', '整句匹配']],
   syntax_foot: '可以自由组合；中文写法也行：类型: 名: 后缀: 在: 云盘: 之后: 之前:',
   set_log: '日志', set_log_p: '遇到问题时，把 Lumen.log 附在反馈里。它记录 Lumen 做了什么和出过的错，可能包含文件和文件夹路径，分享前可以先看一眼。', set_log_btn: '在访达中显示日志',
+  set_diagnostics: '诊断信息', set_diagnostics_p: '导出版本、索引规模和最近错误。文件内容、文件名和路径不会写入导出文件。', set_diagnostics_btn: '导出诊断信息', diagnostics_saved: '诊断信息已保存到桌面。', diagnostics_error: '无法导出诊断信息，请重试。',
   // v0.5
   nav_timeline: '时间线', tl_title: '时间线', tl_sub: '按月份回看：那段时间你在做什么',
   tl_month: m => `${Number(m.slice(5))} 月`, tl_year: y => `${y} 年`, tl_month_full: m => `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`,
@@ -184,7 +185,7 @@ const zh = {
   fda_g_3: 'macOS 提示“退出并重新打开”时点它就行，也可以回到这里点“重新打开 Lumen”。',
   fda_g_reveal: '在访达中显示 Lumen', fda_g_again: '再次打开系统设置', fda_g_relaunch: '重新打开 Lumen',
   fda_g_wait: '等待你打开开关…', fda_g_ok: '已获得权限，重新打开 Lumen 后生效',
-  index_damaged: '索引文件有损坏，建议重建', rebuild: '重建',
+  index_damaged: '索引文件有损坏，建议重建', rebuild: '重建', index_rebuilt_version: '索引版本不兼容，旧索引已隔离并自动重建。重新扫描期间可以照常搜索。',
   upd_avail: v => `Lumen ${v} 已发布`, upd_install: '更新并重启', upd_later: '稍后', upd_progress: p => `正在下载 ${p}%`,
   ago: { now: '刚刚', m: n => `${n} 分钟前`, h: n => `${n} 小时前`, d: n => `${n} 天前`, y: '昨天' },
 }
@@ -347,6 +348,7 @@ const en = {
     ['after:2025-03', 'Modified on or after that date'], ['before:2024', 'Modified up to the end of that year (month, day)'], ['>10mb', 'Over 10 MB. Use >= or <= to include the limit'], ['"q3 report"', 'Exact phrase']],
   syntax_foot: 'Combine them freely: kind:pdf in:Downloads >10mb',
   set_log: 'Log file', set_log_p: 'If something goes wrong, attach Lumen.log to your report. It records what Lumen did and any errors, and can include file and folder paths, so look it over before sharing.', set_log_btn: 'Show Log in Finder',
+  set_diagnostics: 'Diagnostics', set_diagnostics_p: 'Export the app version, index size and recent error categories. The export contains no file contents, names or paths.', set_diagnostics_btn: 'Export diagnostics', diagnostics_saved: 'Diagnostics saved to your Desktop.', diagnostics_error: 'Could not export diagnostics. Try again.',
   // v0.5
   nav_timeline: 'Timeline', tl_title: 'Timeline', tl_sub: 'Browse your files by month',
   tl_month: m => new Date(2000, Number(m.slice(5)) - 1, 1).toLocaleString('en', { month: 'short' }), tl_year: y => `${y}`,
@@ -375,7 +377,7 @@ const en = {
   fda_g_3: 'When macOS offers “Quit & Reopen”, click it, or come back here and click “Reopen Lumen”.',
   fda_g_reveal: 'Show Lumen in Finder', fda_g_again: 'Open System Settings again', fda_g_relaunch: 'Reopen Lumen',
   fda_g_wait: 'Waiting for access…', fda_g_ok: 'Access granted. Reopen Lumen to use it',
-  index_damaged: 'The index is damaged. Rebuild it to restore search results.', rebuild: 'Rebuild',
+  index_damaged: 'The index is damaged. Rebuild it to restore search results.', rebuild: 'Rebuild', index_rebuilt_version: 'The index version was not compatible. The old index was isolated and rebuilt. You can search while it rescans.',
   upd_avail: v => `Lumen ${v} is available`, upd_install: 'Update and Restart', upd_later: 'Later', upd_progress: p => `Downloading ${p}%`,
   ago: { now: 'just now', m: n => `${n}m ago`, h: n => `${n}h ago`, d: n => `${n}d ago`, y: 'yesterday' },
 }
@@ -538,6 +540,7 @@ const zhHant = {
     ['after:2025-03', '這個日期及以後修改的'], ['before:2024', '到這一年（月、日）底為止修改的'], ['>10mb', '大於 10 MB。用 >= 或 <= 包含邊界值'], ['"季度 報告"', '整句比對']],
   syntax_foot: '可以自由組合；也可用中文：類型: 檔名: 副檔名: 在: 雲端: 之後: 之前:',
   set_log: '記錄檔', set_log_p: '遇到問題時，把 Lumen.log 附在回報裡。它記錄 Lumen 做了什麼和出過的錯，可能包含檔案和資料夾路徑，分享前可以先看一下。', set_log_btn: '在 Finder 中顯示記錄檔',
+  set_diagnostics: '診斷資訊', set_diagnostics_p: '匯出版本、索引規模和最近錯誤。檔案內容、檔名和路徑不會寫入匯出檔。', set_diagnostics_btn: '匯出診斷資訊', diagnostics_saved: '診斷資訊已儲存到桌面。', diagnostics_error: '無法匯出診斷資訊，請重試。',
   // v0.5
   nav_timeline: '時間軸', tl_title: '時間軸', tl_sub: '按月份回顧：那段時間你在做什麼',
   tl_month: m => `${Number(m.slice(5))} 月`, tl_year: y => `${y} 年`, tl_month_full: m => `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`,
@@ -565,7 +568,7 @@ const zhHant = {
   fda_g_3: 'macOS 提示“結束並重新開啟”時點它就行，也可以回到這裡點“重新開啟 Lumen”。',
   fda_g_reveal: '在 Finder 中顯示 Lumen', fda_g_again: '再次開啟系統設定', fda_g_relaunch: '重新開啟 Lumen',
   fda_g_wait: '等待你打開開關…', fda_g_ok: '已取得權限，重新開啟 Lumen 後生效',
-  index_damaged: '索引檔案有損壞，建議重建', rebuild: '重建',
+  index_damaged: '索引檔案有損壞，建議重建', rebuild: '重建', index_rebuilt_version: '索引版本不相容，舊索引已隔離並自動重建。重新掃描期間可以照常搜尋。',
   upd_avail: v => `Lumen ${v} 已發佈`, upd_install: '更新並重新啟動', upd_later: '稍後', upd_progress: p => `正在下載 ${p}%`,
   ago: { now: '剛剛', m: n => `${n} 分鐘前`, h: n => `${n} 小時前`, d: n => `${n} 天前`, y: '昨天' },
 }
