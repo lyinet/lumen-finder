@@ -19,6 +19,32 @@ pub fn is_cjk(c: char) -> bool {
         | 0x20000..=0x2FA1F) // Extensions B–F, compatibility supplement
 }
 
+/// Exact one- and two-character substrings for the name/folder index.
+/// Keep the last character of a run searchable on its own. Non-CJK
+/// characters (including path separators) break adjacency.
+pub(crate) fn short_tokens(s: &str) -> String {
+    let mut out = String::new();
+    if s.is_ascii() {
+        return out;
+    }
+    let mut previous = None;
+    for c in s.chars() {
+        if !is_cjk(c) {
+            previous = None;
+            continue;
+        }
+        if let Some(prev) = previous {
+            out.push(prev);
+            out.push(c);
+            out.push(' ');
+        }
+        out.push(c);
+        out.push(' ');
+        previous = Some(c);
+    }
+    out
+}
+
 /// One piece of a split string.
 #[derive(Debug, PartialEq)]
 enum Piece {

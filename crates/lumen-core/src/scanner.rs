@@ -192,6 +192,7 @@ fn scan_inner(
     } else {
         precompose_names_once(&mut writer)?;
         fold_names_once(&mut writer, &cancel)?;
+        crate::index::backfill_cjk(&mut writer, &cancel)?;
     }
     let tx = writer.transaction_with_behavior(Immediate)?;
     let full = !partial && get_meta_i64(&tx, "generation")?.is_none();
@@ -594,6 +595,7 @@ fn write_rows(
             }
         }
     }
+    crate::index::flush_cjk(&tx)?;
     tx.commit()?;
     Ok((count, removed))
 }

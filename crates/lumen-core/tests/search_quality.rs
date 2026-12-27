@@ -364,3 +364,131 @@ fn damaged_scope_cannot_reenable_text_walk_home_or_sweep_the_index() {
     assert!(Config::load(&path).scope_needs_review);
     assert!(Config::load(tmp.path()).scope_needs_review);
 }
+
+#[test]
+fn short_cjk_keeps_fields_snippets_and_counts_with_overlapping_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("short.db")).unwrap();
+    index
+        .insert_files(&[
+            file("/合同/合同.pdf", 50, 1),
+            file("/Docs/劳动合同.pdf", 40, 2),
+            file("/合同/receipt.txt", 30, 3),
+            file("/Docs/notes.txt", 20, 4),
+            file("/合/同/合-同.pdf", 10, 5),
+            file("/Docs/同合同同.txt", 5, 6),
+            file("/Docs/が・ぎ.txt", 10, 7),
+            file("/旅行/한글𠀀.txt", 10, 8),
+        ])
+        .unwrap();
+    // The first hit has name, parent and body evidence. The fourth has only body.
+    index
+        .conn()
+        .execute_batch(
+            "INSERT INTO content(id,mtime,size,body,ocr) VALUES (1,1,50,'合同',0), (4,4,20,'签订合同',1);
+         INSERT INTO content_fts(rowid,toks) VALUES (1,'合同'), (4,'签订 订合 合同');",
+        )
+        .unwrap();
+    assert_eq!(
+        names(&index, "合同"),
+        ["合同.pdf", "同合同同.txt", "劳动合同.pdf", "receipt.txt", "notes.txt"]
+    );
+    assert_eq!(names(&index, "名:合同"), ["合同.pdf", "同合同同.txt", "劳动合同.pdf"]);
+    assert_eq!(names(&index, "在:合同"), ["receipt.txt", "合同.pdf"]);
+    assert_eq!(names(&index, "in:合同 檔名:合同"), ["合同.pdf"]);
+    assert_eq!(names(&index, "劳动 同"), ["劳动合同.pdf"]);
+    assert_eq!(names(&index, "同同"), ["同合同同.txt"]);
+    assert_eq!(names(&index, "が・"), ["が・ぎ.txt"]);
+    assert_eq!(names(&index, "・ぎ"), ["が・ぎ.txt"]);
+    assert_eq!(names(&index, "글𠀀"), ["한글𠀀.txt"]);
+    assert_eq!(names(&index, "𠀀"), ["한글𠀀.txt"]);
+    assert!(names(&index, "か・").is_empty());
+    let request = SearchRequest {
+        query: "合同 kind:document".into(),
+        ..Default::default()
+    };
+    let found = index.search(&request).unwrap();
+    assert_eq!(found.total, 3);
+    assert_eq!(found.kind_counts.values().sum::<i64>(), 5);
+    assert_eq!(found.kind_counts["pdf"], 2);
+    let last = found.hits.last().unwrap();
+    assert!(last.ocr && last.snippet.as_deref().unwrap().contains("合同"));
+    let names_only = SearchRequest {
+        names_only: true,
+        ..request.clone()
+    };
+    let expected = index.search(&names_only).unwrap();
+    assert_eq!(expected.total, 2);
+    index.set_content_search(false);
+    assert_eq!(names(&index, "合同 kind:document"), ["同合同同.txt", "receipt.txt"]);
+}
+
+#[test]
+fn short_cjk_migrates_legacy_rows_and_never_reuses_deleted_tokens() {
+    check_cjk_recovery(false);
+}
+
+#[test]
+fn missing_cjk_table_invalidates_stale_progress_before_recreation() {
+    check_cjk_recovery(true);
+}
+
+fn check_cjk_recovery(stale: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("legacy.db");
+    {
+        let index = Index::open(&db).unwrap();
+        index.insert_files(&[file("/旅行/合同.pdf", 30, 1)]).unwrap();
+        index
+            .conn()
+            .execute_batch(
+                "DROP TRIGGER files_cjk_ai; DROP TRIGGER files_cjk_au; DROP TRIGGER files_cjk_ad;
+             DROP TABLE files_cjk; DROP TABLE cjk_pending;",
+            )
+            .unwrap();
+        if stale {
+            index
+                .conn()
+                .execute_batch("INSERT INTO meta(key, value) VALUES ('cjk_at', '1')")
+                .unwrap();
+        } else {
+            index
+                .conn()
+                .execute_batch("DELETE FROM meta WHERE key IN ('cjk_at','cjk_v1')")
+                .unwrap();
+        }
+    }
+    let index = Index::open(&db).unwrap();
+    // A missing auxiliary table also invalidates a stale ready flag and cursor.
+    assert_eq!(names(&index, "合同 in:旅行"), ["合同.pdf"]);
+    let postings = |term: &str| -> i64 {
+        index
+            .conn()
+            .query_row("SELECT count(*) FROM files_cjk WHERE files_cjk MATCH ?1", [term], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(postings("合同"), 0, "opening must not scan legacy files");
+    index.insert_files(&[file("/Docs/档案.txt", 20, 2)]).unwrap();
+    assert_eq!(postings("合同"), 1);
+    assert_eq!(postings("旅行"), 1);
+    // A legacy writer updates the row without running the Rust batch. The
+    // trigger invalidates stale tokens, and searches include the pending row.
+    index
+        .conn()
+        .execute_batch("UPDATE files SET name='合約.pdf', parent='/假期' WHERE id=1")
+        .unwrap();
+    assert!(names(&index, "合同").is_empty());
+    assert_eq!(names(&index, "合約 in:假期"), ["合約.pdf"]);
+    index.insert_files(&[]).unwrap();
+    assert_eq!(postings("合約"), 1);
+    assert_eq!(postings("旅行"), 0);
+    index.conn().execute_batch("DELETE FROM files").unwrap();
+    index.insert_files(&[file("/Docs/会议.txt", 20, 4)]).unwrap();
+    assert!(names(&index, "合約").is_empty());
+    assert_eq!(postings("会议"), 1);
+    index.reset().unwrap();
+    index.insert_files(&[file("/Docs/other.txt", 20, 5)]).unwrap();
+    assert!(names(&index, "会议").is_empty());
+}

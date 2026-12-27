@@ -62,6 +62,27 @@ END;
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
+-- Trigrams cannot look up a single character or a pair. Rust supplies
+-- space-separated CJK tokens. The ascii tokenizer preserves every non-ASCII
+-- codepoint verbatim, including kana marks. Only field membership matters.
+CREATE VIRTUAL TABLE IF NOT EXISTS files_cjk USING fts5(
+    name, parent, content='', contentless_delete=1, detail=column, tokenize='ascii'
+);
+-- Collect only actual inserts/name changes, not every UPSERT on a rescan.
+-- An older writer can leave work queued. Readers then use literal matching.
+CREATE TABLE IF NOT EXISTS cjk_pending (id INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS files_cjk_ai AFTER INSERT ON files BEGIN
+    INSERT INTO cjk_pending VALUES (new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS files_cjk_au AFTER UPDATE OF name, parent ON files BEGIN
+    DELETE FROM files_cjk WHERE rowid = old.id;
+    INSERT OR IGNORE INTO cjk_pending VALUES (new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS files_cjk_ad AFTER DELETE ON files BEGIN
+    DELETE FROM files_cjk WHERE rowid = old.id;
+    DELETE FROM cjk_pending WHERE id = old.id;
+END;
+
 -- v2: the words inside documents. One row per readable file, keyed by the
 -- file's id. files_version drops the row on a version change.
 CREATE TABLE IF NOT EXISTS content (
@@ -405,6 +426,7 @@ impl Index {
     #[doc(hidden)]
     pub fn insert_files(&self, files: &[NewFile]) -> Result<()> {
         let mut conn = self.writer()?;
+        backfill_cjk(&mut conn, &AtomicBool::new(false))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let gen = reserve_generation(&tx)?;
         {
@@ -420,6 +442,7 @@ impl Index {
                 f.upsert(&mut stmt, gen, stamp.as_deref())?;
             }
         }
+        flush_cjk(&tx)?;
         set_meta(&tx, "generation", gen)?;
         tx.commit()?;
         Ok(())
@@ -439,6 +462,7 @@ impl Index {
         )?;
         set_meta(&tx, "vec_rev", vec_rev + 1)?;
         set_meta(&tx, "scan_generation", generation)?;
+        set_meta(&tx, "cjk_v1", 1)?;
         tx.commit()?;
         conn.execute_batch("VACUUM;")?;
         drop(conn);
@@ -506,6 +530,10 @@ impl Index {
             std::fs::create_dir_all(dir)?;
         }
         let conn = open_conn(&path)?;
+        // Common hits are spread over most files pages (~54 MiB for 300k
+        // synthetic rows). Let only this long-lived reader retain a larger
+        // working set. SQLite grows the cache on demand.
+        conn.execute_batch("PRAGMA cache_size = -98304;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // v1 → v2 only added tables, which SCHEMA creates below.
         if version == 2 {
@@ -524,10 +552,23 @@ impl Index {
             // is recreated, and leftover text, vectors or opens would be
             // attached to whichever new file got the old id.
             conn.execute_batch(
-                "DROP TABLE IF EXISTS files_fts; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS name_vectors; DROP TABLE IF EXISTS files;
+                "DROP TABLE IF EXISTS files_cjk; DROP TABLE IF EXISTS cjk_pending;
+                 DROP TABLE IF EXISTS files_fts; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS name_vectors; DROP TABLE IF EXISTS files;
                  DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS content_fts; DROP TABLE IF EXISTS content;
                  DROP TABLE IF EXISTS opens;",
             )?;
+        }
+        // Invalidate progress *before* recreating either auxiliary table.
+        // Even a crash between these steps must leave literal search enabled.
+        if conn
+            .prepare(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'
+             AND (SELECT count(*) FROM sqlite_master
+                  WHERE type='table' AND name IN ('files_cjk','cjk_pending')) < 2",
+            )?
+            .exists([])?
+        {
+            conn.execute("DELETE FROM meta WHERE key IN ('cjk_v1','cjk_at')", [])?;
         }
         conn.execute_batch(SCHEMA).context("creating schema")?;
         // v0.7: files.cloud (iCloud files not on this Mac).
@@ -549,6 +590,11 @@ impl Index {
             .exists([])?;
         if !has_ocr {
             conn.execute_batch("ALTER TABLE content ADD COLUMN ocr INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        // A fresh index is complete even if a watcher or partial scan
+        // writes first. An existing database is backfilled by the scanner.
+        if version == 0 && !conn.prepare("SELECT 1 FROM files LIMIT 1")?.exists([])? {
+            set_meta(&conn, "cjk_v1", 1)?;
         }
         // Only write when something changed: a write waits for any other
         // connection's transaction (a scan still finishing in a Lumen that is
@@ -733,6 +779,91 @@ pub(crate) fn open_conn(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Runs inside the file writer's transaction. The trigram and short-token
+/// indexes become visible together, including to readers on other connections.
+pub(crate) fn flush_cjk(conn: &Connection) -> Result<()> {
+    flush_cjk_through(conn, i64::MAX)
+}
+
+fn flush_cjk_through(conn: &Connection, through: i64) -> Result<()> {
+    let mut read = conn.prepare_cached(
+        "SELECT f.id, f.name, f.parent FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
+         WHERE p.id <= ?1 ORDER BY p.id",
+    )?;
+    let mut put = conn.prepare_cached("INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)")?;
+    let mut rows = read.query([through])?;
+    while let Some(row) = rows.next()? {
+        let name = crate::cjk::short_tokens(row.get_ref(1)?.as_str()?);
+        let parent = crate::cjk::short_tokens(row.get_ref(2)?.as_str()?);
+        if !name.is_empty() || !parent.is_empty() {
+            put.execute(params![row.get::<_, i64>(0)?, name, parent])?;
+        }
+    }
+    if through == i64::MAX {
+        conn.execute("DELETE FROM cjk_pending", [])?;
+    } else {
+        conn.execute("DELETE FROM cjk_pending WHERE id <= ?1", [through])?;
+    }
+    Ok(())
+}
+
+/// Additive migration for existing indexes. Never walk the database at
+/// launch. A cancelled full scan resumes from the last committed id.
+pub(crate) fn backfill_cjk(conn: &mut Connection, cancel: &AtomicBool) -> Result<()> {
+    if cjk_ready(conn)? {
+        return Ok(());
+    }
+    while !cancel.load(Ordering::Relaxed) {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Check each batch inside the write transaction. A legacy writer can
+        // leave pending work even when all original rows have been visited.
+        if !tx
+            .prepare_cached("SELECT 1 FROM meta WHERE key='cjk_v1' AND value='1'")?
+            .exists([])?
+        {
+            let at = get_meta_i64(&tx, "cjk_at")?.unwrap_or(0);
+            let last: Option<i64> = tx.query_row(
+                "SELECT max(id) FROM (SELECT id FROM files WHERE id > ?1 ORDER BY id LIMIT 2000)",
+                [at],
+                |r| r.get(0),
+            )?;
+            if let Some(last) = last {
+                tx.execute(
+                    "INSERT OR IGNORE INTO cjk_pending SELECT id FROM files WHERE id > ?1 AND id <= ?2",
+                    [at, last],
+                )?;
+                set_meta(&tx, "cjk_at", last)?;
+            } else {
+                tx.execute("DELETE FROM meta WHERE key='cjk_at'", [])?;
+                set_meta(&tx, "cjk_v1", 1)?;
+            }
+        }
+        // Bound actual work as well as the number of legacy rows enqueued.
+        let through: Option<i64> = tx.query_row(
+            "SELECT max(id) FROM (SELECT id FROM cjk_pending ORDER BY id LIMIT 2000)",
+            [],
+            |r| r.get(0),
+        )?;
+        if let Some(id) = through {
+            flush_cjk_through(&tx, id)?;
+        }
+        let done = cjk_ready(&tx)?;
+        tx.commit()?;
+        if done {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn cjk_ready(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM meta WHERE key='cjk_v1' AND value='1' AND NOT EXISTS (SELECT 1 FROM cjk_pending)",
+        )?
+        .exists([])?)
+}
+
 pub(crate) fn set_meta(conn: &Connection, key: &str, value: impl ToString) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -770,4 +901,91 @@ pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
         "DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
         params![trimmed, prefix, format!("{}0", trimmed)], // '0' is the byte after '/'
     )?)
+}
+
+#[cfg(test)]
+mod cjk_tests {
+    use super::*;
+
+    #[test]
+    fn pending_only_backfill_is_bounded_and_resumes_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("pending.db");
+        {
+            let index = Index::open(&db).unwrap();
+            let mut writer = index.writer().unwrap();
+            // An older client has queued work after the initial migration.
+            writer
+                .execute_batch(
+                    "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 2001)
+                 INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+                 SELECT '/docs/' || i, '合同' || i, '/docs', 'txt', 0, 1, 1, 1, 1, 1, 1 FROM ids;
+                 CREATE TRIGGER interrupt_queue BEFORE DELETE ON cjk_pending WHEN old.id=2001 BEGIN
+                   SELECT raise(ABORT, 'interrupted');
+                 END;",
+                )
+                .unwrap();
+            assert!(!cjk_ready(&writer).unwrap());
+            assert!(backfill_cjk(&mut writer, &AtomicBool::new(false)).is_err());
+            let pending: i64 = writer
+                .query_row("SELECT count(*) FROM cjk_pending", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(pending, 1);
+            writer.execute_batch("DROP TRIGGER interrupt_queue").unwrap();
+        }
+        let index = Index::open(&db).unwrap();
+        let req = crate::SearchRequest {
+            query: "合同".into(),
+            ..Default::default()
+        };
+        assert_eq!(index.search(&req).unwrap().total, 2001);
+        let mut writer = index.writer().unwrap();
+        backfill_cjk(&mut writer, &AtomicBool::new(false)).unwrap();
+        assert!(cjk_ready(&writer).unwrap());
+        assert_eq!(index.search(&req).unwrap().total, 2001);
+    }
+
+    #[test]
+    fn cache_sizes_are_connection_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("cache.db")).unwrap();
+        let cache = |conn: &Connection| conn.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(cache(&index.conn()), -98_304);
+        assert_eq!(cache(&index.writer().unwrap()), -32_000);
+    }
+
+    #[test]
+    fn interrupted_backfill_keeps_literal_results_and_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("resume.db")).unwrap();
+        let mut writer = index.writer().unwrap();
+        writer
+            .execute_batch(
+                "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 2001)
+             INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+             SELECT '/docs/' || i, '合同' || i, '/docs', 'txt', 0, 1, 1, 1, 1, 1, 1 FROM ids;
+             DELETE FROM cjk_pending;
+             DELETE FROM meta WHERE key='cjk_v1';
+             CREATE TRIGGER stop_batch BEFORE INSERT ON cjk_pending WHEN new.id=2001 BEGIN
+               SELECT raise(ABORT, 'interrupted');
+             END;",
+            )
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(backfill_cjk(&mut writer, &cancel).is_err());
+        assert_eq!(get_meta_i64(&writer, "cjk_at").unwrap(), Some(2000));
+        writer.execute_batch("DROP TRIGGER stop_batch").unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        backfill_cjk(&mut writer, &cancel).unwrap();
+        assert!(!cjk_ready(&writer).unwrap());
+        let req = crate::SearchRequest {
+            query: "合同".into(),
+            ..Default::default()
+        };
+        assert_eq!(index.search(&req).unwrap().total, 2001);
+        cancel.store(false, Ordering::Relaxed);
+        backfill_cjk(&mut writer, &cancel).unwrap();
+        assert!(cjk_ready(&writer).unwrap());
+        assert_eq!(index.search(&req).unwrap().total, 2001);
+    }
 }

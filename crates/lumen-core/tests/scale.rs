@@ -1,13 +1,12 @@
 //! Load test: a big synthetic index must stay fast (v0.8).
 //!
 //! Ignored by default (it builds a few hundred thousand rows). Run with:
-//!   cargo test -p lumen-core --release --test scale -- --ignored --nocapture
+//!   cargo test -p lumen-core --release --test scale -- --ignored --exact large_index_stays_fast --nocapture
 //! LUMEN_SCALE_FILES sets the size (default 300 000).
 //!
 //! The data is deliberately unkind: names are built from 25 words, so a
-//! common word like 合同 matches ~8% of all files (a real Mac matches far
-//! fewer). Budgets are for the Linux CI/sandbox box, which runs this 2–4×
-//! slower than Apple silicon; on a Mac every search should land under 50 ms.
+//! common word like 合同 matches ~8% of all files. Use scripts/bench-search.sh
+//! for the bounded 10k/50k benchmark. Timings depend on the machine and cache.
 
 use lumen_core::index::NewFile;
 use lumen_core::*;
@@ -111,4 +110,158 @@ fn large_index_stays_fast() {
     check("largest", 50, time("largest", 50, || index.largest(40).unwrap()));
     check("recent", 50, time("recent", 50, || index.recent(40).unwrap()));
     assert!(slow.is_empty(), "over budget at {n} files:\n{}", slow.join("\n"));
+}
+
+/// Bounded search-only run. Use --exact search_latency to avoid the large
+/// load test above. The measured call includes facets, ranking and snippets.
+#[test]
+#[ignore]
+fn search_latency() {
+    const RUNS: usize = 21;
+    const BUDGET: Duration = Duration::from_millis(120);
+    let n: usize = std::env::var("LUMEN_SEARCH_FILES")
+        .unwrap_or_else(|_| "10000".into())
+        .parse()
+        .unwrap();
+    assert!(matches!(n, 10_000 | 50_000));
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    let files = synth(n);
+    let t = Instant::now();
+    for chunk in files.chunks(20_000) {
+        index.insert_files(chunk).unwrap();
+    }
+    let insert = t.elapsed();
+    assert_eq!(index.file_count().unwrap(), n as i64);
+    let db = |sql: &str| index.conn().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    if let Ok(value) = std::env::var("LUMEN_SEARCH_CACHE_KIB") {
+        let kib: u32 = value.parse().unwrap();
+        assert!((1..=98_304).contains(&kib));
+        index
+            .conn()
+            .execute_batch(&format!("PRAGMA cache_size = -{kib}"))
+            .unwrap();
+    }
+    let cache = db("PRAGMA cache_size");
+    let bytes = db("PRAGMA page_count") * db("PRAGMA page_size");
+    let sqlite: String = index
+        .conn()
+        .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+        .unwrap();
+    println!(
+        "rows={n} sqlite={sqlite} cache_size={cache} insert={:.3}s db_bytes={bytes} warm_runs={RUNS}",
+        insert.as_secs_f64()
+    );
+    let mut slow = Vec::new();
+    for query in [
+        "合同",
+        "年终总结",
+        "nzzj",
+        "invoice kind:pdf",
+        "合同 >10mb after:2024",
+        "",
+        "zzzq",
+        "合",
+        "name:合同",
+        "in:合同",
+        "合同 invoice",
+    ] {
+        let req = SearchRequest {
+            query: query.to_owned(),
+            ..Default::default()
+        };
+        let search = || {
+            let t = Instant::now();
+            let result = index.search(&req).unwrap();
+            (t.elapsed(), result)
+        };
+        let (first, expected) = search();
+        let ids = |res: &SearchResponse| res.hits.iter().map(|r| r.id).collect::<Vec<_>>();
+        let page = ids(&expected);
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let (elapsed, result) = search();
+            samples.push(elapsed);
+            assert_eq!(result.total, expected.total, "{query}");
+            assert_eq!(result.kind_counts, expected.kind_counts, "{query}");
+            assert_eq!(ids(&result), page, "{query}");
+        }
+        samples.sort_unstable();
+        let ms = |t: Duration| t.as_secs_f64() * 1000.0;
+        let p95 = samples[(RUNS * 95).div_ceil(100) - 1];
+        let avg = samples.iter().sum::<Duration>() / RUNS as u32;
+        println!(
+            "{query:?} total={} first={:.2} avg={:.2} p50={:.2} p95={:.2} max={:.2} ms",
+            expected.total,
+            ms(first),
+            ms(avg),
+            ms(samples[RUNS / 2]),
+            ms(p95),
+            ms(samples[RUNS - 1])
+        );
+        if std::env::var_os("LUMEN_BENCH_IDS").is_some() {
+            println!(
+                "result {query:?} {} {:?} {page:?}",
+                expected.total, expected.kind_counts
+            );
+        }
+        if p95 > BUDGET {
+            slow.push(query);
+        }
+    }
+    // Isolate candidate generation on the very same database. These
+    // count-only probes exclude facets, ranking and page materialization.
+    let probe = |label: &str, sql: &str| {
+        let count = db(sql);
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let t = Instant::now();
+            let actual = db(sql);
+            samples.push(t.elapsed());
+            assert_eq!(actual, count);
+        }
+        samples.sort_unstable();
+        println!(
+            "probe {label} rows={count} p50={:.3} ms",
+            samples[5].as_secs_f64() * 1000.0
+        );
+        count
+    };
+    let legacy = probe(
+        "like",
+        r"SELECT count(*) FROM files WHERE name LIKE '%合同%' ESCAPE '\'
+        OR parent LIKE '%合同%' ESCAPE '\' OR id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH '合同')",
+    );
+    let literal = probe(
+        "instr",
+        "SELECT count(*) FROM files WHERE instr(name,'合同') OR instr(parent,'合同')",
+    );
+    let with_body = probe(
+        "instr+body",
+        "SELECT count(*) FROM files WHERE instr(name,'合同') OR instr(parent,'合同')
+        OR id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH '合同')",
+    );
+    assert_eq!(legacy, literal);
+    assert_eq!(with_body, literal);
+    assert_eq!(
+        probe(
+            "body",
+            "SELECT count(*) FROM content_fts WHERE content_fts MATCH '合同'"
+        ),
+        0
+    );
+    assert_eq!(
+        probe("trigram", "SELECT count(*) FROM files_fts WHERE files_fts MATCH '合同'"),
+        0
+    );
+    if db("SELECT count(*) FROM sqlite_master WHERE name='files_cjk'") != 0 {
+        let indexed = probe(
+            "short+body",
+            "SELECT count(*) FROM files WHERE id IN (
+            SELECT rowid FROM files_cjk WHERE files_cjk MATCH '合同'
+            UNION ALL SELECT rowid FROM content_fts WHERE content_fts MATCH '合同')",
+        );
+        assert_eq!(literal, indexed);
+    }
+    assert!(slow.is_empty(), "p95 exceeded 120 ms at {n} files for {slow:?}");
 }

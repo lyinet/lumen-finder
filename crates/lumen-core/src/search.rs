@@ -404,8 +404,12 @@ fn short_patterns(term: &str) -> Vec<String> {
     forms.iter().map(|s| like_escape(s)).collect()
 }
 
+fn short_cjk(term: &str) -> bool {
+    matches!(term.chars().take(3).count(), 1 | 2) && term.chars().all(crate::cjk::is_cjk)
+}
+
 impl Where {
-    fn word(&mut self, term: &str, field: Field, content: bool) {
+    fn word(&mut self, term: &str, field: Field, content: bool, cjk_ready: bool) {
         // SQLite text matching stops at NUL. Never turn a pasted NUL
         // or a lone combining mark into a match-all pattern.
         let folded = crate::fold(term);
@@ -414,20 +418,28 @@ impl Where {
             return;
         }
         let mut ors: Vec<String> = Vec::new();
-        let alternate = (folded != term.to_lowercase() && field != Field::Folder)
-            .then_some(folded.as_str());
+        let mut sources = Vec::new();
+        let mut matches = Vec::new();
+        let alternate = (folded != term.to_lowercase() && field != Field::Folder).then_some(folded.as_str());
         for t in std::iter::once(term).chain(alternate) {
-            if t.chars().count() >= 3 {
+            if t.chars().nth(2).is_some() {
                 let columns = match field {
                     Field::Any => "",
                     Field::Name => "{name name_py} : ",
                     Field::Folder => "parent : ",
                 };
-                ors.push("f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)".into());
-                self.args.push(Value::Text(format!("{columns}{}", fts_quote(t))));
+                sources.push("SELECT rowid FROM files_fts WHERE files_fts MATCH ?");
+                matches.push(Value::Text(format!("{columns}{}", fts_quote(t))));
+            } else if cjk_ready && t.chars().all(crate::cjk::is_cjk) {
+                let columns = match field {
+                    Field::Any => "",
+                    Field::Name => "name : ",
+                    Field::Folder => "parent : ",
+                };
+                sources.push("SELECT rowid FROM files_cjk WHERE files_cjk MATCH ?");
+                matches.push(Value::Text(format!("{columns}{}", fts_quote(t))));
             } else if t.chars().all(crate::cjk::is_cjk) {
-                // Short CJK queries don't need LIKE wildcard or case handling.
-                // The separate parent check keeps name: strict.
+                // Legacy or pending rows must be searchable before backfill.
                 if field != Field::Folder {
                     ors.push("instr(f.name, ?) > 0".into());
                     self.args.push(Value::Text(t.into()));
@@ -453,24 +465,47 @@ impl Where {
         }
         if content {
             if let Some(expr) = crate::cjk::match_expr(term) {
-                ors.push("f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)".into());
-                self.args.push(Value::Text(expr));
+                sources.push("SELECT rowid FROM content_fts WHERE content_fts MATCH ?");
+                matches.push(Value::Text(expr));
             }
+        }
+        if !sources.is_empty() {
+            // IN already deduplicates rowids. Feed it a single list so even
+            // a match in several fields needs only one files lookup.
+            ors.push(format!("f.id IN ({})", sources.join(" UNION ALL ")));
+            self.args.extend(matches);
         }
         self.sql.push(format!("({})", ors.join(" OR ")));
     }
 }
 
-fn build_where(p: &Parsed, extra_kinds: &[Kind], with_kinds: bool, content: bool) -> Where {
-    let mut w = Where { sql: Vec::new(), args: Vec::new() };
+fn build_where(
+    conn: &rusqlite::Connection,
+    p: &Parsed,
+    extra_kinds: &[Kind],
+    with_kinds: bool,
+    content: bool,
+) -> Result<Where> {
+    // Read readiness inside the same snapshot as candidates and facets.
+    let cjk_ready = p
+        .terms
+        .iter()
+        .chain(&p.name_terms)
+        .chain(&p.folders)
+        .any(|t| short_cjk(t))
+        && crate::index::cjk_ready(conn)?;
+    let mut w = Where {
+        sql: Vec::new(),
+        args: Vec::new(),
+    };
     for t in &p.terms {
-        w.word(t, Field::Any, content);
+        w.word(t, Field::Any, content, cjk_ready);
     }
     for t in &p.name_terms {
-        w.word(t, Field::Name, false);
+        w.word(t, Field::Name, false, cjk_ready);
     }
     for folder in &p.folders {
-        w.word(folder, Field::Folder, false);
+        w.word(folder, Field::Folder, false, cjk_ready);
     }
     if with_kinds {
         let mut kinds: Vec<Kind> = p.kinds.clone();
@@ -509,7 +544,7 @@ fn build_where(p: &Parsed, extra_kinds: &[Kind], with_kinds: bool, content: bool
         w.sql.push("f.mtime < ?".into());
         w.args.push(Value::Integer(t));
     }
-    w
+    Ok(w)
 }
 
 impl Index {
@@ -559,7 +594,7 @@ pub(crate) fn semantic_filter(
     kinds: &[Kind],
 ) -> Result<Option<std::collections::HashSet<i64>>> {
     debug_assert!(filters.terms.is_empty());
-    let w = build_where(filters, kinds, true, false);
+    let w = build_where(conn, filters, kinds, true, false)?;
     if w.sql.is_empty() {
         return Ok(None);
     }
@@ -645,11 +680,9 @@ fn ranked(
 ) -> Result<Found> {
     // Chip counts ignore the kind filter, so the pass does too and the kind
     // filter is applied to its rows below.
-    let w = build_where(p, &[], false, content);
-    // With words in play, one pass over the table beats walking the mtime or
-    // size index: a bound like after:2024 still covers a third of the files,
-    // and each index hit would be a random row read plus a LIKE. The unary +
-    // keeps SQLite off those indexes (538 ms → see tests/scale.rs).
+    let w = build_where(conn, p, &[], false, content)?;
+    // Keep broad mtime/size bounds from driving the query. The unary +
+    // lets SQLite use FTS rowids first (or scan once for literal patterns).
     let w_sql: Vec<String> =
         w.sql.iter().map(|c| c.replace("f.mtime ", "+f.mtime ").replace("f.size ", "+f.size ")).collect();
     let where_sql = if w_sql.is_empty() { "1".to_string() } else { w_sql.join(" AND ") };
@@ -684,7 +717,8 @@ fn ranked(
                 continue;
             }
             let (tier, opened, last) = if let Some(words) = &relevance {
-                let tier = words.rank(&r.get::<_, String>(4)?, &r.get::<_, String>(5)?, &r.get::<_, String>(6)?);
+                let key = if words.cjk_only { "" } else { r.get_ref(5)?.as_str()? };
+                let tier = words.rank(r.get_ref(4)?.as_str()?, key, r.get_ref(6)?.as_str()?);
                 let last: i64 = r.get(8)?;
                 if last >= cutoff { (tier, r.get(7)?, last) } else { (tier, 0, 0) }
             } else {
@@ -697,7 +731,7 @@ fn ranked(
                 last,
                 mtime: r.get(2)?,
                 size: r.get(3)?,
-                name: if matches!(sort, Sort::Name) { r.get::<_, String>(4)?.to_lowercase() } else { String::new() },
+                name: if matches!(sort, Sort::Name) { r.get_ref(4)?.as_str()?.to_lowercase() } else { String::new() },
             });
         }
     }
@@ -733,7 +767,7 @@ fn ranked(
 /// Filters without words (`kind:pdf >10mb`, or nothing at all): the indexes
 /// on kind, mtime and size answer these without a scan.
 fn browse(conn: &rusqlite::Connection, p: &Parsed, kinds: &[Kind], sort: Sort, limit: usize, offset: usize) -> Result<Found> {
-    let w = build_where(p, kinds, true, false);
+    let w = build_where(conn, p, kinds, true, false)?;
     let where_sql = if w.sql.is_empty() { "1".to_string() } else { w.sql.join(" AND ") };
     let order = match sort {
         Sort::Relevance | Sort::Recent => "f.mtime DESC",
@@ -753,7 +787,7 @@ fn browse(conn: &rusqlite::Connection, p: &Parsed, kinds: &[Kind], sort: Sort, l
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
 
-    let wk = build_where(p, &[], false, false);
+    let wk = build_where(conn, p, &[], false, false)?;
     let wk_sql = if wk.sql.is_empty() { "1".to_string() } else { wk.sql.join(" AND ") };
     let mut stmt = conn.prepare_cached(&format!("SELECT f.kind, count(*) FROM files f WHERE {wk_sql} GROUP BY f.kind"))?;
     let counts: Vec<(i64, i64)> = stmt
@@ -804,6 +838,41 @@ fn add_snippets(conn: &rusqlite::Connection, hits: &mut [FileRecord], terms: &[S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_words_look_up_files_by_rowid() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("plan.db")).unwrap();
+        let conn = index.conn();
+        for (query, table, body) in [
+            ("合", "files_cjk", false),
+            ("合同", "files_cjk", true),
+            ("name:合同", "files_cjk", false),
+            ("in:合同", "files_cjk", false),
+            ("年终总结", "files_fts", true),
+            ("nzzj", "files_fts", true),
+        ] {
+            let w = build_where(&conn, &parse(query), &[], false, true).unwrap();
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT f.id FROM files f WHERE {}",
+                w.sql.join(" AND ")
+            );
+            let plan = conn
+                .prepare(&sql)
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(w.args.iter()), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join(" / ");
+            println!("{query:?} {plan}");
+            assert!(
+                plan.contains(table) && plan.contains("SEARCH f USING INTEGER PRIMARY KEY"),
+                "{plan}"
+            );
+            assert_eq!(plan.contains("content_fts"), body, "{plan}");
+        }
+    }
 
     #[test]
     fn parses_filters() {

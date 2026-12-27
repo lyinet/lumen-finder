@@ -17,7 +17,7 @@
 │    config ─ PathFilter (the one gate for every path)               │
 │    scanner ─ ignore::WalkParallel → channel → batched UPSERT       │
 │    watcher ─ notify (FSEvents) → 700 ms coalesce → apply_paths     │
-│    index  ─ SQLite WAL, files + files_fts (FTS5 trigram)           │
+│    index  ─ SQLite WAL, files + files_fts + files_cjk              │
 │    search ─ query language → SQL, facets, relevance                │
 │    insights ─ overview, recent, largest, forgotten, duplicates     │
 └────────────────────────────────────────────────────────────────────┘
@@ -77,10 +77,11 @@ users notice first.
 - Search over 93k rows: 20–30 ms for trigram queries, ~70 ms for 2-char CJK
   (LIKE fallback). Most of that is the `count(*)` + facet queries.
 
-Next optimisations, in order: cache facet counts per query prefix; cap
-`total` at 10k ("10,000+"); a 2-char bigram side table for CJK; skip
-unchanged directories on startup scans using directory mtimes + the FSEvents
-event id saved at shutdown (`kFSEventStreamEventIdSinceNow` replay).
+The figures above predate v0.9.2. See the [bounded search benchmark](search-performance.md)
+for current measurements and their limits. A separate contentless FTS5 table
+now indexes single CJK characters and adjacent pairs for names and folders.
+Chip counts and totals stay exact. The existing trigram and document indexes
+continue to serve longer terms and document text.
 
 ## Testing
 
@@ -160,6 +161,6 @@ type anyway.
 - **Background pace** (`lumen_core::pace`): one process-wide answer to "may background work run now?" — `hold()` is `User` (Pause pressed), else `LowPower`, else `Battery` (when `pause_on_battery`), from `pmset -g batt` / `pmset -g` cached for 20 s. Content reading, OCR and embedding call `pace::wait(&cancel)` before each file (2 s polls; cancel still wins), run on `PRIO_DARWIN_BG` threads, and spawn helpers with the same priority. The desktop watcher defers text and image reads to the paced worker. The shell polls `hold()` every 10 s and emits `pace://hold` on change.
 - **Damaged index** (since v0.8.1): `Index::open_or_reset` no longer runs an integrity check at launch (it read the whole file before the window could appear, and a busy or locked file, such as a Lumen still quitting, was mistaken for damage). It only opens the file and reads `meta`; when SQLite itself reports the file as corrupt or not a database, the file is renamed to `index.damaged-<ts>.db`, a fresh one is started, and the shell reports `indexRebuilt` once and rescans. The full check, `Index::check_integrity` (`PRAGMA quick_check`; busy/locked is an error, never "damaged"), runs on a background-priority thread 20 s after launch; a failure emits `index://damaged`, and the UI offers Rebuild. `reset()` empties every table for Settings → Rebuild index.
 - **Opens**: `opens(id, count, last)` is written by `open_path`/`reveal` (`record_open`); relevance ranks within a tier by opens in the last 30 days, then recency, then mtime. Deleted with its file by trigger.
-- **Search with words** makes one pass: `SELECT id, kind, tier, opened, last, mtime, size` for every match (kind filter not applied in SQL, so the same pass counts the chips), partial sort in memory (`select_nth_unstable` up to offset+limit), then loads only the page by id. Mtime/size bounds are written `+f.mtime` so SQLite scans rather than walking those indexes with a LIKE per row. Searches without words (`kind:pdf >10mb`, empty) keep the indexed `ORDER BY … LIMIT` path; their total is the chip counts summed.
+- **Search with words** makes one pass: `SELECT id, kind, tier, opened, last, mtime, size` for every match (kind filter not applied in SQL, so the same pass counts the chips), partial sort in memory (`select_nth_unstable` up to offset+limit), then loads only the page by id. Mtime/size bounds are written `+f.mtime` so SQLite can use candidate rowids before evaluating broad bounds. Searches without words (`kind:pdf >10mb`, empty) keep the indexed `ORDER BY … LIMIT` path; their total is the chip counts summed.
 - **Summaries** (`overview`, `timeline`, `collections`) go through `Index::memo`, keyed by `PRAGMA data_version`, which moves whenever another connection commits; the shell warms them after each scan.
 - **Load test**: `tests/scale.rs` (ignored) inserts 300 000 synthetic rows via `insert_files` and asserts budgets. Sandbox numbers: keyword searches 52–70 ms, empty 12 ms; first overview 1.8 s, timeline 0.7 s, collections 1.2 s, then cached.
