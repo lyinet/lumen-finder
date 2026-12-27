@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Faster recovery from a damaged index**
+  **EN** Lumen stops the integrity check at the first fault and creates the replacement index in one transaction. It keeps the damaged database and its WAL and SHM files together for inspection.
+  **简** 检测到首个错误后，Lumen 即结束完整性检查，在一个事务中创建新索引。损坏的数据库及其 WAL 和 SHM 文件会一起备份，便于排查。
+  **繁** 偵測到首個錯誤後，Lumen 即結束完整性檢查，在一個交易中建立新索引。損壞的資料庫及其 WAL 和 SHM 檔案會一併備份，方便查驗。
+
 - **Collections and saved searches**
   **EN** Custom collection cards load counts and latest modification times in one batch. Saving, editing or deleting a saved search keeps the current results and selection in place.
   **简** 自定义合集卡片批量加载文件数和最近修改时间。新增、编辑或删除已保存的搜索时，保留当前结果和选中项。

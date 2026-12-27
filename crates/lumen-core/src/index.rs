@@ -466,19 +466,11 @@ impl Index {
     pub fn open_or_recover(path: impl AsRef<Path>) -> Result<(Index, Option<IndexRecovery>)> {
         let path = path.as_ref();
         if path.is_file() {
-            let version = match read_user_version(path) {
-                Ok(version) => version,
-                Err(e) if is_corrupt(&e) => return Self::recover(path, RecoveryReason::Corrupt),
-                Err(e) => return Err(e),
-            };
-            if !matches!(version, 0..=SCHEMA_VERSION) {
-                return Self::recover(path, RecoveryReason::VersionMismatch);
-            }
             // This is the one synchronous safety gate before migrations can
-            // touch the existing cache. The post-open check was a duplicate.
-            match check_integrity_at(path) {
-                Ok(true) => {}
-                Ok(false) => return Self::recover(path, RecoveryReason::Corrupt),
+            // touch the existing cache. Close the probe before moving files.
+            match check_startup(path) {
+                Ok(None) => {}
+                Ok(Some(reason)) => return Self::recover(path, reason),
                 Err(e) if is_corrupt(&e) => return Self::recover(path, RecoveryReason::Corrupt),
                 Err(e) => return Err(e),
             }
@@ -675,14 +667,50 @@ impl Index {
         // Read the version before applying WAL and other connection PRAGMAs.
         // A direct open of a future cache must refuse it without changing the
         // cache or its journal mode.
-        let version = read_user_version(&path)?;
+        let (mut conn, version) = open_startup_probe(&path)?;
         if !matches!(version, 0..=SCHEMA_VERSION) {
             bail!("unsupported index schema version {version}");
         }
-        let conn = open_conn(&path)?;
+        // Switching an empty file to WAL first writes a database header
+        // through the rollback journal. Use our normal sync policy for
+        // that write too, without changing how a legacy file is converted.
+        if version == 0 && conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? == 0 {
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+        }
+        configure_conn(&conn)?;
         // Keep the long-lived reader useful for common hits while bounding
         // its page cache. SQLite grows the cache on demand up to 32 MiB.
         conn.pragma_update(None, "cache_size", -READER_CACHE_KIB)?;
+        // A replacement cache otherwise commits every table, FTS index and
+        // trigger separately. Version zero can also be an unversioned legacy
+        // database, so keep the same migrations and publish the version last.
+        let ocr_enabled = if version == 0 {
+            let tx = conn.transaction()?;
+            let enabled = Self::init_schema(&tx, version)?;
+            tx.commit()?;
+            enabled
+        } else {
+            Self::init_schema(&conn, version)?
+        };
+        // The validated probe is now the regular reader. Restore normal
+        // last-close checkpointing only after initialization succeeds.
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            false,
+        )?;
+        Ok(Index {
+            path,
+            snapshot_reader: Default::default(),
+            summary_reader: Default::default(),
+            semantic_reader: Default::default(),
+            conn: Mutex::new(conn),
+            search_cache: Default::default(),
+            content_search: Arc::new(AtomicBool::new(true)),
+            ocr_enabled: Arc::new(AtomicBool::new(ocr_enabled)),
+        })
+    }
+
+    fn init_schema(conn: &Connection, version: i64) -> Result<bool> {
         // v1 → v2 only added tables, which SCHEMA creates below.
         if version == 2 {
             // v2 kept a trigram index of document text. Drop it and forget the
@@ -735,25 +763,16 @@ impl Index {
         // A fresh index is complete even if a watcher or partial scan
         // writes first. An existing database is backfilled by the scanner.
         if version == 0 && !conn.prepare("SELECT 1 FROM files LIMIT 1")?.exists([])? {
-            set_meta(&conn, "cjk_v1", 1)?;
+            set_meta(conn, "cjk_v1", 1)?;
         }
-        let ocr_enabled = read_ocr_enabled(&conn)?;
+        let ocr_enabled = read_ocr_enabled(conn)?;
         // Only write when something changed: a write waits for any other
         // connection's transaction (a scan still finishing in a Lumen that is
         // quitting), and launch must not.
         if version != SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
-        Ok(Index {
-            path,
-            snapshot_reader: Default::default(),
-            summary_reader: Default::default(),
-            semantic_reader: Default::default(),
-            conn: Mutex::new(conn),
-            search_cache: Default::default(),
-            content_search: Arc::new(AtomicBool::new(true)),
-            ocr_enabled: Arc::new(AtomicBool::new(ocr_enabled)),
-        })
+        Ok(ocr_enabled)
     }
 
     /// Apply the saved preference when opening the index and after each
@@ -1094,7 +1113,7 @@ impl Index {
     }
 }
 
-fn open_startup_probe(path: &Path) -> Result<Connection> {
+fn open_startup_probe(path: &Path) -> Result<(Connection, i64)> {
     let conn =
         Connection::open(path).with_context(|| format!("checking index ({})", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -1105,19 +1124,20 @@ fn open_startup_probe(path: &Path) -> Result<Connection> {
         rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
         true,
     )?;
-    Ok(conn)
+    let version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    Ok((conn, version))
 }
 
-fn read_user_version(path: &Path) -> Result<i64> {
-    let conn = open_startup_probe(path)?;
-    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
-}
-
-fn check_integrity_at(path: &Path) -> Result<bool> {
-    let mut conn = open_startup_probe(path)?;
+fn check_startup(path: &Path) -> Result<Option<RecoveryReason>> {
+    // Reopening between these reads can force SQLite to replay a large WAL
+    // twice. Check the version first, even if the schema is unreadable.
+    let (mut conn, version) = open_startup_probe(path)?;
+    if !matches!(version, 0..=SCHEMA_VERSION) {
+        return Ok(Some(RecoveryReason::VersionMismatch));
+    }
     conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
     prefetch_for_check(&mut conn);
-    check_integrity_conn(&conn)
+    Ok((!check_integrity_conn(&conn)?).then_some(RecoveryReason::Corrupt))
 }
 
 /// quick_check traverses B-trees whose pages can be scattered across a
@@ -1200,7 +1220,9 @@ pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
 }
 
 fn check_integrity_conn(conn: &Connection) -> Result<bool> {
-    let r: rusqlite::Result<String> = conn.query_row("PRAGMA quick_check", [], |r| r.get(0));
+    // Limit errors, not pages. SQLite can stop its B-tree walk on the first
+    // defect instead of collecting up to 100 before returning the first row.
+    let r: rusqlite::Result<String> = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0));
     match r {
         Ok(ok) => Ok(ok == "ok"),
         Err(e)
@@ -1249,6 +1271,11 @@ fn is_corrupt(e: &anyhow::Error) -> bool {
 pub(crate) fn open_conn(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    configure_conn(&conn)?;
+    Ok(conn)
+}
+
+fn configure_conn(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -1256,7 +1283,7 @@ pub(crate) fn open_conn(path: &Path) -> Result<Connection> {
          PRAGMA cache_size = -8192;
          PRAGMA foreign_keys = ON;",
     )?;
-    Ok(conn)
+    Ok(())
 }
 
 /// Shared by full scans and tool imports. Watcher batches can delete rows
@@ -1590,8 +1617,8 @@ mod startup_tests {
                 )
                 .unwrap();
         }
-        assert_eq!(read_user_version(&path).unwrap(), SCHEMA_VERSION);
-        assert!(!check_integrity_at(&path).unwrap());
+        assert_eq!(open_startup_probe(&path).unwrap().1, SCHEMA_VERSION);
+        assert_eq!(check_startup(&path).unwrap(), Some(RecoveryReason::Corrupt));
         let (fresh, recovery) = Index::open_or_recover(&path).unwrap();
         let recovery = recovery.unwrap();
         assert_eq!(recovery.reason, RecoveryReason::Corrupt);
@@ -1775,8 +1802,8 @@ mod startup_tests {
         }
         let before = std::fs::read(&wal).unwrap();
         assert!(!before.is_empty());
-        assert_eq!(read_user_version(&path).unwrap(), SCHEMA_VERSION);
-        assert!(check_integrity_at(&path).unwrap());
+        assert_eq!(open_startup_probe(&path).unwrap().1, SCHEMA_VERSION);
+        assert_eq!(check_startup(&path).unwrap(), None);
         assert_eq!(std::fs::read(&wal).unwrap(), before);
         let (index, recovery) = Index::open_or_recover(&path).unwrap();
         assert!(recovery.is_none());
