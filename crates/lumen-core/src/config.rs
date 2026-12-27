@@ -88,6 +88,34 @@ pub struct Config {
     pub pause_on_battery: bool,
     /// Manual pause survives relaunch. Battery and Low Power holds are transient.
     pub background_paused: bool,
+    /// Searches and user collections are stored as rules, so they keep
+    /// following the index when files are added, removed or synced elsewhere.
+    pub saved_searches: Vec<SavedSearch>,
+    pub user_collections: Vec<UserCollection>,
+}
+
+/// A named search the user can reopen from any Lumen window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SavedSearch {
+    pub id: String,
+    pub name: String,
+    pub query: String,
+    pub kinds: Vec<String>,
+    pub sort: String,
+    pub semantic: bool,
+}
+
+/// A dynamic collection backed by the same search rule as the search screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UserCollection {
+    pub id: String,
+    pub name: String,
+    pub query: String,
+    pub kinds: Vec<String>,
+    pub sort: String,
+    pub semantic: bool,
 }
 
 pub const DEFAULT_HOTKEY: &str = "Alt+Space";
@@ -259,6 +287,8 @@ impl Default for Config {
             include_cloud_storage: true,
             pause_on_battery: true,
             background_paused: false,
+            saved_searches: Vec::new(),
+            user_collections: Vec::new(),
         }
     }
 }
@@ -735,6 +765,35 @@ mod tests {
         }
         std::fs::write(&path, r#"{"auto_update":"maybe"}"#).unwrap();
         assert!(!Config::load(&path).auto_update);
+    }
+
+    #[test]
+    fn saved_searches_and_user_collections_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let cfg = Config {
+            saved_searches: vec![SavedSearch {
+                id: "search-1".into(),
+                name: "Invoices".into(),
+                query: "invoice after:2025".into(),
+                kinds: vec!["pdf".into()],
+                sort: "recent".into(),
+                semantic: false,
+            }],
+            user_collections: vec![UserCollection {
+                id: "collection-1".into(),
+                name: "Tax documents".into(),
+                query: "tax".into(),
+                kinds: vec!["pdf".into(), "document".into()],
+                sort: "name".into(),
+                semantic: false,
+            }],
+            ..Config::default()
+        };
+        cfg.save(&path).unwrap();
+        let loaded = Config::load(&path);
+        assert_eq!(loaded.saved_searches, cfg.saved_searches);
+        assert_eq!(loaded.user_collections, cfg.user_collections);
     }
 
     #[test]

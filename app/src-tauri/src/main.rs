@@ -13,7 +13,7 @@ use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::{volume_offline, UiLanguage};
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
-    index_content, index_semantic, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, Suggestion,
+    index_content, index_semantic, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, SavedSearch, Suggestion, UserCollection,
     IndexDiagnostics, IndexRecovery, RecoveryReason, SearchRequest, SearchResponse, SemanticRequest, SemanticResponse, Watcher,
 };
 use serde::Serialize;
@@ -527,6 +527,105 @@ fn collections(state: State<AppState>) -> Res<Vec<CollectionStat>> {
 #[tauri::command(async)]
 fn collection(state: State<AppState>, id: String, limit: Option<usize>, offset: Option<usize>) -> Res<Vec<FileRecord>> {
     state.index.collection(&id, limit.unwrap_or(200), offset.unwrap_or(0)).map_err(err)
+}
+
+fn normalize_preset(id: String, name: String, query: String, kinds: Vec<String>, sort: String) -> Res<(String, String, String, Vec<String>, String)> {
+    let id = id.trim().to_string();
+    if id.len() > 160 || (!id.is_empty() && !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
+        return Err("invalid_preset_id".into());
+    }
+    let name = name.trim().to_string();
+    let query = query.trim().to_string();
+    if name.is_empty() || name.chars().count() > 120 || query.is_empty() || query.chars().count() > 2000 {
+        return Err("invalid_preset".into());
+    }
+    let mut kinds = kinds
+        .into_iter()
+        .filter_map(|kind| Kind::parse(kind.trim()).map(|k| k.slug().to_string()))
+        .collect::<Vec<_>>();
+    kinds.sort();
+    kinds.dedup();
+    if !matches!(sort.as_str(), "relevance" | "recent" | "oldest" | "largest" | "name") {
+        return Err("invalid_preset_sort".into());
+    }
+    Ok((id, name, query, kinds, sort))
+}
+
+fn next_preset_id(prefix: &str) -> String {
+    static NEXT_PRESET_ID: AtomicU64 = AtomicU64::new(0);
+    format!("{prefix}-{}-{}-{}", unix_now(), std::process::id(), NEXT_PRESET_ID.fetch_add(1, Ordering::Relaxed))
+}
+
+fn changed_presets(app: &AppHandle) {
+    let _ = app.emit("app://presets", ());
+}
+
+#[tauri::command(async)]
+fn saved_searches(state: State<AppState>) -> Res<Vec<SavedSearch>> {
+    Ok(state.config.lock().unwrap().saved_searches.clone())
+}
+
+#[tauri::command(async)]
+fn save_saved_search(app: AppHandle, state: State<AppState>, mut search: SavedSearch) -> Res<Vec<SavedSearch>> {
+    let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort)?;
+    search.id = if id.is_empty() { next_preset_id("search") } else { id };
+    search.name = name;
+    search.query = query;
+    search.kinds = kinds;
+    search.sort = sort;
+    let cfg = save_config(&state, |cfg| {
+        if let Some(old) = cfg.saved_searches.iter_mut().find(|old| old.id == search.id) {
+            *old = search.clone();
+        } else {
+            cfg.saved_searches.push(search.clone());
+        }
+    })?;
+    changed_presets(&app);
+    Ok(cfg.saved_searches)
+}
+
+#[tauri::command(async)]
+fn delete_saved_search(app: AppHandle, state: State<AppState>, id: String) -> Res<Vec<SavedSearch>> {
+    let id = id.trim().to_string();
+    let cfg = save_config(&state, |cfg| cfg.saved_searches.retain(|search| search.id != id))?;
+    changed_presets(&app);
+    Ok(cfg.saved_searches)
+}
+
+#[tauri::command(async)]
+fn user_collections(state: State<AppState>) -> Res<Vec<UserCollection>> {
+    Ok(state.config.lock().unwrap().user_collections.clone())
+}
+
+#[tauri::command(async)]
+fn save_user_collection(app: AppHandle, state: State<AppState>, mut collection: UserCollection) -> Res<Vec<UserCollection>> {
+    let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort)?;
+    collection.id = if id.is_empty() { next_preset_id("collection") } else { id };
+    collection.name = name;
+    collection.query = query;
+    collection.kinds = kinds;
+    collection.sort = sort;
+    // Collections are materialized by the keyword index. Meaning-search
+    // presets remain supported as saved searches, while a collection must
+    // stay countable and browsable across every index refresh.
+    collection.semantic = false;
+    let cfg = save_config(&state, |cfg| {
+        if let Some(old) = cfg.user_collections.iter_mut().find(|old| old.id == collection.id) {
+            *old = collection.clone();
+        } else {
+            cfg.user_collections.push(collection.clone());
+        }
+    })?;
+    changed_presets(&app);
+    Ok(cfg.user_collections)
+}
+
+#[tauri::command(async)]
+fn delete_user_collection(app: AppHandle, state: State<AppState>, id: String) -> Res<Vec<UserCollection>> {
+    let id = id.trim().to_string();
+    let cfg = save_config(&state, |cfg| cfg.user_collections.retain(|collection| collection.id != id))?;
+    changed_presets(&app);
+    Ok(cfg.user_collections)
 }
 
 /// Months that have files, newest first.
@@ -1521,6 +1620,12 @@ fn main() {
             quick_resize,
             collections,
             collection,
+            saved_searches,
+            save_saved_search,
+            delete_saved_search,
+            user_collections,
+            save_user_collection,
+            delete_user_collection,
             timeline,
             month,
             save_share_card,

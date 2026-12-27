@@ -53,6 +53,12 @@ function realBridge() {
     openFdaSettings: () => invoke('open_fda_settings'),
     collections: () => invoke('collections'),
     collection: (id, limit) => invoke('collection', { id, limit }),
+    savedSearches: () => invoke('saved_searches'),
+    saveSavedSearch: search => invoke('save_saved_search', { search }),
+    deleteSavedSearch: id => invoke('delete_saved_search', { id }),
+    userCollections: () => invoke('user_collections'),
+    saveUserCollection: collection => invoke('save_user_collection', { collection }),
+    deleteUserCollection: id => invoke('delete_user_collection', { id }),
     timeline: () => invoke('timeline'),
     month: (month, kind, limit) => invoke('month', { month, kind: kind || null, limit }),
     saveShareCard: png => invoke('save_share_card', { png: Array.from(png) }),
@@ -183,6 +189,29 @@ function mockBridge() {
       opts[key] = value
     }
   }
+  const presetKey = kind => storageKey(kind)
+  const readPresets = kind => {
+    try {
+      const value = JSON.parse(localStorage.getItem(presetKey(kind)) || '[]')
+      return Array.isArray(value) ? value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string') : []
+    } catch { return [] }
+  }
+  const writePresets = (kind, values) => {
+    localStorage.setItem(presetKey(kind), JSON.stringify(values))
+    emit('app://presets', { kind })
+    return structuredClone(values)
+  }
+  let savedSearches = readPresets('saved_searches')
+  let userCollections = readPresets('user_collections')
+  let presetSequence = 0
+  const newPresetId = prefix => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${presetSequence++}`}`
+  const normalizePreset = (value, prefix) => {
+    const name = String(value?.name || '').trim(), query = String(value?.query || '').trim()
+    if (!name || !query || name.length > 120 || query.length > 2000) throw 'invalid_preset'
+    const kinds = [...new Set((Array.isArray(value?.kinds) ? value.kinds : []).filter(k => KINDS.includes(k)))]
+    const sort = ['relevance', 'recent', 'oldest', 'largest', 'name'].includes(value?.sort) ? value.sort : 'relevance'
+    return { id: String(value?.id || newPresetId(prefix)), name, query, kinds, sort, semantic: value?.semantic === true }
+  }
   addEventListener('storage', e => {
     for (const [key, event] of [['language', 'language'], ['content_search', 'content-search'], ['theme', 'theme'], ['semantic', 'semantic']]) {
       if (e.key === storageKey(key)) {
@@ -190,6 +219,8 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === presetKey('saved_searches')) { savedSearches = readPresets('saved_searches'); emit('app://presets', { kind: 'saved_searches' }) }
+    if (e.key === presetKey('user_collections')) { userCollections = readPresets('user_collections'); emit('app://presets', { kind: 'user_collections' }) }
   })
   let paused = previewPaused || opts.background_paused
 
@@ -401,6 +432,12 @@ function mockBridge() {
     },
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
+    savedSearches: async () => structuredClone(savedSearches),
+    saveSavedSearch: async value => { const next = normalizePreset(value, 'search'); const i = savedSearches.findIndex(x => x.id === next.id); if (i < 0) savedSearches.push(next); else savedSearches[i] = next; return writePresets('saved_searches', savedSearches) },
+    deleteSavedSearch: async id => { savedSearches = savedSearches.filter(x => x.id !== id); return writePresets('saved_searches', savedSearches) },
+    userCollections: async () => structuredClone(userCollections),
+    saveUserCollection: async value => { const next = normalizePreset({ ...value, semantic: false }, 'collection'); const i = userCollections.findIndex(x => x.id === next.id); if (i < 0) userCollections.push(next); else userCollections[i] = next; return writePresets('user_collections', userCollections) },
+    deleteUserCollection: async id => { userCollections = userCollections.filter(x => x.id !== id); return writePresets('user_collections', userCollections) },
     timeline: async () => {
       const ym = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }
       const by = {}

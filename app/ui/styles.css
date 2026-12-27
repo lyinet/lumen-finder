@@ -149,6 +149,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .searchbar.has-q .clear { opacity: 1; transform: none; }
 .searchbar .help { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 650; color: var(--text-3); border: 1px solid var(--line-2); transition: all .25s var(--spring); }
 .searchbar .help:hover { color: var(--text); background: var(--panel); transform: translateY(-1px); }
+.searchbar .save-search { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+.searchbar .save-search svg { width: 13px; height: 13px; }
+.searchbar .save-search:disabled { opacity: .35; cursor: default; }
+.saved-searches { flex: none; margin: 12px 0 2px; }
+.saved-searches .section-title { margin: 0 0 6px; }
+.saved-search-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.saved-item { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; overflow: hidden; }
+.saved-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 10px; text-align: left; }
+.saved-main b { font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.saved-main code { max-width: 240px; color: var(--text-3); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.saved-main:hover b, .saved-act:hover { color: var(--text); }
+.saved-act { align-self: stretch; padding: 0 8px; color: var(--text-3); font-size: 11px; border-left: 1px solid var(--line); }
+.saved-act.danger:hover { color: #f87171; }
+.saved-empty { color: var(--text-3); font-size: 11.5px; }
 
 .chips { display: flex; gap: 6px; margin: 14px 0 10px; overflow-x: auto; scrollbar-width: none; flex: none; padding-bottom: 2px; }
 .chips::-webkit-scrollbar { display: none; }
@@ -404,6 +418,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .col-head .back { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--text-2); background: var(--panel); border: 1px solid var(--line); }
 .col-head .back:hover { color: var(--text); background: var(--panel-2); }
 .col-head .back svg { font-size: 16px; }
+.custom-col .col-icon { color: var(--accent-2); }
+.head-actions { display: flex; gap: 8px; align-items: center; }
+.preset-dialog { width: min(460px, calc(100vw - 48px)); }
+.preset-dialog .field { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
+.preset-dialog .field .tagin { box-sizing: border-box; }
+.preset-rule { display: grid; gap: 5px; margin: 16px 0; padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text-3); font-size: 11px; }
+.preset-rule code { color: var(--text-2); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.collection-empty { min-height: 300px; }
 
 /* ---- v0.5 timeline ---------------------------------------------------- */
 .tl { position: relative; padding-left: 18px; }
