@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # Homebrew cask for Lumen. This repository doubles as its tap:
 #
 #   brew tap lyinet/lumen-finder https://github.com/lyinet/lumen-finder
@@ -14,6 +15,7 @@ cask "lumen-finder" do
   name "Lumen"
   desc "Find any personal file by name, pinyin, contents or meaning"
   homepage "https://github.com/lyinet/lumen-finder"
+  license "MIT"
 
   livecheck do
     url :url

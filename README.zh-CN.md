@@ -11,7 +11,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-engine-b7410e?logo=rust&logoColor=white">
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white">
   <img alt="SQLite" src="https://img.shields.io/badge/SQLite-FTS5-003b57?logo=sqlite&logoColor=white">
-  <img alt="许可证" src="https://img.shields.io/badge/license-MIT-8b7bff">
+  <a href="LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-MIT-8b7bff"></a>
   <img alt="隐私" src="https://img.shields.io/badge/index-仅存本机-ff9a76">
 </p>
 
@@ -275,5 +275,9 @@ crates/lumen-cli    命令行与集成入口
 ## 参与贡献
 
 欢迎提交 Issue 和 PR。引擎采用 MIT 许可证，测试可在 Linux 和 macOS 上运行。报告行为或性能问题时，请附上运行的命令和平台。
+
+## 许可证
+
+Lumen 采用 MIT 许可证，详见 [LICENSE](LICENSE)。主要第三方依赖及这份离线许可证快照的核验限制见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 <p align="center"><sub>MIT License · Made with Rust 🦀</sub></p>

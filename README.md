@@ -11,7 +11,7 @@
   <img alt="rust" src="https://img.shields.io/badge/Rust-engine-b7410e?logo=rust&logoColor=white">
   <img alt="tauri" src="https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white">
   <img alt="sqlite" src="https://img.shields.io/badge/SQLite-FTS5-003b57?logo=sqlite&logoColor=white">
-  <img alt="license" src="https://img.shields.io/badge/license-MIT-8b7bff">
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-8b7bff"></a>
   <img alt="privacy" src="https://img.shields.io/badge/index-on--device-ff9a76">
 </p>
 
@@ -264,5 +264,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and [docs/PR
 ## Contributing
 
 Issues and pull requests are welcome. The engine is MIT-licensed and its tests run on Linux and macOS. Please include the command you ran and the platform when reporting a behavior or performance result.
+
+## License
+
+Lumen is licensed under the MIT License. See [LICENSE](LICENSE). Major third-party dependencies and the limits of this offline license snapshot are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 <p align="center"><sub>MIT License · Made with Rust 🦀</sub></p>

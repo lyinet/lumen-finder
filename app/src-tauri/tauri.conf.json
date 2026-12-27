@@ -74,7 +74,7 @@
     "category": "public.app-category.productivity",
     "shortDescription": "Find any file on your Mac, instantly",
     "longDescription": "Lumen scans your documents, music, videos and photos once, keeps the index fresh in the background, and finds anything by name, pinyin, folder, type, size or date in milliseconds.",
-    "copyright": "© 2026 Lumen",
+    "copyright": "Copyright (c) 2026 lyinet",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
