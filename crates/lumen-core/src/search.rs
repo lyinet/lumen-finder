@@ -371,6 +371,11 @@ fn cloud_where(id: &str) -> (String, Vec<Value>) {
 struct Where {
     sql: Vec<String>,
     args: Vec<Value>,
+    /// FTS-only word clauses can be intersected before looking up rows in
+    /// `files`. Keeping this separate lets the ranked path use one candidate
+    /// set without changing the fallback LIKE/instr query for legacy rows.
+    indexed_sources: Vec<String>,
+    word_clauses: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -471,12 +476,47 @@ impl Where {
             }
         }
         if !sources.is_empty() {
+            let source = sources.join(" UNION ALL ");
+            // Don't build a second copy of each subquery if the intersection
+            // would exceed bundled SQLite's 500-term compound SELECT limit.
+            if ors.is_empty() && (2..=500).contains(&self.word_clauses) {
+                // SQLite groups compound SELECTs left to right. Keep every
+                // alternative (including body and folded text) inside its word.
+                self.indexed_sources
+                    .push(format!("SELECT rowid FROM ({source})"));
+            }
             // IN already deduplicates rowids. Feed it a single list so even
             // a match in several fields needs only one files lookup.
-            ors.push(format!("f.id IN ({})", sources.join(" UNION ALL ")));
+            ors.push(format!("f.id IN ({source})"));
             self.args.extend(matches);
         }
         self.sql.push(format!("({})", ors.join(" OR ")));
+    }
+
+    fn ranked_sql(&self) -> String {
+        if self.sql.is_empty() {
+            return "1".into();
+        }
+        // The words precede all filters, in the same order as their bindings.
+        // A literal fallback needs its original OR clause.
+        let mut clauses = self.sql.as_slice();
+        let mut parts = Vec::new();
+        if !self.indexed_sources.is_empty() && self.indexed_sources.len() == self.word_clauses {
+            parts.push(format!(
+                "f.id IN ({})",
+                self.indexed_sources.join(" INTERSECT ")
+            ));
+            clauses = &clauses[self.word_clauses..];
+        }
+        // Keep broad bounds from driving the query instead of FTS rowids.
+        for clause in clauses {
+            parts.push(
+                clause
+                    .replace("f.mtime ", "+f.mtime ")
+                    .replace("f.size ", "+f.size "),
+            );
+        }
+        parts.join(" AND ")
     }
 }
 
@@ -498,6 +538,8 @@ fn build_where(
     let mut w = Where {
         sql: Vec::new(),
         args: Vec::new(),
+        indexed_sources: Vec::new(),
+        word_clauses: p.terms.len() + p.name_terms.len() + p.folders.len(),
     };
     for t in &p.terms {
         w.word(t, Field::Any, content, cjk_ready);
@@ -760,11 +802,7 @@ fn ranked(
     // Chip counts ignore the kind filter, so the pass does too and the kind
     // filter is applied to its rows below.
     let w = build_where(conn, p, &[], false, content)?;
-    // Keep broad mtime/size bounds from driving the query. The unary +
-    // lets SQLite use FTS rowids first (or scan once for literal patterns).
-    let w_sql: Vec<String> =
-        w.sql.iter().map(|c| c.replace("f.mtime ", "+f.mtime ").replace("f.size ", "+f.size ")).collect();
-    let where_sql = if w_sql.is_empty() { "1".to_string() } else { w_sql.join(" AND ") };
+    let where_sql = w.ranked_sql();
     // Read only the selected sort keys. SQLite lower() only handles ASCII,
     // so the Unicode name sort still folds names in Rust.
     let (fields, join) = match sort {
@@ -910,6 +948,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ranked_intersects_only_fully_indexed_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("words.db")).unwrap();
+        let conn = index.conn();
+        let sql = |query: &str| {
+            build_where(&conn, &parse(query), &[], false, true)
+                .unwrap()
+                .ranked_sql()
+        };
+        assert!(sql("合同 invoice").contains(" INTERSECT "));
+        let indexed = sql("合同 invoice name:résumé in:docs ext:pdf >10b");
+        assert_eq!(indexed.matches(" INTERSECT ").count(), 3, "{indexed}");
+        assert_eq!(indexed.matches("f.id IN (").count(), 1, "{indexed}");
+        assert!(
+            indexed.contains("f.ext IN (?) AND +f.size >= ?"),
+            "{indexed}"
+        );
+        assert!(!sql("invoice").contains("INTERSECT"));
+        assert!(!sql("合同 invoice ab").contains("INTERSECT"));
+        assert!(!sql("合同 invoice bad\0word").contains("INTERSECT"));
+        for (n, sources) in [(500, 500), (501, 0)] {
+            let query = parse(&"invoice ".repeat(n));
+            let w = build_where(&conn, &query, &[], false, true).unwrap();
+            assert_eq!(w.indexed_sources.len(), sources);
+            let predicate = w.ranked_sql();
+            assert_eq!(predicate.contains(" INTERSECT "), n == 500);
+            let stmt = conn
+                .prepare(&format!("SELECT f.id FROM files f WHERE {predicate}"))
+                .unwrap();
+            assert_eq!(stmt.parameter_count(), w.args.len());
+        }
+
+        conn.execute("INSERT INTO cjk_pending VALUES (1)", [])
+            .unwrap();
+        let pending = sql("合同 invoice");
+        assert!(
+            pending.contains("instr(") && !pending.contains("INTERSECT"),
+            "{pending}"
+        );
+    }
+
+    #[test]
     fn indexed_words_look_up_files_by_rowid() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("plan.db")).unwrap();
@@ -921,11 +1001,12 @@ mod tests {
             ("in:合同", "files_cjk", false),
             ("年终总结", "files_fts", true),
             ("nzzj", "files_fts", true),
+            ("合同 invoice", "files_cjk", true),
         ] {
             let w = build_where(&conn, &parse(query), &[], false, true).unwrap();
             let sql = format!(
                 "EXPLAIN QUERY PLAN SELECT f.id FROM files f WHERE {}",
-                w.sql.join(" AND ")
+                w.ranked_sql()
             );
             let plan = conn
                 .prepare(&sql)

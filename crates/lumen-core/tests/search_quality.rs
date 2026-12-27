@@ -31,6 +31,82 @@ fn names(index: &Index, query: &str) -> Vec<String> {
 }
 
 #[test]
+fn multiword_fts_intersection_keeps_only_rows_matching_every_word() {
+    let tmp = tempfile::tempdir().unwrap();
+    let index = Index::open(tmp.path().join("intersection.db")).unwrap();
+    index
+        .insert_files(&[
+            file("/Docs/合同 invoice.pdf", 10, 1),
+            file("/Docs/合同 draft.pdf", 20, 2),
+            file("/Docs/invoice copy.txt", 30, 3),
+            file("/Docs/notes.pdf", 40, 4),
+            file("/Docs/合同 resume.pdf", 50, 5),
+            file("/Docs/invoice only.pdf", 60, 6),
+            file("/Docs/resume.pdf", 70, 7),
+        ])
+        .unwrap();
+    // Row 1 overlaps both sources, 2 and 3 match across sources in opposite
+    // directions, and 4 matches only the second word via the body.
+    index
+        .conn()
+        .execute_batch(
+            "INSERT INTO content(id,mtime,size,body) VALUES
+                (1,1,10,'合同 invoice'), (2,2,20,'invoice'), (3,3,30,'合同'), (4,4,40,'invoice');
+             INSERT INTO content_fts(rowid,toks) VALUES
+                (1,'合同 invoice'), (2,'invoice'), (3,'合同'), (4,'invoice');",
+        )
+        .unwrap();
+    let req = SearchRequest {
+        query: "合同 invoice".into(),
+        sort: Sort::Recent,
+        ..Default::default()
+    };
+    let found = index.search(&req).unwrap();
+    assert_eq!(found.total, 3);
+    assert_eq!(found.kind_counts["pdf"], 2);
+    assert_eq!(found.kind_counts["document"], 1);
+    assert_eq!(
+        found.hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+        [3, 2, 1]
+    );
+    let filtered = index
+        .search(&SearchRequest {
+            query: "invoice 合同 kind:pdf".into(),
+            ..req.clone()
+        })
+        .unwrap();
+    assert_eq!(filtered.total, 2);
+    assert_eq!(filtered.kind_counts, found.kind_counts);
+    let names_only = index
+        .search(&SearchRequest {
+            names_only: true,
+            ..req.clone()
+        })
+        .unwrap();
+    assert_eq!(names_only.total, 1);
+    assert_eq!(names_only.hits[0].name, "合同 invoice.pdf");
+    assert_eq!(
+        names(&index, "合同 invoice in:docs ext:pdf >15b"),
+        ["合同 draft.pdf"]
+    );
+    assert_eq!(names(&index, "合同 name:résumé"), ["合同 resume.pdf"]);
+    assert_eq!(names(&index, "合同 invoice dr"), ["合同 draft.pdf"]);
+
+    // A pending CJK update forces instr() for 合同 while keeping body hits.
+    index
+        .conn()
+        .execute("INSERT INTO cjk_pending VALUES (1)", [])
+        .unwrap();
+    let pending = index.search(&req).unwrap();
+    assert_eq!(pending.total, found.total);
+    assert_eq!(pending.kind_counts, found.kind_counts);
+    assert_eq!(
+        pending.hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+        [3, 2, 1]
+    );
+}
+
+#[test]
 fn names_pinyin_folders_and_unicode_have_distinct_scopes() {
     let tmp = tempfile::tempdir().unwrap();
     let index = Index::open(tmp.path().join("index.db")).unwrap();

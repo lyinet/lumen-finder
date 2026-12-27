@@ -45,10 +45,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
 
 -- Name and folder never change for a given path, so rescans that only touch
 -- size/mtime/seen_gen leave the full-text index alone.
-CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
-    INSERT INTO files_fts(rowid, name, name_py, parent)
-    VALUES (new.id, new.name, new.name_py, new.parent);
-END;
 CREATE TRIGGER IF NOT EXISTS files_ad AFTER DELETE ON files BEGIN
     INSERT INTO files_fts(files_fts, rowid, name, name_py, parent)
     VALUES ('delete', old.id, old.name, old.name_py, old.parent);
@@ -71,9 +67,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS files_cjk USING fts5(
 -- Collect only actual inserts/name changes, not every UPSERT on a rescan.
 -- An older writer can leave work queued. Readers then use literal matching.
 CREATE TABLE IF NOT EXISTS cjk_pending (id INTEGER PRIMARY KEY);
-CREATE TRIGGER IF NOT EXISTS files_cjk_ai AFTER INSERT ON files BEGIN
-    INSERT INTO cjk_pending VALUES (new.id);
-END;
 CREATE TRIGGER IF NOT EXISTS files_cjk_au AFTER UPDATE OF name, parent ON files BEGIN
     DELETE FROM files_cjk WHERE rowid = old.id;
     INSERT OR IGNORE INTO cjk_pending VALUES (new.id);
@@ -138,6 +131,21 @@ CREATE TABLE IF NOT EXISTS opens (
 );
 CREATE TRIGGER IF NOT EXISTS files_ad_opens AFTER DELETE ON files BEGIN
     DELETE FROM opens WHERE id = old.id;
+END;
+"#;
+
+// For tiny batches, changing the schema costs more than running the triggers.
+const BULK_INSERT_MIN: usize = 4;
+
+// Shared by schema creation and bulk writes. Update and delete triggers stay
+// installed throughout the bulk transaction.
+const INSERT_TRIGGERS: &str = r#"
+CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
+    INSERT INTO files_fts(rowid, name, name_py, parent)
+    VALUES (new.id, new.name, new.name_py, new.parent);
+END;
+CREATE TRIGGER IF NOT EXISTS files_cjk_ai AFTER INSERT ON files BEGIN
+    INSERT INTO cjk_pending VALUES (new.id);
 END;
 "#;
 
@@ -512,6 +520,22 @@ impl Index {
         backfill_cjk(&mut conn, &AtomicBool::new(false))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let gen = reserve_generation(&tx)?;
+        // The immediate transaction owns the new rowid range. UPSERT leaves
+        // names and folders of existing paths unchanged, so both indexes
+        // only need the new rows. A rollback also restores the triggers.
+        // Once rowids reach i64::MAX SQLite can reuse gaps below the maximum.
+        // Keep the normal triggers if the batch could cross that boundary.
+        let mut bulk_after = None;
+        if files.len() >= BULK_INSERT_MIN {
+            let last_id: i64 =
+                tx.query_row("SELECT coalesce(max(id), 0) FROM files", [], |r| r.get(0))?;
+            if last_id.checked_add(sql_int(files.len())).is_some() {
+                tx.execute_batch(
+                    "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
+                )?;
+                bulk_after = Some(last_id);
+            }
+        }
         {
             let mut stmt = tx.prepare_cached(UPSERT)?;
             for f in files {
@@ -529,6 +553,19 @@ impl Index {
                     .map(|m| crate::version::stamp(&m));
                 f.upsert(&mut stmt, gen, stamp.as_deref())?;
             }
+        }
+        if let Some(last_id) = bulk_after {
+            tx.execute(
+                "INSERT INTO files_fts(rowid, name, name_py, parent)
+                 SELECT id, name, name_py, parent FROM files WHERE id > ?1",
+                [last_id],
+            )?;
+            index_cjk_rows(
+                &tx,
+                "SELECT id, name, parent FROM files WHERE id > ?1 ORDER BY id",
+                last_id,
+            )?;
+            tx.execute_batch(INSERT_TRIGGERS)?;
         }
         flush_cjk(&tx)?;
         set_meta(&tx, "generation", gen)?;
@@ -657,6 +694,7 @@ impl Index {
             conn.execute("DELETE FROM meta WHERE key IN ('cjk_v1','cjk_at')", [])?;
         }
         conn.execute_batch(SCHEMA).context("creating schema")?;
+        conn.execute_batch(INSERT_TRIGGERS)?;
         // v0.7: files.cloud (iCloud files not on this Mac).
         let has_cloud: bool = conn
             .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'cloud'")?
@@ -1041,15 +1079,12 @@ pub(crate) fn flush_cjk(conn: &Connection) -> Result<()> {
     flush_cjk_through(conn, i64::MAX)
 }
 
-fn flush_cjk_through(conn: &Connection, through: i64) -> Result<()> {
-    let mut read = conn.prepare_cached(
-        "SELECT f.id, f.name, f.parent FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
-         WHERE p.id <= ?1 ORDER BY p.id",
-    )?;
+fn index_cjk_rows(conn: &Connection, sql: &str, bound: i64) -> Result<()> {
+    let mut read = conn.prepare_cached(sql)?;
     let mut put = conn.prepare_cached(
         "INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
     )?;
-    let mut rows = read.query([through])?;
+    let mut rows = read.query([bound])?;
     while let Some(row) = rows.next()? {
         let name = crate::cjk::short_tokens(row.get_ref(1)?.as_str()?);
         let parent = crate::cjk::short_tokens(row.get_ref(2)?.as_str()?);
@@ -1057,6 +1092,16 @@ fn flush_cjk_through(conn: &Connection, through: i64) -> Result<()> {
             put.execute(params![row.get::<_, i64>(0)?, name, parent])?;
         }
     }
+    Ok(())
+}
+
+fn flush_cjk_through(conn: &Connection, through: i64) -> Result<()> {
+    index_cjk_rows(
+        conn,
+        "SELECT f.id, f.name, f.parent FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
+         WHERE p.id <= ?1 ORDER BY p.id",
+        through,
+    )?;
     if through == i64::MAX {
         conn.execute("DELETE FROM cjk_pending", [])?;
     } else {
@@ -1168,6 +1213,150 @@ pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
 #[cfg(test)]
 mod cjk_tests {
     use super::*;
+
+    fn pdf(name: &str) -> NewFile {
+        NewFile {
+            path: format!("/docs/{name}"),
+            name: name.into(),
+            name_py: crate::name_key(name),
+            parent: "/docs".into(),
+            ext: "pdf".into(),
+            kind: Kind::Pdf,
+            size: 1,
+            mtime: 1,
+            ctime: 1,
+            cloud: false,
+        }
+    }
+
+    fn matches(conn: &Connection, table: &str, term: &str) -> i64 {
+        let sql = format!("SELECT count(*) FROM {table} WHERE {table} MATCH ?1");
+        conn.query_row(&sql, [term], |r| r.get(0)).unwrap()
+    }
+
+    fn bulk_files() -> [NewFile; BULK_INSERT_MIN] {
+        [
+            pdf("合同 invoice.pdf"),
+            pdf("报表 report.pdf"),
+            pdf("报表 report.pdf"),
+            pdf("other.pdf"),
+        ]
+    }
+
+    #[test]
+    fn small_inserts_keep_the_schema_and_indexes_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("small.db")).unwrap();
+        let schema_version = || {
+            index
+                .conn()
+                .query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = schema_version();
+        let files = bulk_files();
+        for n in 0..files.len() {
+            index.insert_files(&files[..n]).unwrap();
+            assert_eq!(schema_version(), before, "batch of {n}");
+        }
+        let conn = index.conn();
+        assert!(cjk_ready(&conn).unwrap());
+        assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "报表"), 1);
+    }
+
+    fn ordinary_insert(conn: &Connection) {
+        pdf("发票 receipt.pdf")
+            .upsert(&mut conn.prepare_cached(UPSERT).unwrap(), 3, None)
+            .unwrap();
+        assert_eq!(matches(conn, "files_fts", "receipt"), 1);
+        assert!(!cjk_ready(conn).unwrap());
+        flush_cjk(conn).unwrap();
+        assert!(cjk_ready(conn).unwrap());
+        assert_eq!(matches(conn, "files_cjk", "发票"), 1);
+    }
+
+    #[test]
+    fn bulk_insert_restores_inserts_and_preserves_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("bulk.db")).unwrap();
+        let mut files = bulk_files();
+        index.insert_files(&files).unwrap();
+        assert_eq!(index.file_count().unwrap(), 3);
+        files[0].size = 2;
+        files[2] = pdf("会议 draft.pdf");
+        index.insert_files(&files).unwrap();
+        assert_eq!(index.file_count().unwrap(), 4);
+        let writer = index.writer().unwrap();
+        assert!(cjk_ready(&writer).unwrap());
+        let size: i64 = writer
+            .query_row(
+                "SELECT size FROM files WHERE path = ?1",
+                [&files[0].path],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(size, 2);
+        assert_eq!(matches(&writer, "files_fts", "invoice"), 1);
+        assert_eq!(matches(&writer, "files_cjk", "合同"), 1);
+        assert_eq!(matches(&writer, "files_fts", "report"), 1);
+        assert_eq!(matches(&writer, "files_cjk", "报表"), 1);
+        assert_eq!(matches(&writer, "files_fts", "draft"), 1);
+        assert_eq!(matches(&writer, "files_cjk", "会议"), 1);
+        ordinary_insert(&writer);
+
+        writer
+            .execute(
+                "UPDATE files SET name = '预算 updated.pdf', name_py = '', parent = '/new'
+                 WHERE path = '/docs/合同 invoice.pdf'",
+                [],
+            )
+            .unwrap();
+        flush_cjk(&writer).unwrap();
+        assert_eq!(matches(&writer, "files_fts", "updated"), 1);
+        assert_eq!(matches(&writer, "files_cjk", "预算"), 1);
+        assert_eq!(matches(&writer, "files_fts", "invoice"), 0);
+        assert_eq!(matches(&writer, "files_cjk", "合同"), 0);
+    }
+
+    #[test]
+    fn bulk_insert_keeps_triggers_when_rowids_can_fill_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("gaps.db")).unwrap();
+        index
+            .conn()
+            .execute(
+                "INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+                 VALUES (?1,'/old','old','/','',0,1,1,1,1,1,1)",
+                [i64::MAX],
+            )
+            .unwrap();
+        index.insert_files(&bulk_files()).unwrap();
+        let conn = index.conn();
+        assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "合同"), 1);
+    }
+
+    #[test]
+    fn failed_bulk_insert_rolls_back_rows_and_insert_triggers() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("rollback.db")).unwrap();
+        let writer = index.writer().unwrap();
+        writer
+            .execute_batch(
+                "CREATE TRIGGER fail_batch BEFORE INSERT ON files WHEN new.name = 'fail.pdf'
+                 BEGIN SELECT raise(ABORT, 'interrupted'); END;",
+            )
+            .unwrap();
+        let mut files = bulk_files();
+        *files.last_mut().unwrap() = pdf("fail.pdf");
+        let err = index.insert_files(&files).unwrap_err();
+        assert!(err.to_string().contains("interrupted"), "{err}");
+        assert_eq!(index.file_count().unwrap(), 0);
+        assert_eq!(get_meta_i64(&writer, "generation").unwrap(), None);
+        assert_eq!(get_meta_i64(&writer, "scan_generation").unwrap(), None);
+        ordinary_insert(&writer);
+    }
 
     #[test]
     fn pending_only_backfill_is_bounded_and_resumes_after_reopen() {
