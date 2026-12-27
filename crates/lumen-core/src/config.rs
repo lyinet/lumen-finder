@@ -471,7 +471,18 @@ impl Config {
             cfg.hotkey = DEFAULT_HOTKEY.into();
         }
         // Drop malformed exclusions as well, so choosing a valid root
-        // actually resolves recovery on the next launch.
+        // actually resolves recovery on the next launch. Keep dot-prefixed
+        // directory names such as `.git` intact. The Settings input converts
+        // a newly typed `.log` to `*.log` before it reaches this config.
+        cfg.excluded_names = cfg
+            .excluded_names
+            .iter()
+            .filter_map(|n| {
+                let n = n.trim();
+                normalize_excluded_name(n).map(|_| n.to_string())
+            })
+            .collect();
+        cfg.excluded_names.dedup();
         let before = cfg.excluded_paths.len();
         cfg.excluded_paths.retain(|p| Self::valid_scope_path(p));
         if cfg.scope_needs_review || cfg.excluded_paths.len() != before || cfg.roots.iter().any(|p| !Self::valid_scope_path(p)) {
@@ -480,7 +491,7 @@ impl Config {
         cfg
     }
 
-    fn valid_scope_path(p: &Path) -> bool {
+    pub fn valid_scope_path(p: &Path) -> bool {
         p.is_absolute()
             && !p.as_os_str().as_encoded_bytes().contains(&0)
             && !p.components().any(|c| c == std::path::Component::ParentDir)
@@ -490,8 +501,12 @@ impl Config {
         let mut parts = value.split('+').map(str::trim).collect::<Vec<_>>();
         let Some(key) = parts.pop() else { return false };
         !key.is_empty()
+            && !matches!(key, "Alt" | "Option" | "Cmd" | "Command" | "CmdOrCtrl" | "Super" | "Ctrl" | "Control" | "Shift")
             && !parts.is_empty()
-            && parts.iter().all(|modifier| matches!(*modifier, "Alt" | "Option" | "Cmd" | "Command" | "CmdOrCtrl" | "Super" | "Ctrl" | "Control" | "Shift"))
+            && parts.iter().enumerate().all(|(i, modifier)| {
+                matches!(*modifier, "Alt" | "Option" | "Cmd" | "Command" | "CmdOrCtrl" | "Super" | "Ctrl" | "Control" | "Shift")
+                    && !parts[..i].contains(modifier)
+            })
     }
 
     // Saving a language or theme alone must not release the scan guard.
@@ -515,7 +530,10 @@ impl Config {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // Use the same validation for both directions. A rejected change
         // must leave the last usable settings file and runtime scope intact.
-        if self.roots.iter().chain(&self.excluded_paths).any(|p| !Self::valid_scope_path(p)) || !Self::valid_hotkey(&self.hotkey) {
+        if self.roots.iter().chain(&self.excluded_paths).any(|p| !Self::valid_scope_path(p))
+            || self.excluded_names.iter().any(|n| normalize_excluded_name(n).is_none())
+            || !Self::valid_hotkey(&self.hotkey)
+        {
             return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
         }
         if let Some(dir) = path.parent() {
@@ -523,7 +541,10 @@ impl Config {
         }
         // Readers see the last complete file or the new one. A leftover
         // temporary file after a crash shouldn't block future saves.
-        let json = serde_json::to_string_pretty(self)?;
+        let mut persisted = self.clone();
+        persisted.excluded_names = self.excluded_names.iter().map(|n| n.trim().to_string()).collect();
+        persisted.excluded_names.dedup();
+        let json = serde_json::to_string_pretty(&persisted)?;
         let (tmp, mut file) = loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let tmp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
@@ -590,6 +611,34 @@ impl Config {
             include_hidden: self.include_hidden,
         }
     }
+}
+
+/// Convert a user exclusion to the form understood by `PathFilter`.
+/// `.log` is accepted for compatibility and becomes `*.log`, while a plain
+/// value remains a folder-name rule. Paths and wildcard folder names are
+/// rejected because they can never match a single directory component.
+pub fn normalize_excluded_name(raw: &str) -> Option<String> {
+    let mut value = raw.trim().to_string();
+    if value.is_empty() {
+        return None;
+    }
+    if value.starts_with('.')
+        && value.len() > 1
+        && !value[1..].contains(['.', '/', '\\', '*'])
+        && !value[1..].chars().any(char::is_whitespace)
+    {
+        value.insert(0, '*');
+    }
+    if let Some(ext) = value.strip_prefix("*.") {
+        return (!ext.is_empty()
+            && !ext.contains(['.', '/', '\\', '*'])
+            && !ext.chars().any(char::is_whitespace))
+        .then_some(value);
+    }
+    if value == "." || value == ".." || value.contains(['/', '\\', '*', '\0']) {
+        return None;
+    }
+    Some(value)
 }
 
 #[derive(Debug, Clone)]
@@ -759,12 +808,29 @@ mod tests {
     fn malformed_hotkey_falls_back_without_disabling_the_app() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        for json in [r#"{"hotkey":""}"#, r#"{"hotkey":"not a shortcut"}"#, r#"{"hotkey":false}"#] {
+        for json in [r#"{"hotkey":""}"#, r#"{"hotkey":"not a shortcut"}"#, r#"{"hotkey":"Alt+Ctrl"}"#, r#"{"hotkey":false}"#] {
             std::fs::write(&path, json).unwrap();
             assert_eq!(Config::load(&path).hotkey, DEFAULT_HOTKEY);
         }
         std::fs::write(&path, r#"{"auto_update":"maybe"}"#).unwrap();
         assert!(!Config::load(&path).auto_update);
+    }
+
+    #[test]
+    fn exclusion_rules_are_normalized_and_paths_are_rejected() {
+        assert_eq!(normalize_excluded_name("  .log  "), Some("*.log".into()));
+        assert_eq!(normalize_excluded_name("*.MOV"), Some("*.MOV".into()));
+        assert_eq!(normalize_excluded_name("node_modules"), Some("node_modules".into()));
+        for invalid in ["", ".", "..", "foo/bar", "*.tar.gz", "*cache"] {
+            assert_eq!(normalize_excluded_name(invalid), None, "{invalid:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        Config { excluded_names: vec![".git".into(), " .log ".into()], ..Config::default() }.save(&path).unwrap();
+        assert_eq!(Config::load(&path).excluded_names, vec![".git", ".log"]);
+        std::fs::write(&path, r#"{"excluded_names":[".log","*.log","bad/name",".git"]}"#).unwrap();
+        let cfg = Config::load(&path);
+        assert_eq!(cfg.excluded_names, vec![".log", "*.log", ".git"]);
     }
 
     #[test]
@@ -833,6 +899,9 @@ mod tests {
         assert!(f.classify_file(Path::new("/x/a.mp4")).is_some());
         assert!(!f.allow_dir(Path::new("/Users/a/Movies/素材缓存")));
         assert_eq!(icloud_placeholder("a.icloud"), None);
+        cfg.include_hidden = true;
+        cfg.excluded_names = vec![".git".into()];
+        assert!(!cfg.filter().allow_dir(Path::new("/Users/a/.git")));
     }
 
     #[test]

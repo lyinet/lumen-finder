@@ -906,21 +906,24 @@ async function viewSettings(v) {
   const sc = h('<div class="scroll"><div class="form"></div></div>'); v.append(sc)
   const form = $('.form', sc)
   const reviewingScope = !!snap.config.scope_needs_review
-  const pathList = (title, p, items, addLabel, save) => {
+  const pathList = (title, p, items, addLabel, save, configKey, required = false) => {
     const f = h(`<div class="field"><h3>${title}</h3><p>${p}</p><div class="paths"></div><button class="btn">${ICON.plus}${addLabel}</button></div>`)
     const update = async next => {
       if (f.inert) return
       f.inert = true
       try {
         state.snapshot.config = await save(next)
-        items = next; draw()
+        items = [...(state.snapshot.config[configKey] || [])]; draw()
         await syncStatus()
         if (reviewingScope && !state.snapshot.config.scope_needs_review && state.view === 'settings') await render()
       } catch { toast(T.settings_error) }
       finally { f.inert = false }
     }
     const draw = () => {
-      $('.paths', f).innerHTML = items.map((x, i) => `<div class="pathrow">${ICON.folder}<span>${esc(shortPath(x))}</span><button data-i="${i}" aria-label="${esc(T.aria_remove + ' ' + shortPath(x))}">${ICON.x}</button></div>`).join('')
+      $('.paths', f).innerHTML = items.map((x, i) => {
+        const removable = !required || items.length > 1
+        return `<div class="pathrow">${ICON.folder}<span>${esc(shortPath(x))}</span><button data-i="${i}" ${removable ? '' : 'disabled'} aria-label="${esc(T.aria_remove + ' ' + shortPath(x))}">${ICON.x}</button></div>`
+      }).join('')
       $('.paths', f).querySelectorAll('button').forEach(b => b.onclick = () => update(items.filter((_, i) => i !== Number(b.dataset.i))))
     }
     $('.btn', f).onclick = async () => {
@@ -931,8 +934,8 @@ async function viewSettings(v) {
     }
     draw(); return f
   }
-  form.append(pathList(T.set_roots, reviewingScope ? T.scope_warning : T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items)))
-  form.append(pathList(T.set_excl, T.set_excl_p, [...snap.config.excluded_paths], T.set_add_excl, items => api.setExcluded(items)))
+  form.append(pathList(T.set_roots, reviewingScope ? T.scope_warning : T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items), 'roots', true))
+  form.append(pathList(T.set_excl, T.set_excl_p, [...snap.config.excluded_paths], T.set_add_excl, items => api.setExcluded(items), 'excluded_paths'))
   if (!snap.fullDiskAccess) form.prepend(fdaCard())
   const feats = h(`<div class="field"><h3>${T.set_features}</h3>
     ${toggleRow('content', T.set_content, T.set_content_p, snap.config.content_search !== false)}
@@ -1059,6 +1062,14 @@ function drawBg(view = taskView(state.tasks, state.hold, state.snapshot?.config)
 }
 
 /** Folder names and *.ext patterns skipped everywhere. */
+function normalizeSkipRule(raw) {
+  let value = String(raw ?? '').trim()
+  if (!value) return null
+  if (/^\.[^./\\*\s]+$/.test(value)) value = `*${value}`
+  if (value.startsWith('*.')) return /^\*\.[^./\\*\s]+$/.test(value) ? value : null
+  if (value === '.' || value === '..' || /[\/\\*\0]/.test(value)) return null
+  return value
+}
 function skipField(items) {
   const f = h(`<div class="field"><h3>${T.set_skip}</h3><p>${T.set_skip_p}</p><div class="tags"></div>
     <input class="tagin" spellcheck="false" placeholder="${esc(T.set_skip_ph)}" /></div>`)
@@ -1079,8 +1090,10 @@ function skipField(items) {
   const inp = $('.tagin', f)
   inp.onkeydown = e => {
     if (e.key !== 'Enter') return
-    let v = inp.value.trim().replace(/^\.(?=\w+$)/, '*.')
-    if (v && !items.includes(v)) save([...items, v])
+    const v = normalizeSkipRule(inp.value)
+    if (!v) { toast(T.set_skip_invalid); inp.focus(); return }
+    if (!items.includes(v)) save([...items, v])
+    else inp.value = ''
   }
   draw(); return f
 }
@@ -1147,6 +1160,7 @@ function recordHotkey(btn) {
   btn.onclick = () => {
     if (btn.classList.contains('rec')) return
     btn.classList.add('rec'); btn.innerHTML = `<span>${T.set_hotkey_rec}</span>`
+    let pending = false
     const onKey = async e => {
       // Left Settings while recording: stop listening, let the key through.
       if (!btn.isConnected) return removeEventListener('keydown', onKey, true)
@@ -1157,9 +1171,18 @@ function recordHotkey(btn) {
       if (!mods.length) return
       const code = e.code.replace(/^Key/, '').replace(/^Digit/, '')
       const acc = [...mods, code].join('+')
-      if (RESERVED_HOTKEYS.has(acc)) { toast(T.set_hotkey_conflict); return done(state.snapshot.config.hotkey) }
-      try { const cfg = await api.setHotkey(acc); state.snapshot.config = { ...state.snapshot.config, ...cfg }; toast(T.set_hotkey_ok(acc.split('+').map(k => KEYNAMES[k] || k).join(' '))); done(acc) }
-      catch (e) { toast(e === 'taken' ? T.set_hotkey_taken : T.settings_error); btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); done(state.snapshot.config.hotkey) }
+      if (RESERVED_HOTKEYS.has(acc)) { toast(T.set_hotkey_conflict); return }
+      if (pending) return
+      pending = true
+      try {
+        const cfg = await api.setHotkey(acc)
+        state.snapshot.config = { ...state.snapshot.config, ...cfg }
+        toast(T.set_hotkey_ok(acc.split('+').map(k => KEYNAMES[k] || k).join(' ')))
+        done(acc)
+      } catch (error) {
+        toast(error === 'taken' ? T.set_hotkey_taken : T.settings_error)
+        btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500)
+      } finally { pending = false }
     }
     const done = acc => { removeEventListener('keydown', onKey, true); btn.classList.remove('rec'); btn.innerHTML = keycaps(acc || 'Alt+Space') }
     addEventListener('keydown', onKey, true)

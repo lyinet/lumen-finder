@@ -10,7 +10,7 @@ mod tasks;
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
-use lumen_core::config::{volume_offline, UiLanguage};
+use lumen_core::config::{normalize_excluded_name, volume_offline, Config as CoreConfig, UiLanguage};
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
     index_content, index_semantic, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, SavedSearch, Suggestion, UserCollection,
@@ -429,8 +429,17 @@ fn save_config(state: &AppState, edit: impl FnOnce(&mut Config)) -> Res<Config> 
 
 #[tauri::command(async)]
 fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: Option<bool>) -> Res<Config> {
+    let mut roots: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+    if roots.is_empty() {
+        return Err("scope_empty".into());
+    }
+    if roots.iter().any(|p| !CoreConfig::valid_scope_path(p)) {
+        return Err("invalid_scope".into());
+    }
+    roots.sort();
+    roots.dedup();
     let cfg = save_config(&state, |cfg| {
-        cfg.roots = roots.into_iter().map(PathBuf::from).collect();
+        cfg.roots = roots;
         if !cfg.roots.is_empty() {
             cfg.scope_needs_review = false;
         }
@@ -446,16 +455,31 @@ fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: O
 
 #[tauri::command(async)]
 fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Res<Config> {
-    let cfg = save_config(&state, |cfg| cfg.excluded_paths = paths.into_iter().map(PathBuf::from).collect())?;
+    let mut paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    if paths.iter().any(|p| !CoreConfig::valid_scope_path(p)) {
+        return Err("invalid_scope".into());
+    }
+    paths.sort();
+    paths.dedup();
+    let cfg = save_config(&state, |cfg| cfg.excluded_paths = paths)?;
     schedule(&app, Job::Scan, true, true);
     Ok(cfg)
 }
 
 #[tauri::command(async)]
 fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<Config> {
+    let mut normalized = Vec::with_capacity(names.len());
+    for name in names {
+        let name = name.trim().to_string();
+        if normalize_excluded_name(&name).is_none() {
+            return Err("invalid_exclusion".into());
+        }
+        if !normalized.contains(&name) {
+            normalized.push(name);
+        }
+    }
     let cfg = save_config(&state, |cfg| {
-        cfg.excluded_names = names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
-        cfg.excluded_names.dedup();
+        cfg.excluded_names = normalized;
     })?;
     schedule(&app, Job::Scan, true, true);
     Ok(cfg)
@@ -818,6 +842,7 @@ fn set_options(
     // UI while the running settings kept the new value, and the next
     // successful save wrote it to disk anyway. The lock is held throughout,
     // so two changes at once cannot save over each other.
+    let previous = state.config.lock().unwrap().clone();
     let cfg = {
         let mut running = state.config.lock().unwrap();
         let mut cfg = running.clone();
@@ -899,20 +924,17 @@ fn set_options(
         cfg
     };
     // Saved: now the changes take effect.
-    if let Some(enabled) = auto_update {
-        // Cancel an old delayed check when the preference changes. Enabling it
-        // schedules the same quiet check used at launch without downloading.
-        state.update_check_generation.fetch_add(1, Ordering::SeqCst);
-        if enabled {
-            schedule_update_check(&app);
-        }
-    }
     if let Some(v) = ocr {
         change_tasks(&app, |tasks| {
             tasks.content.stop();
             tasks.semantic.stop();
         });
-        state.index.set_ocr_enabled(v).map_err(err)?;
+        if let Err(e) = state.index.set_ocr_enabled(v) {
+            if let Err(rollback) = save_config(&state, |cfg| *cfg = previous.clone()) {
+                log::error!("could not roll back OCR preference after index failure: {rollback}");
+            }
+            return Err(err(e));
+        }
         use_ocr(v);
     }
     if let Some(v) = pause_on_battery {
@@ -923,7 +945,13 @@ fn set_options(
         use_semantic(v);
         if !v {
             change_tasks(&app, |tasks| tasks.semantic.stop());
-            let _ = lumen_core::semantic::clear_vectors(&state.index);
+            if let Err(e) = lumen_core::semantic::clear_vectors(&state.index) {
+                use_semantic(previous.semantic);
+                if let Err(rollback) = save_config(&state, |cfg| *cfg = previous.clone()) {
+                    log::error!("could not roll back semantic preference after vector cleanup failure: {rollback}");
+                }
+                return Err(err(e));
+            }
         }
     }
     if theme.is_some() {
@@ -939,6 +967,14 @@ fn set_options(
                     log::warn!("could not update menu item: {e}");
                 }
             }
+        }
+    }
+    if let Some(enabled) = auto_update {
+        // Cancel an old delayed check when the preference changes. Enabling it
+        // schedules the same quiet check used at launch without downloading.
+        state.update_check_generation.fetch_add(1, Ordering::SeqCst);
+        if enabled {
+            schedule_update_check(&app);
         }
     }
     // Only the options that change what is indexed need a scan.
@@ -1492,6 +1528,12 @@ fn main() {
             log::info!("index ready in {} ms (recovered: {})", startup_started.elapsed().as_millis(), recovery.is_some());
             index.set_content_search(config.content_search);
             index.set_ocr_enabled(config.ocr)?;
+            if !config.semantic {
+                // A crash between saving the preference and the cleanup must
+                // not leave semantic vectors in the local index while the
+                // feature is disabled.
+                lumen_core::semantic::clear_vectors(&index)?;
+            }
             let index = Arc::new(index);
             let had_index = recovery.is_some() || index.status().map(|s| s.generation > 0).unwrap_or(false);
 

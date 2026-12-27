@@ -14,9 +14,11 @@ import {
   finishUpdateInstall,
   UPDATE_PHASE,
 } from '../app/ui/update-state.js'
+import { setLanguage, T, translations } from '../app/ui/i18n.js'
 
 globalThis.window = {}
 globalThis.location = { hash: '' }
+globalThis.document = { documentElement: {} }
 const storage = new Map()
 globalThis.localStorage = {
   getItem: key => storage.get(key) ?? null,
@@ -31,14 +33,25 @@ const initial = await api.snapshot()
 assert.equal(initial.config.language, 'en')
 assert.equal(initial.config.theme, 'auto')
 assert.equal(initial.config.hotkey, 'Alt+Space')
+assert.equal(initial.config.scope_needs_review, false)
 
 const changes = []
 await api.on('app://theme', value => changes.push(['theme', value]))
 await api.on('app://content-search', value => changes.push(['content', value]))
 await api.setRoots(['/Users/lin/Documents/Work'], true)
+assert.deepEqual((await api.snapshot()).config.roots, ['/Users/lin/Documents/Work'])
+await assert.rejects(api.setRoots([], true), error => error === 'invalid_scope')
+await assert.rejects(api.setRoots(['/Users/lin/../unsafe'], true), error => error === 'invalid_scope')
 await api.setExcluded(['/Users/lin/Documents/Work/Private'])
-await api.setExcludedNames(['*.log', 'Cache'])
+await api.setExcludedNames(['*.log', 'Cache', '.git'])
+assert.deepEqual((await api.snapshot()).config.excluded_names, ['*.log', 'Cache', '.git'])
+await assert.rejects(api.setExcludedNames(['/Private']), error => error === 'invalid_exclusion')
+await assert.rejects(api.setOptions({ language: 'missing' }), error => error === 'invalid_language')
+await assert.rejects(api.setPaused('yes'), error => error === 'invalid_option')
 await api.setHotkey('Ctrl+Space')
+await assert.rejects(api.setHotkey('Ctrl+'), error => error === 'invalid')
+await assert.rejects(api.setHotkey('Cmd+Space'), error => error === 'taken')
+assert.equal((await api.snapshot()).config.hotkey, 'Ctrl+Space')
 await api.setPaused(true)
 const saved = await api.setOptions({
   language: 'zh-TW',
@@ -60,11 +73,25 @@ assert.equal(saved.content_search, false)
 assert.equal(saved.semantic, false)
 assert.deepEqual(changes, [['theme', 'dark'], ['content', false]])
 
+await api.cancelScan()
+assert.equal((await api.snapshot()).scanning, false)
+await api.setOptions({ includeExternal: false })
+assert.equal((await api.snapshot()).scanning, true)
+await api.cancelScan()
+
 const expected = await api.snapshot()
 const { api: reopened } = await import('../app/ui/bridge.js?settings-reopen')
 const roundTrip = await reopened.snapshot()
 assert.deepEqual(roundTrip.config, expected.config)
 assert.equal(roundTrip.hold, 'user')
+
+storage.set('lumen.preview.scope_needs_review', 'true')
+const { api: scopeReview } = await import('../app/ui/bridge.js?settings-scope-review')
+assert.equal((await scopeReview.snapshot()).config.scope_needs_review, true)
+await assert.rejects(scopeReview.setOptions({ includeExternal: true }), error => error === 'scope_needs_review')
+const recovered = await scopeReview.setRoots(['/Users/lin/Recovered'], true)
+assert.equal(recovered.scope_needs_review, false)
+assert.equal(recovered.include_external, false)
 
 // Invalid local values keep safe defaults or the last independent setting.
 storage.set('lumen.preview.theme', 'neon')
@@ -82,6 +109,13 @@ assert.equal(damagedConfig.launch_at_login, false)
 assert.equal(damagedConfig.auto_update, false)
 assert.deepEqual(damagedConfig.roots, ['/Users/lin'])
 assert.equal(damagedConfig.content_search, false)
+
+for (const language of Object.keys(translations)) {
+  setLanguage(language)
+  for (const key of ['settings_title', 'set_roots_p', 'set_skip_invalid', 'set_excl_p', 'set_shortcuts_p', 'set_privacy_p']) {
+    assert.ok(T[key], `${language}.${key} must be translated`)
+  }
+}
 
 let state = createUpdateState()
 state = beginUpdateCheck(state, true)
@@ -122,6 +156,14 @@ globalThis.location.hash = '#unsigned-update'
 assert.equal((await api.checkUpdate()).signed, false)
 
 const appSource = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
+const nativeSource = readFileSync(new URL('../app/src-tauri/src/main.rs', import.meta.url), 'utf8')
+assert.match(appSource, /pathList\(T\.set_roots,[\s\S]*true\)/)
+assert.match(appSource, /set_skip_invalid/)
+assert.match(appSource, /if \(RESERVED_HOTKEYS\.has\(acc\)\) \{ toast\(T\.set_hotkey_conflict\); return \}/)
+assert.match(nativeSource, /return Err\("scope_empty"\.into\(\)\)/)
+assert.match(nativeSource, /if let Err\(e\) = lumen_core::semantic::clear_vectors\(&state\.index\)/)
+assert.match(nativeSource, /if !config\.semantic \{[\s\S]*lumen_core::semantic::clear_vectors\(&index\)\?;/)
+assert.doesNotMatch(nativeSource, /let _ = lumen_core::semantic::clear_vectors/)
 assert.match(appSource, /checkForUpdate\(manual = false\)/)
 assert.match(appSource, /api\.installUpdate\(\)/)
 const checkStart = appSource.indexOf('async function checkForUpdate')

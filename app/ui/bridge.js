@@ -158,7 +158,7 @@ function mockBridge() {
   const storageKeys = { language: 'lumen.language', content_search: 'lumen.contentSearch' }
   const storageKey = key => storageKeys[key] || 'lumen.preview.' + key
   const opts = {
-    roots: [HOME], excluded_paths: [`${HOME}/Documents/虚拟机`], excluded_names: ['node_modules', '.git', 'Caches', '*.log'],
+    roots: [HOME], excluded_paths: [], excluded_names: ['node_modules', '.git', 'Caches', '*.log'], scope_needs_review: false,
     pause_on_battery: true, background_paused: false, content_search: true, ocr: true, include_external: true,
     include_icloud: true, include_cloud_storage: true, hotkey: 'Alt+Space', quick_panel: true, launch_at_login: false,
     language: languagePreference(), theme: 'auto', semantic: true, auto_update: true,
@@ -166,7 +166,26 @@ function mockBridge() {
   const validHotkey = value => {
     const parts = String(value || '').split('+').map(v => v.trim()).filter(Boolean)
     const key = parts.pop()
-    return !!key && parts.length > 0 && parts.every(v => ['Alt', 'Option', 'Cmd', 'Command', 'CmdOrCtrl', 'Super', 'Ctrl', 'Control', 'Shift'].includes(v))
+    const modifiers = ['Alt', 'Option', 'Cmd', 'Command', 'CmdOrCtrl', 'Super', 'Ctrl', 'Control', 'Shift']
+    return !!key && parts.length > 0 && !modifiers.includes(key) && new Set(parts).size === parts.length && parts.every(v => modifiers.includes(v))
+  }
+  const validScopePath = value => typeof value === 'string' && value.startsWith('/') && !value.includes('\0') && !value.split('/').includes('..')
+  const normalizeScopePaths = values => {
+    if (!Array.isArray(values) || !values.length || values.some(v => !validScopePath(v))) throw 'invalid_scope'
+    return [...new Set(values)]
+  }
+  const normalizeSkipRules = values => {
+    if (!Array.isArray(values)) throw 'invalid_exclusion'
+    const out = []
+    for (const raw of values) {
+      const value = String(raw ?? '').trim()
+      const valid = value.startsWith('*.')
+        ? /^\*\.[^./\\*\s]+$/.test(value)
+        : value && value !== '.' && value !== '..' && !/[\/\\*\0]/.test(value)
+      if (!valid) throw 'invalid_exclusion'
+      if (!out.includes(value)) out.push(value)
+    }
+    return out
   }
   const emit = (e, p) => (listeners[e] || []).forEach(cb => cb(p))
   const metadata = ({ text, ocr, snippet, ...file }) => file
@@ -409,8 +428,14 @@ function mockBridge() {
       const map = { ocr: 'ocr', contentSearch: 'content_search', includeExternal: 'include_external', quickPanel: 'quick_panel', launchAtLogin: 'launch_at_login', theme: 'theme', autoUpdate: 'auto_update', semantic: 'semantic', includeIcloud: 'include_icloud', includeCloudStorage: 'include_cloud_storage', pauseOnBattery: 'pause_on_battery' }
       const values = {}
       if (o.language !== undefined) values.language = languagePreference(o.language)
+      if (o.language !== undefined && !['auto', 'zh', 'en', 'zh-TW'].includes(o.language)) throw 'invalid_language'
       if (o.theme !== undefined && !['auto', 'light', 'dark'].includes(o.theme)) throw 'invalid_theme'
-      for (const [k, v] of Object.entries(o)) if (map[k]) values[map[k]] = v
+      for (const [k, v] of Object.entries(o)) {
+        if (!map[k]) continue
+        if (typeof v !== 'boolean' && k !== 'theme') throw 'invalid_option'
+        values[map[k]] = v
+      }
+      if (opts.scope_needs_review && ['contentSearch', 'ocr', 'semantic', 'includeExternal', 'includeIcloud', 'includeCloudStorage'].some(k => o[k] === true)) throw 'scope_needs_review'
       save(values)
       if (o.theme !== undefined) emit('app://theme', opts.theme)
       if (o.language !== undefined) emit('app://language', opts.language)
@@ -425,6 +450,7 @@ function mockBridge() {
       if (o.semantic === false && tasks.semantic.status === 'running') {
         clearInterval(timer); finish('semantic', { cancelled: true })
       }
+      if (['contentSearch', 'ocr', 'includeExternal', 'includeIcloud', 'includeCloudStorage'].some(k => o[k] !== undefined) || o.semantic === true) startScan()
       return config()
     },
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
@@ -448,13 +474,18 @@ function mockBridge() {
     setHotkey: async k => { if (!validHotkey(k)) throw 'invalid'; if (k === 'Cmd+Space') throw 'taken'; save({ hotkey: k }); return config() },
     openFdaSettings: async () => {},
     setRoots: async (roots, only = false) => {
-      save(only ? { roots, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots })
+      const next = normalizeScopePaths(roots)
+      next.sort()
+      save(only ? { roots: next, scope_needs_review: false, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots: next, scope_needs_review: false })
       startScan()
       return config()
     },
-    setExcluded: async p => { save({ excluded_paths: p }); startScan(); return config() },
-    setExcludedNames: async names => { save({ excluded_names: names }); startScan(); return config() },
-    setPaused: async on => { save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
+    setExcluded: async p => {
+      if (!Array.isArray(p) || p.some(v => !validScopePath(v))) throw 'invalid_scope'
+      save({ excluded_paths: [...new Set(p)] }); startScan(); return config()
+    },
+    setExcludedNames: async names => { save({ excluded_names: normalizeSkipRules(names) }); startScan(); return config() },
+    setPaused: async on => { if (typeof on !== 'boolean') throw 'invalid_option'; save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
     recentlyOpened: async n => files.slice(0, n || 20),
     rebuildIndex: async () => { cancelScan(); scanned = false; indexed = 0; startScan() },
