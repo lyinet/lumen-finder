@@ -45,7 +45,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''

@@ -623,6 +623,11 @@ fn same_samples_different_content_are_not_duplicates() {
     touch(&pb, &b);
     touch(&pc, &c);
     touch(&pd, &a);
+    // Finish writeback on all four fixtures before recording their versions.
+    // The duplicate verifier correctly rejects even a ctime-only change.
+    for path in [&pa, &pb, &pc, &pd] {
+        fs::File::open(path).unwrap().sync_all().unwrap();
+    }
     let files: Vec<NewFile> =
         [&pa, &pb, &pc, &pd].iter().map(|p| disk_row(p, Kind::Archive)).collect();
     index.insert_files(&files).unwrap();

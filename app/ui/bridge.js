@@ -29,7 +29,7 @@ function realBridge() {
     cancelDuplicates: () => invoke('cancel_duplicates'),
     startScan: () => invoke('start_scan'),
     cancelScan: () => invoke('cancel_scan'),
-    setRoots: roots => invoke('set_roots', { roots }),
+    setRoots: (roots, only = false) => invoke('set_roots', { roots, only }),
     setExcluded: paths => invoke('set_excluded', { paths }),
     setExcludedNames: names => invoke('set_excluded_names', { names }),
     setPaused: on => invoke('set_paused', { on }),
@@ -58,7 +58,7 @@ function realBridge() {
     quickHide: () => invoke('quick_hide'),
     showInMain: query => invoke('show_in_main', { query }),
     takeLink: () => invoke('take_link'),
-    pickFolder: async () => tauri.dialog ? tauri.dialog.open({ directory: true, multiple: false }) : null,
+    pickFolder: async () => tauri.dialog.open({ directory: true, multiple: false }),
     on: (event, cb) => listen(event, e => cb(e.payload), opts),
   }
 }
@@ -137,7 +137,7 @@ function mockBridge() {
     const parent = `${HOME}/${folder}`
     files.push({ id: files.length + 1, name: `${name}.${ext}`, parent, path: `${parent}/${name}.${ext}`, ext, kind, size: kind === 'video' ? 1.8e9 : kind === 'image' ? 5.2e6 : 2.1e5, mtime: now - 86400 * days })
   }
-  let scanned = !location.hash.includes('first'), scanning = false
+  let scanned = !location.hash.includes('first') && location.hash !== '#scan', scanning = false
   let paused = location.hash.includes('paused')
   let fdaChecks = 0
   let dupStop = false, dupRevision = 0, dupGroups = []
@@ -166,6 +166,78 @@ function mockBridge() {
   })
   const ALIAS = { 文档: 'document', 音乐: 'audio', 视频: 'video', 图片: 'image', 照片: 'image', music: 'audio', doc: 'document', photo: 'image' }
 
+  const idle = () => ({ id: 0, status: 'idle', progress: null, report: null })
+  const tasks = { revision: 0, stopped: false, scan: idle(), content: idle(), semantic: idle() }
+  const snapshotTasks = () => structuredClone(tasks)
+  const publish = () => { tasks.revision++; emit('tasks://changed', snapshotTasks()) }
+  const hold = () => paused ? 'user' : location.hash.includes('battery') && opts.pause_on_battery ? 'battery' : null
+  const begin = (key, progress) => {
+    tasks[key] = { id: tasks[key].id + 1, status: 'running', progress, report: null }
+    publish()
+  }
+  const finish = (key, report) => {
+    tasks[key] = { ...tasks[key], status: report.cancelled ? 'idle' : 'done', progress: null, report }
+    publish()
+  }
+  let timer, indexed = scanned ? files.length : 0
+  const visible = () => files.slice(0, indexed)
+  const config = () => ({ roots: [HOME], excluded_paths: [`${HOME}/Documents/虚拟机`], min_size: 1, include_hidden: false,
+    include_icloud: true, include_cloud_storage: true, ...opts, background_paused: paused })
+
+  function background(key) {
+    if (tasks.stopped) return
+    const content = key === 'content'
+    if (content && !opts.content_search) return background('semantic')
+    if (!content && !opts.semantic) return
+    const total = content ? 1200 : indexed, images = content && opts.ocr ? 320 : 0
+    const p = { done: 0, total, images_total: images, images_done: 0, finished: false }
+    begin(key, p)
+    timer = setInterval(() => {
+      if (hold()) return
+      p.done = Math.min(total, p.done + (content ? 80 : 128))
+      p.images_done = Math.max(0, p.done - (total - images))
+      if (p.done < total) { publish(); return }
+      clearInterval(timer)
+      finish(key, { cancelled: false, failed: 0, ...(content ? { read: total, with_text: total } : { embedded: total }) })
+      if (content) background('semantic')
+    }, 120)
+  }
+
+  function startScan() {
+    if (scanning) return
+    clearInterval(timer)
+    for (const key of ['content', 'semantic']) {
+      if (tasks[key].status === 'running') finish(key, { cancelled: true })
+    }
+    scanning = true; tasks.stopped = false
+    const t0 = Date.now(), full = !scanned
+    const p = { phase: 'walking', files_found: 0, files_indexed: 0, dirs: 0, elapsed_ms: 0, current: '' }
+    begin('scan', p)
+    timer = setInterval(() => {
+      p.elapsed_ms = Date.now() - t0
+      const fraction = Math.min(1, p.elapsed_ms / 6500)
+      p.files_found = Math.floor(files.length * (1 - (1 - fraction) ** 2.2))
+      p.files_indexed = fraction === 1 ? files.length : Math.floor(p.files_found / 256) * 256
+      indexed = Math.max(indexed, p.files_indexed)
+      p.dirs = Math.floor(FOLDERS.length * fraction)
+      p.current = opts.roots?.[0] || HOME + '/' + pick(FOLDERS)
+      if (fraction < 1) { publish(); return }
+      clearInterval(timer)
+      p.phase = 'finishing'; publish()
+      scanned = true; scanning = false
+      finish('scan', { generation: 1, full, cancelled: false, files: indexed, added: full ? indexed : 0, changed: 0, removed: 0, dirs: p.dirs })
+      background('content')
+    }, 90)
+  }
+  function cancelScan() {
+    clearInterval(timer)
+    tasks.stopped = true; scanning = false
+    for (const key of ['scan', 'content', 'semantic']) {
+      if (tasks[key].status === 'running') finish(key, { cancelled: true, files: indexed })
+    }
+    publish()
+  }
+
   function query(req) {
     const t0 = performance.now()
     let terms = [], kinds = [...(req.kinds || [])]
@@ -176,7 +248,7 @@ function mockBridge() {
     }
     const inName = (f, t) => f.name.toLowerCase().includes(t) || f.parent.toLowerCase().includes(t)
     const content = opts.content_search && !req.names_only
-    const base = files.filter(f => terms.every(t => inName(f, t) || (content && (f.text || '').toLowerCase().includes(t))))
+    const base = visible().filter(f => terms.every(t => inName(f, t) || (content && (f.text || '').toLowerCase().includes(t))))
     const kind_counts = {}
     base.forEach(f => kind_counts[f.kind] = (kind_counts[f.kind] || 0) + 1)
     let hits = kinds.length ? base.filter(f => kinds.includes(f.kind)) : base
@@ -208,7 +280,7 @@ function mockBridge() {
     const t0 = performance.now(), qv = vec(req.query)
     const qn = Math.hypot(...qv) || 1
     const hits = []
-    for (const f of files) {
+    for (const f of visible()) {
       const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext} ${opts.content_search ? f.text || '' : ''}`
       const v = vec(text), n = Math.hypot(...v)
       if (!n) continue
@@ -223,22 +295,22 @@ function mockBridge() {
   return {
     semantic: async req => semantic(req),
     snapshot: async () => ({
-      status: { files: scanned ? files.length : 0, bytes: files.reduce((a, f) => a + f.size, 0), last_scan_at: now - 1800, last_scan_ms: 41200, generation: scanned ? 3 : 0 },
-      config: { roots: [HOME], excluded_paths: [`${HOME}/Documents/虚拟机`], excluded_names: [], min_size: 1, include_hidden: false, ...opts },
-      scanning, firstRun: !scanned, home: HOME, reading: false, fullDiskAccess: !location.hash.includes('nofda'), version: '0.9.0',
-      semanticReady: true, semanticFiles: files.length,
+      status: { files: indexed, bytes: files.reduce((a, f) => a + f.size, 0), last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0 },
+      config: config(), tasks: snapshotTasks(),
+      scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: '0.9.0',
+      semanticReady: opts.semantic, semanticFiles: scanned ? indexed : 0,
       // #battery / #paused preview the background-work states (v0.8).
-      hold: paused ? 'user' : location.hash.includes('battery') ? 'battery' : null,
+      hold: hold(),
       indexRebuilt: location.hash.includes('rebuilt'),
     }),
     search: async req => query(req),
     overview: async () => {
       const by = {}
       files.forEach(f => { const k = by[f.kind] ||= { kind: f.kind, files: 0, bytes: 0, set: new Set() }; k.files++; k.bytes += f.size; k.set.add(f.parent) })
-      const kinds = Object.values(by).map(k => ({ kind: k.kind, files: k.files * 41, bytes: k.bytes * 41, folders: k.set.size * 37 })).sort((a, b) => b.bytes - a.bytes)
+      const kinds = Object.values(by).map(k => ({ kind: k.kind, files: k.files, bytes: k.bytes, folders: k.set.size })).sort((a, b) => b.bytes - a.bytes)
       const fold = {}
       files.forEach(f => { const x = fold[f.parent] ||= { path: f.parent, files: 0, bytes: 0 }; x.files++; x.bytes += f.size })
-      return { kinds, top_folders: Object.values(fold).sort((a, b) => b.files - a.files).slice(0, 6).map(f => ({ ...f, files: f.files * 41 })),
+      return { kinds, top_folders: Object.values(fold).sort((a, b) => b.files - a.files).slice(0, 6).map(f => ({ ...f, files: f.files })),
         added_7d: 214, changed_7d: 389, forgotten_files: 132, forgotten_bytes: 286e9 }
     },
     recent: async n => [...files].sort((a, b) => b.mtime - a.mtime).slice(0, n || 40).map(metadata),
@@ -258,27 +330,8 @@ function mockBridge() {
       dupGroups = groups.sort((a, b) => b.wasted - a.wasted)
       return { revision: ++dupRevision, groups: dupGroups.slice() }
     },
-    startScan: async () => {
-      if (scanning) return
-      scanning = true
-      const t0 = Date.now(), total = 128402, D = 6500
-      const dirs = FOLDERS.map(f => `${HOME}/${f}`)
-      const tick = setInterval(() => {
-        const p = Math.min(1, (Date.now() - t0) / D), e = 1 - Math.pow(1 - p, 2.2)
-        emit('scan://progress', { phase: p < 1 ? 'walking' : 'finishing', files_found: Math.floor(total * e), dirs: Math.floor(9812 * e), bytes_found: Math.floor(1.9e12 * e), elapsed_ms: Date.now() - t0, current: pick(dirs) + '/' + pick(NAMES.document) })
-        if (p >= 1) {
-          clearInterval(tick); scanned = true; scanning = false
-          setTimeout(() => emit('scan://done', { generation: 1, full: true, cancelled: false, files: total, bytes: 1.9e12, added: total, changed: 0, removed: 0, dirs: 9812, elapsed_ms: D }), 400)
-          if (!opts.content_search) return
-          let d = 0; const T2 = 6120
-          const rt = setInterval(() => {
-            if (!opts.content_search) { clearInterval(rt); return }
-            d = Math.min(T2, d + 410); emit('content://progress', { done: d, total: T2, current: '', finished: d >= T2 })
-            if (d >= T2) { clearInterval(rt); emit('content://done', { read: T2, with_text: 5874, failed: 12, elapsed_ms: 9100, cancelled: false }) } }, 120)
-        }
-      }, 90)
-    },
-    cancelScan: async () => {},
+    startScan: async () => startScan(),
+    cancelScan: async () => cancelScan(),
     trashDuplicates: async (revision, choices) => {
       await new Promise(r => setTimeout(r, 350))
       return choices.map(({ group, keep }) => {
@@ -301,7 +354,14 @@ function mockBridge() {
         try { localStorage.setItem(contentKey, String(opts.content_search)) } catch {}
         emit('app://content-search', opts.content_search)
       }
-      return opts
+      if (o.pauseOnBattery !== undefined) emit('pace://hold', hold())
+      if (o.contentSearch === false && tasks.content.status === 'running') {
+        clearInterval(timer); finish('content', { cancelled: true }); background('semantic')
+      }
+      if (o.semantic === false && tasks.semantic.status === 'running') {
+        clearInterval(timer); finish('semantic', { cancelled: true })
+      }
+      return config()
     },
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
@@ -324,13 +384,18 @@ function mockBridge() {
     takeLink: async () => { const m = location.hash.match(/^#link=(search|ask):(.*)$/); return m ? { mode: m[1], query: decodeURIComponent(m[2]) } : null },
     setHotkey: async k => { if (k === 'Cmd+Space') throw 'taken'; opts.hotkey = k; return opts },
     openFdaSettings: async () => {},
-    setRoots: async roots => ({ ...opts, roots }),
-    setExcluded: async p => ({ ...opts, excluded_paths: p }),
-    setExcludedNames: async names => { opts.excluded_names = names; return opts },
-    setPaused: async on => { paused = on; return on ? 'user' : null },
+    setRoots: async (roots, only = false) => {
+      opts.roots = roots
+      if (only) opts.include_icloud = opts.include_cloud_storage = opts.include_external = false
+      startScan()
+      return config()
+    },
+    setExcluded: async p => { opts.excluded_paths = p; startScan(); return config() },
+    setExcludedNames: async names => { opts.excluded_names = names; startScan(); return config() },
+    setPaused: async on => { paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
     recentlyOpened: async n => files.slice(0, n || 20),
-    rebuildIndex: async () => {},
+    rebuildIndex: async () => { cancelScan(); scanned = false; indexed = 0; startScan() },
     revealApp: async () => {},
     showLog: async () => {},
     fullDiskAccess: async () => (fdaChecks = (fdaChecks || 0) + 1) > 3,

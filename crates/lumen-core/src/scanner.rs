@@ -14,12 +14,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BATCH: usize = 4_000;
+const FIRST_BATCH: usize = 256;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanProgress {
     pub phase: ScanPhase,
     pub dirs: u64,
     pub files_found: u64,
+    /// File rows written by this pass in transactions already committed.
+    /// The walk can be many thousands of files ahead of the writer.
+    pub files_indexed: u64,
     pub bytes_found: u64,
     pub elapsed_ms: u64,
     /// The folder being walked right now, for the live "sonar" readout.
@@ -29,6 +33,7 @@ pub struct ScanProgress {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ScanPhase {
+    Waiting,
     Walking,
     Finishing,
     Done,
@@ -53,6 +58,7 @@ pub struct ScanReport {
 struct Counters {
     dirs: AtomicU64,
     files: AtomicU64,
+    indexed: AtomicU64,
     bytes: AtomicU64,
     current: Mutex<String>,
     /// Folders the walk could not read (permission denied): their files are
@@ -134,16 +140,28 @@ fn scan_locked(
     mut on_progress: impl FnMut(&ScanProgress),
 ) -> Result<ScanReport> {
     let lock = scan_lock(index)?;
+    let mut waiting = false;
     loop {
         match lock.try_lock() {
             Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if cancel.load(Ordering::Relaxed) => {
-                on_progress(&snapshot(&Counters::default(), ScanPhase::Cancelled, Instant::now()));
-                return Ok(ScanReport { cancelled: true, ..Default::default() });
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                if !waiting {
+                    on_progress(&snapshot(&Counters::default(), ScanPhase::Waiting, Instant::now()));
+                    waiting = true;
+                }
+                std::thread::sleep(Duration::from_millis(80));
             }
-            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(80)),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
+    }
+    // The lock can become available while a cancelled waiter sleeps. Never
+    // load its settings or reserve a generation just because try_lock won.
+    if cancel.load(Ordering::Acquire) {
+        on_progress(&snapshot(&Counters::default(), ScanPhase::Cancelled, Instant::now()));
+        return Ok(ScanReport { cancelled: true, ..Default::default() });
     }
     scan_inner(index, &load(), partial, cancel, on_progress)
 }
@@ -174,6 +192,7 @@ fn scan_inner(
     tx.commit()?;
 
     let counters = Arc::new(Counters::default());
+    on_progress(&snapshot(&counters, ScanPhase::Walking, started));
     let (tx, rx) = bounded::<NewFile>(BATCH * 4);
 
     // Walkers: one parallel walk across all roots.
@@ -186,26 +205,42 @@ fn scan_inner(
     };
 
     // Writer: this thread, batching inserts, reporting progress as it goes.
-    let mut last_tick = Instant::now() - Duration::from_secs(1);
+    let mut last_tick = Instant::now();
+    let mut last_commit = last_tick;
     let mut batch = Vec::with_capacity(BATCH);
     loop {
-        match rx.recv_timeout(Duration::from_millis(80)) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let end = match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(f) => {
                 batch.push(f);
-                if batch.len() >= BATCH {
-                    write_rows(&mut writer, &mut batch, &filter, Some(gen))?;
-                    batch.clear();
-                }
+                false
             }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => false,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => true,
+        };
+        // A short first transaction makes a new index useful quickly. Also
+        // bound the wait on slow volumes, even if no further rows arrive.
+        let first = counters.indexed.load(Ordering::Relaxed) == 0;
+        let (limit, delay) = if first { (FIRST_BATCH, 300) } else { (BATCH, 1_000) };
+        let flush = !batch.is_empty()
+            && (end || batch.len() >= limit || last_commit.elapsed() >= Duration::from_millis(delay));
+        if flush {
+            let (written, _) = write_rows(&mut writer, &mut batch, &filter, Some(gen))?;
+            counters.indexed.fetch_add(written as u64, Ordering::Relaxed);
+            batch.clear();
+            last_commit = Instant::now();
         }
-        if last_tick.elapsed() >= Duration::from_millis(100) {
+        if (first && flush) || last_tick.elapsed() >= Duration::from_millis(100) {
             last_tick = Instant::now();
             on_progress(&snapshot(&counters, ScanPhase::Walking, started));
         }
+        if end {
+            break;
+        }
     }
-    write_rows(&mut writer, &mut batch, &filter, Some(gen))?;
+    drop(rx); // release walkers blocked on a full queue after cancellation
     // An interrupted walk must never authorize a sweep.
     let walk_failed = walk.join().is_err();
 
@@ -466,6 +501,7 @@ fn snapshot(c: &Counters, phase: ScanPhase, started: Instant) -> ScanProgress {
         phase,
         dirs: c.dirs.load(Ordering::Relaxed),
         files_found: c.files.load(Ordering::Relaxed),
+        files_indexed: c.indexed.load(Ordering::Relaxed),
         bytes_found: c.bytes.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis() as u64,
         current: c.current.lock().map(|s| s.clone()).unwrap_or_default(),

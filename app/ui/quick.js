@@ -44,29 +44,38 @@ function draw() {
 /** Grow or shrink the native window to the content, so the glass never shows empty space. */
 function fit() {
   const h = Math.ceil($('#qp').getBoundingClientRect().height)
-  api.quickResize(h)
+  api.quickResize(h).catch(() => { $('#qtook').textContent = T.action_error })
 }
 
 async function run() {
   const my = ++seq, query = q.value.trim()
-  if (!query) {
-    const r = await api.recent(6)
+  try {
+    if (!query) {
+      const r = await api.recent(6)
+      if (my !== seq) return
+      hits = r; total = r.length; $('#qtook').textContent = ''
+    } else {
+      const r = await api.search({ query, kinds: [], sort: 'relevance', limit: ROWS, offset: 0 })
+      if (my !== seq) return
+      hits = r.hits; total = r.total; $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
+    }
+  } catch {
     if (my !== seq) return
-    hits = r; total = r.length; $('#qtook').textContent = ''
-  } else {
-    const r = await api.search({ query, kinds: [], sort: 'relevance', limit: ROWS, offset: 0 })
-    if (my !== seq) return
-    hits = r.hits; total = r.total; $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
+    hits = []; total = 0; sel = 0
+    list.innerHTML = `<div class="qp-empty" role="alert">${esc(T.search_error)}</div>`
+    foot.hidden = true; $('#qtook').textContent = ''; fit()
+    return
   }
   sel = 0; draw()
 }
 
-const hide = () => api.quickHide()
+const actionFailed = () => { $('#qtook').textContent = T.action_error }
+const hide = () => api.quickHide().catch(actionFailed)
 async function openSel(reveal) {
   const f = hits[sel]; if (!f) return
-  try { reveal ? await api.reveal(f.path) : await api.open(f.path); hide() } catch { run() }
+  try { reveal ? await api.reveal(f.path) : await api.open(f.path); hide() } catch { await run(); actionFailed() }
 }
-function showAll() { api.showInMain(q.value.trim()); }
+function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
 q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
@@ -75,8 +84,8 @@ addEventListener('keydown', e => {
   else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); sel = Math.max(0, sel - 1); draw() }
   else if (e.key === 'Enter') { e.preventDefault(); openSel(e.metaKey) }
   else if ((e.metaKey && e.key.toLowerCase() === 'o') || e.key === 'Tab') { e.preventDefault(); if (q.value.trim()) showAll() }
-  else if (e.metaKey && e.key.toLowerCase() === 'y') { e.preventDefault(); hits[sel] && api.quickLook(hits[sel].path) }
-  else if (e.metaKey && e.key.toLowerCase() === 'c' && !getSelection().toString()) { e.preventDefault(); hits[sel] && navigator.clipboard.writeText(hits[sel].path) }
+  else if (e.metaKey && e.key.toLowerCase() === 'y') { e.preventDefault(); hits[sel] && api.quickLook(hits[sel].path).catch(actionFailed) }
+  else if (e.metaKey && e.key.toLowerCase() === 'c' && !getSelection().toString()) { e.preventDefault(); hits[sel] && navigator.clipboard.writeText(hits[sel].path).catch(actionFailed) }
 })
 list.addEventListener('mousemove', e => { const r = e.target.closest('.qr'); if (r && Number(r.dataset.i) !== sel) { sel = Number(r.dataset.i); list.querySelectorAll('.qr').forEach(x => x.classList.toggle('on', Number(x.dataset.i) === sel)) } })
 list.addEventListener('click', e => { if (e.target.closest('.qr')) openSel(e.metaKey) })
@@ -110,4 +119,8 @@ function summon() {
   const hash = decodeURIComponent(location.hash.slice(1))
   if (hash.startsWith('q=')) q.value = hash.slice(2)
   summon()
-})()
+})().catch(() => {
+  list.innerHTML = `<div class="qp-empty" role="alert">${esc(T.status_error)} <button id="quick-retry">${T.retry}</button></div>`
+  $('#quick-retry').onclick = () => location.reload()
+  fit()
+})

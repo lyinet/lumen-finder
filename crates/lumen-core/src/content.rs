@@ -101,6 +101,10 @@ fn ocr(path: &Path, cancel: &AtomicBool) -> Result<String> {
 pub struct ContentProgress {
     pub done: u64,
     pub total: u64,
+    /// Images are a subset of the queue. A PDF's need for OCR is known
+    /// only after extraction, so PDFs stay in the document count.
+    pub images_done: u64,
+    pub images_total: u64,
     pub current: String,
     pub finished: bool,
 }
@@ -396,9 +400,14 @@ pub(crate) fn index_pending(
     }
     let total = jobs.len() as u64;
     let mut report = ContentReport { read: 0, with_text: 0, failed: 0, elapsed_ms: 0, cancelled: false, left };
+    let images_total = jobs.iter().filter(|job| OCR_EXTS.contains(&job.ext.as_str())).count() as u64;
+    let mut progress = ContentProgress {
+        done: 0, total, images_done: 0, images_total, current: String::new(), finished: jobs.is_empty(),
+    };
+    // Report even before the first worker waits for power or starts OCR.
+    on_progress(&progress);
     if jobs.is_empty() {
         report.elapsed_ms = started.elapsed().as_millis() as u64;
-        on_progress(&ContentProgress { done: 0, total: 0, current: String::new(), finished: true });
         return Ok(report);
     }
 
@@ -468,14 +477,18 @@ pub(crate) fn index_pending(
 
     let mut pending = Vec::new();
     let mut last_tick = Instant::now() - Duration::from_secs(1);
-    let mut current = String::new();
     for item in out_rx.iter() {
         if let Extraction::Read { text, failed, .. } = &item.1 {
             report.read += 1;
+            if images_total > 0 && Path::new(&item.0.path).extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                OCR_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+            }) {
+                progress.images_done += 1;
+            }
             report.failed += u64::from(*failed);
             report.with_text += u64::from(text.as_ref().is_some_and(|s| !s.is_empty()));
         }
-        current.clone_from(&item.0.path);
+        progress.current.clone_from(&item.0.path);
         pending.push(item);
         if pending.len() >= 64 {
             if enabled.load(Ordering::Acquire) {
@@ -485,7 +498,8 @@ pub(crate) fn index_pending(
         }
         if last_tick.elapsed() >= Duration::from_millis(150) {
             last_tick = Instant::now();
-            on_progress(&ContentProgress { done: report.read, total, current: current.clone(), finished: false });
+            progress.done = report.read;
+            on_progress(&progress);
         }
     }
     if enabled.load(Ordering::Acquire) {
@@ -497,7 +511,10 @@ pub(crate) fn index_pending(
     }
     report.cancelled = cancel.load(Ordering::Relaxed) || !enabled.load(Ordering::Acquire);
     report.elapsed_ms = started.elapsed().as_millis() as u64;
-    on_progress(&ContentProgress { done: report.read, total, current: String::new(), finished: true });
+    progress.done = report.read;
+    progress.finished = true;
+    progress.current.clear();
+    on_progress(&progress);
     Ok(report)
 }
 
@@ -529,7 +546,9 @@ fn write(conn: &mut Connection, items: &[(Version, Extraction)]) -> Result<()> {
             if !v.validate(&tx)? {
                 continue;
             }
-            let Extraction::Read { text, by_ocr, .. } = extraction else { continue };
+            // A transient helper or I/O error must remain eligible for a
+            // retry. A successful extraction with no text is still cached.
+            let Extraction::Read { text, by_ocr, failed: false } = extraction else { continue };
             if published.exists(params![v.id, v.mtime, v.size])? {
                 continue;
             }
@@ -1099,6 +1118,25 @@ pub fn snippet(body: &str, terms: &[String], radius: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_extraction_remains_pending_but_empty_text_is_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retry.txt");
+        std::fs::write(&path, "retry").unwrap();
+        std::fs::File::open(&path).unwrap().sync_all().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let file = crate::index::NewFile::from_path(&path, crate::Kind::Document, &path.metadata().unwrap()).unwrap();
+        index.insert_files(&[file]).unwrap();
+        let mut conn = index.writer().unwrap();
+        for failed in [true, false] {
+            let version = conn.query_row("SELECT id, path, size, mtime, cloud, stamp FROM files", [], Version::from_row).unwrap();
+            let read = Extraction::Read { text: None, failed, by_ocr: false };
+            write(&mut conn, &[(version, read)]).unwrap();
+            let rows: i64 = conn.query_row("SELECT count(*) FROM content", [], |r| r.get(0)).unwrap();
+            assert_eq!(rows, if failed { 0 } else { 1 });
+        }
+    }
 
     #[test]
     fn text_read_before_a_reset_never_lands_on_a_new_file_with_the_same_id() {

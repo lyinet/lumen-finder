@@ -139,11 +139,16 @@ fn cancelled_lock_waiter_does_not_supersede_the_running_scan_or_block_readers() 
             let cancel = Arc::new(AtomicBool::new(true));
             let other = scan_roots(&cli, &cfg, &cfg.roots, cancel, |_| {}).unwrap();
             assert!(other.cancelled);
+            let waiting = stop();
             let queued = scanner::scan_configured(
                 &cli,
                 || panic!("configuration read before the lock was acquired"),
-                Arc::new(AtomicBool::new(true)),
-                |_| {},
+                waiting.clone(),
+                |p| {
+                    if p.phase == ScanPhase::Waiting {
+                        waiting.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                },
             )
             .unwrap();
             assert!(queued.cancelled);

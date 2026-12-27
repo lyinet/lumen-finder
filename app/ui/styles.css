@@ -483,3 +483,23 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1
 .modal-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .modal-acts .grow { flex: 1; }
 @keyframes fadeIn { from { opacity: 0; } }
+
+/* First scan and indexing controls */
+.btn[hidden], #taskbar[hidden] { display: none; }
+#taskbar { flex: none; margin: 0 28px 12px; line-height: 1.45; flex-wrap: wrap; gap: 6px; }
+#taskbar .bgtxt { flex-basis: 220px; padding-inline: 3px; }
+#taskbar.issue { border-color: color-mix(in srgb, #edab52 60%, var(--line)); }
+.bgline .btn { flex: none; }
+.stage { overflow-y: auto; padding-block: 24px; }
+.stage .locations { margin: -8px auto 22px; max-width: 540px; font-size: 13px; line-height: 1.6; color: var(--text-2); overflow-wrap: anywhere; }
+.stage .scan-detail { font-size: 13px; color: var(--text-3); margin-top: 8px; min-height: 18px; }
+.stage .scan-actions { flex-wrap: wrap; }
+.stage #ob-partial { margin-top: 12px; }
+.stage #boot-retry { margin-top: 24px; }
+.stage .counter-sub, #task-info { font-variant-numeric: tabular-nums; }
+.toasts { z-index: 60; max-width: min(440px, 85vw); }
+@media (max-height: 700px) {
+  .stage .hero-orb { transform: scale(.75); margin-block: -10px 4px; }
+  .stage .lede { margin-block: 10px 16px; }
+  .stage .scan-actions { margin-top: 12px; }
+}

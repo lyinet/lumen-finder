@@ -83,6 +83,8 @@ pub struct Config {
     pub include_cloud_storage: bool,
     /// Hold background reading (text, OCR, vectors) while on battery (v0.8).
     pub pause_on_battery: bool,
+    /// Manual pause survives relaunch. Battery and Low Power holds are transient.
+    pub background_paused: bool,
 }
 
 pub const DEFAULT_HOTKEY: &str = "Alt+Space";
@@ -252,6 +254,7 @@ impl Default for Config {
             include_icloud: true,
             include_cloud_storage: true,
             pause_on_battery: true,
+            background_paused: false,
         }
     }
 }
@@ -603,6 +606,18 @@ pub fn icloud_placeholder(name: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_pause_survives_restart_and_defaults_to_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, "{}").unwrap();
+        let mut cfg = Config::load(&path);
+        assert!(!cfg.background_paused);
+        cfg.background_paused = true;
+        cfg.save(&path).unwrap();
+        assert!(Config::load(&path).background_paused);
+    }
 
     #[test]
     fn language_preference_survives_restart_and_older_configs() {

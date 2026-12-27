@@ -134,6 +134,25 @@ impl Watcher {
         cfg: &Config,
         on_change: impl Fn(ChangeBatch) + Send + 'static,
     ) -> Result<Watcher> {
+        Self::start_inner(index, cfg, false, on_change)
+    }
+
+    /// Deliver metadata promptly. The caller schedules pending extraction
+    /// under the same progress, cancellation and power policy as a scan.
+    pub fn start_deferred(
+        index: &Index,
+        cfg: &Config,
+        on_change: impl Fn(ChangeBatch) + Send + 'static,
+    ) -> Result<Watcher> {
+        Self::start_inner(index, cfg, true, on_change)
+    }
+
+    fn start_inner(
+        index: &Index,
+        cfg: &Config,
+        defer_content: bool,
+        on_change: impl Fn(ChangeBatch) + Send + 'static,
+    ) -> Result<Watcher> {
         let (tx, rx) = crossbeam_channel::bounded::<PathBuf>(MAX_PENDING);
         let lost = Arc::new(AtomicBool::new(false));
         let signal = lost.clone();
@@ -203,7 +222,12 @@ impl Watcher {
                 match apply_paths(&mut conn, &paths, &filter, &roots) {
                     Ok((upserted, removed)) if upserted + removed > 0 || volumes_changed || needs_rescan => {
                         let (mut content_read, mut content_left) = (0, false);
-                        if content && enabled.load(Ordering::Acquire) && upserted > 0 && !needs_rescan && !volumes_changed {
+                        let pending = content && enabled.load(Ordering::Acquire) && upserted > 0 && !needs_rescan && !volumes_changed;
+                        if defer_content && upserted > 0 {
+                            content_left = pending;
+                            // Only inline extraction needs this connection's list of touched ids.
+                            let _ = conn.execute("DELETE FROM temp.lumen_touched", []);
+                        } else if pending {
                             // Stopping the watcher stops its reading too: an
                             // image's OCR can take a minute, and restarting
                             // the watcher used to wait for every one of them.

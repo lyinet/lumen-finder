@@ -60,6 +60,13 @@ impl Model {
 /// model could not embed (empty, or that language's model is missing).
 pub trait Embedder: Send + Sync {
     fn embed(&self, items: &[(Model, String)]) -> Result<Vec<Option<Vec<f32>>>>;
+    /// Interactive queries are independent of a cancelled indexing pass.
+    fn embed_cancellable(&self, items: &[(Model, String)], _cancel: &AtomicBool) -> Result<Vec<Option<Vec<f32>>>> {
+        self.embed(items)
+    }
+    fn signature_cancellable(&self, model: Model, _cancel: &AtomicBool) -> Option<String> {
+        self.signature(model)
+    }
     /// Which backend each model uses right now (e.g. "sentence:512", or
     /// "none"). When it changes, that model's vectors are rebuilt: vectors
     /// from different backends are not comparable, and a model that just
@@ -104,12 +111,25 @@ struct HelperEmbedder {
 impl HelperEmbedder {
     /// `lumen-ocr embed-info`: "zh\t<backend>" lines. This is also when the
     /// helper asks macOS for a missing language model.
-    fn info(&self) -> Option<String> {
-        let out = std::process::Command::new(&self.bin)
+    fn info(&self, cancel: &AtomicBool) -> Option<String> {
+        // embed-info returns just two short lines but can block on a model
+        // download. Keep it cancellable even before the first vector batch.
+        let mut child = std::process::Command::new(&self.bin)
             .arg("embed-info")
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .output()
+            .spawn()
             .ok()?;
+        let deadline = Instant::now() + EMBED_TIMEOUT;
+        while child.try_wait().ok()?.is_none() {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) || Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let out = child.wait_with_output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
@@ -119,16 +139,22 @@ impl Embedder for HelperEmbedder {
         *self.info.lock().unwrap() = None;
     }
     fn signature(&self, model: Model) -> Option<String> {
+        self.signature_cancellable(model, &AtomicBool::new(false))
+    }
+    fn signature_cancellable(&self, model: Model, cancel: &AtomicBool) -> Option<String> {
         let mut cache = self.info.lock().unwrap();
         if cache.is_none() {
-            *cache = self.info();
+            *cache = self.info(cancel);
         }
         let info = cache.as_ref()?;
         info.lines().find_map(|l| l.strip_prefix(model.tag()).and_then(|r| r.strip_prefix('\t'))).map(|s| s.trim().to_string())
     }
 
     fn embed(&self, items: &[(Model, String)]) -> Result<Vec<Option<Vec<f32>>>> {
-        embed_with_helper(&self.bin, items, EMBED_TIMEOUT)
+        self.embed_cancellable(items, &AtomicBool::new(false))
+    }
+    fn embed_cancellable(&self, items: &[(Model, String)], cancel: &AtomicBool) -> Result<Vec<Option<Vec<f32>>>> {
+        embed_with_helper(&self.bin, items, EMBED_TIMEOUT, cancel)
     }
 }
 
@@ -137,7 +163,12 @@ impl Embedder for HelperEmbedder {
 /// indexing for good: nothing could cancel it.
 const EMBED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-fn embed_with_helper(bin: &std::path::Path, items: &[(Model, String)], timeout: std::time::Duration) -> Result<Vec<Option<Vec<f32>>>> {
+fn embed_with_helper(
+    bin: &std::path::Path,
+    items: &[(Model, String)],
+    timeout: std::time::Duration,
+    cancel: &AtomicBool,
+) -> Result<Vec<Option<Vec<f32>>>> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(bin);
@@ -173,9 +204,16 @@ fn embed_with_helper(bin: &std::path::Path, items: &[(Model, String)], timeout: 
     let deadline = Instant::now() + timeout;
     let mut out = Vec::with_capacity(items.len());
     while out.len() < items.len() {
-        match rx.recv_deadline(deadline) {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("embedding cancelled");
+        }
+        let wait = deadline.saturating_duration_since(Instant::now()).min(std::time::Duration::from_millis(50));
+        match rx.recv_timeout(wait) {
             Ok(v) => out.push(v),
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -191,7 +229,9 @@ fn embed_with_helper(bin: &std::path::Path, items: &[(Model, String)], timeout: 
     } else {
         loop {
             match child.try_wait() {
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Ok(None) if Instant::now() < deadline && !cancel.load(std::sync::atomic::Ordering::Acquire) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
                 Ok(None) => {
                     let _ = child.kill();
                     break;
@@ -328,9 +368,19 @@ pub fn index_semantic(
         return Ok(report);
     };
     let mut conn = index.writer()?;
+    if !crate::pace::wait(&cancel) {
+        report.cancelled = true;
+        return Ok(report);
+    }
     emb.refresh();
     for model in [Model::Zh, Model::En] {
-        let Some(sig) = emb.signature(model) else { continue };
+        let sig = emb.signature_cancellable(model, &cancel);
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            report.cancelled = true;
+            report.elapsed_ms = started.elapsed().as_millis() as u64;
+            return Ok(report);
+        }
+        let Some(sig) = sig else { continue };
         let key = format!("vec_sig_{}", model.tag());
         let old: Option<String> =
             conn.query_row("SELECT value FROM meta WHERE key = ?1", [&key], |r| r.get(0)).ok();
@@ -382,12 +432,17 @@ pub fn index_semantic(
                 (Model::for_text(&text), text)
             })
             .collect();
-        let vecs = match emb.embed(&items) {
+        let vecs = match emb.embed_cancellable(&items, &cancel) {
             Ok(v) => v,
+            Err(_) if cancel.load(std::sync::atomic::Ordering::Acquire) => {
+                report.cancelled = true;
+                break;
+            }
             Err(e) => {
                 log::warn!("embedding failed: {e}");
                 report.failed += chunk.len() as u64;
                 done += chunk.len() as u64;
+                on_progress(&SemanticProgress { done, total, finished: false });
                 continue;
             }
         };
@@ -601,6 +656,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn cancelling_stops_model_discovery_and_embedding_before_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("helper");
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = HelperEmbedder { bin, info: Mutex::new(None) };
+        for discover in [true, false] {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let signal = cancel.clone();
+            let stop = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                signal.store(true, std::sync::atomic::Ordering::Release);
+            });
+            let start = Instant::now();
+            if discover {
+                assert!(helper.signature_cancellable(Model::En, &cancel).is_none());
+            } else {
+                assert!(helper.embed_cancellable(&[(Model::En, "sample".into())], &cancel).is_err());
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            stop.join().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_hanging_helper_times_out() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -608,7 +690,7 @@ mod tests {
         std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let t = Instant::now();
-        let r = embed_with_helper(&bin, &[(Model::En, "a".into())], std::time::Duration::from_millis(300));
+        let r = embed_with_helper(&bin, &[(Model::En, "a".into())], std::time::Duration::from_millis(300), &AtomicBool::new(false));
         assert!(r.is_err());
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
     }
@@ -623,7 +705,7 @@ mod tests {
         std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nprintf '1,0,0,0,0,0,0,0\\n\\377\\n1,x,0,0,0,0,0,0,0\\n\\n'\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let items: Vec<(Model, String)> = (0..4).map(|i| (Model::En, format!("s{i}"))).collect();
-        let v = embed_with_helper(&bin, &items, std::time::Duration::from_secs(10)).unwrap();
+        let v = embed_with_helper(&bin, &items, std::time::Duration::from_secs(10), &AtomicBool::new(false)).unwrap();
         assert_eq!(v.iter().map(|x| x.is_some()).collect::<Vec<_>>(), vec![true, false, false, false]);
     }
 
@@ -636,7 +718,7 @@ mod tests {
         std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nprintf '1,0,0,0,0,0,0,0\\n'\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let t = Instant::now();
-        let r = embed_with_helper(&bin, &[(Model::En, "a".into())], std::time::Duration::from_millis(500));
+        let r = embed_with_helper(&bin, &[(Model::En, "a".into())], std::time::Duration::from_millis(500), &AtomicBool::new(false));
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
         assert_eq!(r.unwrap().len(), 1);
     }

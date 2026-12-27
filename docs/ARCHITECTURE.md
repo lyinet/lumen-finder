@@ -9,7 +9,7 @@
 │    commands: snapshot search overview recent largest forgotten     │
 │              duplicates start_scan cancel_scan set_roots           │
 │              set_excluded open_path reveal quick_look              │
-│    events:   scan://progress  scan://done  scan://error            │
+│    events:   tasks://changed  pace://hold                          │
 │              index://changed  app://summon                         │
 │    ⌥Space global shortcut · close = hide · Dock click = show       │
 │                                   │                                │
@@ -42,6 +42,23 @@ change is "drop and rescan".
 Rows not seen are deleted — except under roots that are configured but not
 mounted (unplugged drive). The FTS trigger only fires on name/parent
 changes, so rescans don't churn the full-text index.
+
+**First search and progress.** The walker counts discoveries in `files_found`.
+The writer increments `files_indexed` only after SQLite commits. The first
+batch flushes at 256 rows or roughly 300 ms and later batches at 4,000 rows
+or roughly one second. These thresholds trigger a flush. Slow drives can take longer. A
+separate reader can search by name as soon as the first rows commit. The
+single-folder onboarding action disables automatic cloud and drive roots
+in the same settings write.
+
+**Background work.** The main window reads `snapshot.tasks` and subscribes
+to `tasks://changed`. Each event carries the full state with a monotonically
+increasing revision. A pass has its own cancellation token and one queued
+rerun at most. Stop cancels all three stages and drops queued passes.
+An explicit rescan continues from committed data. Manual Pause persists
+in `background_paused`. The desktop watcher hands extraction to the same
+scheduler. Image OCR counts form a subset of the text queue. Scanned PDFs
+remain in the document count because they are identified during extraction.
 
 **One filter for scanner and watcher.** `PathFilter` decides directories
 (system paths, `~/Library`, packages like `.app` / `.photoslibrary`, dev
@@ -135,12 +152,12 @@ type anyway.
 - **What gets embedded**: one sentence per file: the name split into words (`_ - .` and camelCase), the last two folder names, and the first 240 characters of its text when content search read it. Han characters → Chinese model, otherwise English. Queries are embedded with both models; a match through the other language's model is weighted ×0.85.
 - **Storage**: `vectors(id, mtime, size, model, vec)`; `vec` is a 4-byte f32 scale + one i8 per dimension (~0.5 KB per file at 512 dims). Rows are refreshed when a file's size/mtime change and deleted with the file. A file the model cannot embed keeps an empty row so it is not retried.
 - **Search**: brute-force dot product over an in-memory copy, reloaded when `meta.vec_rev` changes. 100k files ≈ 50 MB and tens of milliseconds; no ANN index to keep in sync. Scores under 0.30 are dropped.
-- **Pipeline**: after a scan, content reading runs first (vectors use the text), then embedding in batches of 128, newest files first. Live FSEvents changes are embedded on the next scan.
+- **Pipeline**: after a scan, content reading runs first (vectors use the text), then embedding in batches of 128, newest files first. Desktop FSEvents changes also schedule a background pass.
 - **Tests**: `semantic_search_finds_by_meaning` drives the whole path with a stand-in concept embedder; CI checks the real helper ranks a related sentence above an unrelated one.
 
 ## Polish and scale (v0.8)
 
-- **Background pace** (`lumen_core::pace`): one process-wide answer to "may background work run now?" — `hold()` is `User` (Pause pressed), else `LowPower`, else `Battery` (when `pause_on_battery`), from `pmset -g batt` / `pmset -g` cached for 20 s. Content reading, OCR and embedding call `pace::wait(&cancel)` before each file (2 s polls; cancel still wins), run on `PRIO_DARWIN_BG` threads, and spawn helpers with the same priority. The watcher's own reads are not paced but only take files changed in the last hour. The shell polls `hold()` every 10 s and emits `pace://hold` on change.
+- **Background pace** (`lumen_core::pace`): one process-wide answer to "may background work run now?" — `hold()` is `User` (Pause pressed), else `LowPower`, else `Battery` (when `pause_on_battery`), from `pmset -g batt` / `pmset -g` cached for 20 s. Content reading, OCR and embedding call `pace::wait(&cancel)` before each file (2 s polls; cancel still wins), run on `PRIO_DARWIN_BG` threads, and spawn helpers with the same priority. The desktop watcher defers text and image reads to the paced worker. The shell polls `hold()` every 10 s and emits `pace://hold` on change.
 - **Damaged index** (since v0.8.1): `Index::open_or_reset` no longer runs an integrity check at launch (it read the whole file before the window could appear, and a busy or locked file, such as a Lumen still quitting, was mistaken for damage). It only opens the file and reads `meta`; when SQLite itself reports the file as corrupt or not a database, the file is renamed to `index.damaged-<ts>.db`, a fresh one is started, and the shell reports `indexRebuilt` once and rescans. The full check, `Index::check_integrity` (`PRAGMA quick_check`; busy/locked is an error, never "damaged"), runs on a background-priority thread 20 s after launch; a failure emits `index://damaged`, and the UI offers Rebuild. `reset()` empties every table for Settings → Rebuild index.
 - **Opens**: `opens(id, count, last)` is written by `open_path`/`reveal` (`record_open`); relevance ranks within a tier by opens in the last 30 days, then recency, then mtime. Deleted with its file by trigger.
 - **Search with words** makes one pass: `SELECT id, kind, tier, opened, last, mtime, size` for every match (kind filter not applied in SQL, so the same pass counts the chips), partial sort in memory (`select_nth_unstable` up to offset+limit), then loads only the page by id. Mtime/size bounds are written `+f.mtime` so SQLite scans rather than walking those indexes with a LIKE per row. Searches without words (`kind:pdf >10mb`, empty) keep the indexed `ORDER BY … LIMIT` path; their total is the chip counts summed.

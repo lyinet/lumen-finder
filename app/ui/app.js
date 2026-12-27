@@ -1,3 +1,4 @@
+import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, highlight, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
@@ -82,7 +83,11 @@ function go(view) {
 const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: () => viewList('recent'), large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 function render() {
   const v = $('#view'); v.dataset.r = Number(v.dataset.r || 0) + 1; v.innerHTML = ''; v.classList.remove('view-enter', 'semantic'); void v.offsetWidth; v.classList.add('view-enter')
-  return VIEWS[state.view](v)
+  const result = VIEWS[state.view](v)
+  return result?.catch(() => {
+    if (state.view === 'settings') toast(T.status_error, { label: T.retry, run: render })
+    else toast(T.action_error, { label: T.retry, run: render })
+  })
 }
 
 const volName = p => (p.match(/^\/Volumes\/([^/]+)/) || [])[1]
@@ -191,6 +196,19 @@ function renderChips() {
 }
 async function runSearch(reset) {
   const seq = ++state.seq
+  try { await fetchResults(reset, seq) }
+  catch {
+    if (seq !== state.seq || state.view !== 'search') return
+    if (reset) {
+      state.hits = []; state.total = 0; state.counts = {}; state.more = false
+      renderChips()
+      $('#rows').innerHTML = `<div class="empty">${esc(T.search_error)}</div>`
+      $('#sel').style.opacity = 0; $('#meta').textContent = ''; $('#count').textContent = ''
+    }
+    toast(T.search_error, { label: T.retry, run: () => runSearch(reset) })
+  }
+}
+async function fetchResults(reset, seq) {
   if (reset) { state.offset = 0; state.sel = 0 }
   if (state.semantic) {
     if (!reset) return
@@ -229,7 +247,7 @@ function renderRows(from) {
         : `<div class="empty"><div><div class="orb sem"></div><div class="big">${T.sem_empty_title}</div><div>${T.sem_empty_sub}</div>
             <div class="tips">${T.sem_tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`)
       : state.query || state.kinds.size
-      ? `<div class="empty"><div><div class="orb" style="opacity:.4"></div><div class="big">${T.no_results}</div><div>${T.no_results_sub}</div>${tryMeaning}</div></div>`
+      ? `<div class="empty"><div><div class="orb" style="opacity:.4"></div><div class="big">${T.no_results}</div><div>${state.scanning ? T.scan_partial : T.no_results_sub}</div>${tryMeaning}</div></div>`
       : emptyHTML()
     rows.querySelectorAll('.tips button:not(.sem-try)').forEach(b => b.onclick = () => { const q = $('#q'); q.value = b.textContent; q.dispatchEvent(new Event('input')) })
     const st = $('.sem-try', rows); if (st) st.onclick = () => toggleSemantic(true)
@@ -550,7 +568,7 @@ async function viewDupes(v) {
     })
     busy = false
     drawHead()
-    if (count || firstIssue) refreshSnapshot().catch(() => {})
+    if (count || firstIssue) syncStatus()
   }
 }
 
@@ -563,28 +581,46 @@ function armed(btn, confirmText, run, icon = ICON.trash) {
       btn.classList.add('armed'); btn.innerHTML = `${icon}${confirmText}`
       t = setTimeout(() => { btn.classList.remove('armed'); btn.innerHTML = label }, 3000); return
     }
-    clearTimeout(t); btn.disabled = true; await run()
+    clearTimeout(t); btn.disabled = true
+    try { await run() }
+    catch { toast(T.action_error) }
+    finally { btn.disabled = false; btn.classList.remove('armed'); btn.innerHTML = label }
   }
 }
 
 // ---- settings
 async function viewSettings(v) {
-  const r = v.dataset.r, snap = await api.snapshot(); state.snapshot = snap
+  const r = v.dataset.r, snap = await refreshSnapshot()
   if (v.dataset.r !== r) return // 等快照时已切到别的页面：不要把设置画进去
   v.append(h(`<div class="head"><div><h1>${T.settings_title}</h1><p>${T.settings_sub}</p></div></div>`))
   const sc = h('<div class="scroll"><div class="form"></div></div>'); v.append(sc)
   const form = $('.form', sc)
   const pathList = (title, p, items, addLabel, save) => {
     const f = h(`<div class="field"><h3>${title}</h3><p>${p}</p><div class="paths"></div><button class="btn">${ICON.plus}${addLabel}</button></div>`)
+    const update = async next => {
+      if (f.inert) return
+      f.inert = true
+      try {
+        state.snapshot.config = await save(next)
+        items = next; draw()
+        await syncStatus()
+      } catch { toast(T.settings_error) }
+      finally { f.inert = false }
+    }
     const draw = () => {
       $('.paths', f).innerHTML = items.map((x, i) => `<div class="pathrow">${ICON.folder}<span>${esc(shortPath(x))}</span><button data-i="${i}">${ICON.x}</button></div>`).join('')
-      $('.paths', f).querySelectorAll('button').forEach(b => b.onclick = () => { items.splice(Number(b.dataset.i), 1); draw(); save(items) })
+      $('.paths', f).querySelectorAll('button').forEach(b => b.onclick = () => update(items.filter((_, i) => i !== Number(b.dataset.i))))
     }
-    $('.btn', f).onclick = async () => { const p = await api.pickFolder(); if (p && !items.includes(p)) { items.push(p); draw(); save(items) } }
+    $('.btn', f).onclick = async () => {
+      try {
+        const path = await api.pickFolder()
+        if (path && !items.includes(path)) await update([...items, path])
+      } catch { toast(T.folder_error) }
+    }
     draw(); return f
   }
-  form.append(pathList(T.set_roots, T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items).then(scanStarted)))
-  form.append(pathList(T.set_excl, T.set_excl_p, [...snap.config.excluded_paths], T.set_add_excl, items => api.setExcluded(items).then(scanStarted)))
+  form.append(pathList(T.set_roots, T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items)))
+  form.append(pathList(T.set_excl, T.set_excl_p, [...snap.config.excluded_paths], T.set_add_excl, items => api.setExcluded(items)))
   if (!snap.fullDiskAccess) form.prepend(fdaCard())
   const feats = h(`<div class="field"><h3>${T.set_features}</h3>
     ${toggleRow('content', T.set_content, T.set_content_p, snap.config.content_search !== false)}
@@ -636,12 +672,17 @@ async function viewSettings(v) {
   gen.querySelectorAll('#theme button').forEach(b => b.onclick = async () => {
     gen.querySelectorAll('#theme button').forEach(x => x.classList.toggle('on', x === b))
     applyTheme(b.dataset.t)
-    const cfg = await api.setOptions({ theme: b.dataset.t }); state.snapshot.config = { ...state.snapshot.config, ...cfg }
+    try { state.snapshot.config = await api.setOptions({ theme: b.dataset.t }) }
+    catch {
+      applyTheme(state.snapshot.config.theme)
+      gen.querySelectorAll('#theme button').forEach(x => x.classList.toggle('on', x.dataset.t === state.snapshot.config.theme))
+      toast(T.settings_error)
+    }
   })
   feats.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
     const on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
     const cfg = await setOption(sw, on, { content: { contentSearch: on }, ocr: { ocr: on }, semantic: { semantic: on }, icloud: { includeIcloud: on }, cloudstorage: { includeCloudStorage: on }, external: { includeExternal: on } }[sw.dataset.k]); if (!cfg) return
-    state.snapshot.config = { ...state.snapshot.config, ...cfg }; scanStarted()
+    state.snapshot.config = { ...state.snapshot.config, ...cfg }; await syncStatus()
   })
   const hk = h(`<div class="field"><h3>${T.set_hotkey_title}</h3><p>${T.set_shortcuts_p}</p>
     <button class="hotkey" id="hk">${keycaps(snap.config.hotkey || 'Alt+Space')}</button></div>`)
@@ -661,15 +702,14 @@ async function viewSettings(v) {
     try { const u = await api.checkUpdate(); u ? updateBanner(u) : toast(T.upd_none) } catch { toast(T.upd_fail) }
   }
   form.append(h(`<div class="field"><h3>${T.set_privacy}</h3><p>${T.set_privacy_p}</p><button class="btn primary" id="set-rescan">${T.set_rescan}</button></div>`))
-  $('#set-rescan').onclick = () => api.startScan().then(scanStarted)
+  $('#set-rescan').onclick = startScan
   const lg = h(`<div class="field"><h3>${T.set_log}</h3><p>${T.set_log_p}</p><button class="btn" id="set-log">${T.set_log_btn}</button></div>`)
   form.append(lg)
-  $('#set-log', lg).onclick = () => api.showLog().catch(() => {})
+  $('#set-log', lg).onclick = () => api.showLog().catch(() => toast(T.action_error))
   const rb = h(`<div class="field"><h3>${T.set_rebuild}</h3><p>${T.set_rebuild_p}</p><button class="btn danger" id="set-rebuild">${ICON.refresh || ''}${T.set_rebuild}</button></div>`)
   form.append(rb)
   armed($('#set-rebuild', rb), T.set_rebuild_confirm, async () => {
-    await api.rebuildIndex(); toast(T.rebuild_started); scanStarted(); await refreshSnapshot()
-    $('#set-rebuild', rb).disabled = false; $('#set-rebuild', rb).classList.remove('armed'); $('#set-rebuild', rb).innerHTML = T.set_rebuild
+    await rebuild()
   }, '')
 }
 
@@ -678,7 +718,7 @@ function bgField(snap) {
   const f = h(`<div class="field" id="bg"><h3>${T.set_bg}</h3><p>${T.set_bg_p}</p>
     <div class="bgline"><span class="dot"></span><span class="bgtxt"></span><button class="btn small" id="bg-pause"></button></div>
     ${toggleRow('battery', T.set_battery, T.set_battery_p, snap.config.pause_on_battery !== false)}</div>`)
-  $('#bg-pause', f).onclick = async () => { state.hold = await api.setPaused(state.hold !== 'user'); drawBg(); setLive(state.snapshot) }
+  $('#bg-pause', f).onclick = pauseWork
   $('.switch', f).onclick = async e => {
     const sw = e.currentTarget, on = !sw.classList.contains('on'); sw.classList.toggle('on', on)
     const cfg = await setOption(sw, on, { pauseOnBattery: on }); if (!cfg) return
@@ -687,12 +727,10 @@ function bgField(snap) {
   setTimeout(drawBg)
   return f
 }
-function drawBg() {
+function drawBg(view = taskView(state.tasks, state.hold, state.snapshot?.config)) {
   const f = $('#bg'); if (!f) return
-  const busy = state.reading ? T.bg_reading(fmt(state.reading.done), fmt(state.reading.total))
-    : state.learning ? T.bg_learning(fmt(state.learning.done), fmt(state.learning.total)) : ''
-  $('.bgtxt', f).textContent = state.hold ? T.hold[state.hold] : busy || T.bg_idle
-  $('.dot', f).className = 'dot ' + (state.hold ? 'held' : busy ? 'busy' : '')
+  $('.bgtxt', f).textContent = view.line || (state.hold ? T.hold[state.hold] : T.bg_idle)
+  $('.dot', f).className = 'dot ' + (state.hold ? 'held' : view.busy ? 'busy' : '')
   $('#bg-pause', f).textContent = state.hold === 'user' ? T.bg_resume : T.bg_pause
 }
 
@@ -700,24 +738,35 @@ function drawBg() {
 function skipField(items) {
   const f = h(`<div class="field"><h3>${T.set_skip}</h3><p>${T.set_skip_p}</p><div class="tags"></div>
     <input class="tagin" spellcheck="false" placeholder="${esc(T.set_skip_ph)}" /></div>`)
-  const save = () => api.setExcludedNames(items).then(cfg => { state.snapshot.config = { ...state.snapshot.config, ...cfg }; scanStarted() })
+  const save = async next => {
+    if (f.inert) return
+    f.inert = true
+    try {
+      state.snapshot.config = await api.setExcludedNames(next)
+      items = next; draw(); inp.value = ''
+      await syncStatus()
+    } catch { toast(T.settings_error) }
+    finally { f.inert = false }
+  }
   const draw = () => {
     $('.tags', f).innerHTML = items.map((x, i) => `<span class="tag ${x.startsWith('*.') ? 'ext' : ''}">${esc(x)}<button data-i="${i}">${ICON.x}</button></span>`).join('')
-    $('.tags', f).querySelectorAll('button').forEach(b => b.onclick = () => { items.splice(Number(b.dataset.i), 1); draw(); save() })
+    $('.tags', f).querySelectorAll('button').forEach(b => b.onclick = () => save(items.filter((_, i) => i !== Number(b.dataset.i))))
   }
   const inp = $('.tagin', f)
   inp.onkeydown = e => {
     if (e.key !== 'Enter') return
     let v = inp.value.trim().replace(/^\.(?=\w+$)/, '*.')
-    if (v && !items.includes(v)) { items.push(v); draw(); save() }
-    inp.value = ''
+    if (v && !items.includes(v)) save([...items, v])
   }
   draw(); return f
 }
 
 /** Save one switch; when the app refuses (launch at login can fail), the switch goes back. */
 async function setOption(sw, on, opts) {
-  try { return await api.setOptions(opts) } catch { sw.classList.toggle('on', !on); return null }
+  sw.disabled = true
+  try { return await api.setOptions(opts) }
+  catch { sw.classList.toggle('on', !on); toast(T.settings_error); return null }
+  finally { sw.disabled = false }
 }
 function toggleRow(k, title, p, on) {
   return `<div class="toggle"><div><b>${title}</b><p>${p}</p></div><button class="switch ${on ? 'on' : ''}" data-k="${k}"><i></i></button></div>`
@@ -727,7 +776,7 @@ function toggleRow(k, title, p, on) {
  *  and a Reopen button once access is granted. */
 let fdaPoll
 async function grantFda() {
-  await api.openFdaSettings()
+  try { await api.openFdaSettings() } catch { toast(T.fda_error); return }
   $('#fda-guide')?.remove(); clearInterval(fdaPoll)
   const m = h(`<div class="modal" id="fda-guide"><div class="modal-card"><div class="fda-icon">${ICON.shield}</div>
     <h3>${T.fda_g_title}</h3><ol><li>${T.fda_g_1}</li><li>${T.fda_g_2}</li><li>${T.fda_g_3}</li></ol>
@@ -738,14 +787,21 @@ async function grantFda() {
   const close = () => { clearInterval(fdaPoll); m.remove() }
   m.onclick = e => {
     const a = e.target.closest('button')?.dataset.a
-    if (a === 'reveal') api.revealApp()
-    else if (a === 'again') api.openFdaSettings()
-    else if (a === 'relaunch') api.relaunch()
+    if (a === 'reveal') api.revealApp().catch(() => toast(T.fda_error))
+    else if (a === 'again') api.openFdaSettings().catch(() => toast(T.fda_error))
+    else if (a === 'relaunch') api.relaunch().catch(() => toast(T.fda_error))
     else if (a === 'later' || e.target === m) close()
   }
   fdaPoll = setInterval(async () => {
     if (!document.body.contains(m)) return clearInterval(fdaPoll)
-    if (await api.fullDiskAccess()) {
+    let granted
+    try { granted = await api.fullDiskAccess() }
+    catch {
+      clearInterval(fdaPoll)
+      $('.fda-state span:last-child', m).textContent = T.fda_error
+      return
+    }
+    if (granted) {
       clearInterval(fdaPoll); m.classList.add('granted'); $('.fda-state span:last-child', m).textContent = T.fda_g_ok
     }
   }, 1500)
@@ -824,6 +880,7 @@ async function act(what, path) {
     else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.name_copied) }
   } catch (e) {
     if (String(e).includes('moved')) { toast(T.moved); if (state.view === 'search') runSearch(true) }
+    else toast(T.action_error)
   }
 }
 function menu(x, y, path) {
@@ -862,7 +919,10 @@ function toast(text, action) {
   if (!text) return
   const t = h(`<div class="toast ${action ? 'act' : ''}"><i></i>${esc(text)}${action ? `<button>${esc(action.label)}</button>` : ''}</div>`); $('#toasts').append(t)
   const close = () => { t.classList.add('out'); setTimeout(() => t.remove(), 400) }
-  if (action) $('button', t).onclick = () => { close(); action.run() }
+  if (action) $('button', t).onclick = async () => {
+    close()
+    try { await action.run() } catch { toast(T.action_error) }
+  }
   setTimeout(close, action ? 8000 : 2600)
 }
 
@@ -872,7 +932,7 @@ addEventListener('keydown', e => {
   if (!$('#stage').hidden) return
   if (e.metaKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(e.key) - 1][0]); return }
   if (e.metaKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
-  if (state.view !== 'search') return
+  if (state.view !== 'search' || !$('#q')) return
   const q = $('#q'), f = selected()
   if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); state.sel = Math.max(0, Math.min(state.hits.length - 1, state.sel + 1)); moveSel(); if (state.sel > state.hits.length - 10 && state.more) loadMore() }
   else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); state.sel = Math.max(0, state.sel - 1); moveSel() }
@@ -887,100 +947,270 @@ addEventListener('keydown', e => {
 
 // ------------------------------------------------------------ live status
 function setLive(snap) {
+  const view = taskView(state.tasks, state.hold, snap?.config)
+  const p = state.tasks?.scan.progress
   const live = $('#live')
-  live.classList.toggle('scanning', state.scanning || (!!(state.reading || state.learning) && !state.hold))
-  live.classList.toggle('held', !state.scanning && !!state.hold && !!(state.reading || state.learning))
-  $('#rescan').classList.toggle('spin', state.scanning)
-  tween($('#live-count'), snap?.status?.files ?? 0, { format: n => T.files(fmt(n)) })
-  $('#live-sub').textContent = state.scanning ? T.live_scanning
-    : state.hold && (state.reading || state.learning) ? T.hold[state.hold]
-    : state.reading ? T.live_reading(fmt(state.reading.done), fmt(state.reading.total))
-    : snap?.status?.last_scan_at ? `${T.live_watching} · ${ago(snap.status.last_scan_at)}` : T.live_watching
+  live.classList.toggle('scanning', view.scanning || (view.background && !state.hold))
+  live.classList.toggle('held', !view.scanning && !!state.hold && view.background)
+  $('#rescan').classList.toggle('spin', view.scanning)
+  $('#rescan').disabled = view.scanning
+  const files = Math.max(snap?.status?.files || 0, view.scanning ? p?.files_indexed || 0 : 0)
+  $('#live-count').textContent = T.files(fmt(files))
+  const sub = view.line || (snap?.status?.last_scan_at ? T.live_watching + ' · ' + ago(snap.status.last_scan_at) : T.live_watching)
+  $('#live-sub').textContent = sub
+  live.title = sub
+  const bar = $('#taskbar')
+  bar.hidden = !view.line
+  bar.classList.toggle('issue', view.error)
+  $('#task-info').textContent = view.line
+  $('#task-pause').textContent = state.hold === 'user' ? T.bg_resume : T.bg_pause
+  $('#task-pause').hidden = view.stopping || (!view.background && state.hold !== 'user')
+  $('#task-stop').textContent = T.bg_stop
+  $('#task-stop').hidden = !view.busy || view.stopping
+  $('#task-retry').textContent = state.tasks?.stopped ? T.bg_continue : T.retry
+  $('#task-retry').hidden = !view.retry
+  drawBg(view)
+  if ($('#dn-status')) $('#dn-status').textContent = view.line
 }
+
+let snapshotRequest = 0, snapshotApplied = 0, holdRevision = 0
 async function refreshSnapshot() {
-  const done = state.scansEnded
-  const s = await api.snapshot(); state.snapshot = s; state.home = s.home
-  // A scan that ended while this was on its way is over, whatever it says.
-  state.scanning = s.scanning && done === state.scansEnded; state.hold = s.hold || null; if (!s.reading) state.reading = null; setLive(s); return s }
-// Whether a scan really started is the app's call: turning meaning search off
-// starts none, and a small scan can finish before the command returns. Both
-// left the spinner on until the next scan.
-async function scanStarted() { state.scanning = true; setLive(state.snapshot); await refreshSnapshot().catch(() => {}) }
+  const request = ++snapshotRequest, hold = holdRevision
+  const s = await api.snapshot()
+  // Only a newer successful response supersedes this one. Its task
+  // revision is independent of the order in which snapshots were requested.
+  if (request < snapshotApplied) {
+    receiveTasks(s.tasks)
+    return state.snapshot
+  }
+  snapshotApplied = request
+  state.snapshot = s; state.home = s.home
+  if (hold === holdRevision) state.hold = s.hold || null
+  receiveTasks(s.tasks)
+  setLive(s)
+  return s
+}
+async function syncStatus() {
+  try { return await refreshSnapshot() }
+  catch { toast(T.status_error, { label: T.retry, run: syncStatus }); return null }
+}
+
+async function pauseWork() {
+  if (state.pausePending) return
+  state.pausePending = true
+  $('#task-pause').disabled = true
+  if ($('#bg-pause')) $('#bg-pause').disabled = true
+  const revision = ++holdRevision
+  try {
+    const hold = await api.setPaused(state.hold !== 'user')
+    if (revision === holdRevision) state.hold = hold
+    setLive(state.snapshot)
+  } catch { toast(T.bg_pause_error) }
+  finally {
+    state.pausePending = false
+    $('#task-pause').disabled = false
+    if ($('#bg-pause')) $('#bg-pause').disabled = false
+  }
+}
+async function stopWork(e) {
+  if (state.stopPending) return
+  state.stopPending = true
+  const button = e.currentTarget
+  button.disabled = true
+  try { await api.cancelScan(); await syncStatus() }
+  catch { toast(T.bg_stop_error) }
+  finally {
+    state.stopPending = false
+    // The command acknowledges the request before the worker has stopped.
+    button.disabled = button.id === 'sc-x' && state.tasks?.scan.status === 'stopping'
+  }
+}
+async function startScan() {
+  try { await api.startScan(); await syncStatus() }
+  catch { toast(T.scan_err, { label: T.retry, run: startScan }) }
+}
+
+let partialRefresh
+function receiveTasks(tasks) {
+  const before = state.tasks
+  if (!newer(before, tasks)) return
+  state.tasks = tasks
+  const { scan, content, semantic } = tasks
+  state.scanning = active(scan)
+  state.learning = active(semantic) ? semantic.progress : null
+  if (!state.ready) return
+  setLive(state.snapshot)
+  if (state.scanning) {
+    if (!$('#stage').hidden && ($('#ob-go') || $('#sc-retry'))) scanningStage()
+    paintScan(scan)
+    // Refresh empty searches as commits arrive without moving the user's
+    // selection in a nonempty list or issuing a search on every walk event.
+    if (scan.progress?.files_indexed > (before?.scan.progress?.files_indexed || 0) && !partialRefresh) {
+      partialRefresh = setTimeout(() => {
+        partialRefresh = null
+        if (state.scanning && $('#stage').hidden && state.view === 'search' && !state.semantic && !state.hits.length) runSearch(true)
+      }, 500)
+    }
+  }
+  if (ended(before?.scan, scan)) finishScan(scan)
+  if (state.view === 'search' && state.semantic && $('#meta') && state.learning?.total)
+    $('#meta').textContent = T.sem_learning(fmt(state.learning.done), fmt(state.learning.total))
+  if (ended(before?.semantic, semantic) && state.semantic && !state.query && $('#meta')) $('#meta').textContent = ''
+  if (ended(before?.content, content) || ended(before?.semantic, semantic)) {
+    const report = ended(before?.content, content) && content.report
+    syncStatus().then(s => {
+      if (s && report && !report.cancelled && !report.failed && !tasks.stopped && s.config.content_search && report.read > 20)
+        toast(T.content_done(fmt(s.status.content_files ?? report.with_text)))
+      if ($('#stage').hidden && state.view === 'search' && state.query) runSearch(true)
+    })
+  }
+}
 
 // ------------------------------------------------------------ stage ------
+let radar
 function showStage(el) {
-  const st = $('#stage'); st.innerHTML = ''; st.append(el); st.hidden = false; $('#app').classList.add('dimmed')
+  radar?.stop(); radar = null
+  const st = $('#stage'); st.innerHTML = ''; st.append(el); st.hidden = false; st.scrollTop = 0; $('#app').classList.add('dimmed')
+  $('#app').inert = true
 }
-function hideStage() { $('#stage').hidden = true; $('#app').classList.remove('dimmed'); render() }
+function hideStage() {
+  radar?.stop(); radar = null
+  $('#stage').hidden = true; $('#app').classList.remove('dimmed'); $('#app').inert = false
+  state.view = 'search'; movePill(); render()
+}
 
 function onboarding() {
+  const { config, fullDiskAccess, status } = state.snapshot
+  const locations = config.roots.map(path => path === state.home ? T.ob_home : shortPath(path))
+  if (config.include_icloud) locations.push(T.set_icloud)
+  if (config.include_cloud_storage) locations.push(T.set_cloud_storage)
+  if (config.include_external) locations.push(T.set_external)
   const yes = T.ob_scope_yes.map((s, i) => `<div style="--c:${kc(['pdf', 'video', 'image'][i])};animation-delay:${200 + i * 70}ms"><b>✓</b>${s}</div>`).join('')
   const no = T.ob_scope_no.map((s, i) => `<div class="no" style="--c:var(--text-3);animation-delay:${410 + i * 70}ms"><b>×</b>${s}</div>`).join('')
   const el = h(`<div class="wrap"><div class="hero-orb"><div class="ring"></div><div class="ring"></div><div class="core"></div></div>
     <h1>${T.ob_title}</h1><p class="lede">${T.ob_lede}</p>
     <div class="scope">${yes}${no}</div>
-    ${state.snapshot && !state.snapshot.fullDiskAccess ? `<button class="fda-pill" id="ob-fda">${ICON.shield}<span>${T.fda_title}</span></button>` : ''}
-    <button class="btn primary big" id="ob-go">${T.ob_start}</button>
-    <p class="fine">${T.ob_fine} · <a id="ob-choose">${T.ob_choose}</a></p></div>`)
+    <p class="locations"><b>${T.set_roots}</b> · ${esc(locations.join(' · '))}</p>
+    ${!fullDiskAccess ? `<button class="fda-pill" id="ob-fda" title="${esc(T.fda_p)}">${ICON.shield}<span>${T.ob_fda}</span></button>` : ''}
+    <div class="scan-actions"><button class="btn primary big" id="ob-go">${T.ob_start}</button>
+      <button class="btn big" id="ob-choose">${T.ob_choose}</button></div>
+    ${status.files ? `<button class="btn small" id="ob-partial">${T.ob_partial} · ${fmt(status.files)}</button>` : ''}
+    <p class="fine">${T.ob_fine}</p></div>`)
   showStage(el)
   $('#ob-go').onclick = () => startFirstScan()
-  const fda = $('#ob-fda'); if (fda) fda.onclick = () => grantFda()
-  $('#ob-choose').onclick = async () => { const p = await api.pickFolder(); if (p) { await api.setRoots([p]); scanningStage() } }
+  $('#ob-go').disabled = !locations.length
+  const fda = $('#ob-fda'); if (fda) fda.onclick = grantFda
+  if ($('#ob-partial')) $('#ob-partial').onclick = hideStage
+  $('#ob-choose').onclick = async () => {
+    const buttons = el.querySelectorAll('button')
+    buttons.forEach(b => { b.disabled = true })
+    try {
+      const path = await api.pickFolder()
+      if (path) await startFirstScan(path)
+    } catch { toast(T.folder_error) }
+    finally {
+      buttons.forEach(b => { b.disabled = false })
+      if (el.isConnected) $('#ob-go').disabled = !locations.length
+    }
+  }
 }
-async function startFirstScan() { scanningStage(); await api.startScan() }
 
-let radar
+async function startFirstScan(path) {
+  // setRoots also starts a scan. Mount before invoking either command so a
+  // tiny folder can finish before the command promise settles.
+  scanningStage()
+  const stage = $('#sc-n')
+  try {
+    if (path) state.snapshot.config = await api.setRoots([path], true)
+    else await api.startScan()
+  } catch {
+    if ($('#sc-n') === stage) onboarding()
+    toast(path ? T.settings_error : T.scan_err)
+    return
+  }
+  const snapshot = await syncStatus()
+  if (!snapshot && $('#sc-n') === stage && !state.scanning && !$('#stage').hidden)
+    interruptedStage(T.status_error, state.snapshot.status.files)
+}
+
 function scanningStage() {
   const el = h(`<div class="wrap"><div class="radar"><canvas width="600" height="600"></canvas></div>
     <div class="counter" id="sc-n">0</div><div class="counter-sub" id="sc-sub">${T.scan_title}</div>
-    <div class="ticker" id="sc-t"></div><div class="scan-actions"><button class="btn primary" id="sc-go" hidden>${T.scan_browse}</button><button class="btn" id="sc-x">${T.scan_cancel}</button></div>
+    <div class="scan-detail" id="sc-rate"></div><div class="ticker" id="sc-t"></div>
+    <div class="scan-actions"><button class="btn primary" id="sc-go" hidden>${T.scan_browse}</button><button class="btn" id="sc-x" disabled>${T.scan_cancel}</button></div>
     <p class="fine" id="sc-go-p" hidden>${T.scan_browse_p}</p></div>`)
   showStage(el)
-  $('#sc-x').onclick = () => api.cancelScan()
-  // Search works while the first scan runs: every batch is committed as it goes.
-  $('#sc-go').onclick = () => { radar?.stop(); state.view = 'search'; movePill(); hideStage() }
+  $('#sc-x').onclick = stopWork
+  $('#sc-go').onclick = () => { if (canBrowse(state.tasks?.scan)) hideStage() }
   radar = new Radar($('canvas', el))
+  if (state.scanning) paintScan(state.tasks.scan)
 }
-function onProgress(p) {
-  // A scan the UI did not start (a drive, a queued rescan), or one a stale
-  // snapshot said had ended: progress was counted but the spinner stayed off.
-  if (!state.scanning) { state.scanning = true; setLive(state.snapshot) }
-  if ($('#stage').hidden) { $('#live-sub').textContent = `${T.live_scanning} ${fmt(p.files_found)}`; return }
-  const n = $('#sc-n'); if (!n) return
-  n.textContent = fmt(p.files_found)
-  if (p.files_found >= 2000 && $('#sc-go').hidden) { $('#sc-go').hidden = false; $('#sc-go-p').hidden = false }
-  const rate = p.elapsed_ms ? Math.round(p.files_found / (p.elapsed_ms / 1000)) : 0
-  $('#sc-sub').textContent = T.scan_sub(fmt(p.dirs), fmt(rate))
-  $('#sc-t').innerHTML = `<span style="direction:ltr;unicode-bidi:plaintext">${esc(shortPath(p.current || ''))}</span>`
-  radar?.feed(p.files_found)
+
+function paintScan(scan) {
+  if ($('#stage').hidden || !$('#sc-n')) return
+  const p = scan.progress
+  $('#sc-x').disabled = !!state.stopPending || scan.status === 'stopping'
+  $('#sc-go').hidden = $('#sc-go-p').hidden = !canBrowse(scan)
+  $('#sc-sub').textContent = scan.status === 'stopping' ? T.bg_stopping : scanLabel(p)
+  $('#sc-n').textContent = fmt(p?.files_found || 0)
+  const rate = p?.elapsed_ms ? Math.round(p.files_found * 1000 / p.elapsed_ms) : 0
+  $('#sc-rate').textContent = p?.phase === 'walking' ? T.scan_sub(fmt(p.dirs), fmt(rate)) : ''
+  $('#sc-t').innerHTML = `<span style="direction:ltr;unicode-bidi:plaintext">${esc(shortPath(p?.current || ''))}</span>`
+  radar?.feed(p?.files_found || 0)
 }
-async function onDone(r) {
-  state.scanning = false; state.scansEnded = (state.scansEnded || 0) + 1
-  const snap = await refreshSnapshot()
-  if ($('#stage').hidden || !$('#sc-n')) {
-    if (r.full && !r.cancelled) toast(T.done_toast(fmt(snap.status.files)))
-    else if (!r.full && (r.added || r.changed || r.removed)) toast(T.toast_scan(r.added, r.changed, r.removed))
-    if (state.view === 'search') runSearch(true)
+
+function interruptedStage(message, files) {
+  showStage(h(`<div class="wrap"><h1>${esc(message)}</h1>
+    <p class="lede">${T.files(fmt(files))}</p>
+    <div class="scan-actions"><button class="btn primary" id="sc-retry">${T.retry}</button>
+    <button class="btn" id="sc-back">${T.set_roots}</button>
+    ${files ? `<button class="btn" id="sc-open">${T.ob_partial}</button>` : ''}</div></div>`))
+  $('#sc-retry').onclick = () => startFirstScan()
+  $('#sc-back').onclick = onboarding
+  if ($('#sc-open')) $('#sc-open').onclick = hideStage
+}
+
+async function finishScan(scan) {
+  const stage = $('#sc-n'), r = scan.report
+  const fresh = await syncStatus()
+  if (state.tasks.scan.id !== scan.id || state.scanning) return
+  const files = fresh?.status.files ?? r?.files ?? state.snapshot.status.files
+  // Stopping the next stage while its predecessor's summary loads must
+  // not turn a completed scan into a cancelled scan.
+  const stopped = scan.status === 'idle' || r?.cancelled
+  if ($('#stage').hidden || !stage || stage !== $('#sc-n')) {
+    if (r?.full && !stopped) toast(files ? T.done_toast(fmt(files)) : T.scan_empty)
+    else if (r && !stopped && (r.added || r.changed || r.removed)) toast(T.toast_scan(r.added, r.changed, r.removed))
+    if ($('#stage').hidden && state.view === 'search') runSearch(true)
     return
   }
-  radar?.stop()
-  const ov = await api.overview()
-  const folders = ov.kinds.reduce((a, k) => Math.max(a, k.folders), 0)
-  const top = ov.kinds.slice(0, 5)
+  if (!r || stopped || scan.status === 'failed') {
+    interruptedStage(stopped ? T.bg_stopped : T.scan_err, files)
+    return
+  }
+  // Make search available immediately. Neither optional summary can block it.
   const el = h(`<div class="wrap"><div class="hero-orb"><div class="ring"></div><div class="ring"></div><div class="core"></div></div>
-    <h1>${T.done_title(`<span id="dn">0</span>`, snap.status.files)}</h1><p class="lede">${T.done_sub(fmt(r.dirs || folders))}</p>
-    <div class="donecards">${top.map((k, i) => `<div style="--c:${kc(k.kind)};animation-delay:${300 + i * 80}ms"><b>${fmt(k.files)}</b><span>${T.kind[k.kind]}</span></div>`).join('')}</div>
-    <div class="try" id="dn-try"></div>
-    <button class="btn primary big" id="dn-go">${T.done_go}</button><p class="fine">${T.done_hint}</p></div>`)
+    <h1>${T.done_title('<span id="dn">0</span>', files)}</h1><p class="lede">${files ? T.done_sub(fmt(r.dirs)) : T.scan_empty}</p>
+    <div class="donecards"></div><div class="try" id="dn-try"></div>
+    <button class="btn primary big" id="dn-go">${T.done_go}</button><p class="fine">${T.done_hint}</p>
+    <p class="fine" id="dn-status"></p></div>`)
   showStage(el)
-  // Searches to try, made from the user's own files ("nzzj" → 年终总结.key).
-  const sug = await api.suggestions().catch(() => [])
-  const tries = [...sug.slice(0, 2).map(x => [x.query, x.name]), ['kind:pdf >10mb', T.try_kind]]
-  $('#dn-try').innerHTML = `<span>${T.try_title}</span>` + tries.map(([q, n], i) =>
-    `<button data-q="${esc(q)}" style="animation-delay:${700 + i * 90}ms"><kbd>${esc(q)}</kbd><em>→</em>${esc(n)}</button>`).join('')
-  $('#dn-try').querySelectorAll('button').forEach(b => b.onclick = () => { state.query = b.dataset.q; state.kinds.clear(); state.view = 'search'; movePill(); hideStage() })
-  tween($('#dn'), snap.status.files, { dur: 1400 })
-  $('#dn-go').onclick = () => { state.view = 'search'; movePill(); hideStage() }
+  $('#dn-go').onclick = hideStage
+  tween($('#dn'), files, { dur: 1400 })
+  setLive(state.snapshot)
+  if (!files) return
+  try {
+    const ov = await api.overview()
+    if ($('#stage').hidden || !el.isConnected) return
+    $('.donecards', el).innerHTML = ov.kinds.slice(0, 5).map((k, i) =>
+      `<div style="--c:${kc(k.kind)};animation-delay:${300 + i * 80}ms"><b>${fmt(k.files)}</b><span>${T.kind[k.kind]}</span></div>`).join('')
+    const sug = await api.suggestions()
+    if ($('#stage').hidden || !el.isConnected) return
+    const tries = [...sug.slice(0, 2).map(x => [x.query, x.name]), ['kind:pdf >10mb', T.try_kind]]
+    $('#dn-try').innerHTML = `<span>${T.try_title}</span>` + tries.map(([q, n], i) =>
+      `<button data-q="${esc(q)}" style="animation-delay:${700 + i * 90}ms"><kbd>${esc(q)}</kbd><em>→</em>${esc(n)}</button>`).join('')
+    $('#dn-try').querySelectorAll('button').forEach(b => b.onclick = () => { state.query = b.dataset.q; state.kinds.clear(); hideStage() })
+  } catch { toast(T.summary_error) }
 }
 
 /** Sonar sweep; every batch of found files lights up dots in kind colours. */
@@ -1034,38 +1264,30 @@ function applyLanguage(snap) {
   if (banner) localizeUpdate(banner)
 }
 
+async function rebuild() {
+  try { await api.rebuildIndex(); toast(T.rebuild_started); await syncStatus() }
+  catch { toast(T.action_error) }
+}
+
 async function boot() {
-  $('#rescan').onclick = () => api.startScan().then(scanStarted)
-  await api.on('scan://progress', onProgress)
-  await api.on('scan://done', onDone)
-  await api.on('scan://error', () => { state.scanning = false; state.scansEnded = (state.scansEnded || 0) + 1; setLive(state.snapshot); toast(T.scan_err, { label: T.retry, run: () => api.startScan().then(scanStarted) }) })
-  await api.on('index://damaged', () => toast(T.index_damaged, { label: T.rebuild, run: async () => { await api.rebuildIndex(); toast(T.rebuild_started); scanStarted() } }))
-  await api.on('pace://hold', hld => { state.hold = hld || null; setLive(state.snapshot); drawBg() })
+  $('#rescan').onclick = startScan
+  $('#task-pause').onclick = pauseWork
+  $('#task-stop').onclick = stopWork
+  $('#task-retry').onclick = startScan
+  await api.on('tasks://changed', receiveTasks)
+  await api.on('index://damaged', () => toast(T.index_damaged, { label: T.rebuild, run: rebuild }))
+  await api.on('pace://hold', hld => { holdRevision++; state.hold = hld || null; setLive(state.snapshot) })
   await api.on('app://content-search', enabled => {
     state.seq++
     state.hits = []; state.total = 0; state.counts = {}; state.more = false
     if (state.snapshot) state.snapshot.config.content_search = enabled
-    if (!enabled) state.reading = null
     if (state.view === 'search' || state.view === 'collections') render()
   })
-  await api.on('index://changed', async b => { toast(T.toast_changed(b.upserted, b.removed)); await refreshSnapshot(); if (state.view === 'search') runSearch(true) })
-  await api.on('content://progress', p => {
-    if (state.snapshot?.config.content_search === false) return
-    state.reading = p.finished ? null : p
-    const live = $('#live'); live.classList.toggle('scanning', !!state.reading || state.scanning)
-    if (!state.scanning) setLive(state.snapshot)
-    drawBg()
+  await api.on('index://changed', async b => {
+    if (b.upserted || b.removed) toast(T.toast_changed(b.upserted, b.removed))
+    await syncStatus()
+    if ($('#stage').hidden && state.view === 'search') runSearch(true)
   })
-  await api.on('content://done', async r => {
-    state.reading = null; const s = await refreshSnapshot()
-    if (!r.cancelled && s.config.content_search && r.read > 20) toast(T.content_done(fmt(s.status.content_files ?? r.with_text)))
-    if (state.view === 'search' && state.query) runSearch(true)
-  })
-  await api.on('semantic://progress', p => {
-    state.learning = p.finished || !p.total ? null : p; drawBg()
-    if (state.view === 'search' && state.semantic && $('#meta') && state.learning) $('#meta').textContent = T.sem_learning(fmt(p.done), fmt(p.total))
-  })
-  await api.on('semantic://done', async () => { state.learning = null; await refreshSnapshot(); if (state.view === 'search' && state.semantic) runSearch(true) })
   // ⌘J flips between keyword and meaning search.
   addEventListener('keydown', e => { if (e.metaKey && e.key.toLowerCase() === 'j' && state.view === 'search') { e.preventDefault(); toggleSemantic() } })
   await api.on('app://summon', () => { if (state.view !== 'search') go('search'); setTimeout(() => $('#q')?.select(), 30) })
@@ -1077,16 +1299,26 @@ async function boot() {
     state.semantic = l.mode === 'ask' && semReady(); state.query = l.query || ''; state.kinds.clear()
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)
   }
-  await api.on('app://link', l => { api.takeLink(); openLink(l) })
+  await api.on('app://link', l => { api.takeLink().catch(() => toast(T.action_error)); openLink(l) })
   await api.on('app://theme', applyTheme)
   await api.on('update-available', updateBanner)
   if (!isApp && location.hash.includes('update')) setTimeout(async () => updateBanner(await api.checkUpdate()), 600)
   const snap = await refreshSnapshot()
   applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
-  if (snap.indexRebuilt) { state.scanning = true; setLive(snap); render(); toast(T.index_rebuilt) }
+  state.ready = true
+  // Reconcile notifications missed while the webview was suspended.
+  addEventListener('focus', () => syncStatus())
+  if (snap.indexRebuilt) { render(); toast(T.index_rebuilt) }
+  else if (snap.firstRun && state.scanning) scanningStage()
+  else if (snap.firstRun && state.tasks?.scan.status === 'done' && !state.tasks.scan.report?.cancelled) {
+    scanningStage()
+    await finishScan(state.tasks.scan)
+  }
+  else if (snap.firstRun && (state.tasks?.stopped || state.tasks?.scan.status === 'failed'))
+    interruptedStage(state.tasks.stopped ? T.bg_stopped : T.scan_err, snap.status.files)
   else if (snap.firstRun) onboarding()
-  else { render(); openLink(await api.takeLink()) }
+  else { render(); openLink(await api.takeLink().catch(() => { toast(T.action_error); return null })) }
   // demo hooks for previews: #scan, #done, #insights …
   const hash = location.hash.slice(1)
   if (!isApp && hash === 'scan') startFirstScan()
@@ -1094,4 +1326,7 @@ async function boot() {
   if (!isApp && hash.startsWith('q=')) { state.query = decodeURIComponent(hash.slice(2)); render() }
   if (!isApp && hash.startsWith('ask')) { state.semantic = true; state.query = decodeURIComponent(hash.slice(4)); render() }
 }
-boot()
+boot().catch(() => {
+  showStage(h(`<div class="wrap"><h1>${T.status_error}</h1><button class="btn primary" id="boot-retry">${T.retry}</button></div>`))
+  $('#boot-retry').onclick = () => location.reload()
+})

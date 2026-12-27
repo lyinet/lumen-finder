@@ -29,13 +29,19 @@
 
     <main class="main">
       <div class="drag" data-tauri-drag-region></div>
+      <div id="taskbar" class="bgline" hidden>
+        <span class="bgtxt" id="task-info"></span>
+        <button class="btn small" id="task-pause" hidden></button>
+        <button class="btn small" id="task-stop" hidden></button>
+        <button class="btn small" id="task-retry" hidden></button>
+      </div>
       <section class="view" id="view"></section>
     </main>
   </div>
 
   <!-- First run & scanning take the whole window -->
   <section class="stage" id="stage" hidden></section>
-  <div class="toasts" id="toasts"></div>
+  <div class="toasts" id="toasts" role="status"></div>
 
   <script type="module" src="app.js"></script>
 </body>

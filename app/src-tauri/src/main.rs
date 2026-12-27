@@ -6,6 +6,9 @@
 // menu bar icon and the configurable summon hotkey.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod tasks;
+use tasks::{Job, Progress, Report, Tasks};
+
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::UiLanguage;
 use lumen_core::pace::{self, Hold};
@@ -30,23 +33,12 @@ struct AppState {
     config: Mutex<Config>,
     system_language: UiLanguage,
     config_path: PathBuf,
-    scanning: Arc<AtomicBool>,
-    cancel: Mutex<Option<Arc<AtomicBool>>>,
+    tasks: Mutex<Tasks>,
     watcher: Mutex<Option<Watcher>>,
-    reading: Arc<AtomicBool>,
-    read_cancel: Mutex<Option<Arc<AtomicBool>>>,
     /// Stops the duplicates view's hashing (v0.9): hashing many huge
     /// same-size files in full the first time could not be stopped.
     dup_cancel: Mutex<Option<Arc<AtomicBool>>>,
     dup_review: Arc<Mutex<DuplicateReview>>,
-    embedding: Arc<AtomicBool>,
-    embed_pending: AtomicBool,
-    /// A scan was asked for (new settings, a drive plugged in, a rebuild)
-    /// while one was running: run another when it ends, with the new config.
-    rescan: Arc<AtomicBool>,
-    /// The same for reading: a scan added files while a reading pass (whose
-    /// list was already made) was running.
-    reread: Arc<AtomicBool>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
     /// a watcher or a reading pass on the old rows until it has.
     rebuilding: AtomicBool,
@@ -66,6 +58,7 @@ struct Snapshot {
     status: IndexStatus,
     config: Config,
     system_language: UiLanguage,
+    tasks: Tasks,
     scanning: bool,
     first_run: bool,
     home: String,
@@ -86,15 +79,18 @@ struct Snapshot {
 
 #[tauri::command(async)]
 fn snapshot(app: AppHandle, window: tauri::Window, state: State<AppState>) -> Res<Snapshot> {
+    // A newer event can supersede this copy while the database is queried.
+    let tasks = state.tasks.lock().unwrap().clone();
     let status = state.index.status().map_err(err)?;
     Ok(Snapshot {
         first_run: status.generation == 0,
         status,
         config: state.config.lock().unwrap().clone(),
         system_language: state.system_language,
-        scanning: state.scanning.load(Ordering::Relaxed),
+        scanning: tasks.scan.active(),
         home: lumen_home(),
-        reading: state.reading.load(Ordering::Relaxed),
+        reading: tasks.content.active(),
+        tasks,
         full_disk_access: has_full_disk_access(),
         version: app.package_info().version.to_string(),
         semantic_ready: lumen_core::semantic::available(),
@@ -182,287 +178,192 @@ fn cancel_duplicates(state: State<AppState>) {
 }
 
 #[tauri::command]
-fn start_scan(app: AppHandle, state: State<AppState>) -> Res<()> {
-    run_scan(&app, &state)
+fn start_scan(app: AppHandle) {
+    schedule(&app, Job::Scan, false, true);
 }
 
-/// Clears a busy flag when dropped, so a panic or an early return can never
-/// leave Lumen thinking a scan or a reading pass is still running.
-struct Busy(Arc<AtomicBool>);
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+// Do not hold the scheduler lock during IPC, disk I/O or model inference.
+// Consumers ignore a snapshot if a more recent revision arrived first.
+fn change_tasks<T>(app: &AppHandle, change: impl FnOnce(&mut Tasks) -> T) -> T {
+    let state = app.state::<AppState>();
+    let (value, snapshot) = {
+        let mut tasks = state.tasks.lock().unwrap();
+        let value = change(&mut tasks);
+        tasks.revision += 1;
+        (value, tasks.clone())
+    };
+    if let Err(e) = app.emit("tasks://changed", snapshot) {
+        log::warn!("could not deliver indexing status: {e:?}");
     }
-}
-
-/// A scan that must see the current settings: when one is already running
-/// (with the old roots, exclusions or drives), run another right after it.
-/// Plain `run_scan` joined the running scan and the change was not indexed
-/// until the next launch.
-fn run_scan_fresh(app: &AppHandle, state: &AppState) -> Res<()> {
-    state.rescan.store(true, Ordering::SeqCst);
-    run_scan(app, state)
-}
-
-fn run_scan(app: &AppHandle, state: &AppState) -> Res<()> {
-    if state.scanning.swap(true, Ordering::SeqCst) {
-        return Ok(()); // already running; the UI is subscribed to its events
-    }
-    let busy = Busy(state.scanning.clone());
-    // This scan reads the settings as they are now: an earlier request for
-    // a fresh scan is answered by it.
-    state.rescan.store(false, Ordering::SeqCst);
-    let rescan = state.rescan.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    *state.cancel.lock().unwrap() = Some(cancel.clone());
-    let index = state.index.clone();
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("lumen-scan".into())
-        .spawn(move || {
-            let emitter = app.clone();
-            // Subscribe before enumerating. Restarting after a scan dropped
-            // queued changes to folders the walker had already visited.
-            restart_watcher(&app);
-            let cancel_sem = cancel.clone();
-            let result = lumen_core::scanner::scan_configured(
-                &index,
-                || app.state::<AppState>().config.lock().unwrap().clone(),
-                cancel,
-                |p| {
-                    let _ = emitter.emit("scan://progress", p);
-                },
-            );
-            drop(busy);
-            // Settings changed (or a drive came) while this scan ran: scan
-            // again with them instead of reading with the old ones.
-            // The UI keeps showing one scan: no "done" for this one, the next
-            // one's progress and result follow.
-            if rescan.swap(false, Ordering::SeqCst) {
-                let state = app.state::<AppState>();
-                // (A rebuild scans by itself once the index is wiped.)
-                if !state.rebuilding.load(Ordering::SeqCst) {
-                    if let Err(e) = run_scan(&app, &state) {
-                        let _ = app.emit("scan://error", e);
-                    }
-                }
-                return;
-            }
-            match result {
-                Ok(report) => {
-                    let _ = app.emit("scan://done", &report);
-                    // Warm the whole-index summaries while the user is still
-                    // reading the scan result, so Insights, Timeline and the
-                    // collections open instantly (they stay cached until the
-                    // index changes).
-                    if !report.cancelled {
-                        let warm = index.clone();
-                        let _ = std::thread::Builder::new().name("lumen-warm".into()).spawn(move || {
-                            pace::background_thread();
-                            let _ = warm.overview();
-                            let _ = warm.collections();
-                            let _ = warm.timeline(1);
-                        });
-                    }
-                    if !report.cancelled && index.content_search_enabled() {
-                        run_content(&app);
-                    } else if !report.cancelled {
-                        run_semantic(&app, cancel_sem);
-                    }
-                }
-                Err(e) => {
-                    let _ = app.emit("scan://error", e.to_string());
-                }
-            }
-        })
-        .map_err(err)?; // (the closure, and `busy` with it, is dropped on failure)
-    Ok(())
+    value
 }
 
 #[tauri::command]
-fn cancel_scan(state: State<AppState>) {
-    // Stopped means stopped: no queued scan or reading pass starts after.
-    state.rescan.store(false, Ordering::SeqCst);
-    state.reread.store(false, Ordering::SeqCst);
-    state.embed_pending.store(false, Ordering::SeqCst);
-    if let Some(c) = state.cancel.lock().unwrap().as_ref() {
-        c.store(true, Ordering::Relaxed);
-    }
-    if let Some(c) = state.read_cancel.lock().unwrap().as_ref() {
-        c.store(true, Ordering::Relaxed);
-    }
+fn cancel_scan(app: AppHandle) {
+    change_tasks(&app, Tasks::stop);
 }
 
-/// Read the words of new and changed documents, after a scan.
-fn run_content(app: &AppHandle) {
+fn schedule(app: &AppHandle, job: Job, fresh: bool, manual: bool) {
     let state = app.state::<AppState>();
-    if state.rebuilding.load(Ordering::SeqCst) || !state.index.content_search_enabled() {
-        return;
-    }
-    // Publish before checking the owner, which could finish at any time.
-    state.reread.store(true, Ordering::SeqCst);
-    if state.reading.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let busy = Busy(state.reading.clone());
-    state.reread.store(false, Ordering::SeqCst);
-    let reread = state.reread.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    *state.read_cancel.lock().unwrap() = Some(cancel.clone());
-    let index = state.index.clone();
-    let app = app.clone();
-    let _ = std::thread::Builder::new().name("lumen-content".into()).spawn(move || {
-        pace::background_thread();
-        let emitter = app.clone();
-        let r = index_content(&index, cancel.clone(), |p| {
-            let _ = emitter.emit("content://progress", p);
-        });
-        drop(busy);
-        match r {
-            Ok(report) => {
-                let _ = app.emit("content://done", &report);
+    let token = change_tasks(app, |tasks| {
+        if state.rebuilding.load(Ordering::SeqCst)
+            // A scan will schedule a pass over all newly committed rows.
+            // A watcher burst during enumeration need not start one per batch.
+            || (job != Job::Scan && tasks.scan.active())
+            || (job == Job::Content && !state.index.content_search_enabled())
+            || (job == Job::Semantic && !lumen_core::semantic::available())
+        {
+            return None;
+        }
+        tasks.request(job, fresh, manual)
+    });
+    let Some(mut cancel) = token else { return };
+    let handle = app.clone();
+    let spawn = std::thread::Builder::new().name(format!("lumen-{job:?}")).spawn(move || {
+        let state = handle.state::<AppState>();
+        loop {
+            let work = || -> anyhow::Result<Report> {
+                let progress = |p| change_tasks(&handle, |tasks| tasks.task(job).progress = Some(p));
+                match job {
+                    Job::Scan => {
+                        restart_watcher(&handle);
+                        lumen_core::scanner::scan_configured(
+                            &state.index,
+                            || state.config.lock().unwrap().clone(),
+                            cancel.clone(),
+                            |p| progress(Progress::Scan(p.clone())),
+                        ).map(Report::Scan)
+                    }
+                    Job::Content => {
+                        pace::background_thread();
+                        index_content(&state.index, cancel.clone(), |p| progress(Progress::Content(p.clone())))
+                            .map(Report::Content)
+                    }
+                    Job::Semantic => {
+                        pace::background_thread();
+                        index_semantic(&state.index, cancel.clone(), |p| progress(Progress::Semantic(p.clone())))
+                            .map(Report::Semantic)
+                    }
+                }
+            };
+            let report = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+                Ok(Ok(report)) => Some(report),
+                Ok(Err(e)) => { log::warn!("{job:?} indexing failed: {e}"); None }
+                Err(_) => { log::error!("{job:?} worker panicked"); None }
+            };
+            let next = change_tasks(&handle, |tasks| tasks.task(job).finish(report.clone()));
+            if let Some(token) = next {
+                cancel = token;
+                continue;
             }
-            Err(e) => log::warn!("content indexing failed: {e}"),
-        }
-        // A rapid off/on can queue a fresh pass while the cancelled reader
-        // drains. Manual cancellation already clears the pending request.
-        if reread.swap(false, Ordering::SeqCst) && index.content_search_enabled() {
-            run_content(&app);
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            match report {
+                Some(Report::Scan(r)) if !r.cancelled => {
+                    let warm = state.index.clone();
+                    let _ = std::thread::Builder::new().name("lumen-warm".into()).spawn(move || {
+                        pace::background_thread();
+                        let _ = warm.overview();
+                        let _ = warm.collections();
+                        let _ = warm.timeline(1);
+                    });
+                    let next = if state.index.content_search_enabled() { Job::Content } else { Job::Semantic };
+                    schedule(&handle, next, true, false);
+                }
+                Some(Report::Content(r)) if !r.cancelled => schedule(&handle, Job::Semantic, true, false),
+                _ => {}
+            }
             return;
-        }
-        // Vectors use the first lines of each file's text, so they come after.
-        if !cancel.load(Ordering::Relaxed) {
-            run_semantic(&app, cancel);
         }
     });
-}
-
-/// Embed new and changed files for semantic search, on the content thread.
-fn run_semantic(app: &AppHandle, mut cancel: Arc<AtomicBool>) {
-    if !lumen_core::semantic::available() {
-        return;
-    }
-    let state = app.state::<AppState>();
-    state.embed_pending.store(true, Ordering::SeqCst);
-    loop {
-        if state.rebuilding.load(Ordering::SeqCst) || state.embedding.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let busy = Busy(state.embedding.clone());
-        state.embed_pending.store(false, Ordering::SeqCst);
-        let r = index_semantic(&state.index, cancel.clone(), |p| {
-            let _ = app.emit("semantic://progress", p);
-        });
-        drop(busy);
-        match r {
-            Ok(report) => {
-                let _ = app.emit("semantic://done", &report);
-            }
-            Err(e) => log::warn!("semantic indexing failed: {e}"),
-        }
-        if !state.embed_pending.swap(false, Ordering::SeqCst) {
-            break;
-        }
-        if cancel.load(Ordering::Relaxed) {
-            // A new scan requested another pass while the old reader was
-            // draining. Its cancellation token belongs to that old pass.
-            cancel = Arc::new(AtomicBool::new(false));
-        }
+    if let Err(e) = spawn {
+        log::error!("cannot start {job:?}: {e}");
+        change_tasks(app, |tasks| tasks.task(job).spawn_failed());
     }
 }
 
 fn restart_watcher(app: &AppHandle) {
     let state = app.state::<AppState>();
-    // A scan that ends while the index is being rebuilt must not bring the
-    // watcher back on rows about to be wiped; the rebuild's scan starts it.
     if state.rebuilding.load(Ordering::SeqCst) {
         return;
     }
     let cfg = state.config.lock().unwrap().clone();
     let emitter = app.clone();
     let mut slot = state.watcher.lock().unwrap();
-    *slot = None; // stop the old stream first
-    match Watcher::start(&state.index, &cfg, move |batch| {
+    *slot = None;
+    // Subscribe before enumeration. The desktop owns all text/OCR work so
+    // even a file arriving via FSEvents respects Pause and Stop.
+    match Watcher::start_deferred(&state.index, &cfg, move |batch| {
         let rescan = batch.volumes_changed || batch.needs_rescan;
         let changed = batch.upserted > 0;
         let left = batch.content_left;
         let _ = emitter.emit("index://changed", batch);
-        if left && !rescan {
-            // A big folder moved in: the watcher read the first documents,
-            // a paced background pass reads the rest now instead of at the
-            // next scan (often the next launch).
-            run_content(&emitter);
-        } else if changed && !rescan && lumen_core::semantic::available() {
-            // A live text update invalidates the old vector. Keep model
-            // work off the watcher so new filesystem events can drain.
-            let app = emitter.clone();
-            std::thread::spawn(move || {
-                pace::background_thread();
-                run_semantic(&app, Arc::new(AtomicBool::new(false)));
-            });
-        }
         if rescan {
-            // Reconcile drive changes and gaps in the native event stream.
-            let app = emitter.clone();
+            let handle = emitter.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                let state = app.state::<AppState>();
-                let _ = run_scan_fresh(&app, &state);
+                schedule(&handle, Job::Scan, true, false);
             });
+        } else if changed {
+            schedule(&emitter, if left { Job::Content } else { Job::Semantic }, true, false);
         }
     }) {
         Ok(w) => *slot = Some(w),
         Err(e) => log::warn!("watcher failed to start: {e}"),
     }
+    change_tasks(app, |tasks| tasks.watch_failed = slot.is_none());
+}
+
+// Publish only a successfully saved copy. A failed thread launch after
+// saving is reported by the task snapshot, independently of the setting.
+fn save_config(state: &AppState, edit: impl FnOnce(&mut Config)) -> Res<Config> {
+    let mut running = state.config.lock().unwrap();
+    let mut cfg = running.clone();
+    edit(&mut cfg);
+    cfg.save(&state.config_path).map_err(err)?;
+    *running = cfg.clone();
+    Ok(cfg)
 }
 
 #[tauri::command(async)]
-fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>) -> Res<Config> {
-    let cfg = {
-        let mut cfg = state.config.lock().unwrap();
+fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: Option<bool>) -> Res<Config> {
+    let cfg = save_config(&state, |cfg| {
         cfg.roots = roots.into_iter().map(PathBuf::from).collect();
-        cfg.save(&state.config_path).map_err(err)?;
-        cfg.clone()
-    };
-    run_scan_fresh(&app, &state)?;
+        if only == Some(true) {
+            cfg.include_icloud = false;
+            cfg.include_cloud_storage = false;
+            cfg.include_external = false;
+        }
+    })?;
+    schedule(&app, Job::Scan, true, true);
     Ok(cfg)
 }
 
 #[tauri::command(async)]
 fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Res<Config> {
-    let cfg = {
-        let mut cfg = state.config.lock().unwrap();
-        cfg.excluded_paths = paths.into_iter().map(PathBuf::from).collect();
-        cfg.save(&state.config_path).map_err(err)?;
-        cfg.clone()
-    };
-    run_scan_fresh(&app, &state)?;
+    let cfg = save_config(&state, |cfg| cfg.excluded_paths = paths.into_iter().map(PathBuf::from).collect())?;
+    schedule(&app, Job::Scan, true, true);
     Ok(cfg)
 }
 
-/// Folder names and "*.ext" patterns to skip (v0.8).
 #[tauri::command(async)]
 fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<Config> {
-    let cfg = {
-        let mut cfg = state.config.lock().unwrap();
-        let mut names: Vec<String> = names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
-        names.dedup();
-        cfg.excluded_names = names;
-        cfg.save(&state.config_path).map_err(err)?;
-        cfg.clone()
-    };
-    run_scan_fresh(&app, &state)?;
+    let cfg = save_config(&state, |cfg| {
+        cfg.excluded_names = names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+        cfg.excluded_names.dedup();
+    })?;
+    schedule(&app, Job::Scan, true, true);
     Ok(cfg)
 }
 
-/// Pause or resume background reading (text, OCR, vectors).
-#[tauri::command]
-fn set_paused(app: AppHandle, on: bool) -> Option<Hold> {
+#[tauri::command(async)]
+fn set_paused(app: AppHandle, state: State<AppState>, on: bool) -> Res<Option<Hold>> {
+    save_config(&state, |cfg| cfg.background_paused = on)?;
     pace::set_paused(on);
     let h = pace::hold();
     let _ = app.emit("pace://hold", h);
-    h
+    Ok(h)
 }
 
 /// Searches to try after the first scan, from the user's own files.
@@ -483,15 +384,14 @@ async fn rebuild_index(app: AppHandle) -> Res<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
         state.rebuilding.store(true, Ordering::SeqCst);
-        for slot in [&state.cancel, &state.read_cancel, &state.dup_cancel] {
-            if let Some(c) = slot.lock().unwrap().as_ref() {
-                c.store(true, Ordering::Relaxed);
-            }
+        change_tasks(&handle, Tasks::stop);
+        if let Some(c) = state.dup_cancel.lock().unwrap().as_ref() {
+            c.store(true, Ordering::Relaxed);
         }
         *state.watcher.lock().unwrap() = None;
         // Let running passes notice the cancel and let go of the database.
         for _ in 0..200 {
-            if !state.scanning.load(Ordering::SeqCst) && !state.reading.load(Ordering::SeqCst) && !state.embedding.load(Ordering::SeqCst) {
+            if !state.tasks.lock().unwrap().active() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -504,7 +404,8 @@ async fn rebuild_index(app: AppHandle) -> Res<()> {
         reset?;
         // A scan still running (it did not stop in time) is followed by a
         // fresh one; before, the rebuild then scanned nothing at all.
-        run_scan_fresh(&handle, &state)
+        schedule(&handle, Job::Scan, true, true);
+        Ok(())
     })
     .await
     .map_err(err)?
@@ -696,12 +597,12 @@ fn set_options(
         }
         if cfg.content_search != running.content_search {
             state.index.set_content_search(cfg.content_search);
-            if !cfg.content_search {
-                state.reread.store(false, Ordering::SeqCst);
-                if let Some(cancel) = state.read_cancel.lock().unwrap().as_ref() {
-                    cancel.store(true, Ordering::Relaxed);
+            change_tasks(&app, |tasks| {
+                if !cfg.content_search {
+                    tasks.content.stop();
                 }
-            }
+                tasks.semantic.stop();
+            });
             let _ = app.emit("app://content-search", cfg.content_search);
         }
         *running = cfg.clone();
@@ -710,6 +611,7 @@ fn set_options(
     // Saved: now the changes take effect.
     if let Some(v) = ocr {
         use_ocr(v);
+        change_tasks(&app, |tasks| tasks.content.stop());
     }
     if let Some(v) = pause_on_battery {
         pace::set_pause_on_battery(v);
@@ -718,6 +620,7 @@ fn set_options(
     if let Some(v) = semantic {
         use_semantic(v);
         if !v {
+            change_tasks(&app, |tasks| tasks.semantic.stop());
             let _ = lumen_core::semantic::clear_vectors(&state.index);
         }
     }
@@ -744,12 +647,7 @@ fn set_options(
         || ocr.is_some()
         || semantic == Some(true)
     {
-        // The setting is saved and in effect: a scan that cannot start now
-        // (one already running is queued) must not report the change as
-        // failed, or the UI would turn back a switch that did change.
-        if let Err(e) = run_scan_fresh(&app, &state) {
-            log::warn!("rescan after a settings change did not start: {e}");
-        }
+        schedule(&app, Job::Scan, true, true);
     }
     Ok(cfg)
 }
@@ -1144,8 +1042,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "show" => show_main(app),
             "quick" => toggle_quick(app),
             "rescan" => {
-                let state = app.state::<AppState>();
-                let _ = run_scan(app, &state);
+                schedule(app, Job::Scan, false, true);
             }
             "quit" => app.exit(0),
             _ => {}
@@ -1218,6 +1115,7 @@ fn main() {
             use_ocr(config.ocr);
             use_semantic(config.semantic);
             pace::set_pause_on_battery(config.pause_on_battery);
+            pace::set_paused(config.background_paused);
             // A damaged index is set aside and rebuilt rather than failing to launch.
             // A Lumen that is still quitting may hold the file for a moment.
             let mut tries = 0;
@@ -1249,17 +1147,10 @@ fn main() {
                 config: Mutex::new(config),
                 system_language: UiLanguage::from_locale(&locale),
                 config_path,
-                scanning: Arc::new(AtomicBool::new(false)),
-                cancel: Mutex::new(None),
+                tasks: Mutex::new(Tasks::default()),
                 watcher: Mutex::new(None),
-                reading: Arc::new(AtomicBool::new(false)),
-                read_cancel: Mutex::new(None),
                 dup_cancel: Mutex::new(None),
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
-                embedding: Arc::new(AtomicBool::new(false)),
-                embed_pending: AtomicBool::new(false),
-                rescan: Arc::new(AtomicBool::new(false)),
-                reread: Arc::new(AtomicBool::new(false)),
                 rebuilding: AtomicBool::new(false),
                 rebuilt: AtomicBool::new(rebuilt),
             });
@@ -1337,8 +1228,7 @@ fn main() {
                 // Returning user: watch live, and catch up on whatever changed
                 // while Lumen was closed with a quiet incremental scan.
                 let handle = app.handle().clone();
-                let state = handle.state::<AppState>();
-                let _ = run_scan(&handle, &state);
+                schedule(&handle, Job::Scan, false, false);
             }
             Ok(())
         })
