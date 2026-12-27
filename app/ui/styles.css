@@ -351,6 +351,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .row .snip b { flex: none; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; padding: 1px 5px; border-radius: 4px; color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .row .snip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .snip mark { background: color-mix(in srgb, var(--accent-2) 22%, transparent); color: var(--text); border-radius: 3px; padding: 0 1px; }
+.row .sem-explain { margin-top: 3px; display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .sem-explain b { flex: none; color: #c08bff; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; }
+.row .sem-explain span { overflow: hidden; text-overflow: ellipsis; }
 
 /* Files on an unplugged drive */
 .row.offline .tile, .row.offline .name > :not(.badge), .row.offline .path { opacity: .72; }

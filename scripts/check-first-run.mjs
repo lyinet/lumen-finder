@@ -111,7 +111,9 @@ for (const lang of ['en', 'zh', 'zh-TW']) {
   assert.equal(scanLabel({ phase: 'waiting' }), T.scan_wait)
   assert.ok(scanLabel({ ...first.scan.progress, phase: 'finishing' }).includes(T.scan_finishing))
   assert.ok(taskView(reading.tasks, 'battery').line.includes(T.hold.battery))
-  assert.ok(taskView(reading.tasks).line.includes(T.bg_ocr('80', (320).toLocaleString(lang))))
+  const ocr = reading.tasks.content.progress
+  assert.ok(ocr.images_done > 0 && ocr.images_done <= ocr.images_total)
+  assert.ok(taskView(reading.tasks).line.includes(T.bg_ocr(String(ocr.images_done), Number(ocr.images_total).toLocaleString(lang))))
   assert.ok(taskView(learning.tasks).line.includes('128/'))
   assert.equal(taskView(stopped.tasks).line, T.bg_stopped)
   const failed = { status: 'failed', id: 1 }

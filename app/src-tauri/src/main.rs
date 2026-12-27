@@ -253,6 +253,18 @@ fn start_scan(app: AppHandle) {
     schedule(&app, Job::Scan, false, true);
 }
 
+/// Retry only the failed background stage. A scan retry still rebuilds the
+/// scope first, while content and semantic retries reuse the current rows.
+#[tauri::command]
+fn retry_indexing(app: AppHandle, stage: String) {
+    let job = match stage.as_str() {
+        "content" => Job::Content,
+        "semantic" => Job::Semantic,
+        _ => Job::Scan,
+    };
+    schedule(&app, job, true, true);
+}
+
 // Do not hold the scheduler lock during IPC, disk I/O or model inference.
 // Consumers ignore a snapshot if a more recent revision arrived first.
 fn change_tasks<T>(app: &AppHandle, change: impl FnOnce(&mut Tasks) -> T) -> T {
@@ -1644,6 +1656,7 @@ fn main() {
             duplicates,
             cancel_duplicates,
             start_scan,
+            retry_indexing,
             cancel_scan,
             set_roots,
             set_excluded,

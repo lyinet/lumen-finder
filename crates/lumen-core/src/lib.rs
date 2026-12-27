@@ -31,7 +31,7 @@ pub use kind::Kind;
 pub use scanner::{scan, scan_roots, ScanPhase, ScanProgress, ScanReport};
 pub use search::{SearchRequest, SearchResponse, Sort};
 pub use semantic::{
-    index_semantic, semantic_search, set_embed_helper, set_embedder, Embedder, SemanticHit, SemanticProgress,
+    index_semantic, semantic_search, set_embed_helper, set_embedder, Embedder, SemanticEvidence, SemanticHit, SemanticProgress,
     SemanticReport, SemanticRequest, SemanticResponse,
 };
 pub use timeline::{KindCount, MonthStat};

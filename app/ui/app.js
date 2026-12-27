@@ -77,7 +77,7 @@ const state = {
   view: 'search', home: '', snapshot: null, scanning: false,
   query: '', kinds: new Set(), sort: 'relevance',
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, seq: 0,
-  semantic: false, learning: null, collection: null, customCollection: null,
+  semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
   savedSearches: [], userCollections: [],
 }
@@ -141,16 +141,26 @@ const volName = p => (p.match(/^\/Volumes\/([^/]+)/) || [])[1]
 function rowHTML(f, terms = [], i = 0, extra = '') {
   const vol = f.offline ? volName(f.path) : null
   const searchRow = state.view === 'search'
-  const label = T.aria_file_result(f.name, shortPath(f.parent))
+  const evidence = state.semantic ? semanticExplanation(f) : ''
+  const label = T.aria_file_result(f.name, shortPath(f.parent)) + (evidence ? ` · ${T.sem_why} ${evidence}` : '')
   const offlineLabel = vol ? ` · ${T.offline_tip(vol)}` : ''
   const id = searchRow ? `id="result-${i}"` : ''
   const sub = f.snippet
     ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${highlight(f.snippet, terms)}</span></div>`
+    : evidence
+      ? `<div class="sem-explain"><b>${T.sem_why}</b><span>${esc(evidence)}</span></div>`
     : `<div class="path"><span>${esc(shortPath(f.parent))}</span></div>`
-  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${vol ? ` title="${esc(T.offline_tip(vol))}"` : ''}${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
+  const title = vol ? T.offline_tip(vol) : evidence
+  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${highlight(f.name, terms)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
     <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${ago(f.mtime)}</div>${extra}</div>`
+}
+
+function semanticExplanation(file) {
+  const evidence = file?.evidence
+  if (!evidence || !Number.isFinite(Number(evidence.semantic)) || !Number.isFinite(Number(evidence.keyword))) return ''
+  return T.sem_evidence(Math.round(Number(evidence.semantic) * 100), Math.round(Number(evidence.keyword) * 100))
 }
 
 /** The cloud service a file is synced by (v0.9): a cloud badge with the
@@ -457,7 +467,10 @@ function bindEmptyState(root, stateInfo) {
   root.querySelector('.sem-try')?.addEventListener('click', () => toggleSemantic(true))
   root.querySelectorAll('[data-empty-action]').forEach(button => button.onclick = () => {
     const action = button.dataset.emptyAction
-    if (action === 'start-scan' || action === 'retry' || action === 'retry-index') return startScan()
+    const stage = stateInfo.id.startsWith('semantic') ? 'semantic' : stateInfo.id === 'content-error' || stateInfo.id === 'content-pending' ? 'content' : 'scan'
+    if (action === 'start-scan') return startScan()
+    if (action === 'retry') return stateInfo.id === 'search-error' ? runSearch(true) : retryIndexing(stage)
+    if (action === 'retry-index') return retryIndexing(stage)
     if (action === 'grant-access') return grantFda()
     if (action === 'choose-folder' || action === 'settings') return go('settings')
     if (action === 'progress') {
@@ -1377,8 +1390,10 @@ function setLive(snap) {
   $('#task-stop').textContent = T.bg_stop
   $('#task-stop').setAttribute('aria-label', T.bg_stop)
   $('#task-stop').hidden = !view.busy || view.stopping
-  $('#task-retry').textContent = state.tasks?.stopped ? T.bg_continue : T.retry
-  $('#task-retry').setAttribute('aria-label', state.tasks?.stopped ? T.bg_continue : T.retry)
+  state.retryJob = view.retryJob || 'scan'
+  const retryLabel = state.tasks?.stopped ? T.bg_continue : state.retryJob === 'content' ? T.retry_content : state.retryJob === 'semantic' ? T.retry_semantic : T.retry
+  $('#task-retry').textContent = retryLabel
+  $('#task-retry').setAttribute('aria-label', retryLabel)
   $('#task-retry').hidden = !view.retry
   drawBg(view)
   if ($('#dn-status')) $('#dn-status').textContent = view.line
@@ -1440,6 +1455,12 @@ async function startScan() {
   if (state.snapshot?.config.scope_needs_review) { go('settings'); toast(T.scope_warning); return }
   try { await api.startScan(); await syncStatus() }
   catch { toast(T.scan_err, { label: T.retry, run: startScan }) }
+}
+
+async function retryIndexing(stage = 'scan') {
+  if (state.snapshot?.config.scope_needs_review) { go('settings'); toast(T.scope_warning); return }
+  try { await api.retryIndexing(stage); await syncStatus() }
+  catch { toast(T.action_error, { label: T.retry, run: () => retryIndexing(stage) }) }
 }
 
 // Coalesce watcher bursts. Do not reset an open month to the first page
@@ -1719,7 +1740,7 @@ async function boot() {
   $('#rescan').onclick = startScan
   $('#task-pause').onclick = pauseWork
   $('#task-stop').onclick = stopWork
-  $('#task-retry').onclick = startScan
+  $('#task-retry').onclick = () => retryIndexing(state.retryJob)
   await api.on('tasks://changed', receiveTasks)
   await api.on('index://damaged', () => toast(T.index_damaged, { label: T.rebuild, run: rebuild }))
   await api.on('pace://hold', hld => { holdRevision++; state.hold = hld || null; setLive(state.snapshot) })

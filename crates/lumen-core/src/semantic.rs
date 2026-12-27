@@ -405,13 +405,16 @@ pub fn index_semantic(
     } else {
         ("NULL", "")
     };
+    // Empty vectors are failed attempts. Keep them out of the usable count,
+    // but include them in the next semantic pass so Retry can recover a
+    // transient model/helper failure.
     let jobs: Vec<(Version, String, String, Option<String>)> = {
         let mut stmt = conn.prepare(&format!(
             "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.name, f.parent, {body}
              FROM files f
              LEFT JOIN {table} v ON v.id = f.id
              {join}
-             WHERE f.stamp IS NOT NULL AND (v.id IS NULL OR v.mtime <> f.mtime OR v.size <> f.size)
+             WHERE f.stamp IS NOT NULL AND (v.id IS NULL OR length(v.vec) = 0 OR v.mtime <> f.mtime OR v.size <> f.size)
              ORDER BY f.mtime DESC",
         ))?;
         let rows = stmt.query_map([], |r| Ok((Version::from_row(r)?, r.get(6)?, r.get(7)?, r.get(8)?)))?;
@@ -527,6 +530,17 @@ pub struct SemanticHit {
     /// Hybrid relevance, 0–1. It combines local semantic similarity with
     /// title and folder keyword evidence.
     pub score: f32,
+    /// Auditable components of `score`. These are numeric signals only, so
+    /// the response never returns extracted document or OCR text.
+    pub evidence: SemanticEvidence,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticEvidence {
+    /// Cosine similarity from the on-device language model, before blending.
+    pub semantic: f32,
+    /// Title, pinyin and folder evidence from the local index, before blending.
+    pub keyword: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -556,12 +570,31 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 const SEMANTIC_CACHE_BYTES: i64 = 32 * 1024 * 1024;
 const STREAM_SCORE_WINDOW: usize = 512;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct ScoreCandidate {
     score: f32,
+    semantic: f32,
+    keyword: f32,
     rank: (u8, usize),
     mtime: i64,
     id: i64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScoredHit {
+    score: f32,
+    semantic: f32,
+    keyword: f32,
+    id: i64,
+}
+
+impl PartialEq for ScoreCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.score.total_cmp(&other.score) == std::cmp::Ordering::Equal
+            && self.rank == other.rank
+            && self.mtime == other.mtime
+            && self.id == other.id
+    }
 }
 
 impl Eq for ScoreCandidate {}
@@ -663,7 +696,7 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
         };
         *cache = Some(Cache { key, cacheable, rows });
     }
-    let mut scored: Vec<(f32, i64)> = if cacheable {
+    let mut scored: Vec<ScoredHit> = if cacheable {
         let scores = cache
             .as_ref()
             .unwrap()
@@ -680,7 +713,7 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
                 }
                 let keyword = words.keyword_score(name, name_py, parent);
                 let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
-                (score >= MIN_SCORE).then_some((score, *id))
+                (score >= MIN_SCORE).then_some(ScoredHit { score, semantic, keyword, id: *id })
             })
             .collect();
         drop(cache);
@@ -723,7 +756,14 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
             if score < MIN_SCORE {
                 continue;
             }
-            let candidate = std::cmp::Reverse(ScoreCandidate { score, rank: words.rank(&name, &name_py, &parent), mtime, id });
+            let candidate = std::cmp::Reverse(ScoreCandidate {
+                score,
+                semantic,
+                keyword,
+                rank: words.rank(&name, &name_py, &parent),
+                mtime,
+                id,
+            });
             if best.len() < window {
                 best.push(candidate);
             } else if candidate < *best.peek().unwrap() {
@@ -731,15 +771,17 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
                 best.push(candidate);
             }
         }
-        best.into_iter().map(|std::cmp::Reverse(c)| (c.score, c.id)).collect()
+        best.into_iter()
+            .map(|std::cmp::Reverse(c)| ScoredHit { score: c.score, semantic: c.semantic, keyword: c.keyword, id: c.id })
+            .collect()
     };
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
 
     // Finish a tie even when it crosses the page boundary. Use the same
     // title/pinyin/folder evidence as keyword search, then recency and id.
     let mut top = Vec::new();
     let mut get = conn.prepare("SELECT name, name_py, parent, mtime FROM files WHERE id = ?1")?;
-    for group in scored.chunk_by(|a, b| a.0 == b.0) {
+    for group in scored.chunk_by(|a, b| a.score == b.score) {
         if top.len() >= limit {
             break;
         }
@@ -748,20 +790,28 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
             continue;
         }
         let mut ties = Vec::with_capacity(group.len());
-        for &(_, id) in group {
-            ties.push(get.query_row([id], |row| {
+        for hit in group {
+            ties.push(get.query_row([hit.id], |row| {
                 let rank = words.rank(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?, &row.get::<_, String>(2)?);
-                Ok((rank, std::cmp::Reverse(row.get::<_, i64>(3)?), id))
+                Ok((rank, std::cmp::Reverse(row.get::<_, i64>(3)?), *hit))
             })?);
         }
-        ties.sort_unstable();
+        ties.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.id.cmp(&b.2.id))
+        });
         let remaining = limit - top.len();
-        top.extend(ties.into_iter().take(remaining).map(|(_, _, id)| (group[0].0, id)));
+        top.extend(ties.into_iter().take(remaining).map(|(_, _, hit)| hit));
     }
     let mut get = conn.prepare(&format!("SELECT {} FROM files f WHERE f.id = ?1", FileRecord::COLS))?;
     let mut hits = Vec::with_capacity(top.len());
-    for (score, id) in top {
-        hits.push(SemanticHit { file: get.query_row([id], FileRecord::from_row)?, score });
+    for hit in top {
+        hits.push(SemanticHit {
+            file: get.query_row([hit.id], FileRecord::from_row)?,
+            score: hit.score,
+            evidence: SemanticEvidence { semantic: hit.semantic, keyword: hit.keyword },
+        });
     }
     Ok(SemanticResponse { hits, indexed, took_us: started.elapsed().as_micros() as u64 })
 }
@@ -806,7 +856,7 @@ mod tests {
     fn streaming_window_keeps_highest_scores() {
         let mut best = std::collections::BinaryHeap::new();
         for (id, score) in [(1, 0.31), (2, 0.91), (3, 0.72), (4, 0.99)] {
-            let candidate = std::cmp::Reverse(ScoreCandidate { score, rank: (0, 0), mtime: 0, id });
+            let candidate = std::cmp::Reverse(ScoreCandidate { score, semantic: score, keyword: 0.0, rank: (0, 0), mtime: 0, id });
             if best.len() < 2 {
                 best.push(candidate);
             } else if candidate < *best.peek().unwrap() {

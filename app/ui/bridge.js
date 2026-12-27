@@ -32,6 +32,7 @@ function realBridge() {
     duplicates: () => invoke('duplicates'),
     cancelDuplicates: () => invoke('cancel_duplicates'),
     startScan: () => invoke('start_scan'),
+    retryIndexing: stage => invoke('retry_indexing', { stage }),
     cancelScan: () => invoke('cancel_scan'),
     setRoots: (roots, only = false) => invoke('set_roots', { roots, only }),
     setExcluded: paths => invoke('set_excluded', { paths }),
@@ -151,6 +152,8 @@ function mockBridge() {
   const previewPaused = location.hash.includes('paused')
   let fdaChecks = 0
   let dupStop = false, dupRevision = 0, dupGroups = []
+  let contentFailures = location.hash.includes('ocr-fail-once') ? 1 : 0
+  let semanticFailures = location.hash.includes('semantic-fail-once') ? 1 : 0
   const listeners = {}
   const COLS = [['invoices', /发票|invoice|收据/i], ['contracts', /合同|协议|contract/i], ['ids', /证件|护照|passport|身份证/i], ['screenshots', /^(Screenshot|截屏)/], ['resumes', /简历|resume/i]]
   // Keep the preview preferences across reloads. The language and text
@@ -266,15 +269,21 @@ function mockBridge() {
     if (content && !opts.content_search) return background('semantic')
     if (!content && !opts.semantic) return
     const total = content ? 1200 : indexed, images = content && opts.ocr ? 320 : 0
+    const fail = content ? contentFailures-- > 0 : semanticFailures-- > 0
     const p = { done: 0, total, images_total: images, images_done: 0, finished: false }
     begin(key, p)
     timer = setInterval(() => {
       if (hold()) return
       p.done = Math.min(total, p.done + (content ? 80 : 128))
-      p.images_done = Math.max(0, p.done - (total - images))
+      p.images_done = images ? Math.min(images, Math.floor(p.done * images / total)) : 0
       if (p.done < total) { publish(); return }
       clearInterval(timer)
-      finish(key, { cancelled: false, failed: 0, ...(content ? { read: total, with_text: total } : { embedded: total }) })
+      const failed = fail ? content ? 2 : 3 : 0
+      finish(key, {
+        cancelled: false,
+        failed,
+        ...(content ? { read: total, with_text: total - failed, ocr_failed: fail && opts.ocr ? 2 : 0 } : { embedded: total - failed }),
+      })
       if (content) background('semantic')
     }, 120)
   }
@@ -312,6 +321,18 @@ function mockBridge() {
       if (tasks[key].status === 'running') finish(key, { cancelled: true, files: indexed })
     }
     publish()
+  }
+
+  function retryIndexing(stage = 'scan') {
+    clearInterval(timer)
+    tasks.stopped = false
+    if (stage === 'scan') return startScan()
+    for (const key of ['content', 'semantic']) {
+      if (tasks[key].status === 'running') finish(key, { cancelled: true })
+    }
+    if (stage === 'content' && opts.content_search) return background('content')
+    if (stage === 'semantic' && opts.semantic) return background('semantic')
+    throw 'unavailable'
   }
 
   function query(req) {
@@ -365,6 +386,13 @@ function mockBridge() {
   ]
   const DATES = { 2025: /DJI_0032|niseko|小樽|札幌|ski-rental/, 去年: /DJI_0032|niseko|小樽|札幌|ski-rental|冬季/ }
   const vec = t => CONCEPTS.map(([re, w]) => re.test(t) ? w : 0)
+  const keywordEvidence = (terms, file) => {
+    if (!terms.length) return 0
+    const name = file.name.toLowerCase(), parent = file.parent.toLowerCase()
+    const values = terms.map(term => name.includes(term) ? .82 : parent.includes(term) ? .30 : 0)
+    const best = Math.max(...values), average = values.reduce((a, n) => a + n, 0) / values.length
+    return Math.min(1, best * .65 + average * .35)
+  }
   function semantic(req) {
     if (!opts.semantic) return { hits: [], indexed: 0, took_us: 0 }
     const { terms, matchKind, matchFilters, compare } = previewSearch(req)
@@ -378,9 +406,12 @@ function mockBridge() {
       const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext} ${body}`
       const v = vec(text), n = Math.hypot(...v)
       if (!n) continue
-      let s = v.reduce((a, x, i) => a + x * qv[i], 0) / (n * qn)
-      for (const [w, re] of Object.entries(DATES)) if (query.includes(w) && re.test(f.name)) s += .08
-      if (s > .58) hits.push({ ...f, text: undefined, ocr: undefined, score: Math.min(.97, s * .93) })
+      let meaning = v.reduce((a, x, i) => a + x * qv[i], 0) / (n * qn)
+      for (const [w, re] of Object.entries(DATES)) if (query.includes(w) && re.test(f.name)) meaning += .08
+      meaning = Math.min(1, meaning)
+      const keyword = keywordEvidence(terms, f)
+      const score = Math.min(.97, meaning * .75 + keyword * .25)
+      if (score >= .30) hits.push({ ...f, text: undefined, ocr: undefined, score, evidence: { semantic: meaning, keyword } })
     }
     hits.sort((a, b) => b.score - a.score || compare(a, b))
     return { hits: hits.slice(0, req.limit || 40), indexed: files.length, took_us: Math.round((performance.now() - t0) * 1000) + 9000 }
@@ -427,6 +458,7 @@ function mockBridge() {
       return { revision: ++dupRevision, groups: dupGroups.slice() }
     },
     startScan: async () => startScan(),
+    retryIndexing: async stage => retryIndexing(stage),
     cancelScan: async () => cancelScan(),
     trashDuplicates: async (revision, choices) => {
       await new Promise(r => setTimeout(r, 350))

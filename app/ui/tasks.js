@@ -39,14 +39,20 @@ export function taskView(tasks, hold, config = {}) {
   if (content?.status === 'failed' && config.content_search !== false) errors.push(T.bg_read_error)
   if (semantic?.status === 'failed' && config.semantic !== false) errors.push(T.bg_model_error)
   if (watch_failed) errors.push(T.bg_watch_error)
-  if (content?.report?.failed && !content.report.cancelled && config.content_search !== false)
-    errors.push(T.bg_read_failed(fmt(content.report.failed)))
+  const contentFailed = Math.max(0, (content?.report?.failed || 0) - (content?.report?.ocr_failed || 0))
+  if (contentFailed && !content.report.cancelled && config.content_search !== false)
+    errors.push(T.bg_read_failed(fmt(contentFailed)))
+  if (content?.report?.ocr_failed && !content.report.cancelled && config.content_search !== false)
+    errors.push(T.bg_ocr_failed(fmt(content.report.ocr_failed)))
   if (semantic?.report?.failed && !semantic.report.cancelled && config.semantic !== false)
     errors.push(T.bg_model_failed(fmt(semantic.report.failed)))
   const interrupted = stopped || scan?.report?.cancelled
+  const contentError = config.content_search !== false && (content?.status === 'failed' || content?.report?.failed)
+  const semanticError = config.semantic !== false && (semantic?.status === 'failed' || semantic?.report?.failed)
+  const retryJob = scan?.status === 'failed' || interrupted ? 'scan' : contentError ? 'content' : semanticError ? 'semantic' : null
   if (stopping) details.unshift(T.bg_stopping)
   else if (interrupted) details.unshift(T.bg_stopped)
   const line = [...errors, ...details].join(' · ')
   return { scanning, reading, learning, busy, stopping, line, error: !!errors.length,
-    retry: !busy && (interrupted || !!errors.length), background: reading || learning }
+    retry: !busy && (interrupted || !!errors.length), retryJob, background: reading || learning }
 }

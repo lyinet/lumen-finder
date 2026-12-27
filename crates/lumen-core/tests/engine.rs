@@ -271,7 +271,7 @@ fn failed_ocr_is_reported_and_the_same_image_is_retryable() {
     scan(&index, &cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     set_ocr_helper(Some(helper.clone()));
     let failed = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
-    assert_eq!((failed.read, failed.failed), (1, 1));
+    assert_eq!((failed.read, failed.failed, failed.ocr_failed), (1, 1, 1));
     assert_eq!(index.content(1).unwrap(), None);
 
     fs::write(&helper, "#!/bin/sh\necho '发票识别结果'\n".as_bytes()).unwrap();

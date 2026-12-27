@@ -114,6 +114,10 @@ pub struct ContentReport {
     pub read: u64,
     pub with_text: u64,
     pub failed: u64,
+    /// Failed jobs whose input required Vision OCR. This is a subset of
+    /// `failed`, so the desktop can explain OCR-specific recovery without
+    /// exposing the extracted text.
+    pub ocr_failed: u64,
     pub elapsed_ms: u64,
     pub cancelled: bool,
     /// Documents this (watcher) pass left for a background pass: more were
@@ -132,7 +136,7 @@ pub fn index_content(
     }
     let mut conn = index.writer()?;
     if !precompose_text_once(&mut conn, &cancel)? {
-        return Ok(ContentReport { read: 0, with_text: 0, failed: 0, elapsed_ms: 0, cancelled: true, left: false });
+        return Ok(ContentReport { read: 0, with_text: 0, failed: 0, ocr_failed: 0, elapsed_ms: 0, cancelled: true, left: false });
     }
     let mut report = index_pending(
         &mut conn,
@@ -458,7 +462,7 @@ pub(crate) fn index_pending(
         conn.execute("DELETE FROM temp.lumen_touched", [])?;
     }
     let total = jobs.len() as u64;
-    let mut report = ContentReport { read: 0, with_text: 0, failed: 0, elapsed_ms: 0, cancelled: false, left };
+    let mut report = ContentReport { read: 0, with_text: 0, failed: 0, ocr_failed: 0, elapsed_ms: 0, cancelled: false, left };
     let images_total = jobs.iter().filter(|job| is_ocr_job(job)).count() as u64;
     let mut progress = ContentProgress {
         done: 0, total, images_done: 0, images_total, current: String::new(), finished: jobs.is_empty(),
@@ -509,16 +513,18 @@ pub(crate) fn index_pending(
                         continue;
                     }
                 }
-                let (text, failed, by_ocr) = match extract_marked_with_ocr(
+                let mut by_ocr = false;
+                let (text, failed) = match extract_marked_with_ocr(
                     Path::new(&job.version.path),
                     &job.ext,
                     &cancel,
                     ocr_enabled.load(Ordering::Acquire),
+                    &mut by_ocr,
                 ) {
-                    Ok((t, o)) => (t, false, o),
+                    Ok(t) => (t, false),
                     Err(e) => {
                         log::warn!("content extraction failed for {}: {e:#}", job.version.path);
-                        (None, true, false)
+                        (None, true)
                     }
                 };
                 // Cut short: not a failure, and not "no text" either. Leave
@@ -553,14 +559,16 @@ pub(crate) fn index_pending(
     let mut pending = Vec::new();
     let mut last_tick = Instant::now() - Duration::from_secs(1);
     for item in out_rx.iter() {
-        if let Extraction::Read { text, failed, .. } = &item.1 {
+        if let Extraction::Read { text, failed, by_ocr } = &item.1 {
             report.read += 1;
-            if images_total > 0 && Path::new(&item.0.path).extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+            let ocr_job = Path::new(&item.0.path).extension().and_then(|e| e.to_str()).is_some_and(|ext| {
                 OCR_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
-            }) {
+            });
+            if images_total > 0 && ocr_job {
                 progress.images_done += 1;
             }
             report.failed += u64::from(*failed);
+            report.ocr_failed += u64::from(*failed && *by_ocr);
             report.with_text += u64::from(text.as_ref().is_some_and(|s| !s.is_empty()));
         }
         progress.current.clone_from(&item.0.path);
@@ -657,7 +665,9 @@ pub fn extract_cancellable(path: &Path, ext: &str, cancel: &AtomicBool) -> Resul
 
 /// `extract_cancellable`, plus whether the text came from OCR.
 fn extract_marked(path: &Path, ext: &str, cancel: &AtomicBool) -> Result<(Option<String>, bool)> {
-    extract_marked_with_ocr(path, ext, cancel, true)
+    let mut by_ocr = false;
+    let text = extract_marked_with_ocr(path, ext, cancel, true, &mut by_ocr)?;
+    Ok((text, by_ocr))
 }
 
 fn extract_marked_with_ocr(
@@ -665,12 +675,12 @@ fn extract_marked_with_ocr(
     ext: &str,
     cancel: &AtomicBool,
     ocr_enabled: bool,
-) -> Result<(Option<String>, bool)> {
+    by_ocr: &mut bool,
+) -> Result<Option<String>> {
     // A file that is only in the cloud (iCloud, Dropbox, OneDrive …): opening
     // it would make macOS download it. Lumen never does that to read words.
     anyhow::ensure!(crate::index::is_local(path), "not downloaded to this Mac");
     let ext = ext.to_ascii_lowercase();
-    let mut by_ocr = false;
     let raw = match ext.as_str() {
         "txt" | "md" | "markdown" | "org" | "rst" | "tex" | "csv" | "tsv" => read_text(path)?,
         "rtf" => strip_rtf(&read_text(path)?),
@@ -686,20 +696,20 @@ fn extract_marked_with_ocr(
         "pdf" => {
             let t = pdf_text(path).unwrap_or_default();
             if ocr_enabled && t.trim().chars().count() < SCANNED_PDF_CHARS && ocr_helper().is_some() {
-                by_ocr = true;
+                *by_ocr = true;
                 ocr(path, cancel)?
             } else {
                 t
             }
         }
         e if OCR_EXTS.contains(&e) => {
-            by_ocr = true;
+            *by_ocr = true;
             ocr(path, cancel)?
         }
-        _ => return Ok((None, false)),
+        _ => return Ok(None),
     };
     let text = normalize(&raw);
-    Ok(if text.is_empty() { (None, by_ocr) } else { (Some(text), by_ocr) })
+    Ok((!text.is_empty()).then_some(text))
 }
 
 fn read_text(path: &Path) -> Result<String> {
