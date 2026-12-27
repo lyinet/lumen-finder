@@ -11,9 +11,15 @@ export function rovingTabIndex(count, selected) {
 }
 
 export function keyboardAction({ key, metaKey = false, ctrlKey = false, shiftKey = false }, {
-  hasSelection = false, hasQuery = false, targetIsSearch = false, cursorAtStart = false, quick = false,
+  hasSelection = false, hasQuery = false, targetIsSearch = false, targetIsControl = false, cursorAtStart = false, quick = false,
 } = {}) {
   if (key === 'Escape') return hasQuery ? 'clear-query' : 'close'
+  if (targetIsControl) return null
+  // Home and End move within the text field while it owns focus. A focused
+  // result is a roving list item, so those keys can jump to the first or last
+  // result without stealing normal text-editing behavior.
+  if (key === 'Home' && !targetIsSearch && hasSelection) return 'first'
+  if (key === 'End' && !targetIsSearch && hasSelection) return 'last'
   if (key === 'ArrowDown' || (ctrlKey && key.toLowerCase() === 'n')) return 'next'
   if (key === 'ArrowUp' || (ctrlKey && key.toLowerCase() === 'p')) return 'previous'
   if (key === ' ' && hasSelection && (!targetIsSearch || !hasQuery || shiftKey || cursorAtStart)) return 'preview'

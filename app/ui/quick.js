@@ -10,9 +10,11 @@ import { keyboardAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
-const q = $('#qq'), list = $('#ql'), foot = $('#qfoot')
+const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
 const ROWS = 8
-let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null
+let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
+const hidePreviewError = () => { qerror.hidden = true; qerror.innerHTML = '' }
+const clearPreviewError = () => { previewError = null; hidePreviewError() }
 
 // Set the default English affordance before native listeners and snapshot
 // IPC complete. The localized value is applied again once the snapshot lands.
@@ -49,6 +51,7 @@ function row(f, terms, i) {
 
 function draw() {
   const terms = termsForHighlight(q.value)
+  hidePreviewError()
   if (!hits.length) {
     const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query: q.value })
     if (stateInfo) {
@@ -64,8 +67,14 @@ function draw() {
     if (!stateInfo && q.value.trim()) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
     q.removeAttribute('aria-activedescendant')
   } else {
+    const failed = previewError?.path === hits[sel]?.path
     list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, terms, i)).join('')
     q.setAttribute('aria-activedescendant', `quick-result-${sel}`)
+    if (failed) {
+      qerror.innerHTML = `<b>${T.preview_error_title}</b><span>${T.preview_error_sub}</span><button id="quick-preview-retry">${T.preview_retry}</button>`
+      qerror.hidden = false
+      $('#quick-preview-retry').addEventListener('click', () => { previewError = null; openSel(false, true) })
+    }
   }
   foot.innerHTML = hits.length
     ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
@@ -84,6 +93,7 @@ function fit() {
 
 async function run() {
   const my = ++seq, query = q.value.trim()
+  clearPreviewError()
   try {
     if (!query) {
       const r = await api.recent(6)
@@ -97,6 +107,7 @@ async function run() {
   } catch {
     if (my !== seq) return
     hits = []; total = 0; sel = 0
+    hidePreviewError()
     q.removeAttribute('aria-activedescendant')
     list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
     $('#quick-retry').onclick = run
@@ -115,26 +126,38 @@ async function openSel(reveal, preview = false) {
     if (preview) await api.quickLook(f.path)
     else if (reveal) await api.reveal(f.path)
     else await api.open(f.path)
+    previewError = null
+    if (preview) draw()
     if (!preview) hide()
-  } catch { await run(); if (f.offline) $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; else actionFailed() }
+  } catch (error) {
+    const reason = String(error)
+    if (reason.includes('offline')) { $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; return }
+    if (reason.includes('moved')) { await run(); $('#qtook').textContent = T.moved; return }
+    if (preview) { previewError = { path: f.path }; draw(); return }
+    await run(); if (f.offline) $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; else actionFailed()
+  }
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
 function setSelection(next) {
   const keepFocus = document.activeElement?.closest?.('.qr')
+  const previous = sel
   sel = moveSelection(sel, hits.length, next - sel)
+  if (sel !== previous) clearPreviewError()
   draw()
   if (keepFocus) $('#quick-result-' + sel)?.focus({ preventScroll: true })
 }
 
-q.addEventListener('input', () => { seq++; clearTimeout(timer); timer = setTimeout(run, 40) })
+q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(timer); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
-  const action = keyboardAction(e, { hasSelection: !!hits[sel], hasQuery: !!q.value.trim(), targetIsSearch: document.activeElement === q, cursorAtStart: q.selectionStart === 0, quick: true })
+  const action = keyboardAction(e, { hasSelection: !!hits[sel], hasQuery: !!q.value.trim(), targetIsSearch: document.activeElement === q, targetIsControl: !!e.target?.closest?.('button, a, select, textarea, [contenteditable="true"]'), cursorAtStart: q.selectionStart === 0, quick: true })
   if (action === 'close') { e.preventDefault(); hide() }
   else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
   else if (action === 'next') { e.preventDefault(); setSelection(sel + 1) }
   else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1) }
+  else if (action === 'first') { e.preventDefault(); setSelection(0) }
+  else if (action === 'last') { e.preventDefault(); setSelection(hits.length - 1) }
   else if (action === 'preview') { e.preventDefault(); openSel(false, true) }
   else if (action === 'open' || action === 'reveal') { e.preventDefault(); openSel(action === 'reveal') }
   else if (action === 'show-all') { e.preventDefault(); showAll() }
@@ -142,7 +165,7 @@ addEventListener('keydown', e => {
 })
 list.setAttribute('role', 'listbox')
 list.setAttribute('aria-label', T.aria_quick_results)
-list.addEventListener('mousemove', e => { const r = e.target.closest('.qr'); if (r && Number(r.dataset.i) !== sel) { sel = Number(r.dataset.i); q.setAttribute('aria-activedescendant', `quick-result-${sel}`); list.querySelectorAll('.qr').forEach(x => { const on = Number(x.dataset.i) === sel; x.classList.toggle('on', on); x.tabIndex = on ? 0 : -1; x.setAttribute('aria-selected', on) }) } })
+list.addEventListener('mousemove', e => { const r = e.target.closest('.qr'); if (r && Number(r.dataset.i) !== sel) { sel = Number(r.dataset.i); clearPreviewError(); q.setAttribute('aria-activedescendant', `quick-result-${sel}`); list.querySelectorAll('.qr').forEach(x => { const on = Number(x.dataset.i) === sel; x.classList.toggle('on', on); x.tabIndex = on ? 0 : -1; x.setAttribute('aria-selected', on) }) } })
 list.addEventListener('click', e => { if (e.target.closest('.qr')) openSel(e.metaKey) })
 
 function summon() {

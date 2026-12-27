@@ -27,6 +27,12 @@ body.quick-body:not(.browser) .qp { width: 100%; border-radius: 16px; box-shadow
 .qp-empty span { font-size: 11.5px; line-height: 1.45; }
 .qp-empty button { justify-self: center; margin-top: 6px; padding: 5px 10px; border-radius: 7px; color: var(--text-2); border: 1px solid var(--line-2); background: var(--panel); font-size: 11.5px; }
 .qp-empty button:hover { color: var(--text); border-color: var(--accent); }
+.qp-preview-error { display: grid; gap: 5px; margin: 6px; padding: 12px; border-radius: 9px; text-align: center; color: var(--text-3); background: color-mix(in srgb, #edab52 10%, var(--panel)); border: 1px solid color-mix(in srgb, #edab52 38%, var(--line)); }
+.qp-preview-error[hidden] { display: none; }
+.qp-preview-error b { color: var(--text-2); font-weight: 600; }
+.qp-preview-error span { font-size: 11.5px; line-height: 1.45; }
+.qp-preview-error button { justify-self: center; margin-top: 3px; padding: 5px 10px; border-radius: 7px; color: var(--text-2); border: 1px solid var(--line-2); background: var(--panel); font-size: 11.5px; }
+.qp-preview-error button:hover { color: var(--text); border-color: var(--accent); }
 .qr { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 12px; padding: 7px 12px; border-radius: 10px; }
 .qr.on { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .qr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; background: var(--panel-2); }

@@ -1270,8 +1270,9 @@ async function act(what, path, offline = false) {
     else if (what === 'copy') { await navigator.clipboard.writeText(path); toast(T.copied) }
     else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.name_copied) }
   } catch (e) {
-    if (unavailable) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
+    if (unavailable || String(e).includes('offline')) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
     if (String(e).includes('moved')) { toast(T.moved); if (state.view === 'search') runSearch(true) }
+    else if (what === 'ql') toast(T.preview_error_sub, { label: T.preview_retry, run: () => act('ql', path) })
     else toast(T.action_error)
   }
 }
@@ -1339,9 +1340,11 @@ addEventListener('keydown', e => {
   if (e.metaKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search' || !$('#q')) return
   const q = $('#q'), f = selected()
-  const action = keyboardAction(e, { hasSelection: !!f, hasQuery: !!q.value, targetIsSearch: document.activeElement === q, cursorAtStart: q.selectionStart === 0 })
+  const action = keyboardAction(e, { hasSelection: !!f, hasQuery: !!q.value, targetIsSearch: document.activeElement === q, targetIsControl: !!e.target?.closest?.('button, a, select, textarea, [contenteditable="true"]'), cursorAtStart: q.selectionStart === 0 })
   if (action === 'next') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, 1); moveSel(); if (state.sel > state.hits.length - 10 && state.more) loadMore() }
   else if (action === 'previous') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, -1); moveSel() }
+  else if (action === 'first') { e.preventDefault(); state.sel = 0; moveSel() }
+  else if (action === 'last') { e.preventDefault(); state.sel = Math.max(0, state.hits.length - 1); moveSel() }
   else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, f.path) }
   else if (action === 'preview') { e.preventDefault(); act('ql', f.path) }
   else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', f.path) }

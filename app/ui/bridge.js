@@ -343,6 +343,20 @@ function mockBridge() {
     return { hits: page, total: hits.length, kind_counts, took_us: Math.round((performance.now() - t0) * 1000) + 300 }
   }
 
+  // Finder actions share the native shell's two failure classes. A path that
+  // disappeared is "moved", while an indexed external-volume row is kept and
+  // reports "offline" so the UI can show the right recovery copy.
+  const actionFile = path => {
+    const file = files.find(f => f.path === path)
+    if (!file) throw 'moved'
+    return file
+  }
+  const availableFile = path => {
+    const file = actionFile(path)
+    if (file.offline) throw 'offline'
+    return file
+  }
+
   // Stand-in for Apple's sentence model: concepts several words point to.
   const CONCEPTS = [
     [/雪|snow|ski|powder|niseko|滑雪|冬/i, 1], [/北海道|札幌|小樽|hokkaido|niseko|日本|japan/i, 1], [/视频|影片|video|录屏|mov|mp4|dji/i, .6],
@@ -494,9 +508,11 @@ function mockBridge() {
     exportDiagnostics: async () => '/Users/lin/Desktop/Lumen-Diagnostics.json',
     fullDiskAccess: async () => (fdaChecks = (fdaChecks || 0) + 1) > 3,
     relaunch: async () => location.reload(),
-    open: async path => { if (files.find(f => f.path === path)?.offline) throw 'offline' },
-    reveal: async path => { if (files.find(f => f.path === path)?.offline) throw 'offline' },
-    quickLook: async path => { if (files.find(f => f.path === path)?.offline) throw 'offline' },
+    open: async path => { availableFile(path) },
+    reveal: async path => { availableFile(path) },
+    // #preview-fail lets the browser preview exercise the recoverable Quick
+    // Look placeholder without depending on a real macOS generator failure.
+    quickLook: async path => { const file = availableFile(path); if (location.hash.includes('preview-fail')) throw 'preview_unavailable'; return file },
     pickFolder: async () => `${HOME}/Projects`,
     on: async (e, cb) => { (listeners[e] ||= []).push(cb) },
   }

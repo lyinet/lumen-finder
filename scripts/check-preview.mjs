@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { highlight, termsForHighlight, textSnippet } from '../app/ui/common.js'
 import { keyboardAction } from '../app/ui/keyboard.js'
+import { translations } from '../app/ui/i18n.js'
 
 const storage = new Map()
 globalThis.window = {}
@@ -42,24 +43,53 @@ assert.equal(chinese.ocr, true)
 const offline = (await api.search({ query: '北海道旅行 原片', limit: 20 })).hits.find(file => file.offline)
 assert.ok(offline, 'mock index must expose an offline preview fixture')
 await assert.rejects(api.quickLook(offline.path), /offline/)
-for (const kind of ['image', 'audio', 'document', 'pdf']) {
-  const file = (await api.recent(10000)).find(item => item.kind === kind && !item.offline)
+const kinds = ['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive']
+const recent = await api.recent(10000)
+for (const kind of kinds) {
+  const file = recent.find(item => item.kind === kind && !item.offline)
   assert.ok(file, `mock index must expose an online ${kind} fixture`)
   await api.quickLook(file.path)
 }
+const previewFailureFile = recent.find(item => item.kind === 'pdf' && !item.offline)
+location.hash = '#preview-fail'
+await assert.rejects(api.quickLook(previewFailureFile.path), /preview_unavailable/)
+location.hash = ''
+await api.quickLook(previewFailureFile.path)
+await assert.rejects(api.quickLook('/Users/lin/does-not-exist.pdf'), /moved/)
+
+for (const locale of ['zh', 'en', 'zh-TW']) {
+  assert.equal(typeof translations[locale].preview_error_title, 'string', `${locale} preview title missing`)
+  assert.equal(typeof translations[locale].preview_error_sub, 'string', `${locale} preview copy missing`)
+  assert.equal(typeof translations[locale].preview_retry, 'string', `${locale} preview retry missing`)
+  assert.ok(translations[locale].preview_error_title.trim())
+  assert.ok(translations[locale].preview_error_sub.trim())
+  assert.ok(translations[locale].preview_retry.trim())
+}
+assert.notEqual(translations.en.preview_error_title, translations.zh.preview_error_title)
+assert.notEqual(translations.en.preview_error_title, translations['zh-TW'].preview_error_title)
 
 assert.equal(keyboardAction({ key: ' ' }, { hasSelection: true, quick: false }), 'preview')
 assert.equal(keyboardAction({ key: ' ' }, { hasSelection: true, quick: true }), 'preview')
 assert.equal(keyboardAction({ key: ' ' }, { hasSelection: true, hasQuery: true, targetIsSearch: true, cursorAtStart: false }), null)
+assert.equal(keyboardAction({ key: 'Home' }, { hasSelection: true, targetIsSearch: false }), 'first')
+assert.equal(keyboardAction({ key: 'End' }, { hasSelection: true, targetIsSearch: false }), 'last')
+assert.equal(keyboardAction({ key: 'Home' }, { hasSelection: true, targetIsSearch: true }), null)
+assert.equal(keyboardAction({ key: 'Enter' }, { hasSelection: true, targetIsControl: true }), null)
 
 const app = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
 const quick = readFileSync(new URL('../app/ui/quick.js', import.meta.url), 'utf8')
+const quickMarkup = readFileSync(new URL('../app/ui/quick.html', import.meta.url), 'utf8')
 const native = readFileSync(new URL('../app/src-tauri/src/main.rs', import.meta.url), 'utf8')
 assert.match(app, /api\.quickLook\(path\)/)
 assert.match(quick, /api\.quickLook\(f\.path\)/)
 assert.match(app, /what === 'ql' \? T\.offline_preview/u)
+assert.match(app, /T\.preview_error_sub/u)
+assert.match(quickMarkup, /qp-preview-error/u)
+assert.match(quickMarkup, /id="qerror" role="alert"/u)
+assert.match(quick, /quick-preview-retry/u)
+assert.match(quick, /T\.moved/u)
 assert.match(quick, /preview \? T\.offline_preview : T\.offline_action/u)
 assert.match(native, /volume_offline\(Path::new\(path\)\)/u)
 assert.match(native, /qlmanage/u)
 
-console.log('Preview snippets, Chinese highlighting, media Quick Look routing, offline guard and Space key parity OK')
+console.log('Preview snippets, ten-format Quick Look routing, offline/moved guards, trilingual failure copy and keyboard parity OK')
