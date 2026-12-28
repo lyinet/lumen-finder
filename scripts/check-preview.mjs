@@ -67,6 +67,7 @@ assert.equal(highlighterForQuery('條款 合同')('合同📄條款'), '<mark>�
 // A third disjoint range and subsequent bridges use the bitmap.
 assert.equal(highlighterForQuery('g a d bc ef')('abcdefg'), '<mark>abcdefg</mark>')
 assert.equal(highlighterForQuery('a')('a<a&a>a'), '<mark>a</mark>&lt;<mark>a</mark>&amp;<mark>a</mark>&gt;<mark>a</mark>')
+assert.equal(highlighterForQuery('dd aa cc bb')('aa -- bb -- cc -- dd'), '<mark>aa</mark> -- <mark>bb</mark> -- <mark>cc</mark> -- <mark>dd</mark>')
 assert.equal(highlighterForQuery('s cafe 💡')('ß Cafe\u0301💡'), '<mark>ß</mark> <mark>Cafe\u0301💡</mark>')
 const latin = highlighterForQuery('ss ae cafe')
 assert.equal(latin('ßÆẞæ'), '<mark>ßÆẞæ</mark>')

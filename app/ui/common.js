@@ -163,11 +163,14 @@ export function highlighterForQuery(query) {
   const words = foldedWords(termsForHighlight(query))
   if (!words.length) return esc
   const partialQuery = words.some(hasLoneSurrogate)
-  return name => markWords(String(name), words, partialQuery)
+  return words.length === 1
+    ? name => markSingleWord(String(name), words[0], partialQuery)
+    : name => markWords(String(name), words, partialQuery)
 }
 export function highlight(name, terms) {
   const words = foldedWords(normalizedTerms(terms))
-  return markWords(String(name), words, words.some(hasLoneSurrogate))
+  const value = String(name), partialQuery = words.some(hasLoneSurrogate)
+  return words.length === 1 ? markSingleWord(value, words[0], partialQuery) : markWords(value, words, partialQuery)
 }
 function markWords(name, words, partialQuery) {
   if (!words.length) return esc(name)
@@ -219,6 +222,81 @@ function markWords(name, words, partialQuery) {
     if (nextStart < 0) return first + encode(name.slice(end))
     return first + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd))
       + '</mark>' + encode(name.slice(nextEnd))
+  }
+  let out = '', i = 0
+  while (i < name.length) {
+    let j = i + 1
+    while (j < name.length && on[j] === on[i]) j++
+    const piece = encode(name.slice(i, j))
+    out += on[i] ? `<mark>${piece}</mark>` : piece
+    i = j
+  }
+  return out
+}
+function markSingleWord(name, word, partialQuery) {
+  const { text, from } = foldMap(name, partialQuery)
+  let start = -1, end = 0, nextStart = -1, nextEnd = 0, thirdStart = -1, thirdEnd = 0, on
+  for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length)) {
+    const lo = from ? from[at] : at
+    const hi = from ? extendMark(name, from[at + word.length - 1] + 1) : at + word.length
+    if (start === -1) {
+      start = lo
+      end = hi
+    } else if (on) {
+      on.fill(1, lo, hi)
+    } else if (thirdStart >= 0) {
+      on = new Uint8Array(name.length).fill(1, start, end).fill(1, nextStart, nextEnd)
+        .fill(1, thirdStart, thirdEnd).fill(1, lo, hi)
+    } else if (lo <= end && hi >= start) {
+      start = Math.min(start, lo)
+      end = Math.max(end, hi)
+      if (nextStart >= 0 && end >= nextStart) {
+        end = Math.max(end, nextEnd)
+        nextStart = -1
+      }
+    } else if (nextStart < 0) {
+      if (lo < start) {
+        nextStart = start
+        nextEnd = end
+        start = lo
+        end = hi
+      } else {
+        nextStart = lo
+        nextEnd = hi
+      }
+    } else if (lo <= nextEnd && hi >= nextStart) {
+      nextStart = Math.min(nextStart, lo)
+      nextEnd = Math.max(nextEnd, hi)
+    } else {
+      thirdStart = lo
+      thirdEnd = hi
+    }
+  }
+  if (start === -1) return esc(name)
+  const encode = needsEscape.test(name) ? escapeSpecial : String
+  if (!on) {
+    if (thirdStart < 0) {
+      const first = encode(name.slice(0, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
+      if (nextStart < 0) return first + encode(name.slice(end))
+      return first + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd))
+        + '</mark>' + encode(name.slice(nextEnd))
+    }
+    if (thirdStart < start) {
+      return encode(name.slice(0, thirdStart)) + '<mark>' + encode(name.slice(thirdStart, thirdEnd)) + '</mark>'
+        + encode(name.slice(thirdEnd, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
+        + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd)) + '</mark>'
+        + encode(name.slice(nextEnd))
+    }
+    if (thirdStart < nextStart) {
+      return encode(name.slice(0, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
+        + encode(name.slice(end, thirdStart)) + '<mark>' + encode(name.slice(thirdStart, thirdEnd)) + '</mark>'
+        + encode(name.slice(thirdEnd, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd)) + '</mark>'
+        + encode(name.slice(nextEnd))
+    }
+    return encode(name.slice(0, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
+      + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd)) + '</mark>'
+      + encode(name.slice(nextEnd, thirdStart)) + '<mark>' + encode(name.slice(thirdStart, thirdEnd)) + '</mark>'
+      + encode(name.slice(thirdEnd))
   }
   let out = '', i = 0
   while (i < name.length) {

@@ -19,6 +19,7 @@ const cases = [
   ['Mixed miss / 混排未命中 / 混排未命中', 'report 資料', '📁 合同 <draft>', '…本季度支出 & 收入 🗂️ 2026年12月の更新分。'],
   ['Emoji / 表情 / 表情', '📄', '📄 合同 & invoice', '…see 📄 appendix <1> and 📄 appendix <2>.'],
   ['Repeated / 重复 / 重複', 'ab bc', 'abc & abc', 'abc abbc ab abc bc abc abcabc'],
+  ['Three hits / 三处命中 / 三處命中', 'report', 'report — archive — report — draft — report', ''],
   ['Spaced / 间隔命中 / 間隔命中', 'invoice', 'Invoice — invoice', 'Invoice ' + 'order details & dates '.repeat(4) + 'invoice.'],
 ]
 

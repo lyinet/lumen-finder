@@ -44,9 +44,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 連續讀取 Excel 儲存格內相鄰的文字片段，加快內嵌文字擷取。格式變化不會拆開單字，儲存格之間的共用字串參照仍會略過。
 
 - **Preview highlighting / 预览高亮 / 預覽醒目標示**
-  **EN** The main window and quick panel now check the query for unpaired UTF-16 surrogates once per result list. Words like “Café” need no position map when removing accents preserves character positions. The highlighter tracks up to two separate matches by their start and end positions alone.
-  **简** 主窗口和快捷面板每次生成结果列表时，只检查一次查询词中是否有未配对的 UTF-16 代理项。像“Café”这样的词，去掉重音后字符位置不变，就能省去位置表。高亮区域不超过两处时，只记录每处的起止位置。
-  **繁** 主視窗和快速搜尋面板每次產生結果清單時，只檢查一次查詢詞中是否有未配對的 UTF-16 代理碼元。像「Café」這樣的詞，去掉重音後字元位置不變，就能省去位置表。醒目標示區域不超過兩處時，只記錄每處的起訖位置。
+  **EN** The main window and quick panel now check the query for unpaired UTF-16 surrogates once per result list. Words like “Café” need no position map when removing accents preserves character positions. For a single folded word, the highlighter keeps up to three short separated ranges as positions, then uses a bitmap only when four or more ranges need to be merged.
+  **简** 主窗口和快捷面板每次生成结果列表时，只检查一次查询词中是否有未配对的 UTF-16 代理项。像“Café”这样的词，去掉重音后字符位置不变，就能省去位置表。单个折叠词的高亮区域不超过三处时只记录起止位置，达到四处或更多需要合并时才使用位图。
+  **繁** 主視窗和快速搜尋面板每次產生結果清單時，只檢查一次查詢詞中是否有未配對的 UTF-16 代理碼元。像「Café」這樣的詞，去掉重音後字元位置不變，就能省去位置表。單一折疊詞的醒目標示區域不超過三處時只記錄起訖位置，達到四處或更多需要合併時才使用點陣圖。
 
 - **Semantic ranking**
   **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It scores up to 16 cached vectors per model at a time on one thread, preserving the order of additions for each score. Consecutive identical vectors within a model share storage and a dot product. Cached files keep the name, pinyin key and folder together. When none of the query terms or CJK pairs can occur in those fields, semantic search skips keyword matching and still ranks the file by meaning.
