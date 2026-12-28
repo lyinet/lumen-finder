@@ -1204,15 +1204,26 @@ pub(crate) fn normalize(s: &str) -> String {
     let mut out = if s.is_ascii() {
         // Count and copy ASCII bytes directly. Controls and DEL are separators.
         let mut bytes = Vec::with_capacity(s.len().min(MAX_TEXT_CHARS));
-        let clean = s.bytes().map(|b| match b {
-            0..=b' ' | 0x7f => b' ',
-            _ => b,
-        });
-        bytes.extend(collapse(clean, b' '));
+        let mut space = true;
+        for b in s.bytes() {
+            if (b'!'..=b'~').contains(&b) {
+                space = false;
+                bytes.push(b);
+            } else if !space {
+                space = true;
+                bytes.push(b' ');
+            } else {
+                continue;
+            }
+            if bytes.len() == MAX_TEXT_CHARS {
+                break;
+            }
+        }
         String::from_utf8(bytes).expect("cleaned ASCII")
     } else {
         normalize_unicode(s)
     };
+    // A final separator counts against the cap even though it is trimmed.
     if out.ends_with(' ') {
         out.pop();
     }
@@ -1224,13 +1235,53 @@ pub(crate) fn normalize(s: &str) -> String {
     out
 }
 
-fn normalize_unicode(s: &str) -> String {
+fn normalize_unicode(mut rest: &str) -> String {
+    let mut out = String::with_capacity(rest.len().min(MAX_TEXT_CHARS * 3));
+    let mut left = MAX_TEXT_CHARS;
+    loop {
+        // Each completed run ends with a composed letter.
+        let last_space = out.is_empty();
+        let Some((i, mark)) = rest.char_indices().find(|&(_, c)| !plain_char(c)) else {
+            out.extend(collapse(rest.chars().map(clean_plain), last_space).take(left));
+            return out;
+        };
+        let Some((start, base)) = rest[..i].char_indices().next_back() else {
+            break;
+        };
+        // The final starter may still combine with a following mark.
+        for c in collapse(rest[..start].chars().map(clean_plain), last_space) {
+            out.push(c);
+            left -= 1;
+            if left == 0 {
+                return out;
+            }
+        }
+        let tail = &rest[i + mark.len_utf8()..];
+        rest = &rest[start..];
+        // A second mark may reorder the first. Only commit a pair at
+        // a known starter boundary or the end of the input.
+        if !base.is_ascii_alphabetic()
+            || !('\u{300}'..='\u{36f}').contains(&mark)
+            || tail.chars().next().is_some_and(|c| !plain_char(c))
+        {
+            break;
+        }
+        let Some(joined) = unicode_normalization::char::compose(base, mark) else {
+            break;
+        };
+        out.push(joined);
+        left -= 1;
+        if left == 0 {
+            return out;
+        }
+        rest = tail;
+    }
+    append_normalized_suffix(&mut out, rest, left);
+    out
+}
+
+fn append_normalized_suffix(out: &mut String, rest: &str, left: usize) {
     use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
-    let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS * 3));
-    let Some((first, _)) = s.char_indices().find(|&(_, c)| !plain_char(c)) else {
-        out.extend(collapse(s.chars().map(clean_plain), ' '));
-        return out;
-    };
     let clean = |c: char| {
         if c.is_ascii() {
             clean_plain(c)
@@ -1240,27 +1291,22 @@ fn normalize_unicode(s: &str) -> String {
             c
         }
     };
-    // The prefix is already NFC. Include its last starter in the check in
-    // case the next character combines with it (e.g. e + acute accent).
-    let start = s[..first].char_indices().next_back().map_or(0, |(i, _)| i);
-    let rest = &s[start..];
+    let last_space = out.is_empty() || out.ends_with(' ');
     // A short sample can request composition, but only the full check can skip it.
     let needs_nfc = rest.len() > 4096 && is_nfc_quick(rest.chars().take(128)) != IsNormalized::Yes;
     if needs_nfc || is_nfc_quick(rest.chars()) != IsNormalized::Yes {
         // Precompose before counting, without an uncapped intermediate string.
-        out.extend(collapse(s.nfc().map(clean), ' '));
+        out.extend(collapse(rest.nfc().map(clean), last_space).take(left));
     } else {
-        out.extend(collapse(s.chars().map(clean), ' '));
+        out.extend(collapse(rest.chars().map(clean), last_space).take(left));
     }
-    out
 }
 
-// Each scalar in these ranges is NFC_Quick_Check=Yes with combining class 0.
-// Check the whole input, including any combining mark just beyond the cap.
+// Every scalar in these ranges is NFC_Quick_Check=Yes with combining class 0.
 fn plain_char(c: char) -> bool {
     matches!(
         c,
-        '\0'..='\x7f' | '\u{00a1}'..='\u{00ff}' // ASCII and Latin-1 letters and symbols
+        '\0'..='\u{ff}' // ASCII and Latin-1
         | '\u{2010}'..='\u{2027}' // Dashes, quotes and ellipses
         | '\u{3000}'..='\u{301f}' // Ideographic space and punctuation
         | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' // Han
@@ -1270,21 +1316,17 @@ fn plain_char(c: char) -> bool {
 
 fn clean_plain(c: char) -> char {
     match c {
-        '\0'..=' ' | '\x7f' | '\u{3000}' => ' ',
+        '\0'..=' ' | '\x7f'..='\u{a0}' | '\u{3000}' => ' ',
         _ => c,
     }
 }
 
-// Count a separator against the cap even if it is later trimmed.
-fn collapse<T: Copy + Eq>(chars: impl Iterator<Item = T>, space: T) -> impl Iterator<Item = T> {
-    let mut last_space = true;
-    chars
-        .filter(move |&c| {
-            let repeated = last_space && c == space;
-            last_space = c == space;
-            !repeated
-        })
-        .take(MAX_TEXT_CHARS)
+fn collapse(chars: impl Iterator<Item = char>, mut last_space: bool) -> impl Iterator<Item = char> {
+    chars.filter(move |&c| {
+        let repeated = last_space && c == ' ';
+        last_space = c == ' ';
+        !repeated
+    })
 }
 
 /// A short excerpt of `body` around the first of `terms` it contains, for the
@@ -1335,6 +1377,22 @@ mod tests {
                 c.is_whitespace() || c.is_control() || c == '\u{fffd}',
                 "{c:?}"
             );
+        }
+    }
+
+    #[test]
+    fn latin_combinations_match_full_nfc() {
+        use unicode_normalization::UnicodeNormalization;
+
+        for base in ('A'..='Z').chain('a'..='z') {
+            for mark in '\u{300}'..='\u{36f}' {
+                let input = format!("{base}{mark}中{base}{mark}");
+                assert_eq!(
+                    normalize(&input),
+                    input.nfc().collect::<String>(),
+                    "{input:?}"
+                );
+            }
         }
     }
 

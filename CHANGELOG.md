@@ -93,9 +93,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 連續瀏覽關鍵字搜尋結果時，Lumen 可沿用相鄰頁面的排名，只讀取目前頁面的檔案詳細資料與內文片段。索引更新或篩選條件變更後，新請求不會沿用這段排名。
 
 - **Document text extraction / 正文抽取 / 正文擷取**
-  **EN** Lumen now cleans ASCII text byte by byte. For documents made up of common Latin letters, Han characters and punctuation, it skips Unicode normalization after checking the entire text. The 120,000-character limit still applies after composition and whitespace cleanup.
-  **简** 纯 ASCII 正文改为按字节清理。全文检查确认只含常用拉丁字母、汉字和标点等字符时，跳过 Unicode 规范化。仍在合成字符、合并空白后按 12 万个字符截断。
-  **繁** 純 ASCII 正文改為逐位元組清理。全文檢查確認只含常用拉丁字母、漢字和標點等字元時，略過 Unicode 正規化。仍在合成字元、合併空白後以 12 萬個字元為上限。
+  **EN** Lumen collapses whitespace as it copies ASCII text and combines common accents with Latin letters directly. For more complex sequences, it resumes Unicode normalization at the last letter or symbol that could still change. The 120,000-character limit still applies after composition and whitespace cleanup.
+  **简** Lumen 在复制 ASCII 正文时合并空白，直接将常见重音符号与拉丁字母合成。遇到复杂序列时，从最后一个仍可能变化的字符开始做 Unicode 规范化。仍在合成字符、合并空白后按 12 万个字符截断。
+  **繁** Lumen 在複製 ASCII 正文時合併空白，直接將常見重音符號與拉丁字母合成。遇到複雜序列時，從最後一個仍可能變化的字元開始做 Unicode 正規化。仍在合成字元、合併空白後以 12 萬個字元為上限。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
   **EN** Holding an arrow key moves the selection without rereading the query or caret position. Only the previous and next rows change. Background indexing progress now leaves Quick Search results and keyboard focus in place. Recent files, collections, timeline pages and duplicate groups now share one date formatter per batch, just like search results.

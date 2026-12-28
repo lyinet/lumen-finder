@@ -91,13 +91,24 @@ fn normalization_preserves_ascii_and_unicode_boundaries() {
         ("\0会议　「預算」\x7f— café…　", "会议 「預算」 — café…"),
         ("中\u{a0}\u{85}文\u{2028}A\u{fffd}B", "中 文 A B"),
         ("A\u{30a} \u{212b} \u{1100}\u{1161} 📝", "Å Å 가 📝"),
+        ("  e\u{301}\t\u{a0}u\u{308}\r\n　 ", "é ü"),
+        ("e\u{301}e\u{301}中A\u{30a}\u{301}", "éé中Ǻ"),
+        ("a\u{301}\u{323}  \t\u{2028}B", "ạ\u{301} B"),
+        ("e\u{301}  \t\u{1100}\u{1161}\u{11a8} ", "é 각"),
+        ("e\u{301}📝\u{fffd}B", "é📝 B"),
     ] {
         fs::write(&path, input).unwrap();
         assert_eq!(extract(&path, "txt").unwrap().as_deref(), Some(expected));
     }
 
     let prefix = "a".repeat(MAX_TEXT_CHARS - 1);
-    for (tail, last) in [("\x7fextra", ""), ("bc", "b"), ("e\u{301}x", "é")] {
+    for (tail, last) in [
+        ("\x7fextra", ""),
+        ("bc", "b"),
+        ("e\u{301}x", "é"),
+        ("A\u{30a}\u{301}x", "Ǻ"),
+        (" \u{a0}e\u{301}", ""),
+    ] {
         fs::write(&path, format!("{prefix}{tail}")).unwrap();
         assert_eq!(
             extract(&path, "txt").unwrap().unwrap(),
@@ -182,6 +193,14 @@ fn extraction_throughput() {
             "Café München ",
         ),
         (
+            "mixed_nfc",
+            "md",
+            16,
+            1200,
+            "年度預算　Cafe\u{301}\t已通过。\r\n",
+            "年度預算 Café 已通过。 ",
+        ),
+        (
             "html",
             "html",
             12,
@@ -209,6 +228,18 @@ fn extraction_throughput() {
         };
         measure(dir.path(), label, ext, files, &bytes, expected);
     }
+
+    // A late combining sequence must still compose with the preceding starter.
+    let prefix = "Meeting 会议記錄   ".repeat(3000);
+    let clean = "Meeting 会议記錄 ".repeat(3000);
+    measure(
+        dir.path(),
+        "late_nfc",
+        "txt",
+        16,
+        format!("{prefix}A\u{30a}\u{301}").as_bytes(),
+        &format!("{clean}Ǻ"),
+    );
 }
 
 fn measure(
