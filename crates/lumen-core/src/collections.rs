@@ -5,7 +5,7 @@
 use crate::index::{FileRecord, Index};
 use crate::kind::Kind;
 use anyhow::Result;
-use rusqlite::{types::Value, Connection, Statement};
+use rusqlite::{types::Value, Connection, OptionalExtension, Statement};
 use serde::Serialize;
 
 pub struct Rule {
@@ -58,6 +58,34 @@ pub struct CollectionStat {
     pub files: i64,
     pub bytes: i64,
     pub latest: i64,
+}
+
+const MIN_INDEXED_FILES: i64 = 1024;
+
+#[derive(Clone, Copy)]
+enum NameIndex {
+    Complete,
+    WithPending,
+}
+
+// Only after the initial backfill does cjk_pending cover every gap in
+// files_cjk. Read the marker and queue in the same snapshot as the hits.
+fn name_index(conn: &Connection, total: i64) -> Result<Option<NameIndex>> {
+    if total < MIN_INDEXED_FILES {
+        return Ok(None);
+    }
+    let pending: Option<i64> = conn
+        .prepare_cached(
+            "SELECT (SELECT count(*) FROM cjk_pending)
+             FROM meta WHERE key='cjk_v1' AND value='1'",
+        )?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    Ok(match pending {
+        Some(0) => Some(NameIndex::Complete),
+        Some(n) if n <= total / 10 => Some(NameIndex::WithPending),
+        _ => None,
+    })
 }
 
 // FTS5 builds a combined posting list for prefix matches. Look up a
@@ -155,8 +183,13 @@ impl Rule {
         sources
     }
 
-    fn candidate_files(sources: &[String]) -> String {
-        // A name may match both indexes. Merge sorted rowids once. LIMIT -1
+    fn candidate_files(mut sources: Vec<String>, index: NameIndex) -> String {
+        // Pending IDs are bounded separately. Add them after the density
+        // probe because they still need kind and LIKE checks to be hits.
+        if matches!(index, NameIndex::WithPending) {
+            sources.push("SELECT id FROM cjk_pending".to_owned());
+        }
+        // A file may appear in several sources. Merge sorted rowids once. LIMIT -1
         // keeps SQLite from discarding the ordering inside the join.
         format!(
             "({} ORDER BY 1 LIMIT -1) hits CROSS JOIN files f ON f.id = hits.id",
@@ -246,16 +279,16 @@ impl Rule {
         body: Option<&str>,
         args: &mut Vec<Value>,
     ) -> Result<Option<String>> {
-        if !crate::index::cjk_ready(conn)? {
-            return Ok(None);
-        }
         let total: i64 = conn
             .prepare_cached("SELECT count(*) FROM files")?
             .query_row([], |row| row.get(0))?;
+        let Some(index) = name_index(conn, total)? else {
+            return Ok(None);
+        };
         let threshold = total / 10;
         let kinds = self.kind_filter();
         let sql = format!("SELECT 1 FROM files f WHERE {kinds} LIMIT 1 OFFSET ?");
-        if total < 1024 || !conn.prepare_cached(&sql)?.exists([threshold])? {
+        if !conn.prepare_cached(&sql)?.exists([threshold])? {
             return Ok(None);
         }
 
@@ -278,7 +311,7 @@ impl Rule {
             return Ok(None);
         }
         args.truncate(name_params);
-        Ok(Some(Self::candidate_files(&sources)))
+        Ok(Some(Self::candidate_files(sources, index)))
     }
 }
 
@@ -306,10 +339,8 @@ impl Index {
                     }
                 }
             }
-            // Avoid FTS setup on small indexes. A pending or legacy CJK
-            // index can miss short names, so keep the literal scan there.
-            let large = total >= 1024;
-            let indexed = large && crate::index::cjk_ready(conn)?;
+            let large = total >= MIN_INDEXED_FILES;
+            let indexed = name_index(conn, total)?;
             let mut out = Vec::with_capacity(RULES.len());
             // A contentless FTS table still exposes rowids. Avoid opening
             // matching cursors and a vocabulary on an empty text index.
@@ -330,8 +361,8 @@ impl Index {
                 let mut args = Vec::new();
                 let from = if candidates <= total / 10 {
                     "files f".to_owned()
-                } else if indexed {
-                    Rule::candidate_files(&r.name_sources(&mut args))
+                } else if let Some(index) = indexed {
+                    Rule::candidate_files(r.name_sources(&mut args), index)
                 } else {
                     "files f NOT INDEXED".to_owned()
                 };

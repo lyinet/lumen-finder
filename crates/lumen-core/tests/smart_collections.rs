@@ -1,5 +1,6 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
-//! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse or pending.
+//! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse, pending
+//! (one queued rename) or pending_batch (10% of files queued).
 use lumen_core::{index::NewFile, Index, Kind};
 use std::time::Instant;
 
@@ -48,11 +49,17 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
         "INSERT INTO content(id,mtime,size,body) SELECT id,mtime,size,'invoice number' FROM files WHERE id%25=1;
          INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;"
     ).unwrap();
-    if case == "pending" {
+    if matches!(case, "pending" | "pending_batch") {
         index
             .conn()
             .execute("UPDATE files SET name='合同.txt' WHERE id=7", [])
             .unwrap();
+        if case == "pending_batch" {
+            index
+                .conn()
+                .execute("UPDATE files SET parent=parent WHERE size<=?", [count / 10])
+                .unwrap();
+        }
     }
 }
 
@@ -229,28 +236,49 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
             assert_eq!(stats(&index), expected, "cached summaries");
             for id in COLLECTIONS {
                 let all = index.collection(id, usize::MAX, 0).unwrap();
-                let page = index.collection(id, 3, 1).unwrap();
-                assert_eq!(
-                    page,
-                    &all[1..all.len().min(4)],
-                    "detail pagination for {id}"
-                );
+                for offset in [0, 1] {
+                    let page = index.collection(id, 3, offset).unwrap();
+                    assert_eq!(
+                        page,
+                        &all[offset..all.len().min(offset + 3)],
+                        "detail pagination for {id} at {offset}"
+                    );
+                }
             }
         }
     };
     check(2);
-    // A legacy writer leaves a matching name out of files_cjk until backfill.
+    // A rename leaves a short-only match out of files_cjk. Requeue the
+    // name, prefix, wrong-kind and text hits too, including their overlaps.
     index
         .conn()
-        .execute("UPDATE files SET name='合同' WHERE size=2048", [])
+        .execute_batch(
+            "UPDATE files SET name='合同' WHERE size=2048;
+             UPDATE files SET parent=parent WHERE size<=25;",
+        )
         .unwrap();
     check(3);
+    // Check both sides of the 10% cutoff, at 204 and 205 pending IDs.
+    for end in [203, 204] {
+        index
+            .conn()
+            .execute("UPDATE files SET parent=parent WHERE size<=?", [end])
+            .unwrap();
+        check(3);
+    }
     index.insert_files(&[]).unwrap();
     check(3);
     // A pre-backfill database can have an empty queue and no short tokens.
     index
         .conn()
         .execute_batch("DELETE FROM meta WHERE key='cjk_v1'; DELETE FROM files_cjk;")
+        .unwrap();
+    check(3);
+    // An incomplete initial backfill can also have a small, nonempty
+    // queue. The unqueued short-only match must still be found.
+    index
+        .conn()
+        .execute("UPDATE files SET parent=parent WHERE size=1", [])
         .unwrap();
     check(3);
 }
@@ -303,7 +331,7 @@ fn smart_collection_latency() {
     let case = std::env::var("LUMEN_COLLECTION_CASE").unwrap_or_else(|_| "mixed".into());
     assert!(matches!(
         case.as_str(),
-        "mixed" | "dense" | "sparse" | "pending"
+        "mixed" | "dense" | "sparse" | "pending" | "pending_batch"
     ));
     seed(&index, 10_000, &case, false);
     for enabled in [true, false] {
@@ -342,7 +370,7 @@ fn collection_page_latency() {
     let case = std::env::var("LUMEN_COLLECTION_CASE").unwrap_or_else(|_| "mixed".into());
     assert!(matches!(
         case.as_str(),
-        "mixed" | "dense" | "sparse" | "pending"
+        "mixed" | "dense" | "sparse" | "pending" | "pending_batch"
     ));
     seed(&index, 10_000, &case, false);
     for enabled in [true, false] {

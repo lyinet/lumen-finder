@@ -120,6 +120,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Smart collections during name updates / 文件名更新期间的智能合集 / 檔名更新期間的智慧型合集**
+  **EN** On large indexes, smart collection counts and pages can refresh faster while a small batch of renamed files awaits CJK indexing. Lumen checks the current names and counts each matching file once.
+  **简** 大型索引中，少量改名文件等待更新中日韩短词索引时，智能合集统计和详情页可更快刷新。Lumen 核对当前文件名，每个命中文件只计一次。
+  **繁** 大型索引中，少量重新命名的檔案等待更新中日韓短詞索引時，智慧型合集統計與詳細頁面可更快重新整理。Lumen 核對目前的檔名，每個符合條件的檔案只計一次。
+
 - **Post-scan memory / 扫描后内存 / 掃描後記憶體**
   **EN** After counting files by folder, Lumen releases unused database pages and keeps a smaller cache for the overview, smart collections and timeline. Search and indexing keep their existing cache sizes.
   **简** 按目录统计文件后，Lumen 会释放闲置的数据库页，并为概览、智能合集和时间线保留较小的缓存。搜索和索引写入的缓存大小不变。
