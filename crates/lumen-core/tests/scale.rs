@@ -181,6 +181,74 @@ fn index_write_and_merge() {
     );
 }
 
+/// Measure updates independently so one scenario's page layout and WAL
+/// checkpoints cannot change the next one's starting point.
+/// cargo test --locked --release -j 1 -p lumen-core --test scale \
+///   -- --ignored --exact index_metadata_refresh --nocapture --test-threads=1
+#[test]
+#[ignore]
+fn index_metadata_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed.db");
+    let files = synth(10_000);
+    let write = |index: &Index, rows: &[NewFile]| {
+        index.insert_files(&rows[..256]).unwrap();
+        for chunk in rows[256..].chunks(4_000) {
+            index.insert_files(chunk).unwrap();
+        }
+        let busy: i64 = index
+            .conn()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, 0);
+    };
+    write(&Index::open(&seed).unwrap(), &files);
+    for (label, stride) in [("ctime", 1), ("resize", 1), ("sparse_resize", 100)] {
+        let db = dir.path().join(format!("{label}.db"));
+        std::fs::copy(&seed, &db).unwrap();
+        let index = Index::open(&db).unwrap();
+        let scalar = |sql: &str| {
+            index
+                .conn()
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let mut rows = files.clone();
+        for file in rows.iter_mut().step_by(stride) {
+            if label == "ctime" {
+                file.ctime += 1;
+            } else {
+                file.size += 1;
+                file.mtime += 1;
+            }
+        }
+        let schema = scalar("PRAGMA schema_version");
+        let start = Instant::now();
+        write(&index, &rows);
+        let elapsed = start.elapsed().as_secs_f64() * 1e3;
+        let delta = scalar("PRAGMA schema_version") - schema;
+        let n = rows.len() as i64;
+        let changed = if label == "ctime" {
+            0
+        } else {
+            n / stride as i64
+        };
+        assert_eq!(
+            scalar("SELECT count(*) FROM files WHERE seen_gen > first_gen"),
+            n
+        );
+        assert_eq!(
+            scalar("SELECT count(*) FROM files WHERE changed_gen = seen_gen"),
+            changed
+        );
+        assert_eq!(
+            scalar("SELECT count(*) FROM files WHERE ctime > mtime"),
+            if label == "ctime" { n } else { 0 }
+        );
+        println!("{label} rows={n} refresh_ms={elapsed:.2} schema_delta={delta}");
+    }
+}
+
 fn time<T>(label: &str, budget_ms: u64, f: impl Fn() -> T) -> Duration {
     let t = Instant::now();
     f(); // the first call also warms the page cache

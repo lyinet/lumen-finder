@@ -22,10 +22,10 @@ pub fn is_cjk(c: char) -> bool {
 /// Exact one- and two-character substrings for the name/folder index.
 /// Keep the last character of a run searchable on its own. Non-CJK
 /// characters (including path separators) break adjacency.
-pub(crate) fn short_tokens(s: &str) -> String {
-    let mut out = String::new();
+pub(crate) fn short_tokens(s: &str, out: &mut String) {
+    out.clear();
     if s.is_ascii() {
-        return out;
+        return;
     }
     let mut previous = None;
     for c in s.chars() {
@@ -42,7 +42,6 @@ pub(crate) fn short_tokens(s: &str) -> String {
         out.push(' ');
         previous = Some(c);
     }
-    out
 }
 
 /// One piece of a split string.
@@ -138,6 +137,22 @@ pub fn match_expr(term: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_tokens_clear_the_previous_field_even_for_ascii() {
+        let mut buf = String::new();
+        for (field, expected) in [
+            ("合同/報表", "合 合同 同 報 報表 表 "),
+            ("notes.txt", ""),
+            ("한글-𠀀あ", "한 한글 글 𠀀 𠀀あ あ "),
+            ("café", ""),
+            ("合", "合 "),
+            ("", ""),
+        ] {
+            short_tokens(field, &mut buf);
+            assert_eq!(buf, expected);
+        }
+    }
 
     #[test]
     fn splits_text() {

@@ -1309,6 +1309,7 @@ pub(crate) struct FileBatch<'a> {
     bulk_after: Option<i64>,
     seen: Option<rusqlite::CachedStatement<'a>>,
     seen_misses: usize,
+    refresh: Option<rusqlite::CachedStatement<'a>>,
     insert: Option<rusqlite::CachedStatement<'a>>,
 }
 
@@ -1324,12 +1325,13 @@ impl<'a> FileBatch<'a> {
                 bulk_after = Some(last);
             }
         }
-        // Only skip UPSERT when *all* mutable values match. In particular
-        // the stamp comparison must distinguish a missing stamp from a blob.
+        // Creation time is neither indexed nor part of the version test.
+        // Store it with seen_gen, leaving the indexed and version columns
+        // out of SET. A missing stamp must still differ from a real blob.
         let seen = if bulk_after.is_some_and(|last| last > 0) {
             Some(tx.prepare_cached(
-                "UPDATE files SET seen_gen = ?1 WHERE path = ?2
-                 AND size = ?3 AND mtime = ?4 AND ctime = ?5 AND kind = ?6
+                "UPDATE files SET seen_gen = ?1, ctime = ?5 WHERE path = ?2
+                 AND size = ?3 AND mtime = ?4 AND kind = ?6
                  AND cloud = ?7 AND stamp IS ?8",
             )?)
         } else {
@@ -1340,6 +1342,7 @@ impl<'a> FileBatch<'a> {
             bulk_after,
             seen,
             seen_misses: 0,
+            refresh: None,
             insert: None,
         })
     }
@@ -1350,18 +1353,18 @@ impl<'a> FileBatch<'a> {
         gen: i64,
         stamp: Option<&[u8]>,
     ) -> Result<usize> {
+        let metadata = params![
+            gen,
+            file.path,
+            file.size,
+            file.mtime,
+            file.ctime,
+            file.kind.as_i64(),
+            file.cloud as i64,
+            stamp
+        ];
         if let Some(seen) = &mut self.seen {
-            if seen.execute(params![
-                gen,
-                file.path,
-                file.size,
-                file.mtime,
-                file.ctime,
-                file.kind.as_i64(),
-                file.cloud as i64,
-                stamp
-            ])? != 0
-            {
+            if seen.execute(metadata)? != 0 {
                 self.seen_misses = 0;
                 return Ok(1);
             }
@@ -1372,8 +1375,24 @@ impl<'a> FileBatch<'a> {
                 self.seen = None;
             }
         }
-        // Delay DDL until a real miss. A clean rescan need not change the
-        // schema or open either FTS index for writing.
+        // A changed file also misses the cheap seen_gen update. Until the
+        // first append, update existing paths without touching the schema.
+        // Match UPSERT's version test, including NULL versus a real stamp.
+        if self.insert.is_none() && self.bulk_after.is_some_and(|last| last > 0) {
+            let refresh = match &mut self.refresh {
+                Some(stmt) => stmt,
+                None => self.refresh.insert(self.conn.prepare_cached(
+                    "UPDATE files SET seen_gen = ?1,
+                     changed_gen = CASE WHEN size <> ?3 OR mtime <> ?4
+                         OR stamp IS NOT ?8 OR cloud <> ?7 THEN ?1 ELSE changed_gen END,
+                     size = ?3, mtime = ?4, ctime = ?5, kind = ?6, cloud = ?7, stamp = ?8
+                     WHERE path = ?2",
+                )?),
+            };
+            if refresh.execute(metadata)? != 0 {
+                return Ok(1);
+            }
+        }
         let stmt = match &mut self.insert {
             Some(stmt) => stmt,
             None => {
@@ -1441,9 +1460,10 @@ fn index_cjk_rows(conn: &Connection, sql: &str, bound: i64, insert: &str) -> Res
     let mut read = conn.prepare_cached(sql)?;
     let mut put = conn.prepare_cached(insert)?;
     let mut rows = read.query([bound])?;
+    let (mut name, mut parent) = (String::new(), String::new());
     while let Some(row) = rows.next()? {
-        let name = crate::cjk::short_tokens(row.get_ref(1)?.as_str()?);
-        let parent = crate::cjk::short_tokens(row.get_ref(2)?.as_str()?);
+        crate::cjk::short_tokens(row.get_ref(1)?.as_str()?, &mut name);
+        crate::cjk::short_tokens(row.get_ref(2)?.as_str()?, &mut parent);
         if !name.is_empty() || !parent.is_empty() {
             put.execute(params![row.get::<_, i64>(0)?, name, parent])?;
         }
@@ -2021,6 +2041,7 @@ mod cjk_tests {
         files[2].ctime += 1;
         files[3].cloud = true;
         index.insert_files(&files).unwrap();
+        assert_eq!(scalar("PRAGMA schema_version"), schema);
         assert_eq!(scalar("SELECT count(*) FROM files WHERE seen_gen=3"), 4);
         assert_eq!(
             scalar("SELECT count(*) FROM files WHERE changed_gen=3 AND hash IS NULL"),
@@ -2034,6 +2055,87 @@ mod cjk_tests {
         assert_eq!(scalar("SELECT ctime FROM files WHERE id=3"), files[2].ctime);
         assert_eq!(scalar("SELECT cloud FROM files WHERE id=4"), 1);
         assert_eq!(scalar("SELECT count(*) FROM files WHERE hash='cached'"), 2);
+    }
+
+    #[test]
+    fn creation_time_refresh_leaves_indexed_and_version_columns_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("ctime.db")).unwrap();
+        let mut files = bulk_files();
+        index.insert_files(&files).unwrap();
+        let conn = index.writer().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER unexpected_refresh BEFORE UPDATE OF size, mtime, kind, cloud, stamp
+             ON files BEGIN SELECT raise(ABORT, 'unexpected refresh'); END;",
+        )
+        .unwrap();
+        for file in &mut files {
+            file.ctime += 1;
+        }
+        index.insert_files(&files).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM files WHERE seen_gen=2 AND ctime=2 AND changed_gen=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn changed_rows_then_append_keep_version_caches_and_search_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("refresh.db")).unwrap();
+        let mut files: Vec<_> = (0..SEEN_MISS_LIMIT)
+            .map(|i| pdf(&format!("报表 report-{i}.pdf")))
+            .collect();
+        index.insert_files(&files).unwrap();
+        let mut conn = index.writer().unwrap();
+        conn.execute_batch(
+            "UPDATE files SET stamp=x'01';
+             UPDATE files SET hash='cached';
+             INSERT INTO content(id,mtime,size) SELECT id,mtime,size FROM files;
+             INSERT INTO vectors SELECT id,mtime,size,1,x'01' FROM files;
+             INSERT INTO name_vectors SELECT id,mtime,size,1,x'01' FROM files;",
+        )
+        .unwrap();
+        // All of the original rows miss the lightweight update. A kind
+        // change alone keeps the version, a different stamp invalidates it.
+        files[0].kind = Kind::Document;
+        files.push(pdf("报价 quote.pdf"));
+        files.push(files[0].clone());
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let mut batch = FileBatch::new(&tx, Some(files.len())).unwrap();
+        for file in &files {
+            let stamp = if file.kind == Kind::Document { 1 } else { 2 };
+            assert_eq!(batch.upsert(file, 2, Some(&[stamp])).unwrap(), 1);
+        }
+        batch.finish().unwrap();
+        tx.commit().unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count("SELECT count(*) FROM files WHERE seen_gen=2"),
+            SEEN_MISS_LIMIT as i64 + 1
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM files WHERE changed_gen=2 AND stamp=x'02' AND hash IS NULL"
+            ),
+            SEEN_MISS_LIMIT as i64
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM files WHERE id=1 AND hash='cached' AND changed_gen=1"),
+            1
+        );
+        for table in ["content", "vectors", "name_vectors"] {
+            assert_eq!(count(&format!("SELECT count(*) FROM {table}")), 1);
+            assert_eq!(count(&format!("SELECT id FROM {table}")), 1);
+        }
+        assert_eq!(matches(&conn, "files_fts", "quote"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "报价"), 1);
     }
 
     #[test]
