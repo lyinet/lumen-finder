@@ -137,6 +137,27 @@ fn refinements_preserve_bounds_facets_ranking_and_page_order() {
 }
 
 #[test]
+fn refinements_omit_unknown_and_empty_facets_but_count_matching_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 8);
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET kind = -1 WHERE size = 8;
+             UPDATE files SET kind = 999 WHERE size = 7;",
+        )
+        .unwrap();
+    check(&index, &request("report >=1"), false);
+    let page = check(&index, &request("report >=6"), false);
+    assert_eq!(page.total, 3);
+    assert_eq!(page.kind_counts.len(), 1);
+    assert_eq!(page.kind_counts["pdf"], 1);
+    let filtered = check(&index, &request("report >=6 kind:document"), false);
+    assert_eq!(filtered.total, 0);
+    assert_eq!(filtered.kind_counts, page.kind_counts);
+}
+
+#[test]
 fn broad_panel_queries_fall_back_without_losing_late_candidates() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 1050);
@@ -433,6 +454,43 @@ fn ranked_windows_match_uncached_heap_across_partitions_and_deep_offsets() {
             assert_eq!(page.total, 9001);
             assert_eq!(page.hits.len(), (9001 - offset).min(80));
         }
+    }
+}
+
+#[test]
+fn mixed_drive_pages_match_bypass_across_expansion_and_scroll() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 120);
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET parent = CASE id % 4
+            WHEN 0 THEN '/Volumes/lumen-test-a'
+            WHEN 1 THEN '/Volumes/lumen-test-b/sub'
+            WHEN 2 THEN '/Volumes/lumen-test-a/sub'
+            ELSE '/synthetic' END;
+         UPDATE files SET path = parent || '/' || name;",
+        )
+        .unwrap();
+    let mut req = request("report");
+    for (offset, limit, hit) in [
+        (0, 8, false),
+        (0, 80, false),
+        (0, 80, true),
+        (8, 80, false),
+        (8, 80, true),
+    ] {
+        req.offset = offset;
+        req.limit = limit;
+        let page = check(&index, &req, hit);
+        assert_eq!(page.hits.len(), limit);
+        assert_eq!(
+            page.hits
+                .iter()
+                .filter(|h| h.path.starts_with("/Volumes/"))
+                .count(),
+            limit * 3 / 4
+        );
     }
 }
 

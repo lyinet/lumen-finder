@@ -728,8 +728,27 @@ fn search_cache_latency() {
             None,
         ),
     ];
-    for (label, requests, expected_hits, warm_limit) in traces {
-        let index = Index::open(&path).unwrap();
+    // Four interleaved mount points. Keep the original 10k traces local.
+    let drives = dir.path().join("drives.db");
+    let mut files = synth(512);
+    for (i, file) in files.iter_mut().enumerate() {
+        file.parent = format!("/Volumes/lumen-bench-{}/docs", i % 4);
+        file.name = format!("report-{i:03}.{}", file.ext);
+        file.name_py = pinyin_key(&file.name);
+        file.path = format!("{}/{}", file.parent, file.name);
+        file.mtime = 1_790_000_000 + i as i64;
+    }
+    Index::open(&drives).unwrap().insert_files(&files).unwrap();
+    let drive_traces = [
+        ("drives_repeat", vec![request("report", 80); 24], 23, None),
+        ("drives_rolling", rolling("report"), 0, None),
+    ];
+    for (db, (label, requests, expected_hits, warm_limit)) in traces
+        .into_iter()
+        .map(|trace| (&path, trace))
+        .chain(drive_traces.into_iter().map(|trace| (&drives, trace)))
+    {
+        let index = Index::open(db).unwrap();
         let measure = |req, enabled| {
             let start = Instant::now();
             let (response, hit) = index.search_measured(req, enabled).unwrap();

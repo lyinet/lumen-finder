@@ -246,10 +246,17 @@ impl FileRecord {
         "f.id, f.path, f.name, f.parent, f.ext, f.kind, f.size, f.mtime, f.cloud";
 
     pub(crate) fn from_row(r: &rusqlite::Row) -> rusqlite::Result<FileRecord> {
+        Self::from_row_with_offline(r, |path| crate::config::volume_offline(Path::new(path)))
+    }
+
+    pub(crate) fn from_row_with_offline(
+        r: &rusqlite::Row,
+        offline: impl FnOnce(&str) -> bool,
+    ) -> rusqlite::Result<FileRecord> {
         let path: String = r.get(1)?;
         Ok(FileRecord {
             id: r.get(0)?,
-            offline: crate::config::volume_offline(Path::new(&path)),
+            offline: offline(&path),
             provider: crate::config::provider_of(&path, home()),
             snippet: None,
             ocr: false,

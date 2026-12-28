@@ -229,9 +229,12 @@ pub fn volume_offline(path: &Path) -> bool {
 
 /// "/Volumes/Passport/Movies/a.mp4" → "/Volumes/Passport".
 pub fn volume_root(path: &Path) -> Option<PathBuf> {
+    Some(Path::new(VOLUMES).join(volume_name(path)?))
+}
+
+pub(crate) fn volume_name(path: &Path) -> Option<&std::ffi::OsStr> {
     let rest = path.strip_prefix(VOLUMES).ok()?;
-    let first = rest.components().next()?;
-    Some(Path::new(VOLUMES).join(first.as_os_str()))
+    Some(rest.components().next()?.as_os_str())
 }
 
 /// System locations that are never personal, whatever the roots say.

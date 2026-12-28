@@ -808,7 +808,8 @@ impl Index {
             let cached = cache.get(version, &key, req.offset, limit, window.since);
             if let Some(mut response) = cached {
                 drop(cache);
-                refresh_offline(&mut response.hits);
+                let offline = cache::page_offline(crate::config::volume_offline);
+                refresh_offline(&mut response.hits, offline);
                 response.took_us = started.elapsed().as_micros() as u64;
                 return Ok((response, true));
             }
@@ -825,8 +826,11 @@ impl Index {
             window = page.window;
             let mut hits = page.prefix;
             reused = hits.len();
-            refresh_offline(&mut hits);
-            append_records(&conn, &page.missing, &mut hits)?;
+            let mut offline = cache::page_offline(crate::config::volume_offline);
+            refresh_offline(&mut hits, &mut offline);
+            append_records(&conn, &page.missing, &mut hits, |r| {
+                FileRecord::from_row_with_offline(r, &mut offline)
+            })?;
             (hits, page.total, page.kind_counts)
         } else if has_words || req.sort == Sort::Name {
             let (found, ranked_rows) =
@@ -861,9 +865,9 @@ impl Index {
 type Found = (Vec<FileRecord>, i64, BTreeMap<String, i64>);
 
 // Mount state may change without a commit to the index.
-fn refresh_offline(hits: &mut [FileRecord]) {
+fn refresh_offline(hits: &mut [FileRecord], mut offline: impl FnMut(&str) -> bool) {
     for hit in hits {
-        hit.offline = crate::config::volume_offline(std::path::Path::new(&hit.path));
+        hit.offline = offline(&hit.path);
     }
 }
 
@@ -1456,7 +1460,7 @@ fn ranked(
             .map(|(_, row)| row.id)
             .collect::<Vec<_>>();
         let mut hits = Vec::new();
-        append_records(conn, &ids, &mut hits)?;
+        append_records(conn, &ids, &mut hits, FileRecord::from_row)?;
         let ordered = candidates.into_iter().map(|(_, row)| row).collect();
         return Ok((
             (hits, total, kind_map(counts)),
@@ -1475,7 +1479,12 @@ fn ranked(
         Vec::new()
     };
     let mut hits = Vec::new();
-    append_records(conn, &ids[..ids.len().min(limit)], &mut hits)?;
+    append_records(
+        conn,
+        &ids[..ids.len().min(limit)],
+        &mut hits,
+        FileRecord::from_row,
+    )?;
     let ordering = if ids.len() > limit {
         cache::Ranking::Window(ids.into_boxed_slice())
     } else {
@@ -1533,6 +1542,7 @@ fn append_records(
     conn: &rusqlite::Connection,
     ids: &[i64],
     hits: &mut Vec<FileRecord>,
+    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<FileRecord>,
 ) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
@@ -1547,7 +1557,7 @@ fn append_records(
     ))?;
     let start = hits.len();
     hits.reserve(ids.len());
-    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), FileRecord::from_row)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), read)?;
     hits.extend(rows.flatten());
     // SQL does not guarantee VALUES order. Repair only the new suffix
     // if the plan reordered it or a row could not be decoded.

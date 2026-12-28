@@ -5,6 +5,8 @@ use super::{CollectionSummary, FileRecord, Index, Parsed, SearchRequest, SearchR
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
+use std::path::Path;
 
 pub(super) const PAGES: usize = 16;
 // Keep more IDs in one exact-key window than the LRU page count. The page
@@ -15,6 +17,33 @@ const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RANKED: usize = 1024;
 pub(super) const MAIN_PAGE: usize = 80;
+
+// A mount can change without an index write. Share its status across the
+// cached prefix and newly read suffix, then discard it with this request.
+pub(super) fn page_offline(mut check: impl FnMut(&Path) -> bool) -> impl FnMut(&str) -> bool {
+    let mut drives = BTreeMap::<OsString, bool>::new();
+    move |path| {
+        // On Unix only repeated separators or a leading dot component can
+        // hide the initial /Volumes prefix from a byte comparison.
+        #[cfg(unix)]
+        if !path.starts_with(crate::config::VOLUMES)
+            && !path.starts_with("//")
+            && !path.starts_with("/.")
+        {
+            return false;
+        }
+        let path = Path::new(path);
+        let Some(name) = crate::config::volume_name(path) else {
+            return false;
+        };
+        if let Some(&offline) = drives.get(name) {
+            return offline;
+        }
+        let offline = check(path);
+        drives.insert(name.to_owned(), offline);
+        offline
+    }
+}
 
 pub(super) fn eligible(req: &SearchRequest) -> bool {
     // Bound the retained parser allocations as well as the result rows.
@@ -406,7 +435,9 @@ impl Page {
         limit: usize,
         loaded: &[FileRecord],
     ) -> Selection {
-        let mut counts = BTreeMap::new();
+        // Kind::from_i64 indexes ALL. Ignore unknown IDs for facets while
+        // keeping their rows in the unfiltered total, just like kind_map.
+        let mut counts = [0i64; crate::Kind::ALL.len()];
         let mut total = 0usize;
         let mut prefix = Vec::new();
         let mut missing = Vec::new();
@@ -420,7 +451,9 @@ impl Page {
             {
                 continue;
             }
-            *counts.entry(row.kind).or_default() += 1;
+            if let Some(count) = counts.get_mut(row.kind as usize) {
+                *count += 1;
+            }
             if !p.kinds.is_empty() && !p.kinds.iter().any(|k| k.as_i64() == row.kind) {
                 continue;
             }
@@ -430,6 +463,9 @@ impl Page {
                     .or_else(|| self.response.hits.get(i))
                 {
                     debug_assert_eq!(hit.id, row.id);
+                    if prefix.is_empty() {
+                        prefix.reserve(limit.min(rows.len() - i));
+                    }
                     prefix.push(hit.clone());
                 } else {
                     missing.push(row.id);
@@ -441,7 +477,12 @@ impl Page {
             prefix,
             missing,
             total: total as i64,
-            kind_counts: super::kind_map(counts),
+            kind_counts: super::kind_map(
+                counts
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(kind, n)| (n > 0).then_some((kind as i64, n))),
+            ),
             window: self.window,
         }
     }
@@ -450,6 +491,44 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_page_checks_each_drive_once_and_forgets_its_status() {
+        for disconnected in [true, false] {
+            let mut probes = Vec::new();
+            {
+                let mut offline = page_offline(|path| {
+                    probes.push(path.to_owned());
+                    if path == Path::new("/Volumes/資料/a") {
+                        disconnected
+                    } else {
+                        !disconnected
+                    }
+                });
+                for local in [
+                    "/Users/a",
+                    "/Volumes",
+                    "/Volumes2/a",
+                    "Volumes/b",
+                    "/a/Volumes/b",
+                ] {
+                    assert!(!offline(local));
+                }
+                assert_eq!(offline("/Volumes/資料/a"), disconnected);
+                assert_eq!(offline("/Volumes/資料 2/b"), !disconnected);
+                assert_eq!(offline("/Volumes/資料/sub/c"), disconnected);
+                assert_eq!(offline("/Volumes/資料 2"), !disconnected);
+                #[cfg(unix)]
+                for alias in ["//Volumes/資料/d", "/./Volumes//./資料/e"] {
+                    assert_eq!(offline(alias), disconnected);
+                }
+            }
+            assert_eq!(
+                probes,
+                [Path::new("/Volumes/資料/a"), Path::new("/Volumes/資料 2/b")]
+            );
+        }
+    }
 
     #[test]
     fn revision_and_results_share_the_same_wal_snapshot() {

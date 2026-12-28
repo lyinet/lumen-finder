@@ -209,6 +209,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 文档中偶尔出现叠加重音，或日文假名与浊音、半浊音符号分开存储时，正文抽取更快。Lumen 可以只对短片段做规范化，再继续成段复制后文。仍复用 UTF-8 读取缓冲区，避免为每个 HTML 或 Office 标签创建临时字符串，跳过仅在线文件，并保留每份文档 12 万字符的上限。
   **繁** 文件中偶爾出現疊加重音，或日文假名與濁音、半濁音符號分開儲存時，內文擷取更快。Lumen 可以只對短片段做正規化，再繼續成段複製後文。仍重複使用 UTF-8 讀取緩衝區，避免為每個 HTML 或 Office 標籤建立暫存字串，略過僅在線上的檔案，並保留每份文件 12 萬字元的上限。
 
+- **Reusing search results / 复用搜索结果 / 重用搜尋結果**
+  **EN** When a search reuses a page or its ranking, Lumen checks each external drive once for that page. The next search checks again, even if the index has stayed the same. Narrowing a size or date range also takes less work to update the file type counts.
+  **简** 搜索复用结果页或排名时，Lumen 对这一页中的每块外接盘只检查一次。即使索引没有变化，下次搜索也会重新检查。收窄大小或日期范围时，更新文件类型计数的开销也更低。
+  **繁** 搜尋重用結果頁或排名時，Lumen 對這一頁中的每個外接磁碟只檢查一次。即使索引沒有變化，下次搜尋也會重新檢查。縮小大小或日期範圍時，更新檔案類型計數的負擔也更低。
+
 - **Expanding and refining searches / 展开与细化查询 / 展開與細化查詢**
   **EN** The quick panel can keep the first 80 ranked file IDs so “See all” loads the larger page without repeating the search. When a size or date filter narrows, Lumen can reuse a complete ranking of up to 1,024 matches and recount each file type. Both use the existing page memory budget. As you scroll, Lumen can reuse records and snippets from earlier pages even after the first page has scrolled out of view. It rechecks drive availability and loads only the missing rows.
   **简** 快捷面板可保留排名前 80 的文件 ID，点击“查看全部”时直接加载更多结果。收窄大小或日期范围时，Lumen 可复用最多 1,024 条匹配记录的完整排名，并重新统计各文件类型的数量。两者均计入原有的页面缓存内存上限。连续滚动时，即使首屏已移出视野，Lumen 仍可复用之前页面里的文件记录和片段，重新检查磁盘是否在线，只补读缺少的记录。
