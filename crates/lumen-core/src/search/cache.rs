@@ -6,7 +6,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, VecDeque};
 
-const PAGES: usize = 16;
+pub(super) const PAGES: usize = 16;
 const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RANKED: usize = 1024;
@@ -69,6 +69,23 @@ pub(super) enum Ranking {
 }
 
 impl Ranking {
+    // Keep as much of a scrolling window as fits beside the page.
+    // A range ranking must remain complete to answer narrower filters.
+    fn fit(self, budget: usize, loaded: usize) -> Self {
+        if self.bytes() <= budget {
+            return self;
+        }
+        if let Self::Window(ids) = self {
+            let count = budget / std::mem::size_of::<i64>();
+            if count > loaded {
+                let mut ids = ids.into_vec();
+                ids.truncate(count);
+                return Self::Window(ids.into_boxed_slice());
+            }
+        }
+        Self::None
+    }
+
     fn bytes(&self) -> usize {
         match self {
             Self::None => 0,
@@ -264,7 +281,12 @@ impl SearchCache {
                 .as_ref()
                 .map_or(0, |p| p.id.len() + p.name.len());
             if bytes > MAX_ROW_BYTES {
-                return;
+                // Long paths or snippets can exceed the page budget on
+                // their own. Retain only the ordering for subsequent pages.
+                if matches!(ranked, Ranking::None) || ranked.bytes() > MAX_ROW_BYTES {
+                    return;
+                }
+                break;
             }
         }
         // Expanding a quick-panel page replaces it. Keep its complete
@@ -279,9 +301,17 @@ impl SearchCache {
                 ranked = old.ranked;
             }
         }
-        if bytes + ranked.bytes() > MAX_ROW_BYTES {
-            ranked = Ranking::None;
-        }
+        let response = if bytes > MAX_ROW_BYTES {
+            SearchResponse {
+                hits: Vec::new(),
+                total: response.total,
+                kind_counts: response.kind_counts.clone(),
+                took_us: 0,
+            }
+        } else {
+            ranked = ranked.fit(MAX_ROW_BYTES - bytes, response.hits.len());
+            response.clone()
+        };
         if self.pages.len() == PAGES {
             self.pages.pop_back();
         }
@@ -289,7 +319,7 @@ impl SearchCache {
             key,
             offset,
             window,
-            response: response.clone(),
+            response,
             ranked,
         });
     }
@@ -461,7 +491,7 @@ mod tests {
         let req = SearchRequest {
             query: "report".into(),
             offset: 80,
-            limit: MAIN_PAGE,
+            limit: 40,
             ..Default::default()
         };
         index.search_measured(&req, false).unwrap();
@@ -472,7 +502,7 @@ mod tests {
         let page = &mut cache.pages[0];
         assert_eq!(
             page.ranked.bytes(),
-            8 * MAIN_PAGE * std::mem::size_of::<i64>()
+            PAGES * req.limit * std::mem::size_of::<i64>()
         );
         page.window = OpenWindow {
             since: 100,
@@ -484,9 +514,9 @@ mod tests {
             content: index.content_search_enabled(),
         };
         let query = key("report");
-        let overlap = cache.select(version, &query, 152, 16, 109).unwrap();
-        assert_eq!(overlap.prefix, cache.pages[0].response.hits[72..]);
-        assert_eq!(overlap.missing, (857..=864).rev().collect::<Vec<_>>());
+        let overlap = cache.select(version, &query, 112, 16, 109).unwrap();
+        assert_eq!(overlap.prefix, cache.pages[0].response.hits[32..]);
+        assert_eq!(overlap.missing, (897..=904).rev().collect::<Vec<_>>());
         let last = cache.select(version, &query, 640, 80, 109).unwrap();
         assert!(last.prefix.is_empty());
         assert_eq!(last.missing, (305..=384).rev().collect::<Vec<_>>());
@@ -501,6 +531,65 @@ mod tests {
         assert!(cache
             .select(version, &key("report kind:pdf"), 640, 80, 105)
             .is_none());
+    }
+
+    #[test]
+    fn only_id_windows_may_be_trimmed_to_fit_the_page_budget() {
+        let ids = || Ranking::Window((1..=320).collect());
+        let budget = 160 * std::mem::size_of::<i64>();
+        let Ranking::Window(kept) = ids().fit(budget + 1, 80) else {
+            panic!("the first two pages fit");
+        };
+        assert_eq!(kept.len(), 160);
+        assert_eq!(kept[159], 160);
+        assert!(matches!(ids().fit(budget / 2, 80), Ranking::None));
+        let complete = Ranking::Complete(
+            (1..=100)
+                .map(|id| RankedRow {
+                    id,
+                    kind: 0,
+                    size: 1,
+                    mtime: 0,
+                })
+                .collect(),
+        );
+        assert!(matches!(complete.fit(budget, 8), Ranking::None));
+    }
+
+    #[test]
+    fn long_paths_cache_ids_without_claiming_a_page_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index(dir.path());
+        let parent = format!("/docs{}", "/documents".repeat(45));
+        index
+            .conn()
+            .execute("UPDATE files SET parent=?1, path=?1||'/'||name", [parent])
+            .unwrap();
+        let mut req = SearchRequest {
+            query: "report".into(),
+            limit: MAIN_PAGE,
+            ..Default::default()
+        };
+        for offset in [0, 0, 80, 944] {
+            req.offset = offset;
+            let (page, hit) = index.search_measured(&req, true).unwrap();
+            assert!(!hit);
+            assert_eq!(
+                page.hits,
+                index.search_measured(&req, false).unwrap().0.hits
+            );
+            let cache = index.lock_search_cache();
+            assert_eq!(cache.pages.len(), 1);
+            let owner = &cache.pages[0];
+            assert_eq!(owner.offset, 0);
+            assert!(owner.response.hits.is_empty());
+            assert!(matches!(&owner.ranked, Ranking::Window(ids) if ids.len() == 1024));
+        }
+        index
+            .conn()
+            .execute("DELETE FROM files WHERE id=1", [])
+            .unwrap();
+        assert_eq!(index.search(&req).unwrap().total, 1023);
     }
 
     #[test]

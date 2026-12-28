@@ -93,9 +93,9 @@ All notable changes to Lumen are documented here. This project follows the struc
 ### Performance · 性能
 
 - **Ranked search pages / 排名分页 / 排名分頁**
-  **EN** Scrolling through keyword results can reuse the order of nearby matches. Lumen loads file details and text snippets only for the requested page. Index changes and changes to search filters invalidate that order for the new request.
-  **简** 连续翻看关键词搜索结果时，Lumen 可复用相邻页面的排名，只读取当前页的文件详情和正文片段。索引更新或筛选条件变化后，新请求不会沿用这段排名。
-  **繁** 連續瀏覽關鍵字搜尋結果時，Lumen 可沿用相鄰頁面的排名，只讀取目前頁面的檔案詳細資料與內文片段。索引更新或篩選條件變更後，新請求不會沿用這段排名。
+  **EN** Lumen can now reuse up to 16 pages of ranked file IDs during a scroll. Even when long paths make a page too large to cache, Lumen can keep its ranking and load file details and snippets as you browse. Index updates invalidate the ranking.
+  **简** 连续翻页时，Lumen 现在最多可复用 16 页已排序的文件 ID。即使文件路径过长，整页无法缓存，也能保留排名，按需读取详情和正文片段。索引更新后排名失效。
+  **繁** 連續翻頁時，Lumen 現在最多可沿用 16 頁已排序的檔案 ID。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
 
 - **Document text extraction / 正文抽取 / 正文擷取**
   **EN** Lumen collapses whitespace as it copies ASCII text and combines common accents with Latin letters directly. For more complex sequences, it resumes Unicode normalization at the last letter or symbol that could still change. The 120,000-character limit still applies after composition and whitespace cleanup.

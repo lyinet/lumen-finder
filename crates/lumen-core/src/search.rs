@@ -1124,7 +1124,7 @@ impl Relevance {
 }
 
 // Every candidate in a query has the same variant. Smaller keys sort first,
-// so a max-heap exposes the worst retained (key, file ID) pair.
+// including the file ID as the final deterministic tie-breaker.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum RankKey {
     Relevance(TitleRank, Reverse<i64>, Reverse<i64>, Reverse<i64>),
@@ -1132,6 +1132,85 @@ enum RankKey {
     Oldest(i64),
     Largest(Reverse<i64>),
     Name(String),
+}
+
+type Candidate = (RankKey, i64);
+
+enum TopRows {
+    Batch {
+        end: usize,
+        rows: Vec<Candidate>,
+        partitioned: bool,
+    },
+    Heap {
+        end: usize,
+        rows: BinaryHeap<Candidate>,
+    },
+}
+
+impl TopRows {
+    fn new(end: usize, sort: Sort, cacheable: bool) -> Self {
+        // A second window lets us partition in batches. Bound the extra
+        // storage to 8,192 keys and avoid buffering extra owned names.
+        const MAX_BATCH_WINDOW: usize = 8192;
+        if cacheable && end <= MAX_BATCH_WINDOW && sort != Sort::Name {
+            Self::Batch {
+                end,
+                rows: Vec::new(),
+                partitioned: false,
+            }
+        } else {
+            Self::Heap {
+                end,
+                rows: BinaryHeap::new(),
+            }
+        }
+    }
+
+    fn push(&mut self, candidate: Candidate) {
+        match self {
+            Self::Batch {
+                end,
+                rows,
+                partitioned,
+            } => {
+                // Appending better candidates cannot worsen the cutoff.
+                // Include the ID in the comparison to break ties.
+                let pivot = *end - 1;
+                if *partitioned && candidate >= rows[pivot] {
+                    return;
+                }
+                rows.push(candidate);
+                if rows.len() == *end * 2 {
+                    rows.select_nth_unstable(pivot);
+                    rows.truncate(*end);
+                    *partitioned = true;
+                }
+            }
+            Self::Heap { end, rows } => {
+                if rows.len() < *end {
+                    rows.push(candidate);
+                } else if let Some(mut worst) = rows.peek_mut() {
+                    if candidate < *worst {
+                        *worst = candidate;
+                    }
+                }
+            }
+        }
+    }
+
+    fn into_vec(self) -> Vec<Candidate> {
+        match self {
+            Self::Batch { end, mut rows, .. } => {
+                if rows.len() > end {
+                    rows.select_nth_unstable(end);
+                    rows.truncate(end);
+                }
+                rows
+            }
+            Self::Heap { rows, .. } => rows.into_vec(),
+        }
+    }
 }
 
 /// Searches with words. Matching a word means scanning names (or the
@@ -1180,11 +1259,9 @@ fn ranked(
         limit
     } else if sort == Sort::Relevance && offset == 0 && limit <= 8 {
         cache::MAIN_PAGE
-    } else if offset == 0 {
-        limit * 4
     } else {
-        // Once the user is paging, amortize rescans over a longer run.
-        limit * 8
+        // Cover one run of the page cache without materializing later rows.
+        limit * cache::PAGES
     };
     let size = if collect { ", f.size" } else { "" };
     let sql = format!(
@@ -1194,11 +1271,11 @@ fn ranked(
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     // offset is untrusted. Never allocate from it. An overflowing window
     // is beyond the last possible page, but counts must still be exact.
-    let window = offset
+    let mut top = offset
         .checked_add(span)
-        .or_else(|| offset.checked_add(limit));
+        .or_else(|| offset.checked_add(limit))
+        .map(|end| TopRows::new(end, sort, cacheable));
     let mut total = 0i64;
-    let mut rows = BinaryHeap::new();
     let mut candidates = Vec::new();
     {
         let mut stmt = conn.prepare_cached(&sql)?;
@@ -1210,7 +1287,7 @@ fn ranked(
                 continue;
             }
             total += 1;
-            let Some(window) = window else { continue };
+            let Some(top) = top.as_mut() else { continue };
             let key = match sort {
                 Sort::Relevance => {
                     let py = if words.cjk_only { "" } else { r.get_ref(4)?.as_str()? };
@@ -1243,27 +1320,13 @@ fn ranked(
                         continue;
                     }
                 }
-                // For broad queries switch back to the usual top-k heap.
                 // A partial ranking must never be reused as a complete set.
                 collect = false;
-                let mut prefix: Vec<_> = std::mem::take(&mut candidates)
-                    .into_iter()
-                    .map(|(rank, row)| (rank, row.id))
-                    .collect();
-                if prefix.len() > window {
-                    prefix.select_nth_unstable(window);
-                    prefix.truncate(window);
-                }
-                rows = BinaryHeap::from(prefix);
-            }
-            let candidate = (key, id);
-            if rows.len() < window {
-                rows.push(candidate);
-            } else if let Some(mut worst) = rows.peek_mut() {
-                if candidate < *worst {
-                    *worst = candidate;
+                for (rank, row) in std::mem::take(&mut candidates) {
+                    top.push((rank, row.id));
                 }
             }
+            top.push((key, id));
         }
     }
     if collect {
@@ -1282,7 +1345,7 @@ fn ranked(
         ));
     }
     // Partition away previous pages and sort only the retained IDs.
-    let mut rows = rows.into_vec();
+    let mut rows = top.map(TopRows::into_vec).unwrap_or_default();
     let ids = if offset < rows.len() {
         if offset != 0 {
             rows.select_nth_unstable(offset);

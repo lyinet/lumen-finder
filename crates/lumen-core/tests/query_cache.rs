@@ -377,6 +377,32 @@ fn ranked_pages_match_full_order_across_jumps_and_ties() {
 }
 
 #[test]
+fn ranked_windows_match_uncached_heap_across_partitions_and_deep_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 9001);
+    index
+        .conn()
+        .execute_batch("UPDATE files SET mtime=(id*37)%13, size=(id*41)%17+1")
+        .unwrap();
+    for sort in [Sort::Relevance, Sort::Recent, Sort::Oldest, Sort::Largest] {
+        let mut req = SearchRequest {
+            sort,
+            limit: 80,
+            // More than 1,024 rows forces the range collector to fall back.
+            ..request("report >=1")
+        };
+        // Last fully covered page, one row past it, then either side of
+        // the 8,192-key cutoff. Reverse the deep jumps to force fresh scans.
+        for offset in [0, 1200, 1201, 6913, 6912, 8990] {
+            req.offset = offset;
+            let page = check(&index, &req, false);
+            assert_eq!(page.total, 9001);
+            assert_eq!(page.hits.len(), (9001 - offset).min(80));
+        }
+    }
+}
+
+#[test]
 fn later_pages_load_current_snippets_and_invalidate_rankings_on_write() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 405);
@@ -432,7 +458,16 @@ fn ranked_paging_latency() {
         ("scroll", Sort::Relevance, 0, 10),
         ("deep", Sort::Relevance, 4000, 5),
         ("size", Sort::Largest, 0, 5),
+        ("long_path", Sort::Relevance, 0, 5),
     ] {
+        if label == "long_path" {
+            // The paths and parents alone exceed 64 KiB per page.
+            let parent = format!("/synthetic{}", "/documents".repeat(45));
+            index
+                .conn()
+                .execute("UPDATE files SET parent=?1, path=?1||'/'||name", [parent])
+                .unwrap();
+        }
         let requests: Vec<_> = (0..pages)
             .map(|i| SearchRequest {
                 limit: 80,
@@ -448,6 +483,7 @@ fn ranked_paging_latency() {
         assert_eq!(reference[0].total, 10_000);
         let mut first = Vec::new();
         let mut next = Vec::new();
+        let mut fifth = Vec::new();
         let mut rest = Vec::new();
         let mut trace = Vec::new();
         for round in 0..=11 {
@@ -473,6 +509,7 @@ fn ranked_paging_latency() {
             if round != 0 {
                 first.push(elapsed[0]);
                 next.push(elapsed[1]);
+                fifth.push(elapsed[4]);
                 rest.extend_from_slice(&elapsed[1..]);
                 trace.push(elapsed.iter().sum::<u128>());
             }
@@ -480,6 +517,7 @@ fn ranked_paging_latency() {
         for (stage, mut samples) in [
             ("first", first),
             ("next", next),
+            ("fifth", fifth),
             ("follow", rest),
             ("trace", trace),
         ] {
