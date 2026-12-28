@@ -687,7 +687,8 @@ impl Index {
     }
 
     /// For benchmarks and parity tests. The flag in the result reports an
-    /// actual page hit. Bypassing the cache neither reads nor populates it.
+    /// full page hit. A reused ranking still loads records and counts as a
+    /// page miss. Bypassing the cache neither reads nor populates it.
     #[doc(hidden)]
     pub fn search_measured(
         &self,
@@ -710,12 +711,13 @@ impl Index {
         };
         let mut window = cache::OpenWindow::new(crate::index::now());
         let cacheable = use_cache && cache::eligible(req);
+        let mut selection = None;
         if cacheable {
             let version = cache::revision(&conn)?;
-            let cached =
-                self.lock_search_cache()
-                    .get(version, &key, req.offset, limit, window.since);
+            let mut cache = self.lock_search_cache();
+            let cached = cache.get(version, &key, req.offset, limit, window.since);
             if let Some(mut response) = cached {
+                drop(cache);
                 // Mount state may change without a commit to the index.
                 for hit in &mut response.hits {
                     hit.offline = crate::config::volume_offline(std::path::Path::new(&hit.path));
@@ -723,13 +725,27 @@ impl Index {
                 response.took_us = started.elapsed().as_micros() as u64;
                 return Ok((response, true));
             }
+            selection = cache.select(version, &key, req.offset, limit, window.since);
         }
         let p = &key.parsed;
         let has_words = !p.terms.is_empty() || !p.name_terms.is_empty();
         // SQLite NOCASE only folds ASCII. Use the same Unicode name sort
         // whether or not the query contains free text.
-        let (mut hits, total, kind_counts) = if has_words || req.sort == Sort::Name {
-            ranked(&conn, p, req.sort, limit, req.offset, content, &mut window)?
+        let mut ordering = cache::Ranking::None;
+        let (mut hits, total, kind_counts) = if let Some(page) = selection {
+            // Reusing just the ranking still requires a record lookup.
+            // Inherit the original deadline, including off-page opens.
+            window = page.window;
+            (
+                records_by_id(&conn, &page.ids)?,
+                page.total,
+                page.kind_counts,
+            )
+        } else if has_words || req.sort == Sort::Name {
+            let (found, ranked_rows) =
+                ranked(&conn, &key, limit, req.offset, &mut window, cacheable)?;
+            ordering = ranked_rows;
+            found
         } else {
             browse(&conn, p, req.sort, limit, req.offset)?
         };
@@ -747,7 +763,7 @@ impl Index {
         if cacheable && snippets_complete {
             let mut cache = self.lock_search_cache();
             if !content || self.content_search_enabled() {
-                cache.insert(key, req.offset, limit, window, &response);
+                cache.insert(key, req.offset, limit, window, &response, ordering);
             }
         }
         response.took_us = started.elapsed().as_micros() as u64;
@@ -1026,21 +1042,22 @@ enum RankKey {
 
 /// Searches with words. Matching a word means scanning names (or the
 /// full-text index), so this makes that pass once: it reads every match's
-/// sort keys and kind, counts the kinds, and retains only the requested page
-/// window before loading records. Before v0.8 the same scan ran three times
+/// sort keys and kind, counts the kinds, and loads only the requested records.
+/// Before v0.8 the same scan ran three times
 /// (page, total, chip counts), which at 300 000 files cost ~0.7 s.
 fn ranked(
     conn: &rusqlite::Connection,
-    p: &Parsed,
-    sort: Sort,
+    key: &cache::Key,
     limit: usize,
     offset: usize,
-    content: bool,
     opens: &mut cache::OpenWindow,
-) -> Result<Found> {
+    cacheable: bool,
+) -> Result<(Found, cache::Ranking)> {
+    let p = &key.parsed;
+    let sort = key.sort;
     // Chip counts ignore the kind filter, so the pass does too and the kind
     // filter is applied to its rows below.
-    let w = build_where(conn, p, &[], false, content)?;
+    let w = build_where(conn, p, &[], false, key.content)?;
     let words = std::cell::LazyCell::new(|| Relevance::new(p));
     // Read only the selected sort keys. SQLite lower() only handles ASCII,
     // so the Unicode name sort still folds names in Rust.
@@ -1062,16 +1079,22 @@ fn ranked(
     } else {
         ("", "")
     };
+    let mut collect = cacheable && key.keep_range(offset, limit);
+    // "See all" uses the same ranking as the eight-row quick panel.
+    // Keep only IDs up to the main window size and defer all extra row reads.
+    let panel = cacheable && sort == Sort::Relevance && offset == 0 && limit <= 8;
+    let size = if collect { ", f.size" } else { "" };
     let sql = format!(
-        "SELECT f.id, f.kind, {fields}{extra} {}",
+        "SELECT f.id, f.kind, {fields}{extra}{size} {}",
         w.ranked_sql(join)
     );
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     // offset is untrusted. Never allocate from it. An overflowing window
     // is beyond the last possible page, but counts must still be exact.
-    let window = offset.checked_add(limit);
+    let window = offset.checked_add(if panel { cache::MAIN_PAGE } else { limit });
     let mut total = 0i64;
     let mut rows = BinaryHeap::new();
+    let mut candidates = Vec::new();
     {
         let mut stmt = conn.prepare_cached(&sql)?;
         let mut q = stmt.query(rusqlite::params_from_iter(w.args.iter()))?;
@@ -1099,7 +1122,36 @@ fn ranked(
                 Sort::Largest => RankKey::Largest(Reverse(r.get(2)?)),
                 Sort::Name => RankKey::Name(r.get_ref(2)?.as_str()?.to_lowercase()),
             };
-            let candidate = (key, r.get::<_, i64>(0)?);
+            let id = r.get::<_, i64>(0)?;
+            if collect {
+                if candidates.len() < cache::MAX_RANKED {
+                    if let (RankKey::Relevance(_, _, _, Reverse(mtime)), Ok(size)) =
+                        (&key, r.get::<_, i64>(if history { 8 } else { 6 }))
+                    {
+                        let row = cache::RankedRow {
+                            id,
+                            kind,
+                            size,
+                            mtime: *mtime,
+                        };
+                        candidates.push((key, row));
+                        continue;
+                    }
+                }
+                // For broad queries switch back to the usual top-k heap.
+                // A partial ranking must never be reused as a complete set.
+                collect = false;
+                let mut prefix: Vec<_> = std::mem::take(&mut candidates)
+                    .into_iter()
+                    .map(|(rank, row)| (rank, row.id))
+                    .collect();
+                if prefix.len() > window {
+                    prefix.select_nth_unstable(window);
+                    prefix.truncate(window);
+                }
+                rows = BinaryHeap::from(prefix);
+            }
+            let candidate = (key, id);
             if rows.len() < window {
                 rows.push(candidate);
             } else if let Some(mut worst) = rows.peek_mut() {
@@ -1109,7 +1161,21 @@ fn ranked(
             }
         }
     }
-    // Partition away previous pages and sort at most limit entries.
+    if collect {
+        candidates.sort_unstable_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.id.cmp(&y.id)));
+        let ids = candidates
+            .iter()
+            .take(limit)
+            .map(|(_, row)| row.id)
+            .collect::<Vec<_>>();
+        let hits = records_by_id(conn, &ids)?;
+        let ordered = candidates.into_iter().map(|(_, row)| row).collect();
+        return Ok((
+            (hits, total, kind_map(counts)),
+            cache::Ranking::Complete(ordered),
+        ));
+    }
+    // Partition away previous pages and sort only the retained IDs.
     let mut rows = rows.into_vec();
     let ids = if offset < rows.len() {
         if offset != 0 {
@@ -1120,8 +1186,13 @@ fn ranked(
     } else {
         Vec::new()
     };
-    let hits = records_by_id(conn, &ids)?;
-    Ok((hits, total, kind_map(counts)))
+    let hits = records_by_id(conn, &ids[..ids.len().min(limit)])?;
+    let ordering = if panel && ids.len() > limit {
+        cache::Ranking::Prefix(ids.into_boxed_slice())
+    } else {
+        cache::Ranking::None
+    };
+    Ok(((hits, total, kind_map(counts)), ordering))
 }
 
 /// Filters without words (`kind:pdf >10mb`, or nothing at all): the indexes

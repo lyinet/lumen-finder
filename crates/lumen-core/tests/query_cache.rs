@@ -93,6 +93,85 @@ fn pages_reuse_only_covered_ranges_and_equivalent_filters() {
 }
 
 #[test]
+fn refinements_preserve_bounds_facets_ranking_and_page_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 96);
+    index
+        .conn()
+        .execute("UPDATE files SET mtime = mtime * 86400", [])
+        .unwrap();
+    index.record_open("/synthetic/report-012.pdf").unwrap();
+    let mut panel = request("report >=5 <=92 after:1970-01-03 before:1970-04");
+    panel.limit = 8;
+    let first = check(&index, &panel, false);
+    assert_eq!(first.hits[0].name, "report-012.pdf");
+    assert_eq!(first.total, 88);
+    for query in [
+        "report >12 <90 after:1970-01-09 before:1970-01-31 kind:pdf",
+        "report absent",
+        "report >=16 <=80 之后:1970-01-10 之前:1970-02 类型:pdf",
+        "report >=16 <=80 之後:1970-01-10 之前:1970-02 類型:pdf",
+        "report >90 <50",
+        "report >=5 <=92",
+        "report >=1 <=94 after:1970-01-03 before:1970-04",
+        "name:report",
+        "report ext:txt",
+    ] {
+        let mut req = request(query);
+        req.limit = 7;
+        req.offset = 3;
+        check(&index, &req, query.contains("類型"));
+    }
+    panel.limit = 80;
+    assert_eq!(check(&index, &panel, false).hits.len(), 80);
+    check(&index, &panel, true);
+    let writer = Index::open(index.path()).unwrap();
+    writer
+        .conn()
+        .execute("UPDATE files SET size=1 WHERE id=13", [])
+        .unwrap();
+    assert_eq!(check(&index, &panel, false).total, 87);
+}
+
+#[test]
+fn broad_panel_queries_fall_back_without_losing_late_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 1050);
+    let mut req = request("report >=1");
+    req.limit = 8;
+    let first = check(&index, &req, false);
+    assert_eq!(first.total, 1050);
+    assert_eq!(first.hits[0].name, "report-1049.txt");
+    assert_eq!(check(&index, &request("report >=1 <=26"), false).total, 26);
+    req.limit = 80;
+    req.offset = 1020;
+    assert_eq!(check(&index, &req, false).hits.len(), 30);
+}
+
+#[test]
+fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 20);
+    index.set_ocr_enabled(true).unwrap();
+    index.conn().execute_batch(
+        "INSERT INTO content(id,mtime,size,body,ocr) SELECT id,mtime,size,'needle ' || id,id%2 FROM files;
+         INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;",
+    ).unwrap();
+    let mut req = request("needle");
+    req.limit = 8;
+    check(&index, &req, false);
+    req.limit = 80;
+    req.names_only = true;
+    assert_eq!(check(&index, &req, false).total, 0);
+    req.names_only = false;
+    let expanded = check(&index, &req, false);
+    assert_eq!(expanded.hits.len(), 20);
+    assert_eq!(expanded.hits[19].snippet.as_deref(), Some("needle 1"));
+    assert!(expanded.hits[19].ocr);
+    check(&index, &req, true);
+}
+
+#[test]
 fn cached_pages_follow_local_writes_remote_commits_and_reset() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 2);

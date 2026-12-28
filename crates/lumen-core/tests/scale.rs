@@ -500,7 +500,7 @@ fn search_cache_latency() {
         ("zzzq", 80),
     ];
     let traces = [
-        ("repeat", vec![request("report", 80); 24], 23),
+        ("repeat", vec![request("report", 80); 24], 23, false),
         (
             "mixed",
             mixed
@@ -510,16 +510,36 @@ fn search_cache_latency() {
                 .map(|&(q, n)| request(q, n))
                 .collect(),
             40,
+            false,
         ),
         (
-            "unique",
+            "tighten",
             (1..=24)
                 .map(|n| request(&format!("report >{n}mb"), 80))
                 .collect(),
             0,
+            false,
+        ),
+        (
+            "panel",
+            WORDS[..24].iter().map(|q| request(q, 8)).collect(),
+            0,
+            false,
+        ),
+        (
+            "panel_to_main",
+            WORDS[..24].iter().map(|q| request(q, 80)).collect(),
+            0,
+            true,
+        ),
+        (
+            "distinct",
+            WORDS[..24].iter().map(|q| request(q, 80)).collect(),
+            0,
+            false,
         ),
     ];
-    for (label, requests, expected_hits) in traces {
+    for (label, requests, expected_hits, warm_panel) in traces {
         let index = Index::open(&path).unwrap();
         let measure = |req, enabled| {
             let start = Instant::now();
@@ -530,6 +550,14 @@ fn search_cache_latency() {
         let mut cached = Vec::new();
         let mut hits = 0;
         for (i, req) in requests.iter().enumerate() {
+            // Time only "See all". The smaller panel page cannot count
+            // as a full hit even when it supplies the complete ordering.
+            if warm_panel {
+                let (panel, hit) = index
+                    .search_measured(&request(&req.query, 8), true)
+                    .unwrap();
+                assert!(!hit && panel.total > 8);
+            }
             // Alternate order on the same connection. Compare full pages
             // outside the timer, including snippets, facets and row order.
             let ((base_time, reference, bypass_hit), (cache_time, response, hit)) = if i % 2 == 0 {

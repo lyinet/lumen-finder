@@ -4,11 +4,13 @@
 use super::{CollectionSummary, Index, Parsed, SearchRequest, SearchResponse, Sort};
 use anyhow::Result;
 use rusqlite::Connection;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 const PAGES: usize = 16;
 const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
+pub(super) const MAX_RANKED: usize = 1024;
+pub(super) const MAIN_PAGE: usize = 80;
 
 pub(super) fn eligible(req: &SearchRequest) -> bool {
     // Bound the retained parser allocations as well as the result rows.
@@ -22,8 +24,78 @@ pub(super) struct Key {
     pub content: bool,
 }
 
+impl Key {
+    // Only range edits need a complete ordering for later refinements.
+    pub(super) fn keep_range(&self, offset: usize, limit: usize) -> bool {
+        let p = &self.parsed;
+        offset == 0
+            && limit <= MAIN_PAGE
+            && self.sort == Sort::Relevance
+            && p.kinds.is_empty()
+            && (p.min_size.is_some()
+                || p.max_size.is_some()
+                || p.after.is_some()
+                || p.before.is_some())
+    }
+
+    // All text and source filters must be identical. Numeric filters may only
+    // narrow the original set. Kind chips are applied after counting the facets.
+    fn covers(&self, next: &Key) -> bool {
+        let p = &self.parsed;
+        let q = &next.parsed;
+        self.content == next.content
+            && self.sort == next.sort
+            && p.kinds.is_empty()
+            && p.terms == q.terms
+            && p.name_terms == q.name_terms
+            && p.folders == q.folders
+            && p.exts == q.exts
+            && p.clouds == q.clouds
+            && p.min_size
+                .is_none_or(|n| q.min_size.is_some_and(|m| m >= n))
+            && p.max_size
+                .is_none_or(|n| q.max_size.is_some_and(|m| m <= n))
+            && p.after.is_none_or(|t| q.after.is_some_and(|u| u >= t))
+            && p.before.is_none_or(|t| q.before.is_some_and(|u| u <= t))
+    }
+}
+
+// A panel can supply IDs within its prefix for the exact same query.
+// Only a complete ordering can answer tighter filters and recount facets.
+pub(super) enum Ranking {
+    None,
+    Prefix(Box<[i64]>),
+    Complete(Box<[RankedRow]>),
+}
+
+impl Ranking {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Prefix(ids) => std::mem::size_of_val(&**ids),
+            Self::Complete(rows) => std::mem::size_of_val(&**rows),
+        }
+    }
+}
+
+// File contents, display fields and drive status are read on demand.
+pub(super) struct RankedRow {
+    pub id: i64,
+    pub kind: i64,
+    pub size: i64,
+    pub mtime: i64,
+}
+
+pub(super) struct Selection {
+    pub ids: Vec<i64>,
+    pub total: i64,
+    pub kind_counts: BTreeMap<String, i64>,
+    pub window: OpenWindow,
+}
+
 // A recent open influences relevance through the last second of day 30.
 // Consider every candidate, including ones outside the returned page.
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct OpenWindow {
     pub since: i64,
     until: i64,
@@ -52,6 +124,7 @@ struct Page {
     offset: usize,
     window: OpenWindow,
     response: SearchResponse,
+    ranked: Ranking,
 }
 
 // data_version tracks commits from scanners, watchers and other handles.
@@ -147,6 +220,26 @@ impl SearchCache {
         Some(result)
     }
 
+    pub(super) fn select(
+        &mut self,
+        version: Revision,
+        key: &Key,
+        offset: usize,
+        limit: usize,
+        now: i64,
+    ) -> Option<Selection> {
+        self.check_revision(version);
+        let (i, result) = self.pages.iter().enumerate().find_map(|(i, page)| {
+            if !(page.window.since..page.window.until).contains(&now) {
+                return None;
+            }
+            page.select(key, offset, limit).map(|result| (i, result))
+        })?;
+        let page = self.pages.remove(i)?;
+        self.pages.push_front(page);
+        Some(result)
+    }
+
     pub(super) fn insert(
         &mut self,
         key: Key,
@@ -154,6 +247,7 @@ impl SearchCache {
         limit: usize,
         window: OpenWindow,
         response: &SearchResponse,
+        mut ranked: Ranking,
     ) {
         if response.hits.len() != rows_needed(response.total, offset, limit) {
             return;
@@ -170,7 +264,21 @@ impl SearchCache {
                 return;
             }
         }
-        self.pages.retain(|p| p.key != key || p.offset != offset);
+        // Expanding a quick-panel page replaces it. Keep its complete
+        // ordering if the larger page still fits the same memory budget.
+        if let Some(i) = self
+            .pages
+            .iter()
+            .position(|p| p.key == key && p.offset == offset)
+        {
+            let old = self.pages.remove(i).unwrap();
+            if matches!(ranked, Ranking::None) && old.window == window {
+                ranked = old.ranked;
+            }
+        }
+        if bytes + ranked.bytes() > MAX_ROW_BYTES {
+            ranked = Ranking::None;
+        }
         if self.pages.len() == PAGES {
             self.pages.pop_back();
         }
@@ -179,7 +287,54 @@ impl SearchCache {
             offset,
             window,
             response: response.clone(),
+            ranked,
         });
+    }
+}
+
+impl Page {
+    fn select(&self, key: &Key, offset: usize, limit: usize) -> Option<Selection> {
+        let rows = match &self.ranked {
+            Ranking::Prefix(ids) if self.key == *key => {
+                let count = rows_needed(self.response.total, offset, limit);
+                let end = offset.checked_add(count)?;
+                return Some(Selection {
+                    ids: ids.get(offset..end)?.to_vec(),
+                    total: self.response.total,
+                    kind_counts: self.response.kind_counts.clone(),
+                    window: self.window,
+                });
+            }
+            Ranking::Complete(rows) if self.key.covers(key) => rows,
+            _ => return None,
+        };
+        let p = &key.parsed;
+        let mut counts = BTreeMap::new();
+        let mut total = 0usize;
+        let mut ids = Vec::new();
+        for row in rows.iter() {
+            if p.min_size.is_some_and(|n| row.size < n)
+                || p.max_size.is_some_and(|n| row.size > n)
+                || p.after.is_some_and(|t| row.mtime < t)
+                || p.before.is_some_and(|t| row.mtime >= t)
+            {
+                continue;
+            }
+            *counts.entry(row.kind).or_default() += 1;
+            if !p.kinds.is_empty() && !p.kinds.iter().any(|k| k.as_i64() == row.kind) {
+                continue;
+            }
+            if total >= offset && ids.len() < limit {
+                ids.push(row.id);
+            }
+            total += 1;
+        }
+        Some(Selection {
+            ids,
+            total: total as i64,
+            kind_counts: super::kind_map(counts),
+            window: self.window,
+        })
     }
 }
 
@@ -259,10 +414,83 @@ mod tests {
         let mut cache = SearchCache::default();
         let version = (1, 0);
         assert!(cache.get(version, &key(), 0, 8, now).is_none());
-        cache.insert(key(), 0, 8, window, &empty);
+        cache.insert(key(), 0, 8, window, &empty, Ranking::None);
         assert_eq!(cache.get(version, &key(), 0, 8, now).unwrap().took_us, 0);
         assert!(cache.get(version, &key(), 0, 8, now + 1).is_none());
         assert!(cache.get(version, &key(), 0, 8, now - 1).is_none());
+    }
+
+    #[test]
+    fn only_complete_orderings_within_the_page_budget_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("rank.db")).unwrap();
+        index
+            .conn()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1024)
+             INSERT INTO files(path,name,parent,name_py,ext,kind,size,mtime,ctime,cloud,seen_gen,first_gen,changed_gen)
+             SELECT '/report'||i,'report'||i,'/','','',0,i,i,0,0,1,1,1 FROM n;",
+            )
+            .unwrap();
+        let mut req = SearchRequest {
+            query: "report".into(),
+            limit: 8,
+            ..Default::default()
+        };
+        assert_eq!(index.search(&req).unwrap().total, MAX_RANKED as i64);
+        {
+            let mut cache = index.lock_search_cache();
+            let version = cache.version.unwrap();
+            let key = Key {
+                parsed: super::super::parse("report"),
+                sort: Sort::Relevance,
+                content: index.content_search_enabled(),
+            };
+            let now = crate::index::now();
+            assert_eq!(
+                cache.select(version, &key, 0, 80, now).unwrap().ids.len(),
+                80
+            );
+            assert!(cache.select(version, &key, 1, 80, now).is_none());
+        }
+        req.query = "report >=1".into();
+        assert_eq!(index.search(&req).unwrap().total, MAX_RANKED as i64);
+        {
+            let mut cache = index.lock_search_cache();
+            let version = cache.version.unwrap();
+            let page = &mut cache.pages[0];
+            assert!(matches!(&page.ranked, Ranking::Complete(rows) if rows.len() == MAX_RANKED));
+            page.window = OpenWindow {
+                since: 100,
+                until: 110,
+            };
+            let key = |query| Key {
+                parsed: super::super::parse(query),
+                sort: Sort::Relevance,
+                content: index.content_search_enabled(),
+            };
+            let narrow = key("report >=1000 kind:document");
+            let matched = cache.select(version, &narrow, 1, 8, 109).unwrap();
+            assert_eq!(matched.ids, (1016..=1023).rev().collect::<Vec<_>>());
+            assert_eq!(matched.total, 25);
+            assert_eq!(matched.window.until, 110);
+            assert!(cache.select(version, &narrow, 0, 8, 110).is_none());
+            assert!(cache.select(version, &narrow, 0, 8, 99).is_none());
+            assert!(cache
+                .select(version, &key("report ext:pdf"), 0, 8, 105)
+                .is_none());
+            cache.pages[0].window = OpenWindow::new(crate::index::now());
+        }
+        req.limit = 80;
+        assert_eq!(index.search(&req).unwrap().hits.len(), 80);
+        assert!(
+            matches!(&index.lock_search_cache().pages[0].ranked, Ranking::Complete(rows) if rows.len() == MAX_RANKED)
+        );
+        req.limit = 200;
+        assert_eq!(index.search(&req).unwrap().hits.len(), 200);
+        let cache = index.lock_search_cache();
+        assert_eq!(cache.pages[0].response.hits.len(), 200);
+        assert!(matches!(cache.pages[0].ranked, Ranking::None));
     }
 
     #[test]
