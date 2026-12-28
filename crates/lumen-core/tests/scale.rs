@@ -333,7 +333,7 @@ fn benchmark_replacements(label: &str, extra_bytes: u64, extra_seconds: u64) {
 #[test]
 #[ignore]
 fn index_append_then_rescan() {
-    benchmark_mixed_rescan(4_000, 16);
+    benchmark_mixed_rescan(4_000, 16, false);
 }
 
 /// Short runs of new files among unchanged siblings, then alternating
@@ -341,20 +341,35 @@ fn index_append_then_rescan() {
 #[test]
 #[ignore]
 fn index_interleaved_rescan() {
-    benchmark_mixed_rescan(64, 8);
-    benchmark_mixed_rescan(2, 1);
+    benchmark_mixed_rescan(64, 8, false);
+    benchmark_mixed_rescan(2, 1, false);
 }
 
-fn benchmark_mixed_rescan(group: usize, prefix: usize) {
+/// Mix additions with size changes, with and without unchanged siblings.
+#[test]
+#[ignore]
+fn index_interleaved_refresh() {
+    benchmark_mixed_rescan(4, 1, true);
+    benchmark_mixed_rescan(2, 1, true);
+}
+
+fn benchmark_mixed_rescan(group: usize, prefix: usize, resize_last: bool) {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("mixed.db")).unwrap();
-    let files = synth(4_000);
+    let mut files = synth(4_000);
     let existing: Vec<_> = files
         .chunks(group)
         .flat_map(|chunk| chunk.iter().skip(prefix))
         .cloned()
         .collect();
     index.insert_files(&existing).unwrap();
+    let mut resized = 0;
+    if resize_last {
+        for chunk in files.chunks_exact_mut(group) {
+            chunk[group - 1].size += 1;
+            resized += 1;
+        }
+    }
     let scalar = |sql: &str| {
         index
             .conn()
@@ -378,7 +393,14 @@ fn benchmark_mixed_rescan(group: usize, prefix: usize) {
             "SELECT count(*) FROM files WHERE first_gen=1 AND seen_gen=2
                 AND changed_gen=1 AND hash='cached'"
         ),
-        n - added
+        n - added - resized
+    );
+    assert_eq!(
+        scalar(
+            "SELECT count(*) FROM files WHERE first_gen=1 AND seen_gen=2
+                AND changed_gen=2 AND hash IS NULL"
+        ),
+        resized
     );
     assert_eq!(
         scalar(
@@ -387,7 +409,9 @@ fn benchmark_mixed_rescan(group: usize, prefix: usize) {
         ),
         added
     );
-    println!("mixed rows={n} prefix={prefix} refresh_ms={elapsed:.2} group={group} added={added}");
+    println!(
+        "mixed rows={n} prefix={prefix} refresh_ms={elapsed:.2} group={group} added={added} resized={resized}"
+    );
 }
 
 fn time<T>(label: &str, budget_ms: u64, f: impl Fn() -> T) -> Duration {

@@ -1830,9 +1830,8 @@ impl<'a> FileBatch<'a> {
             return self.insert_row(file, gen, stamp);
         };
 
-        // New paths in a run should neither pay for failed lookups nor
-        // put the rescan probes to sleep. Even the first batch can contain
-        // duplicate paths, so a conflict always goes through the updates.
+        // Long appends bypass all the probes. A conflict, even in the
+        // first batch, still has to check the existing version.
         let insert_first = last <= 0 || self.append_run >= APPEND_RUN;
         if insert_first {
             let inserted = self.insert_row(file, gen, stamp)?;
@@ -1841,23 +1840,6 @@ impl<'a> FileBatch<'a> {
             }
         }
 
-        let updated = self.update_existing(file, gen, stamp)?;
-        if updated != 0 || insert_first {
-            self.append_run = 0;
-            return Ok(updated);
-        }
-
-        // The immediate transaction excludes other writers between the
-        // failed path update and the insert. Rescans with no new paths
-        // therefore never need to pause the insert triggers.
-        let inserted = self.insert_row(file, gen, stamp)?;
-        if inserted != 0 {
-            self.append_run += 1;
-        }
-        Ok(inserted)
-    }
-
-    fn update_existing(&mut self, file: &NewFile, gen: i64, stamp: Option<&[u8]>) -> Result<usize> {
         let metadata = params![
             gen,
             file.path,
@@ -1868,8 +1850,46 @@ impl<'a> FileBatch<'a> {
             file.cloud as i64,
             stamp
         ];
-        if self.seen.update(self.conn, metadata)?
-            || (stamp.is_some() && self.revision.update(self.conn, metadata)?)
+        if self.seen.update(self.conn, metadata)? {
+            self.append_run = 0;
+            return Ok(1);
+        }
+
+        // In a mixed batch a missed observation often means a new path.
+        // Only reuse an already prepared insert here, so an update-only
+        // rescan never drops triggers. Once the seen probe backs off,
+        // prefer the narrow metadata updates again.
+        let insert_next =
+            !insert_first && self.insert.is_some() && self.seen.misses < PROBE_MISS_LIMIT;
+        if insert_next {
+            let inserted = self.insert_row(file, gen, stamp)?;
+            if inserted != 0 {
+                self.append_run += 1;
+                return Ok(inserted);
+            }
+        }
+
+        let updated = self.update_changed(metadata, stamp.is_some())?;
+        if updated != 0 || insert_first || insert_next {
+            self.append_run = 0;
+            return Ok(updated);
+        }
+
+        // The immediate transaction excludes other writers between the
+        // failed path update and the insert.
+        let inserted = self.insert_row(file, gen, stamp)?;
+        if inserted != 0 {
+            self.append_run += 1;
+        }
+        Ok(inserted)
+    }
+
+    fn update_changed(
+        &mut self,
+        metadata: &[&dyn rusqlite::ToSql],
+        has_stamp: bool,
+    ) -> Result<usize> {
+        if (has_stamp && self.revision.update(self.conn, metadata)?)
             || self.resized.update(self.conn, metadata)?
             || self.retimed.update(self.conn, metadata)?
         {
@@ -3307,6 +3327,78 @@ mod cjk_tests {
             assert_eq!(matches(&conn, "files_cjk", "新增"), added);
             assert!(cjk_ready(&conn).unwrap());
         }
+    }
+
+    #[test]
+    fn alternating_appends_keep_partial_updates_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("alternating.db")).unwrap();
+        let mut old: Vec<_> = (0..PROBE_MISS_LIMIT + 2)
+            .map(|i| pdf(&format!("old-{i}.pdf")))
+            .collect();
+        index.insert_files(&old).unwrap();
+        let conn = index.writer().unwrap();
+        conn.execute_batch(
+            "UPDATE files SET hash='cached';
+             CREATE TRIGGER protect_kind BEFORE UPDATE OF kind ON files
+             BEGIN SELECT raise(ABORT, 'rewrote kind during a partial update'); END;",
+        )
+        .unwrap();
+        let mut rows = Vec::new();
+        for (i, file) in old.iter().take(PROBE_MISS_LIMIT).enumerate() {
+            rows.push(pdf(&format!("新增 fresh-{i}.pdf")));
+            rows.push(file.clone());
+        }
+        // New paths must not exhaust the retries for these two updates.
+        old[PROBE_MISS_LIMIT].size = 7;
+        old[PROBE_MISS_LIMIT + 1].mtime = 9;
+        rows.extend_from_slice(&old[PROBE_MISS_LIMIT..]);
+        index.insert_files(&rows).unwrap();
+        let count = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let n = PROBE_MISS_LIMIT as i64;
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM files WHERE seen_gen=2 AND changed_gen=1 AND hash='cached'"
+            ),
+            n
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM files WHERE first_gen=1 AND seen_gen=2
+                 AND changed_gen=2 AND hash IS NULL AND (size=7 OR mtime=9)"
+            ),
+            2
+        );
+        assert_eq!(matches(&conn, "files_fts", "fresh"), n);
+        assert_eq!(matches(&conn, "files_cjk", "新增"), n);
+    }
+
+    #[test]
+    fn repeated_changes_stop_speculative_inserts() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("changes.db")).unwrap();
+        let mut rows = vec![pdf("fresh.pdf")];
+        rows.extend((0..PROBE_MISS_LIMIT).map(|i| pdf(&format!("old-{i}.pdf"))));
+        rows.push(pdf("last.pdf"));
+        index.insert_files(&rows[1..]).unwrap();
+        let conn = index.writer().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER protect_last BEFORE INSERT ON files WHEN new.name='last.pdf'
+             BEGIN SELECT raise(ABORT, 'retried insert during metadata changes'); END;",
+        )
+        .unwrap();
+        for file in &mut rows[1..] {
+            file.size += 1;
+        }
+        index.insert_files(&rows).unwrap();
+        let changed: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM files WHERE size=2 AND first_gen=1 AND changed_gen=2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(changed, PROBE_MISS_LIMIT as i64 + 1);
     }
 
     #[test]
