@@ -476,6 +476,28 @@ fn worksheet_resumes_after_rich_cells_and_ignores_embedded_markers() {
 }
 
 #[test]
+fn worksheet_keeps_spaces_and_entities_across_formatted_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("formatted.xlsx");
+    let xml = r#"<worksheet xmlns:x="urn:sheet">
+        <c t="inlineStr"><is><t xml:space="preserve"> A &amp; B </t></is></c>
+        <c t='inlineStr'><is><r><t>pre</t></r><r><rPr><b/></rPr><t>fix</t></r>
+            <r><t xml:space="preserve"> &lt;年&gt; </t></r><r><t>報</t></r></is></c>
+        <c t="inlineStr" s="1"><!-- <is><t>hidden</t></is> --><x:is><x:t>tail</x:t></x:is></c>
+        <c t="inlineStr"><![CDATA[<is><t>hidden</t></is>]]></c>
+        <is><rPh><r><t>hidden</t></r></rPh><r><t>Cafe</t></r><r><t>&#769;</t></r></is>
+        <is><t>left</t><t xml:space='preserve'> &amp; </t><t>right</t></is>
+        <is><t xml:space="preserve">before<!-- </t></is> -->after</t></is>
+        <is><r><t>one<![CDATA[&amp;]]>two</t></r></is>
+        <is><t>last</t></is><is><r><t>unfinished"#;
+    fs::write(&path, archive(&[("xl/worksheets/sheet1.xml", xml)])).unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("A & B prefix <年> 報 tail Café left & right beforeafter one&amp;two last")
+    );
+}
+
+#[test]
 fn inline_cells_keep_boundaries_across_plain_and_rich_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runs.xltx");
@@ -581,6 +603,16 @@ fn mixed_worksheet_throughput() {
         ("rich_shared", shared.repeat(1500), String::new()),
         ("rich_plain", plain.repeat(1500), "預算 ".repeat(1500)),
         ("rich_dense", header.repeat(1500), "Q1 ".repeat(1500)),
+        (
+            "preserve",
+            r#"<row><c t="inlineStr"><is><t xml:space="preserve"> 年報 </t></is></c></row>"#.repeat(1500),
+            "年報 ".repeat(1500),
+        ),
+        (
+            "styled",
+            r#"<row><c t="inlineStr"><is><r><rPr><b/></rPr><t>R&amp;D</t></r><r><t xml:space="preserve"> 預算</t></r></is></c></row>"#.repeat(1500),
+            "R&D 預算 ".repeat(1500),
+        ),
     ] {
         let sheet = format!("<worksheet><sheetData>{header}{rows}{plain}</sheetData></worksheet>");
         let bytes = archive(&[

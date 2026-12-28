@@ -38,10 +38,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。
   **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
-- **Excel text extraction**
-  **EN** After a rich text cell, Lumen can again skip long runs of shared string references without decoding them. It still finds later inline text and keeps rich text in reading order.
-  **简** 读取富文本单元格后，Lumen 会继续跳过成片的共享字符串引用，无需逐一解码。后面的内联文字仍可搜到，富文本的阅读顺序也保持不变。
-  **繁** 讀取富文字儲存格後，Lumen 會繼續略過連續的共用字串參照，無需逐一解碼。後面的內嵌文字仍可搜尋，富文字的閱讀順序也保持不變。
+- **Excel text extraction / Excel 正文抽取 / Excel 內文擷取**
+  **EN** Lumen reads inline Excel text faster by processing adjacent text runs together. It keeps words intact across formatting changes and skips shared string references between cells.
+  **简** Lumen 连续读取 Excel 单元格内相邻的文字片段，加快内联文字抽取。格式变化不会拆开单词，单元格之间的共享字符串引用仍会跳过。
+  **繁** Lumen 連續讀取 Excel 儲存格內相鄰的文字片段，加快內嵌文字擷取。格式變化不會拆開單字，儲存格之間的共用字串參照仍會略過。
 
 - **Preview highlighting / 预览高亮 / 預覽醒目標示**
   **EN** The main window and quick panel now check the query for unpaired UTF-16 surrogates once per result list. Words like “Café” need no position map when removing accents preserves character positions. The highlighter tracks up to two separate matches by their start and end positions alone.

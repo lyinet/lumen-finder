@@ -1,7 +1,7 @@
 //! Read selected XML parts in place. Never follow relationships or run macros.
 use super::{append_markup, MAX_TEXT_CHARS};
 use anyhow::Result;
-use memchr::{memchr, memchr2_iter, memmem, memrchr};
+use memchr::{memchr, memchr2, memchr2_iter, memmem, memrchr};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
@@ -106,33 +106,80 @@ fn decode(xml: &[u8]) -> Cow<'_, str> {
 // Look for <is or <prefix:is in the original bytes. A shared-only worksheet
 // needs no decoding, and references between plain cells need no tag parsing.
 fn next_inline_tag(xml: &[u8]) -> Option<usize> {
-    let pos = memchr2_iter(b'i', b'!', xml).find(|&pos| {
-        pos > 0
-            && matches!(
-                &xml[pos - 1..],
-                [b'<', b'!', ..] | [b'<' | b':', b'i', b's', ..]
-            )
-    })?;
-    if xml[pos - 1] == b'<' {
-        Some(pos - 1)
-    } else {
-        memrchr(b'<', &xml[..pos]).or_else(|| memchr(b'<', xml))
+    for pos in memchr2_iter(b'i', b'!', xml) {
+        if pos == 0 {
+            continue;
+        }
+        match &xml[pos - 1..] {
+            [b'<', b'!', ..] | [b'<', b'i', b's', ..] => return Some(pos - 1),
+            [b':', b'i', b's', ..] => {
+                return memrchr(b'<', &xml[..pos]).or_else(|| memchr(b'<', xml));
+            }
+            // The type attribute often ends immediately before <is>. Skip
+            // both 'i' candidates in "inlineStr" only for that exact layout.
+            [b'"' | b'\'', b'i', ..] => {
+                let Some([b'"' | b'\'', b'>', cell @ ..]) = xml[pos..].strip_prefix(b"inlineStr")
+                else {
+                    continue;
+                };
+                if cell.starts_with(b"<is>") {
+                    return Some(xml.len() - cell.len());
+                }
+            }
+            _ => {}
+        }
     }
+    None
 }
 
-fn append_plain_text<'a>(tag: &'a [u8], inline: bool, out: &mut String) -> Option<&'a [u8]> {
-    let (text, closing) = if inline {
-        (tag.strip_prefix(b"<t>")?, b"</t>".as_slice())
+// A bare <r> groups text without changing its value or spacing. Commit
+// nothing until the entire text element is known to be plain.
+fn append_plain_text<'a>(tag: &'a [u8], out: &mut String) -> Option<&'a [u8]> {
+    let tag = tag.strip_prefix(b"<r>").unwrap_or(tag);
+    let text = tag
+        .strip_prefix(b"<t>")
+        .or_else(|| tag.strip_prefix(br#"<t xml:space="preserve">"#))?;
+    // A plain value ends at the first '<'. Only an '&' before it needs
+    // the entity decoder.
+    let first = memchr2(b'<', b'&', text)?;
+    let escaped = text[first] == b'&';
+    let end = if escaped {
+        first + memchr(b'<', &text[first..])?
     } else {
-        (tag.strip_prefix(b"<is><t>")?, b"</t></is>".as_slice())
+        first
     };
-    let (value, rest) = text.split_at(memchr(b'<', text)?);
-    let tail = rest.strip_prefix(closing)?;
-    if !inline {
-        out.push(' ');
+    let (value, rest) = text.split_at(end);
+    let tail = rest.strip_prefix(b"</t>")?;
+    let value = decode(value);
+    if escaped {
+        append_markup(&value, out);
+    } else {
+        out.push_str(&value);
     }
-    append_markup(&decode(value), out);
-    Some(tail)
+    Some(tail.strip_prefix(b"</r>").unwrap_or(tail))
+}
+
+// Consume adjacent simple runs. Leave the first unfamiliar tag intact so
+// the general parser can resume inside the same cell, even mid-formatting.
+fn append_inline_runs<'a>(tag: &'a [u8], inline: &mut bool, out: &mut String) -> Option<&'a [u8]> {
+    let mut rest = tag;
+    if let Some(tail) = tag.strip_prefix(b"<is>") {
+        *inline = true;
+        out.push(' ');
+        rest = tail;
+    } else if !*inline {
+        return None;
+    }
+    loop {
+        if let Some(tail) = rest.strip_prefix(b"</is>") {
+            *inline = false;
+            return Some(tail);
+        }
+        let Some(tail) = append_plain_text(rest, out) else {
+            return (rest.len() < tag.len()).then_some(rest);
+        };
+        rest = tail;
+    }
 }
 
 // An inline cell stores text in <is><t> or in several <is><r><t> runs.
@@ -151,7 +198,7 @@ fn append_worksheet(mut xml: &[u8], out: &mut String) {
         if text {
             append_markup(&decode(before), out);
         } else if !phonetic {
-            if let Some(tail) = append_plain_text(tag, inline, out) {
+            if let Some(tail) = append_inline_runs(tag, &mut inline, out) {
                 xml = tail;
                 continue;
             }
