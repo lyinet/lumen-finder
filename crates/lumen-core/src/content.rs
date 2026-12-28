@@ -928,9 +928,17 @@ pub(crate) fn strip_markup(s: &str) -> String {
     out
 }
 
-// Append each XML part directly to the document. '<' and '&' are ASCII, so
-// the byte offsets below always delimit complete UTF-8 strings.
-fn append_markup(mut s: &str, out: &mut String) {
+fn append_markup(s: &str, out: &mut String) {
+    append_markup_inner::<false>(s, out);
+}
+
+fn append_shared_strings(s: &str, out: &mut String) {
+    append_markup_inner::<true>(s, out);
+}
+
+// Specialize the loop so other formats never check for Excel run boundaries.
+// '<' and '&' are ASCII, so offsets delimit complete UTF-8 strings.
+fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String) {
     let mut no_more_closers = false;
     while let Some(i) = s.bytes().position(|b| matches!(b, b'<' | b'&')) {
         out.push_str(&s[..i]);
@@ -943,6 +951,20 @@ fn append_markup(mut s: &str, out: &mut String) {
                     continue;
                 }
             }
+        } else if SHARED_STRINGS && s.starts_with("</t>") {
+            // Adjacent Excel strings use </t></si><si><t>. Formatting runs
+            // inside one item use </t></r><r><t> without a word boundary.
+            let tail = &s[4..];
+            let tail = tail.strip_prefix("</r>").unwrap_or(tail);
+            let next = if let Some(next) = tail.strip_prefix("</si>") {
+                out.push('\n');
+                next.strip_prefix("<si>").unwrap_or(next)
+            } else {
+                tail
+            };
+            let next = next.strip_prefix("<r>").unwrap_or(next);
+            s = next.strip_prefix("<t>").unwrap_or(next);
+            continue;
         } else if s.starts_with("<!--") {
             let Some((_, tail)) = s.split_once("-->") else {
                 return;
@@ -954,6 +976,16 @@ fn append_markup(mut s: &str, out: &mut String) {
             .get(1)
             .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'))
         {
+            // Skip plain Word and PowerPoint run and text tags without
+            // searching for '>'. Their boundaries never split a word.
+            let start = if s.as_bytes()[1] == b'/' { 2 } else { 1 };
+            if matches!(
+                &s.as_bytes()[start..],
+                [b'w' | b'a', b':', b'r' | b't', b'>', ..]
+            ) {
+                s = &s[start + 4..];
+                continue;
+            }
             // Check only the relevant ASCII prefix, even if an HTML tag or
             // the surrounding text is mixed case or contains non-ASCII bytes.
             let end = match s.as_bytes()[1] {
@@ -998,14 +1030,6 @@ fn starts_with_ignore_ascii_case(s: &str, prefix: &[u8]) -> bool {
 }
 
 fn tag_separator(tag: &str) -> Option<char> {
-    // Runs and text spans account for most Word and PowerPoint tags.
-    // Their boundaries never split a word, even across formatting changes.
-    if matches!(
-        tag,
-        "w:r" | "/w:r" | "w:t" | "/w:t" | "a:r" | "/a:r" | "a:t" | "/a:t"
-    ) {
-        return None;
-    }
     let name = tag
         .trim_start_matches('/')
         .as_bytes()
@@ -1934,6 +1958,34 @@ mod tests {
         assert_eq!(normalize(&strip_markup("<p>if a < b then stop</p><p>more words</p>")), "if a < b then stop more words");
         assert_eq!(normalize(&strip_markup("<p>3 <5 and 1 << 2</p>")), "3 <5 and 1 << 2");
         assert_eq!(normalize(&strip_markup("a <b and no tag after")), "a <b and no tag after");
+    }
+
+    #[test]
+    fn shared_strings_match_markup_at_every_character_boundary() {
+        // A part can end anywhere, even inside a run or an entity. Compare
+        // before normalization so a missing or duplicated newline is visible.
+        for (xml, expected) in [
+            (
+                concat!(
+                    "<sst><si><t>甲&amp;乙</t></si><si><r><t>co</t></r><r><t>st</t></r></si>",
+                    "<si><r><t xml:space='preserve'> A </t></r><r><rPr/><t>&#x5E74;</t></r></si>",
+                    "<!-- </t></si> --><x:si><x:t>報</x:t></x:si></sst>"
+                ),
+                "甲&乙\ncost\n A 年\n報\n",
+            ),
+            (
+                "<w:r><w:t>co</w:t></w:r><a:r><a:t>st</a:t></a:r><w:tab/><w:t xml:space='preserve'> 1</w:t>",
+                "cost  1",
+            ),
+        ] {
+            let mut out = String::new();
+            for end in xml.char_indices().map(|(i, _)| i).chain([xml.len()]) {
+                out.clear();
+                append_shared_strings(&xml[..end], &mut out);
+                assert_eq!(out, strip_markup(&xml[..end]), "cut at byte {end}");
+            }
+            assert_eq!(out, expected);
+        }
     }
 
     #[test]

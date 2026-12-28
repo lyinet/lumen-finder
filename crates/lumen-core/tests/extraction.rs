@@ -461,6 +461,30 @@ fn spreadsheet_combines_shared_and_inline_text_without_formulas_or_indices() {
 }
 
 #[test]
+fn shared_strings_keep_item_boundaries_and_resume_after_markup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strings.xlsx");
+    let table = r#"<?xml version="1.0"?>
+        <sst xmlns:x="urn:sheet">
+        <si><t>first</t></si><si><t>预算</t></si><si><t></t></si>
+        <si><t xml:space="preserve"> A &amp; B </t></si><si><t>&lt;si&gt;</t></si>
+        <!-- <si><t>hidden</t></si> -->
+        <si><r><t>Cafe</t></r><r><rPr><b/></rPr><t>&#769;</t></r></si>
+        <si><t>pre<!-- </t></si> -->fix</t></si><x:si><x:t>年報</x:t></x:si>
+        <si><t>last</t></si><si><t>partial"#;
+    let sheet = "<c t='s'><v>0</v></c><is><t>next</t></is>";
+    let bytes = archive(&[
+        ("xl/worksheets/sheet1.xml", sheet),
+        ("xl/sharedStrings.xml", table),
+    ]);
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("first 预算 A & B <si> Café prefix 年報 last partial next")
+    );
+}
+
+#[test]
 fn sparse_workbooks_keep_late_inline_text_and_skip_markup_decoys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sparse.xlsx");
@@ -617,6 +641,48 @@ fn package_throughput() {
         &mixed,
         "Budget 預算 & sales",
     );
+}
+
+#[test]
+#[ignore]
+fn shared_string_throughput() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut sheet = String::new();
+    for i in 0..1500 {
+        write!(sheet, "<row><c t='s'><v>{i}</v></c></row>").unwrap();
+    }
+    for label in ["sst_plain", "sst_escaped", "sst_rich", "sst_mixed"] {
+        let mut table = String::from(r#"<?xml version="1.0"?><sst uniqueCount="1500">"#);
+        let mut expected = String::new();
+        for i in 0..1500 {
+            match label {
+                "sst_escaped" => {
+                    write!(table, "<si><t>R&amp;D {i}</t></si>").unwrap();
+                    write!(expected, "R&D {i} ").unwrap();
+                }
+                "sst_rich" => {
+                    write!(table, "<si><r><t>Item</t></r><r><t>{i}</t></r></si>").unwrap();
+                    write!(expected, "Item{i} ").unwrap();
+                }
+                "sst_mixed" if i % 5 == 0 => {
+                    write!(table, r#"<si><r><rPr><b/></rPr><t>年報</t></r><r><t xml:space="preserve"> {i}</t></r></si>"#).unwrap();
+                    write!(expected, "年報 {i} ").unwrap();
+                }
+                _ => {
+                    write!(table, "<si><t>Item {i}</t></si>").unwrap();
+                    write!(expected, "Item {i} ").unwrap();
+                }
+            }
+        }
+        table.push_str("</sst>");
+        let bytes = archive(&[
+            ("xl/sharedStrings.xml", &table),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ]);
+        measure(dir.path(), label, "xlsx", 12, &bytes, expected.trim_end());
+    }
 }
 
 #[test]

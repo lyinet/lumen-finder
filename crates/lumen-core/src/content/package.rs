@@ -1,5 +1,5 @@
 //! Read selected XML parts in place. Never follow relationships or run macros.
-use super::{append_markup, MAX_TEXT_CHARS};
+use super::{append_markup, append_shared_strings, MAX_TEXT_CHARS};
 use anyhow::Result;
 use memchr::{memchr, memchr2, memchr2_iter, memmem, memrchr};
 use std::borrow::Cow;
@@ -81,10 +81,12 @@ impl Package {
             xml.clear();
             xml.reserve(part.size().min(SMALL_ARCHIVE) as usize + 1);
             (&mut part).take(PART_LIMIT).read_to_end(&mut xml)?;
-            if matches!(self, Self::Workbook) && part.name() != "xl/sharedStrings.xml" {
-                append_worksheet(&xml, &mut out);
-            } else {
-                append_markup(&decode(&xml), &mut out);
+            match self {
+                Self::Workbook if part.name() == "xl/sharedStrings.xml" => {
+                    append_shared_strings(&decode(&xml), &mut out);
+                }
+                Self::Workbook => append_worksheet(&xml, &mut out),
+                _ => append_markup(&decode(&xml), &mut out),
             }
             out.push('\n');
             if out.len() > MAX_TEXT_CHARS * 4 {
