@@ -410,19 +410,27 @@ fn pending_jobs(
     } else {
         String::new()
     };
-    // Join only the current version. Missing and stale bodies both need
-    // extraction, including rows whose size was reset by a migration.
+    let version_first = ocr_active && paced && generation.is_none() && mostly_indexed(conn)?;
+    // With mostly current content, compare versions directly instead of
+    // testing the joined ID again. IS NOT also catches a missing row because
+    // files.mtime and files.size are non-null. Otherwise only join current
+    // versions so a miss after filtering by type needs just one NULL test.
+    let (version_join, needs_read) = if version_first {
+        ("", "(c.mtime IS NOT f.mtime OR c.size IS NOT f.size)")
+    } else {
+        (" AND c.mtime = f.mtime AND c.size = f.size", "c.id IS NULL")
+    };
     let select = "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.ext FROM files f
-                  LEFT JOIN content c ON c.id = f.id AND c.mtime = f.mtime AND c.size = f.size";
-    let pending = format!("c.id IS NULL AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}");
+                  LEFT JOIN content c ON c.id = f.id";
+    let pending = format!("{needs_read} AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}");
     let eligible = if ocr_active {
         const _: () = assert!(OCR_MAX_BYTES <= MAX_FILE_BYTES);
-        let by_type = format!("WHEN {image} THEN {image_size} ELSE {document}");
-        // CASE short-circuits the extension lists. In a mostly indexed
-        // library, skip them for current versions. Otherwise reject unrelated
-        // types before probing content. Keep the size cap out of a range
-        // scan on files_size so full scans visit content in rowid order.
-        if paced && generation.is_none() && mostly_indexed(conn)? {
+        // Keep both IN lists in WHEN conditions. SQLite can branch on a
+        // miss without computing a three-valued IN result for every file.
+        // Avoid a files_size range scan but reject oversized files before
+        // probing content, even when the version check comes first.
+        let by_type = format!("WHEN {image} THEN {image_size} WHEN {document} THEN 1 ELSE 0");
+        if version_first {
             format!("NOT (f.size > ?1) AND CASE WHEN NOT ({pending}) THEN 0 {by_type} END")
         } else {
             format!("CASE WHEN f.size > ?1 THEN 0 {by_type} END AND {pending}")
@@ -438,7 +446,7 @@ fn pending_jobs(
     };
     let mut jobs = {
         let mut stmt = conn.prepare(&format!(
-            "{select} WHERE {eligible}
+            "{select}{version_join} WHERE {eligible}
              ORDER BY CASE WHEN {image} THEN 1 ELSE 0 END, f.mtime DESC, f.id ASC {limit}"
         ))?;
         let rows = stmt.query_map([MAX_FILE_BYTES], job)?;
@@ -448,7 +456,7 @@ fn pending_jobs(
     // watcher's reserved slot. Shorter pages already contain every match.
     if capped && ocr_active && jobs.len() > WATCHER_MAX_JOBS && !jobs.iter().any(is_ocr_job) {
         let mut stmt = conn.prepare(&format!(
-            "{select} WHERE {image} AND {image_size} AND {pending}
+            "{select}{version_join} WHERE {image} AND {image_size} AND {pending}
              ORDER BY f.mtime DESC, f.id ASC LIMIT 1"
         ))?;
         let mut rows = stmt.query_map([], job)?;
@@ -1947,14 +1955,15 @@ mod tests {
              INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
                                first_gen, seen_gen, changed_gen, stamp)
              SELECT i, '/' || i, i, '/',
-                    CASE WHEN i = 9 THEN 'pdf' WHEN i BETWEEN 10 AND 15 THEN 'jpg' ELSE 'zip' END,
+                    CASE WHEN i IN (8, 9) THEN 'pdf' WHEN i BETWEEN 10 AND 15 THEN 'jpg' ELSE 'zip' END,
                     1, 24576, i, 1, 1, 1, 1, x'01' FROM ids;
+             UPDATE files SET size = 83886081 WHERE id = 8;
              UPDATE files SET cloud = 1 WHERE id = 13;
              UPDATE files SET stamp = NULL WHERE id = 14;
              UPDATE files SET size = 41943041 WHERE id = 15;
              INSERT INTO content(id, mtime, size, ocr)
              SELECT id, mtime - (id = 10), size - (id = 11), 1 FROM files
-             WHERE id NOT BETWEEN 12 AND 15 AND id <> 9;",
+             WHERE id NOT BETWEEN 12 AND 15 AND id NOT BETWEEN 7 AND 9;",
         )
         .unwrap();
         let ids = || {
@@ -1972,6 +1981,36 @@ mod tests {
             .unwrap();
         assert!(!mostly_indexed(&conn).unwrap());
         assert_eq!(ids(), [9, 12, 11, 10]);
+    }
+
+    #[test]
+    fn sparse_ocr_sample_requires_a_majority_of_the_rows_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let conn = index.conn();
+        // Each probe reaches the same two rows. Three matches out of six
+        // are a tie, and six matches are a majority despite the short sample.
+        conn.execute_batch(
+            "INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                               first_gen, seen_gen, changed_gen, stamp)
+             VALUES (1, '/1', '1', '/', 'zip', 1, 24576, 1, 1, 1, 1, 1, x'01'),
+                    (256, '/2', '2', '/', 'jpg', 1, 24576, 1, 1, 1, 1, 1, x'01'),
+                    (257, '/3', '3', '/', 'jpg', 1, 24576, 1, 1, 1, 1, 1, x'01');
+             INSERT INTO content(id, mtime, size)
+             SELECT id, mtime, size FROM files WHERE id = 256;",
+        )
+        .unwrap();
+        assert!(!mostly_indexed(&conn).unwrap());
+        let jobs = pending_jobs(&conn, true, true, None).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].version.id, 257);
+        conn.execute(
+            "INSERT INTO content(id, mtime, size) SELECT id, mtime, size FROM files WHERE id = 257",
+            [],
+        )
+        .unwrap();
+        assert!(mostly_indexed(&conn).unwrap());
+        assert!(pending_jobs(&conn, true, true, None).unwrap().is_empty());
     }
 
     #[test]

@@ -190,9 +190,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
 - **OCR queue selection / OCR 队列筛选 / OCR 佇列篩選**
-  **EN** When most images in a large library have already been indexed, background OCR can skip extension checks for files whose indexed text is current. The three interior sampling probes now share one SQLite query, and extension predicates are built once per process. The file watcher still reserves a place for an image when documents fill a batch.
-  **简** 大型图片库中多数图片已建索引时，后台 OCR 会先核对版本，正文仍为最新的文件可跳过扩展名检查。三个内部抽样探针现在共用一次 SQLite 查询，扩展名条件在每个进程中只构建一次。文件监听批次被文档占满时，仍会为图片预留一个位置。
-  **繁** 大型圖片庫中多數圖片已建立索引時，背景 OCR 會先核對版本，內文仍為最新的檔案可略過副檔名檢查。三個內部抽樣探針現在共用一次 SQLite 查詢，副檔名條件在每個程序中只建立一次。檔案監看的批次被文件占滿時，仍會為圖片保留一個位置。
+  **EN** The OCR queue skips unsupported extensions with fewer SQLite operations. When most sampled files have current text, the background pass checks timestamps and sizes by file ID before checking extensions. The three sampling probes share one query, and extension filters are built once per process. The watcher still reserves a slot for an image when documents fill a batch.
+  **简** OCR 队列跳过不支持的扩展名时，SQLite 执行的步骤更少。若抽样文件中超过半数的正文仍为最新，后台扫描会先按文件 ID 核对时间戳和大小，再检查扩展名。三个抽样探针共用一次查询，扩展名条件在每个进程中只构建一次。文件监听批次被文档占满时，仍会为图片预留一个位置。
+  **繁** OCR 佇列略過不支援的副檔名時，SQLite 執行的步驟更少。若抽樣檔案中超過半數的內文仍為最新，背景掃描會先依檔案 ID 核對時間戳記和大小，再檢查副檔名。三個抽樣探針共用一次查詢，副檔名條件在每個程序中只建立一次。檔案監看的批次被文件占滿時，仍會為圖片保留一個位置。
 
 - **Semantic retrieval / 语义检索 / 語意檢索**
   **EN** Semantic search keeps only the requested top results while comparing vectors. It reuses unchanged vector counts and reads large indexes through a separate small SQLite page cache. Equal scores still use title, pinyin and folder matches, then modification time and file ID.
