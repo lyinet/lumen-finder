@@ -272,3 +272,144 @@ fn later_chunk_failure_keeps_the_committed_prefix() {
     assert!(apply_paths(&mut conn, &events, &filter, &cfg.roots).is_err());
     assert_eq!(index.file_count().unwrap(), LIVE_BATCH as i64);
 }
+
+#[test]
+fn replay_marks_touched_without_committing_an_unchanged_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let filter = cfg.filter_for(&cfg.roots);
+    let path = cfg.roots[0].join("中文筆記.txt");
+    fs::write(&path, b"saved").unwrap();
+    fs::File::open(&path).unwrap().sync_all().unwrap();
+    let paths = std::slice::from_ref(&path);
+    let mut conn = index.writer().unwrap();
+    let observer = index.writer().unwrap();
+    let revision = || -> i64 {
+        observer
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let replay = |c: &mut rusqlite::Connection| {
+        assert_eq!(apply_paths(c, paths, &filter, &cfg.roots).unwrap(), (1, 0));
+    };
+    replay(&mut conn);
+    conn.execute("DELETE FROM temp.lumen_touched", []).unwrap();
+    let before = revision();
+    replay(&mut conn);
+    replay(&mut conn);
+    assert_eq!(revision(), before);
+    let touched: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM files JOIN temp.lumen_touched USING(id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(touched, 1);
+
+    // A new scan still needs its coverage marker, even for this same stamp.
+    let tx = conn.transaction().unwrap();
+    let gen = reserve_generation(&tx).unwrap();
+    tx.commit().unwrap();
+    replay(&mut conn);
+    let gens: (i64, i64) = conn
+        .query_row("SELECT seen_gen, changed_gen FROM files", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(gens, (gen, 0));
+
+    // A NULL stamp is invalid, even if size and times still match.
+    conn.execute("UPDATE files SET stamp = NULL", []).unwrap();
+    conn.execute("UPDATE files SET hash = 'old'", []).unwrap();
+    replay(&mut conn);
+    let refreshed: (i64, Vec<u8>, Option<String>) = conn
+        .query_row("SELECT changed_gen, stamp, hash FROM files", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        refreshed,
+        (gen, crate::version::stamp(&path.metadata().unwrap()), None)
+    );
+}
+
+#[test]
+fn replay_still_removes_stale_descendants_and_flushes_pending_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let filter = cfg.filter_for(&cfg.roots);
+    let path = cfg.roots[0].join("資料.txt");
+    let neighbor = cfg.roots[0].join("資料.txt0.txt");
+    fs::write(&path, b"data").unwrap();
+    fs::write(&neighbor, b"keep").unwrap();
+    let mut conn = index.writer().unwrap();
+    apply_paths(&mut conn, &[path.clone(), neighbor], &filter, &cfg.roots).unwrap();
+    conn.execute(
+        "INSERT INTO files (path, name, parent, ext, kind, size, mtime, ctime, first_gen, seen_gen, changed_gen)
+         VALUES (?1, 'stale.txt', ?2, 'txt', 1, 1, 1, 1, 0, 0, 0)",
+        rusqlite::params![path.join("stale.txt").to_str().unwrap(), path.to_str().unwrap()],
+    ).unwrap();
+    conn.execute_batch(
+        "DELETE FROM files_cjk;
+         INSERT OR IGNORE INTO cjk_pending SELECT id FROM files;",
+    )
+    .unwrap();
+    assert_eq!(
+        apply_paths(&mut conn, &[path], &filter, &cfg.roots).unwrap(),
+        (1, 1)
+    );
+    let counts: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM files), (SELECT count(*) FROM cjk_pending),
+                (SELECT count(*) FROM files_cjk WHERE files_cjk MATCH '資料')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (2, 0, 2));
+}
+
+#[cfg(unix)]
+#[test]
+fn live_replacement_with_same_size_and_time_invalidates_cached_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let filter = cfg.filter_for(&cfg.roots);
+    let path = cfg.roots[0].join("replace.txt");
+    let paths = std::slice::from_ref(&path);
+    let mut conn = index.writer().unwrap();
+    let replace = |body| {
+        let temp = path.with_extension("tmp");
+        fs::write(&temp, body).unwrap();
+        let file = fs::File::options().write(true).open(&temp).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        file.sync_all().unwrap();
+        fs::rename(temp, &path).unwrap();
+    };
+    replace("first");
+    apply_paths(&mut conn, paths, &filter, &cfg.roots).unwrap();
+    conn.execute_batch(
+        "UPDATE files SET hash = 'original';
+         INSERT INTO content(id, mtime, size, body) SELECT id, mtime, size, 'first' FROM files;",
+    )
+    .unwrap();
+    for changed in [false, true] {
+        if changed {
+            replace("other");
+        }
+        assert_eq!(
+            apply_paths(&mut conn, paths, &filter, &cfg.roots).unwrap(),
+            (1, 0)
+        );
+        let cached: (bool, bool) = conn
+            .query_row(
+                "SELECT hash IS NOT NULL, EXISTS(SELECT 1 FROM content) FROM files",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cached, (!changed, !changed));
+    }
+}

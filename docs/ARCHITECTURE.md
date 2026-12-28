@@ -16,7 +16,7 @@
 │  crates/lumen-core  (pure Rust, platform-neutral, tested)          │
 │    config ─ PathFilter (the one gate for every path)               │
 │    scanner ─ ignore::WalkParallel → channel → batched UPSERT       │
-│    watcher ─ notify (FSEvents) → 100 ms quiet → apply_paths        │
+│    watcher ─ notify (FSEvents) → 25/100 ms quiet → apply_paths     │
 │    index  ─ SQLite WAL, files + files_fts + files_cjk              │
 │    search ─ query language → SQL, facets, relevance                │
 │    insights ─ overview, recent, largest, forgotten, duplicates     │
@@ -68,9 +68,13 @@ remain in the document count because they are identified during extraction.
 
 **Live indexing / 增量索引 / 即時索引**
 
-- **EN** The watcher ends a batch after 100 ms of quiet, 700 ms from the first event, or 8,192 distinct paths, whichever comes first. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. Before walking a directory, the watcher commits pending changes and checks the path again for symlinks. The walk uses separate transactions.
-- **简** 监听器连续 100 毫秒没有收到新事件、距首个事件已满 700 毫秒或已收集 8,192 条不同路径时，就结束本批收集。空闲检查仍为每 700 毫秒一次。单次事务最多处理 256 条输入路径。遍历目录前先提交待处理变更，再复查路径中的符号链接。目录遍历使用独立事务。
-- **繁** 監聽器連續 100 毫秒沒有收到新事件、距首個事件已滿 700 毫秒或已收集 8,192 條不同路徑時，就結束本批收集。閒置檢查仍為每 700 毫秒一次。單次交易最多處理 256 條輸入路徑。走訪資料夾前先提交待處理變更，再複查路徑中的符號連結。走訪時使用獨立交易。
+- **EN** The watcher waits for 25 ms of quiet for one distinct path, including repeated events for that path. The second distinct path extends the quiet period to 100 ms. Collection stops at 700 ms from the first event or 8,192 distinct paths. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. The watcher commits pending changes and checks for symlinks again before walking a directory in separate transactions.
+- **简** 监听器收到单条路径的事件后，等待 25 毫秒没有新事件就结束收集，同一路径的重复通知也适用。出现第二条不同路径后，等待时间延长到 100 毫秒。距首个事件满 700 毫秒或收集到 8,192 条不同路径时立即结束本批。空闲检查仍为每 700 毫秒一次。每次事务最多处理 256 条输入路径。遍历目录前先提交待处理变更，再复查符号链接。目录遍历使用独立事务。
+- **繁** 監聽器收到單一路徑的事件後，等待 25 毫秒沒有新事件就結束收集，同一路徑的重複通知也適用。出現第二條不同路徑後，等待時間延長到 100 毫秒。距首個事件滿 700 毫秒或收集到 8,192 條不同路徑時立即結束本批。閒置檢查仍為每 700 毫秒一次。每次交易最多處理 256 條輸入路徑。走訪資料夾前先提交待處理變更，再複查符號連結。走訪資料夾使用獨立交易。
+
+- **EN** Under the writer lock, the watcher rechecks file metadata and the version stamp. A matching row in the same scan generation skips the update, preserving cached search pages when the batch leaves the index unchanged. The watcher still records the file for text extraction, checks for stale descendants and processes pending CJK names.
+- **简** 监听器持有写锁时重新核对文件元数据和版本指纹。同一扫描代次内完全匹配的记录会跳过更新，整批索引没有变化时可保留搜索结果缓存。监听器仍会登记待抽取正文的文件、检查残留的子路径并处理待索引的中日韩名称。
+- **繁** 監聽器持有寫入鎖時重新核對檔案中繼資料和版本指紋。同一掃描代次內完全符合的記錄會略過更新，整批索引沒有變化時可保留搜尋結果快取。監聽器仍會登記待擷取內文的檔案、檢查殘留的子路徑並處理待索引的中日韓名稱。
 
 **One filter for scanner and watcher.** `PathFilter` decides directories
 (system paths, `~/Library`, packages like `.app` / `.photoslibrary`, dev

@@ -575,10 +575,15 @@ fn write_files(
     let (mut count, mut removed) = (0, 0);
     let mut files = FileBatch::new(tx, scan_gen.map(|_| batch.len()))?;
     {
-        let mut mark = if scan_gen.is_none() {
-            Some(tx.prepare_cached(
-                "INSERT OR IGNORE INTO temp.lumen_touched(id) SELECT id FROM files WHERE path = ?1",
-            )?)
+        let mut live = if scan_gen.is_none() {
+            Some((
+                tx.prepare_cached(
+                    "INSERT OR IGNORE INTO temp.lumen_touched(id) SELECT id FROM files WHERE path = ?1",
+                )?,
+                tx.prepare_cached(
+                    "SELECT 1 FROM files WHERE path >= ?1 || '/' AND path < ?1 || '0' LIMIT 1",
+                )?,
+            ))
         } else {
             None
         };
@@ -626,12 +631,21 @@ fn write_files(
                 }
             };
             f.refresh(&meta);
-            count += files.upsert(f, gen, Some(&crate::version::stamp(&meta)))?;
-            if let Some(mark) = &mut mark {
+            let written = files.upsert(f, gen, Some(&crate::version::stamp(&meta)))?;
+            if let Some((mark, descendants)) = &mut live {
+                // Even an unchanged file may still need content extraction.
+                count += 1;
                 mark.execute([&f.path])?;
-                // A folder replaced with a regular file has no descendants.
-                removed += tx.prepare_cached("DELETE FROM files WHERE path >= ?1 AND path < ?2")?
-                    .execute([format!("{}/", f.path), format!("{}0", f.path)])?;
+                // Only run the delete and its triggers for a former folder.
+                if descendants.exists([&f.path])? {
+                    removed += tx
+                        .prepare_cached(
+                            "DELETE FROM files WHERE path >= ?1 || '/' AND path < ?1 || '0'",
+                        )?
+                        .execute([&f.path])?;
+                }
+            } else {
+                count += written;
             }
         }
     }

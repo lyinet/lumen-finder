@@ -4,15 +4,21 @@ use std::fs;
 
 #[test]
 fn active_wait_is_capped_by_the_first_event() {
-    assert_eq!(receive_wait(None), Duration::from_millis(700));
+    assert_eq!(receive_wait(None, 0), Duration::from_millis(700));
     assert_eq!(
-        receive_wait(Some(Duration::ZERO)),
+        receive_wait(Some(Duration::ZERO), 1),
+        Duration::from_millis(25)
+    );
+    assert_eq!(
+        receive_wait(Some(Duration::from_millis(20)), 2),
         Duration::from_millis(100)
     );
     let tail = Duration::from_millis(7);
-    assert_eq!(receive_wait(Some(MAX_HOLD - tail)), tail);
-    assert_eq!(receive_wait(Some(MAX_HOLD)), Duration::ZERO);
-    assert_eq!(receive_wait(Some(MAX_HOLD + tail)), Duration::ZERO);
+    for paths in [1, 2, MAX_PENDING - 1] {
+        assert_eq!(receive_wait(Some(MAX_HOLD - tail), paths), tail);
+        assert_eq!(receive_wait(Some(MAX_HOLD), paths), Duration::ZERO);
+        assert_eq!(receive_wait(Some(MAX_HOLD + tail), paths), Duration::ZERO);
+    }
 }
 
 #[test]
@@ -72,8 +78,9 @@ fn report(label: &str, times: &mut [Duration]) {
 }
 
 /// Short, single-thread replay. The first measurement starts at the native
-/// callback's queue, after the disk write. The rest start at apply_paths,
-/// excluding the quiet period. All finish after a search on another handle.
+/// callback's queue, after the disk write. The other measurements start at
+/// apply_paths, excluding the quiet period. All include a search on another
+/// handle. Replay measures a second notification for unchanged files.
 /// cargo test --release -p lumen-core --lib incremental_latency -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore]
@@ -103,6 +110,13 @@ fn incremental_latency() {
         assert_eq!(page.total, n as i64);
         assert_eq!(page.hits.len(), n);
         assert!(page.hits.iter().all(|f| f.size == size));
+        // Match the deferred watcher between batches, outside the timing.
+        if n != 0 {
+            assert_eq!(
+                conn.execute("DELETE FROM temp.lumen_touched", []).unwrap(),
+                n
+            );
+        }
         elapsed
     };
     let (tx, rx) = crossbeam_channel::bounded(4);
@@ -149,4 +163,14 @@ fn incremental_latency() {
     for (label, mut times) in ["create64", "edit64", "delete64"].into_iter().zip(samples) {
         report(label, &mut times);
     }
+
+    for path in &paths {
+        fs::write(path, b"same").unwrap();
+    }
+    measure(&paths, Instant::now(), 4);
+    let mut replay = Vec::new();
+    for _ in 0..21 {
+        replay.push(measure(&paths, Instant::now(), 4));
+    }
+    report("replay64", &mut replay);
 }

@@ -185,6 +185,18 @@ ON CONFLICT(path) DO UPDATE SET
     cloud       = excluded.cloud
 "#;
 
+// Replayed watcher events still count as observations, but need not rewrite
+// the row and its secondary indexes. Compare every mutable UPSERT field.
+static LIVE_UPSERT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "{UPSERT}
+         WHERE files.seen_gen <> excluded.seen_gen OR files.size <> excluded.size
+            OR files.mtime <> excluded.mtime OR files.ctime <> excluded.ctime
+            OR files.kind <> excluded.kind OR files.cloud <> excluded.cloud
+            OR files.stamp IS NOT excluded.stamp"
+    )
+});
+
 /// A file as the index knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileRecord {
@@ -1343,10 +1355,15 @@ impl<'a> FileBatch<'a> {
             seen,
             seen_misses: 0,
             refresh: None,
-            insert: None,
+            insert: if scan_len.is_none() {
+                Some(tx.prepare_cached(&LIVE_UPSERT)?)
+            } else {
+                None
+            },
         })
     }
 
+    /// Returns rows written. An unchanged live observation can return zero.
     pub(crate) fn upsert(
         &mut self,
         file: &NewFile,
@@ -1451,6 +1468,13 @@ impl<'a> FileBatch<'a> {
 /// Runs inside the file writer's transaction. The trigram and short-token
 /// indexes become visible together, including to readers on other connections.
 fn flush_cjk(conn: &Connection) -> Result<()> {
+    // Clearing even an empty table can dirty the database on a replay.
+    if !conn
+        .prepare_cached("SELECT 1 FROM cjk_pending LIMIT 1")?
+        .exists([])?
+    {
+        return Ok(());
+    }
     flush_cjk_through(conn, i64::MAX)
 }
 

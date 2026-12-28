@@ -17,6 +17,9 @@ use std::time::{Duration, Instant, SystemTime};
 // Keep the idle wake rate for sleep/loss checks. Only an active batch
 // needs a short quiet period, and a steady stream must not reset its age.
 const IDLE: Duration = Duration::from_millis(700);
+// Repeated notifications for one save can settle sooner. As soon as a
+// second path arrives, keep the longer window for renames and bulk copies.
+const SINGLE_QUIET: Duration = Duration::from_millis(25);
 const QUIET: Duration = Duration::from_millis(100);
 const MAX_HOLD: Duration = Duration::from_millis(700);
 // A wall-clock gap this large means the process was very likely asleep, or
@@ -149,10 +152,13 @@ fn sleep_gap_elapsed(last: std::time::SystemTime, now: std::time::SystemTime) ->
     now.duration_since(last).is_ok_and(|elapsed| elapsed >= SLEEP_GAP)
 }
 
-fn receive_wait(age: Option<Duration>) -> Duration {
+fn receive_wait(age: Option<Duration>, paths: usize) -> Duration {
     match age {
         None => IDLE,
-        Some(age) => QUIET.min(MAX_HOLD.saturating_sub(age)),
+        Some(age) => {
+            let quiet = if paths == 1 { SINGLE_QUIET } else { QUIET };
+            quiet.min(MAX_HOLD.saturating_sub(age))
+        }
     }
 }
 
@@ -167,7 +173,7 @@ fn collect_batch(
 ) -> bool {
     let mut first: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
-        let wait = receive_wait(first.map(|t| t.elapsed()));
+        let wait = receive_wait(first.map(|t| t.elapsed()), pending.len());
         if wait.is_zero() {
             return true;
         }
