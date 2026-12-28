@@ -393,16 +393,6 @@ fn pending_jobs(
     let document = format!("f.ext IN ({})", extensions(EXTS));
     let image = format!("f.ext IN ({})", extensions(OCR_EXTS));
     let image_size = format!("f.size BETWEEN {OCR_MIN_BYTES} AND {OCR_MAX_BYTES}");
-    // The size ranges overlap. An OR lets SQLite walk files_size twice,
-    // visiting most files on both passes. Choose the bound by extension
-    // instead, leaving the watcher's time and rowid indexes available.
-    let eligible = if ocr_active {
-        // Reject large media before either extension lookup.
-        const _: () = assert!(OCR_MAX_BYTES <= MAX_FILE_BYTES);
-        format!("CASE WHEN f.size > ?1 THEN 0 WHEN {image} THEN {image_size} ELSE {document} END")
-    } else {
-        format!("{document} AND f.size <= ?1")
-    };
     // The watcher reads only what was just saved; the rest of the queue is
     // the background pass's, which may be holding for power.
     // Rows the watcher just wrote count as recent whatever their mtime (a
@@ -426,12 +416,26 @@ fn pending_jobs(
     } else {
         String::new()
     };
+    // Join only the current version. Missing and stale bodies both need
+    // extraction, including rows whose size was reset by a migration.
     let select = "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.ext FROM files f
-                  LEFT JOIN content c ON c.id = f.id";
-    let pending = format!(
-        "f.cloud = 0 AND f.stamp IS NOT NULL {recent}
-         AND (c.id IS NULL OR c.mtime <> f.mtime OR c.size <> f.size)"
-    );
+                  LEFT JOIN content c ON c.id = f.id AND c.mtime = f.mtime AND c.size = f.size";
+    let pending = format!("c.id IS NULL AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}");
+    let eligible = if ocr_active {
+        const _: () = assert!(OCR_MAX_BYTES <= MAX_FILE_BYTES);
+        let by_type = format!("WHEN {image} THEN {image_size} ELSE {document}");
+        // CASE short-circuits the extension lists. In a mostly indexed
+        // library, skip them for current versions. Otherwise reject unrelated
+        // types before probing content. Keep the size cap out of a range
+        // scan on files_size so full scans visit content in rowid order.
+        if paced && generation.is_none() && mostly_indexed(conn)? {
+            format!("NOT (f.size > ?1) AND CASE WHEN NOT ({pending}) THEN 0 {by_type} END")
+        } else {
+            format!("CASE WHEN f.size > ?1 THEN 0 {by_type} END AND {pending}")
+        }
+    } else {
+        format!("{document} AND f.size <= ?1 AND {pending}")
+    };
     let job = |r: &rusqlite::Row<'_>| {
         Ok(Job {
             version: Version::from_row(r)?,
@@ -440,7 +444,7 @@ fn pending_jobs(
     };
     let mut jobs = {
         let mut stmt = conn.prepare(&format!(
-            "{select} WHERE {eligible} AND {pending}
+            "{select} WHERE {eligible}
              ORDER BY CASE WHEN {image} THEN 1 ELSE 0 END, f.mtime DESC, f.id ASC {limit}"
         ))?;
         let rows = stmt.query_map([MAX_FILE_BYTES], job)?;
@@ -459,6 +463,35 @@ fn pending_jobs(
         }
     }
     Ok(jobs)
+}
+
+// Sample inside the ID range so a batch of new files at the end cannot
+// decide the plan. This is only a hint. Gaps or concurrent writes can skew
+// it, but both plans check every candidate against its own version.
+fn mostly_indexed(conn: &Connection) -> rusqlite::Result<bool> {
+    const REGIONS: i64 = 3;
+    const ROWS: i64 = 8;
+    let (first, last): (i64, i64) = conn.query_row(
+        "SELECT coalesce((SELECT min(id) FROM files), 0),
+                coalesce((SELECT max(id) FROM files), 0)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let step = last.saturating_sub(first) / (REGIONS + 1);
+    if step < 64 {
+        // On small libraries the extra lookups cost more than they save.
+        return Ok(false);
+    }
+    let mut sample = conn.prepare(
+        "SELECT count(c.id) FROM
+             (SELECT id, mtime, size FROM files WHERE id >= ?1 ORDER BY id LIMIT ?2) f
+         LEFT JOIN content c USING (id, mtime, size)",
+    )?;
+    let mut hits = 0i64;
+    for i in 1..=REGIONS {
+        hits += sample.query_row([first + i * step, ROWS], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(hits * 2 > REGIONS * ROWS)
 }
 
 pub(crate) fn index_pending(
@@ -1755,6 +1788,46 @@ mod tests {
         assert_eq!(ids(true, None), [5, 7, 1, 2]);
         assert_eq!(ids(true, Some(1)), [7, 1]);
         assert_eq!(ids(true, Some(2)), [2]);
+    }
+
+    #[test]
+    fn ocr_sample_only_changes_filter_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let conn = index.conn();
+        assert!(!mostly_indexed(&conn).unwrap());
+        // All pending files are between the sampled regions. Even when the
+        // sample is fully current, check both version fields and missing rows.
+        conn.execute_batch(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 400)
+             INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                               first_gen, seen_gen, changed_gen, stamp)
+             SELECT i, '/' || i, i, '/',
+                    CASE WHEN i = 9 THEN 'pdf' WHEN i BETWEEN 10 AND 15 THEN 'jpg' ELSE 'zip' END,
+                    1, 24576, i, 1, 1, 1, 1, x'01' FROM ids;
+             UPDATE files SET cloud = 1 WHERE id = 13;
+             UPDATE files SET stamp = NULL WHERE id = 14;
+             UPDATE files SET size = 41943041 WHERE id = 15;
+             INSERT INTO content(id, mtime, size, ocr)
+             SELECT id, mtime - (id = 10), size - (id = 11), 1 FROM files
+             WHERE id NOT BETWEEN 12 AND 15 AND id <> 9;",
+        )
+        .unwrap();
+        let ids = || {
+            pending_jobs(&conn, true, true, None)
+                .unwrap()
+                .into_iter()
+                .map(|job| job.version.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(mostly_indexed(&conn).unwrap());
+        assert_eq!(ids(), [9, 12, 11, 10]);
+        // Clusters at both ends, including the latest writes, must not
+        // pick the version-first plan. Job order must stay the same.
+        conn.execute("DELETE FROM content WHERE id BETWEEN 16 AND 390", [])
+            .unwrap();
+        assert!(!mostly_indexed(&conn).unwrap());
+        assert_eq!(ids(), [9, 12, 11, 10]);
     }
 
     #[test]
