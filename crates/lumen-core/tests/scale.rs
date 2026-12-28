@@ -249,6 +249,69 @@ fn index_metadata_refresh() {
     }
 }
 
+/// Replace real files without changing their sizes or public mtimes. Exclude
+/// fixture I/O, but include the writer's metadata checks and final checkpoint.
+#[test]
+#[ignore]
+#[cfg(unix)]
+fn index_stamp_refresh() {
+    use std::fs::{self, File};
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("versions.db")).unwrap();
+    let checkpoint = |sql| {
+        let (busy, frames, flushed): (i64, i64, i64) = index
+            .conn()
+            .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(busy, 0);
+        assert_eq!(flushed, frames);
+        frames
+    };
+    let replace = || {
+        let tmp = dir.path().join("next");
+        (0..1024)
+            .map(|i| {
+                let path = dir.path().join(format!("report-{i}.pdf"));
+                let file = File::create(&tmp).unwrap();
+                file.set_len(100).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                    .unwrap();
+                fs::rename(&tmp, &path).unwrap();
+                NewFile::from_path(&path, Kind::Pdf, &file.metadata().unwrap()).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    index.insert_files(&replace()).unwrap();
+    index
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TABLE original AS SELECT id, size, mtime, stamp FROM files;
+             UPDATE files SET hash = 'cached';",
+        )
+        .unwrap();
+    checkpoint("PRAGMA wal_checkpoint(TRUNCATE)");
+    let rows = replace();
+    let start = Instant::now();
+    index.insert_files(&rows).unwrap();
+    let write = start.elapsed().as_secs_f64() * 1e3;
+    let frames = checkpoint("PRAGMA wal_checkpoint(FULL)");
+    let elapsed = start.elapsed().as_secs_f64() * 1e3;
+    assert!(frames > 0);
+    let count: i64 = index
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM files f JOIN original o USING(id)
+             WHERE o.stamp IS NOT NULL AND f.stamp IS NOT NULL AND o.stamp <> f.stamp
+               AND o.size=f.size AND o.mtime=f.mtime
+               AND f.first_gen=1 AND f.seen_gen=2 AND f.changed_gen=2 AND f.hash IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, rows.len() as i64);
+    println!("stamp rows={count} refresh_ms={elapsed:.2} commit_ms={write:.2} wal_frames={frames}");
+}
+
 fn time<T>(label: &str, budget_ms: u64, f: impl Fn() -> T) -> Duration {
     let t = Instant::now();
     f(); // the first call also warms the page cache

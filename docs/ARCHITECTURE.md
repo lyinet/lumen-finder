@@ -43,6 +43,10 @@ Rows not seen are deleted — except under roots that are configured but not
 mounted (unplugged drive). The FTS trigger only fires on name/parent
 changes, so rescans don't churn the full-text index.
 
+- **EN** Before the first append in a bulk scan batch, a file with a new stamp or cloud state can keep its size, modification time and type index entries. The writer clears the hash in the same update. Version triggers invalidate text and both vector caches. The observation and version updates each stop probing after eight consecutive misses. The general update and UPSERT still compare versions.
+- **简** 在批量扫描的每批首次新增路径前，若文件指纹或云端状态变化，大小、修改时间和类型未变，可保留相应索引项。写入时一并清除哈希，版本触发器使正文及两种向量缓存失效。仅记录扫描信息和仅刷新版本这两条路径各自连续未命中八次后停止尝试。常规更新和 UPSERT 仍会比较版本。
+- **繁** 在批次掃描的每批首次新增路徑前，若檔案指紋或雲端狀態變動，大小、修改時間和類型未變，可保留相應索引項目。寫入時一併清除雜湊，版本觸發器使內文及兩種向量快取失效。僅記錄掃描資訊和僅更新版本這兩條路徑各自連續未命中八次後停止嘗試。一般更新和 UPSERT 仍會比較版本。
+
 **First search and progress.** The walker counts discoveries in `files_found`.
 The writer increments `files_indexed` only after SQLite commits. The first
 batch flushes at 256 rows or roughly 300 ms and later batches at 4,000 rows

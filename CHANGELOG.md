@@ -177,6 +177,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 启动时直接读取上次完成的扫描记录，省去重复统计。主窗口和快捷面板共享统计结果，索引或正文搜索设置变更后重新统计。启动统计和后台完整性复检各用独立的小型页面缓存。迁移前仍执行 SQLite 的 `PRAGMA quick_check`。重建索引时保留 OCR 设置。
   **繁** 啟動時直接讀取上次完成的掃描記錄，省去重複統計。主視窗和快捷面板共用統計結果，索引或內文搜尋設定變更後重新統計。啟動統計和背景完整性複查各用獨立的小型頁面快取。移轉前仍執行 SQLite 的 `PRAGMA quick_check`。重建索引時保留 OCR 設定。
 
+- **Replaced files / 文件替换 / 檔案替換**
+  **EN** When a replacement keeps its size, modification time and type, a bulk rescan can record the new version without rewriting those index entries. Stale hashes, text and vectors still expire together. The Unix benchmark `index_stamp_refresh` replaces 1,024 files and reports commit time, total time including the checkpoint and WAL frames.
+  **简** 替换后的文件大小、修改时间和类型都没变时，批量重扫可以直接记录新版本，省去这些索引项的重写。旧哈希、正文和向量仍会同时失效。Unix 短基准 `index_stamp_refresh` 替换 1,024 个文件，分别报告写入提交耗时、含回写的总耗时和 WAL 帧数。
+  **繁** 替換後的檔案大小、修改時間和類型都沒變時，批次重新掃描可以直接記錄新版本，省去這些索引項目的重寫。舊雜湊、內文和向量仍會同時失效。Unix 短基準 `index_stamp_refresh` 替換 1,024 個檔案，分別列出寫入提交時間、含寫回的總時間和 WAL 幀數。
+
 - **Index rescans / 索引重扫 / 索引重新掃描**
   **EN** Bulk rescans keep the insert triggers in place until a new path arrives. When size, modification time, file type, cloud status and version stamp match, the writer updates only the scan generation and creation time. The short CJK index reuses separate buffers for names and folders. The `index_metadata_refresh` benchmark measures creation time changes and dense or sparse size and modification time changes on independent copies of a 10,000-row index.
   **简** 批量重扫遇到新路径时才暂停插入触发器。大小、修改时间、文件类型、云端状态和版本指纹一致时，只写入扫描代次和创建时间。中日韩短词索引分别复用文件名和目录的分词缓冲区。`index_metadata_refresh` 短基准使用同一个含 1 万条记录的索引的独立副本，分别测量仅创建时间变化、全部或部分文件的大小和修改时间变化。

@@ -137,7 +137,7 @@ END;
 
 // For tiny batches, changing the schema costs more than running the triggers.
 const BULK_INSERT_MIN: usize = 4;
-const SEEN_MISS_LIMIT: usize = 8;
+const PROBE_MISS_LIMIT: usize = 8;
 
 // Shared by schema creation and bulk writes. Update and delete triggers stay
 // installed throughout the bulk transaction.
@@ -1405,13 +1405,52 @@ fn configure_conn(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Later chunks of a first scan also have a nonzero watermark. Bound the
+// cost of unsuccessful path lookups separately for each kind of rescan.
+struct RescanProbe<'a> {
+    sql: &'static str,
+    stmt: Option<rusqlite::CachedStatement<'a>>,
+    misses: usize,
+}
+
+impl<'a> RescanProbe<'a> {
+    fn new(sql: &'static str) -> Self {
+        Self {
+            sql,
+            stmt: None,
+            misses: 0,
+        }
+    }
+
+    fn update(
+        &mut self,
+        conn: &'a Connection,
+        metadata: &[&dyn rusqlite::ToSql],
+    ) -> rusqlite::Result<bool> {
+        if self.misses == PROBE_MISS_LIMIT {
+            return Ok(false);
+        }
+        let stmt = match &mut self.stmt {
+            Some(stmt) => stmt,
+            None => self.stmt.insert(conn.prepare_cached(self.sql)?),
+        };
+        if stmt.execute(metadata)? != 0 {
+            self.misses = 0;
+            Ok(true)
+        } else {
+            self.misses += 1;
+            Ok(false)
+        }
+    }
+}
+
 /// Shared by full scans and tool imports. Watcher batches can delete rows
 /// and reuse their ids, so they always use the ordinary insert triggers.
 pub(crate) struct FileBatch<'a> {
     conn: &'a Connection,
     bulk_after: Option<i64>,
-    seen: Option<rusqlite::CachedStatement<'a>>,
-    seen_misses: usize,
+    seen: RescanProbe<'a>,
+    revision: RescanProbe<'a>,
     refresh: Option<rusqlite::CachedStatement<'a>>,
     insert: Option<rusqlite::CachedStatement<'a>>,
 }
@@ -1428,23 +1467,24 @@ impl<'a> FileBatch<'a> {
                 bulk_after = Some(last);
             }
         }
-        // Creation time is neither indexed nor part of the version test.
-        // Store it with seen_gen, leaving the indexed and version columns
-        // out of SET. A missing stamp must still differ from a real blob.
-        let seen = if bulk_after.is_some_and(|last| last > 0) {
-            Some(tx.prepare_cached(
-                "UPDATE files SET seen_gen = ?1, ctime = ?5 WHERE path = ?2
-                 AND size = ?3 AND mtime = ?4 AND kind = ?6
-                 AND cloud = ?7 AND stamp IS ?8",
-            )?)
-        } else {
-            None
-        };
         Ok(Self {
             conn: tx,
             bulk_after,
-            seen,
-            seen_misses: 0,
+            // Creation time is neither indexed nor part of the version test.
+            seen: RescanProbe::new(
+                "UPDATE files SET seen_gen = ?1, ctime = ?5 WHERE path = ?2
+                 AND size = ?3 AND mtime = ?4 AND kind = ?6
+                 AND cloud = ?7 AND stamp IS ?8",
+            ),
+            // Even with the seen probe disabled, only a version change may
+            // clear the hash and advance changed_gen. Both version triggers
+            // still run, but no second row update is needed to clear a hash.
+            revision: RescanProbe::new(
+                "UPDATE files SET seen_gen = ?1, changed_gen = ?1, ctime = ?5,
+                 cloud = ?7, stamp = ?8, hash = NULL
+                 WHERE path = ?2 AND size = ?3 AND mtime = ?4 AND kind = ?6
+                 AND (cloud <> ?7 OR stamp IS NOT ?8)",
+            ),
             refresh: None,
             insert: if scan_len.is_none() {
                 Some(tx.prepare_cached(&LIVE_UPSERT)?)
@@ -1471,22 +1511,16 @@ impl<'a> FileBatch<'a> {
             file.cloud as i64,
             stamp
         ];
-        if let Some(seen) = &mut self.seen {
-            if seen.execute(metadata)? != 0 {
-                self.seen_misses = 0;
+        let existing = self.bulk_after.is_some_and(|last| last > 0);
+        if existing && self.seen.update(self.conn, metadata)? {
+            return Ok(1);
+        }
+        // Until the first append, refresh existing paths without changing
+        // the schema. A replacement can preserve size, mtime and kind.
+        if existing && self.insert.is_none() {
+            if stamp.is_some() && self.revision.update(self.conn, metadata)? {
                 return Ok(1);
             }
-            // Later chunks of a first scan also have a nonzero watermark.
-            // Avoid a second path lookup for every row of an all-new chunk.
-            self.seen_misses += 1;
-            if self.seen_misses == SEEN_MISS_LIMIT {
-                self.seen = None;
-            }
-        }
-        // A changed file also misses the cheap seen_gen update. Until the
-        // first append, update existing paths without touching the schema.
-        // Match UPSERT's version test, including NULL versus a real stamp.
-        if self.insert.is_none() && self.bulk_after.is_some_and(|last| last > 0) {
             let refresh = match &mut self.refresh {
                 Some(stmt) => stmt,
                 None => self.refresh.insert(self.conn.prepare_cached(
@@ -2273,10 +2307,73 @@ mod cjk_tests {
     }
 
     #[test]
+    fn stamped_replacements_skip_secondary_keys_and_roll_back_with_their_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("stamps.db")).unwrap();
+        let mut files: Vec<_> = (0..PROBE_MISS_LIMIT + 2)
+            .map(|i| pdf(&format!("report-{i}.pdf")))
+            .collect();
+        index.insert_files(&files).unwrap();
+        let mut conn = index.writer().unwrap();
+        conn.execute_batch(
+            "UPDATE files SET stamp=x'01' WHERE id<>1;
+             UPDATE files SET hash='cached';
+             INSERT INTO content(id,mtime,size) SELECT id,mtime,size FROM files;
+             INSERT INTO vectors SELECT id,mtime,size,1,x'01' FROM files;
+             INSERT INTO name_vectors SELECT id,mtime,size,1,x'01' FROM files;
+             CREATE TRIGGER check_keys BEFORE UPDATE OF size, mtime, kind ON files
+             WHEN old.size=new.size AND old.mtime=new.mtime AND old.kind=new.kind
+              AND (old.stamp IS NOT new.stamp OR old.cloud<>new.cloud)
+             BEGIN SELECT raise(ABORT, 'rewrote matching keys'); END;",
+        )
+        .unwrap();
+        // Include a legacy NULL stamp, a cloud-only change and one full
+        // refresh. The last file keeps its version after the seen miss limit.
+        files[1].cloud = true;
+        files[2].size += 1;
+        files.last_mut().unwrap().ctime += 1;
+        let n = files.len() as i64;
+        for commit in [false, true] {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            let mut batch = FileBatch::new(&tx, Some(files.len())).unwrap();
+            for (i, file) in files.iter().enumerate() {
+                let stamp = if i == 1 || i + 1 == files.len() { 1 } else { 2 };
+                assert_eq!(batch.upsert(file, 2, Some(&[stamp])).unwrap(), 1);
+            }
+            batch.finish().unwrap();
+            if commit {
+                tx.commit().unwrap();
+            } else {
+                tx.rollback().unwrap();
+            }
+            let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            let kept = if commit { 1 } else { n };
+            assert_eq!(
+                count("SELECT count(*) FROM files WHERE changed_gen=1 AND hash='cached'"),
+                kept
+            );
+            assert_eq!(
+                count("SELECT count(*) FROM files WHERE changed_gen=2 AND hash IS NULL"),
+                n - kept
+            );
+            for table in ["content", "vectors", "name_vectors"] {
+                assert_eq!(count(&format!("SELECT count(*) FROM {table}")), kept);
+            }
+        }
+        let kept: i64 = conn.query_row(
+            "SELECT id FROM files WHERE hash='cached' AND ctime=2 AND stamp=x'01' AND seen_gen=2",
+            [], |r| r.get(0)
+        ).unwrap();
+        assert_eq!(kept, n);
+    }
+
+    #[test]
     fn changed_rows_then_append_keep_version_caches_and_search_consistent() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("refresh.db")).unwrap();
-        let mut files: Vec<_> = (0..SEEN_MISS_LIMIT)
+        let mut files: Vec<_> = (0..PROBE_MISS_LIMIT)
             .map(|i| pdf(&format!("报表 report-{i}.pdf")))
             .collect();
         index.insert_files(&files).unwrap();
@@ -2307,13 +2404,13 @@ mod cjk_tests {
         let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(
             count("SELECT count(*) FROM files WHERE seen_gen=2"),
-            SEEN_MISS_LIMIT as i64 + 1
+            PROBE_MISS_LIMIT as i64 + 1
         );
         assert_eq!(
             count(
                 "SELECT count(*) FROM files WHERE changed_gen=2 AND stamp=x'02' AND hash IS NULL"
             ),
-            SEEN_MISS_LIMIT as i64
+            PROBE_MISS_LIMIT as i64
         );
         assert_eq!(
             count("SELECT count(*) FROM files WHERE id=1 AND hash='cached' AND changed_gen=1"),
@@ -2397,7 +2494,7 @@ mod cjk_tests {
         let conn = index.writer().unwrap();
         conn.execute("UPDATE files SET hash='cached'", []).unwrap();
         let mut batch = vec![old[0].clone()];
-        for i in 0..SEEN_MISS_LIMIT {
+        for i in 0..PROBE_MISS_LIMIT {
             batch.push(pdf(&format!("新增 fresh-{i}.pdf")));
         }
         batch.push(old[1].clone());
@@ -2408,7 +2505,7 @@ mod cjk_tests {
         let count = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(
             count("SELECT count(*) FROM files WHERE seen_gen=2"),
-            3 + SEEN_MISS_LIMIT as i64
+            3 + PROBE_MISS_LIMIT as i64
         );
         assert_eq!(
             count("SELECT count(*) FROM files WHERE changed_gen=1 AND hash='cached'"),
@@ -2420,8 +2517,11 @@ mod cjk_tests {
             ),
             1
         );
-        assert_eq!(matches(&conn, "files_fts", "fresh"), SEEN_MISS_LIMIT as i64);
-        assert_eq!(matches(&conn, "files_cjk", "新增"), SEEN_MISS_LIMIT as i64);
+        assert_eq!(
+            matches(&conn, "files_fts", "fresh"),
+            PROBE_MISS_LIMIT as i64
+        );
+        assert_eq!(matches(&conn, "files_cjk", "新增"), PROBE_MISS_LIMIT as i64);
     }
 
     #[test]
