@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Settings sync**
+  **EN** The quick panel requests only the preferences it uses. The main window still loads saved searches and custom collections at startup, then skips both lists when refreshing status or saving settings.
+  **简** 快捷面板只请求所需的偏好设置。主窗口启动时仍会加载已保存搜索和自定义合集，之后刷新状态或保存设置时不再重复传输这两份列表。
+  **繁** 快速搜尋面板只要求所需的偏好設定。主視窗啟動時仍會載入已儲存的搜尋和自訂合集，之後重新整理狀態或儲存設定時不再重複傳輸這兩份清單。
+
 - **Smart collection refresh**
   **EN** Lumen uses less temporary memory when refreshing built-in smart collections on large indexes. Files that match both by name and by text still count once.
   **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。

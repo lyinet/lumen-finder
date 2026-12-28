@@ -1448,7 +1448,8 @@ function setLive(snap) {
 let snapshotRequest = 0, snapshotApplied = 0, holdRevision = 0
 async function refreshSnapshot() {
   const request = ++snapshotRequest, hold = holdRevision
-  const s = await api.snapshot()
+  // Even a refresh that overtakes boot must carry the initial preset lists.
+  const s = await api.snapshot(state.ready ? 'settings' : undefined)
   // Only a newer successful response supersedes this one. Its task
   // revision is independent of the order in which snapshots were requested.
   if (request < snapshotApplied) {

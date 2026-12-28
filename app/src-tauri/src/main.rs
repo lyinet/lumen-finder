@@ -6,7 +6,9 @@
 // menu bar icon and the configurable summon hotkey.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod settings;
 mod tasks;
+use settings::{Settings, SnapshotConfig, SnapshotView};
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
@@ -69,7 +71,7 @@ fn err(e: impl std::fmt::Display) -> String {
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     status: IndexStatus,
-    config: Config,
+    config: SnapshotConfig,
     system_language: UiLanguage,
     tasks: Tasks,
     scanning: bool,
@@ -147,14 +149,19 @@ fn remember_error(app: &AppHandle, operation: impl Into<String>, error: impl std
 }
 
 #[tauri::command(async)]
-fn snapshot(app: AppHandle, window: tauri::Window, state: State<AppState>) -> Res<Snapshot> {
+fn snapshot(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    view: Option<SnapshotView>,
+) -> Res<Snapshot> {
     // A newer event can supersede this copy while the database is queried.
     let tasks = state.tasks.lock().unwrap().clone();
     let (status, semantic_files) = state.index.snapshot_status().map_err(err)?;
     Ok(Snapshot {
         first_run: status.generation == 0,
         status,
-        config: state.config.lock().unwrap().clone(),
+        config: SnapshotConfig::new(&state.config.lock().unwrap(), view),
         system_language: state.system_language,
         scanning: tasks.scan.active(),
         home: lumen_home(),
@@ -431,19 +438,26 @@ fn restart_watcher(app: &AppHandle) {
     change_tasks(app, |tasks| tasks.watch_failed = slot.is_none());
 }
 
-// Publish only a successfully saved copy. A failed thread launch after
-// saving is reported by the task snapshot, independently of the setting.
-fn save_config(state: &AppState, edit: impl FnOnce(&mut Config)) -> Res<Config> {
+// Each edit returns only the fields its caller needs. Publish the full
+// candidate and release the reply only after the save succeeds.
+fn save_config<R>(state: &AppState, edit: impl FnOnce(&mut Config) -> R) -> Res<R> {
     let mut running = state.config.lock().unwrap();
     let mut cfg = running.clone();
-    edit(&mut cfg);
+    let reply = edit(&mut cfg);
     cfg.save(&state.config_path).map_err(err)?;
-    *running = cfg.clone();
-    Ok(cfg)
+    *running = cfg;
+    Ok(reply)
+}
+
+fn save_settings(state: &AppState, edit: impl FnOnce(&mut Config)) -> Res<Settings> {
+    save_config(state, |cfg| {
+        edit(cfg);
+        Settings::from(&*cfg)
+    })
 }
 
 #[tauri::command(async)]
-fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: Option<bool>) -> Res<Config> {
+fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: Option<bool>) -> Res<Settings> {
     let mut roots: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
     if roots.is_empty() {
         return Err("scope_empty".into());
@@ -453,7 +467,7 @@ fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: O
     }
     roots.sort();
     roots.dedup();
-    let cfg = save_config(&state, |cfg| {
+    let cfg = save_settings(&state, |cfg| {
         cfg.roots = roots;
         if !cfg.roots.is_empty() {
             cfg.scope_needs_review = false;
@@ -469,20 +483,20 @@ fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: O
 }
 
 #[tauri::command(async)]
-fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Res<Config> {
+fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Res<Settings> {
     let mut paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     if paths.iter().any(|p| !CoreConfig::valid_scope_path(p)) {
         return Err("invalid_scope".into());
     }
     paths.sort();
     paths.dedup();
-    let cfg = save_config(&state, |cfg| cfg.excluded_paths = paths)?;
+    let cfg = save_settings(&state, |cfg| cfg.excluded_paths = paths)?;
     schedule(&app, Job::Scan, true, true);
     Ok(cfg)
 }
 
 #[tauri::command(async)]
-fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<Config> {
+fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<Settings> {
     let mut normalized = Vec::with_capacity(names.len());
     for name in names {
         let name = name.trim().to_string();
@@ -493,7 +507,7 @@ fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>
             normalized.push(name);
         }
     }
-    let cfg = save_config(&state, |cfg| {
+    let cfg = save_settings(&state, |cfg| {
         cfg.excluded_names = normalized;
     })?;
     schedule(&app, Job::Scan, true, true);
@@ -636,15 +650,16 @@ fn save_saved_search(
     search.query = query;
     search.kinds = kinds;
     search.sort = sort;
-    let cfg = save_config(&state, |cfg| {
+    let searches = save_config(&state, |cfg| {
         if let Some(old) = cfg.saved_searches.iter_mut().find(|old| old.id == search.id) {
-            *old = search.clone();
+            *old = search;
         } else {
-            cfg.saved_searches.push(search.clone());
+            cfg.saved_searches.push(search);
         }
+        cfg.saved_searches.clone()
     })?;
     changed_presets(&app, &window, "saved_searches");
-    Ok(cfg.saved_searches)
+    Ok(searches)
 }
 
 #[tauri::command(async)]
@@ -655,9 +670,12 @@ fn delete_saved_search(
     id: String,
 ) -> Res<Vec<SavedSearch>> {
     let id = id.trim().to_string();
-    let cfg = save_config(&state, |cfg| cfg.saved_searches.retain(|search| search.id != id))?;
+    let searches = save_config(&state, |cfg| {
+        cfg.saved_searches.retain(|search| search.id != id);
+        cfg.saved_searches.clone()
+    })?;
     changed_presets(&app, &window, "saved_searches");
-    Ok(cfg.saved_searches)
+    Ok(searches)
 }
 
 #[tauri::command(async)]
@@ -682,15 +700,16 @@ fn save_user_collection(
     // presets remain supported as saved searches, while a collection must
     // stay countable and browsable across every index refresh.
     collection.semantic = false;
-    let cfg = save_config(&state, |cfg| {
+    let collections = save_config(&state, |cfg| {
         if let Some(old) = cfg.user_collections.iter_mut().find(|old| old.id == collection.id) {
-            *old = collection.clone();
+            *old = collection;
         } else {
-            cfg.user_collections.push(collection.clone());
+            cfg.user_collections.push(collection);
         }
+        cfg.user_collections.clone()
     })?;
     changed_presets(&app, &window, "user_collections");
-    Ok(cfg.user_collections)
+    Ok(collections)
 }
 
 #[tauri::command(async)]
@@ -701,9 +720,12 @@ fn delete_user_collection(
     id: String,
 ) -> Res<Vec<UserCollection>> {
     let id = id.trim().to_string();
-    let cfg = save_config(&state, |cfg| cfg.user_collections.retain(|collection| collection.id != id))?;
+    let collections = save_config(&state, |cfg| {
+        cfg.user_collections.retain(|collection| collection.id != id);
+        cfg.user_collections.clone()
+    })?;
     changed_presets(&app, &window, "user_collections");
-    Ok(cfg.user_collections)
+    Ok(collections)
 }
 
 /// Months that have files, newest first.
@@ -890,13 +912,13 @@ fn set_options(
     include_icloud: Option<bool>,
     include_cloud_storage: Option<bool>,
     pause_on_battery: Option<bool>,
-) -> Res<Config> {
+) -> Res<Settings> {
     // The changes go to a copy, which becomes the running settings only once
     // it is saved (v0.9). Before, a failed save turned the switch back in the
     // UI while the running settings kept the new value, and the next
     // successful save wrote it to disk anyway. The lock is held throughout,
     // so two changes at once cannot save over each other.
-    let (cfg, previous) = {
+    let (settings, previous) = {
         let mut running = state.config.lock().unwrap();
         let mut cfg = running.clone();
         if cfg.scope_needs_review
@@ -975,8 +997,9 @@ fn set_options(
         }
         // Keep the exact settings we replaced for rollback, without taking a
         // second lock or copying both preset lists into another snapshot.
-        let previous = std::mem::replace(&mut *running, cfg.clone());
-        (cfg, previous)
+        let settings = Settings::from(&cfg);
+        let previous = std::mem::replace(&mut *running, cfg);
+        (settings, previous)
     };
     // Saved: now the changes take effect.
     if let Some(v) = ocr {
@@ -1009,8 +1032,8 @@ fn set_options(
             }
         }
     }
-    if theme.is_some() {
-        apply_theme(&app, &cfg.theme);
+    if let Some(theme) = theme {
+        apply_theme(&app, &theme);
     }
     if let Some(language) = language {
         // The main window applies the saved config returned by this command.
@@ -1042,7 +1065,7 @@ fn set_options(
     {
         schedule(&app, Job::Scan, true, true);
     }
-    Ok(cfg)
+    Ok(settings)
 }
 
 fn apply_theme(app: &AppHandle, theme: &str) {
@@ -1171,7 +1194,7 @@ fn take_link() -> Option<Link> {
 
 /// Change the summon shortcut. The old one stays if the new one is taken.
 #[tauri::command]
-fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Config> {
+fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Settings> {
     let new: Shortcut = hotkey.parse().map_err(|_| "invalid".to_string())?;
     let mut running = state.config.lock().unwrap();
     let gs = app.global_shortcut();
@@ -1192,8 +1215,8 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Con
         restore();
         return Err(err(e));
     }
-    *running = cfg.clone();
-    Ok(cfg)
+    *running = cfg;
+    Ok(Settings::from(&*running))
 }
 
 /// Serialize verification and Trash moves across all windows. The webview

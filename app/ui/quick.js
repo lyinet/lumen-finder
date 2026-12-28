@@ -215,13 +215,13 @@ function summon() {
   })
   await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
   await api.on('index://changed', async () => {
-    try { snapshot = await api.snapshot(); run() } catch { draw() }
+    try { snapshot = await api.snapshot('quick'); run() } catch { draw() }
   })
   await api.on('app://theme', value => {
     theme = value
     if (snap) applyTheme(theme)
   })
-  snap = await api.snapshot(); snapshot = snap
+  snap = await api.snapshot('quick'); snapshot = snap
   home = snap.home; applyTheme(theme ?? snap.config.theme); localize()
   await api.on('quick://show', summon)
   // lumen://quick?q=…

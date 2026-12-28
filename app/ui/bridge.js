@@ -21,7 +21,7 @@ function realBridge() {
     ?? window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label
   const opts = label ? { target: label } : undefined
   return {
-    snapshot: () => invoke('snapshot'),
+    snapshot: view => invoke('snapshot', { view }),
     scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
     search: req => invoke('search', { req }),
     semantic: req => invoke('semantic', { req }),
@@ -266,7 +266,19 @@ function mockBridge() {
   }
   let timer, indexed = scanned ? files.length : 0
   const visible = () => files.slice(0, indexed)
-  const config = () => structuredClone({ min_size: 1, include_hidden: false, ...opts, background_paused: paused })
+  // Only the three lists of strings need independent copies in a settings reply.
+  const config = () => ({
+    min_size: 1, include_hidden: false, ...opts, background_paused: paused,
+    roots: [...opts.roots], excluded_paths: [...opts.excluded_paths], excluded_names: [...opts.excluded_names],
+  })
+  function snapshotConfig(view) {
+    if (view === 'quick') {
+      const { language, theme, scope_needs_review, content_search, semantic } = opts
+      return { language, theme, scope_needs_review, content_search, semantic }
+    }
+    if (view === 'settings') return config()
+    return { ...config(), saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections) }
+  }
 
   function background(key) {
     if (tasks.stopped) return
@@ -439,13 +451,13 @@ function mockBridge() {
 
   return {
     semantic: async req => semantic(req),
-    snapshot: async () => ({
+    snapshot: async view => ({
       status: {
         files: indexed, bytes: visible().reduce((a, f) => a + f.size, 0),
         content_files: opts.content_search ? tasks.content.status === 'done' ? indexed : tasks.content.progress?.done || 0 : 0,
         last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0,
       },
-      config: { ...config(), saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections) }, tasks: snapshotTasks(),
+      config: snapshotConfig(view), tasks: snapshotTasks(),
       scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: location.hash.includes('update') ? '0.9.1' : '0.9.2',
       semanticReady: opts.semantic, semanticFiles: opts.semantic ? tasks.semantic.status === 'done' ? indexed : tasks.semantic.progress?.done || 0 : 0,
       // #battery / #paused preview the background-work states (v0.8).

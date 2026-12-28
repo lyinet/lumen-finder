@@ -73,6 +73,27 @@ assert.equal(saved.content_search, false)
 assert.equal(saved.semantic, false)
 assert.deepEqual(changes, [['theme', 'dark'], ['content', false]])
 
+// Status-only refreshes still reflect saved preferences, but never repeat
+// the lists that presets.initialize loads from the initial snapshot.
+await api.saveSavedSearch({ name: 'Work', query: 'minutes', kinds: ['pdf'] })
+await api.saveUserCollection({ name: 'Trips', query: 'itinerary', kinds: ['pdf'] })
+const full = await api.snapshot()
+const { saved_searches, user_collections, ...settings } = full.config
+assert.equal(saved_searches.length, 1)
+assert.equal(user_collections.length, 1)
+assert.deepEqual(settings, saved)
+const refresh = await api.snapshot('settings')
+assert.deepEqual(refresh, { ...full, config: settings })
+const quick = await api.snapshot('quick')
+assert.deepEqual(quick, { ...full, config: {
+  language: 'zh-TW', theme: 'dark', scope_needs_review: false, content_search: false, semantic: false,
+} })
+for (const result of [saved, refresh.config]) {
+  for (const key of ['roots', 'excluded_paths', 'excluded_names']) result[key].push('changed')
+}
+quick.config.language = 'en'
+assert.deepEqual((await api.snapshot()).config, full.config)
+
 await api.cancelScan()
 assert.equal((await api.snapshot()).scanning, false)
 await api.setOptions({ includeExternal: false })
@@ -88,10 +109,13 @@ assert.equal(roundTrip.hold, 'user')
 storage.set('lumen.preview.scope_needs_review', 'true')
 const { api: scopeReview } = await import('../app/ui/bridge.js?settings-scope-review')
 assert.equal((await scopeReview.snapshot()).config.scope_needs_review, true)
+assert.equal((await scopeReview.snapshot('quick')).config.scope_needs_review, true)
+assert.equal((await scopeReview.snapshot('settings')).config.scope_needs_review, true)
 await assert.rejects(scopeReview.setOptions({ includeExternal: true }), error => error === 'scope_needs_review')
 const recovered = await scopeReview.setRoots(['/Users/lin/Recovered'], true)
 assert.equal(recovered.scope_needs_review, false)
 assert.equal(recovered.include_external, false)
+assert.equal((await scopeReview.snapshot('quick')).config.scope_needs_review, false)
 
 // Invalid local values keep safe defaults or the last independent setting.
 storage.set('lumen.preview.theme', 'neon')
@@ -175,4 +199,18 @@ const scheduleStart = rustSource.indexOf('fn schedule_update_check')
 const scheduleEnd = rustSource.indexOf('/// Content search and external drives', scheduleStart)
 assert.ok(scheduleStart >= 0 && scheduleEnd > scheduleStart)
 assert.doesNotMatch(rustSource.slice(scheduleStart, scheduleEnd), /install_update|download_and_install/)
-console.log('Settings persistence, corruption fallback, immediate events, update states and check/install boundary OK')
+
+// Tauri receives an omitted view at boot and a named view for each refresh.
+const calls = []
+window.__TAURI__ = {
+  core: { invoke: async (command, args) => calls.push([command, JSON.parse(JSON.stringify(args ?? {}))]) },
+  event: { listen: async () => {} },
+}
+const { api: native } = await import('../app/ui/bridge.js?native-settings')
+await native.snapshot()
+await native.snapshot('settings')
+await native.snapshot('quick')
+assert.deepEqual(calls, [
+  ['snapshot', {}], ['snapshot', { view: 'settings' }], ['snapshot', { view: 'quick' }],
+])
+console.log('Settings snapshots, persistence, corruption fallback, immediate events, update states and check/install boundary OK')
