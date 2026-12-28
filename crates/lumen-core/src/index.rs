@@ -1495,6 +1495,7 @@ struct RescanProbe<'a> {
     sql: &'static str,
     stmt: Option<rusqlite::CachedStatement<'a>>,
     misses: usize,
+    skip: usize,
 }
 
 impl<'a> RescanProbe<'a> {
@@ -1503,6 +1504,7 @@ impl<'a> RescanProbe<'a> {
             sql,
             stmt: None,
             misses: 0,
+            skip: 0,
         }
     }
 
@@ -1511,7 +1513,8 @@ impl<'a> RescanProbe<'a> {
         conn: &'a Connection,
         metadata: &[&dyn rusqlite::ToSql],
     ) -> rusqlite::Result<bool> {
-        if self.misses == PROBE_MISS_LIMIT {
+        if self.skip > 0 {
+            self.skip -= 1;
             return Ok(false);
         }
         let stmt = match &mut self.stmt {
@@ -1522,7 +1525,17 @@ impl<'a> RescanProbe<'a> {
             self.misses = 0;
             Ok(true)
         } else {
+            // A run of new paths can precede a whole unchanged folder.
+            // Space retries out on long appends, then resume on the first hit.
             self.misses += 1;
+            if self.misses >= PROBE_MISS_LIMIT {
+                let interval = match self.misses - PROBE_MISS_LIMIT {
+                    0 => 64,
+                    1 => 128,
+                    _ => 256,
+                };
+                self.skip = interval - 1;
+            }
             Ok(false)
         }
     }
@@ -1535,6 +1548,8 @@ pub(crate) struct FileBatch<'a> {
     bulk_after: Option<i64>,
     seen: RescanProbe<'a>,
     revision: RescanProbe<'a>,
+    resized: RescanProbe<'a>,
+    retimed: RescanProbe<'a>,
     refresh: Option<rusqlite::CachedStatement<'a>>,
     insert: Option<rusqlite::CachedStatement<'a>>,
 }
@@ -1569,6 +1584,18 @@ impl<'a> FileBatch<'a> {
                  WHERE path = ?2 AND size = ?3 AND mtime = ?4 AND kind = ?6
                  AND (cloud <> ?7 OR stamp IS NOT ?8)",
             ),
+            // With a preserved mtime, avoid rewriting both time indexes.
+            resized: RescanProbe::new(
+                "UPDATE files SET seen_gen = ?1, changed_gen = ?1, ctime = ?5,
+                 size = ?3, cloud = ?7, stamp = ?8, hash = NULL
+                 WHERE path = ?2 AND size <> ?3 AND mtime = ?4 AND kind = ?6",
+            ),
+            // A timestamp change can leave the size index untouched.
+            retimed: RescanProbe::new(
+                "UPDATE files SET seen_gen = ?1, changed_gen = ?1, ctime = ?5,
+                 mtime = ?4, cloud = ?7, stamp = ?8, hash = NULL
+                 WHERE path = ?2 AND size = ?3 AND mtime <> ?4 AND kind = ?6",
+            ),
             refresh: None,
             insert: if scan_len.is_none() {
                 Some(tx.prepare_cached(&LIVE_UPSERT)?)
@@ -1596,15 +1623,19 @@ impl<'a> FileBatch<'a> {
             stamp
         ];
         let existing = self.bulk_after.is_some_and(|last| last > 0);
-        if existing && self.seen.update(self.conn, metadata)? {
+        // A newly discovered path can precede many existing files. Only
+        // insert triggers are paused, so narrow updates remain valid.
+        if existing
+            && (self.seen.update(self.conn, metadata)?
+                || (stamp.is_some() && self.revision.update(self.conn, metadata)?)
+                || self.resized.update(self.conn, metadata)?
+                || self.retimed.update(self.conn, metadata)?)
+        {
             return Ok(1);
         }
-        // Until the first append, refresh existing paths without changing
-        // the schema. A replacement can preserve size, mtime and kind.
+        // Until the first append, refresh other existing paths without
+        // changing the schema.
         if existing && self.insert.is_none() {
-            if stamp.is_some() && self.revision.update(self.conn, metadata)? {
-                return Ok(1);
-            }
             let refresh = match &mut self.refresh {
                 Some(stmt) => stmt,
                 None => self.refresh.insert(self.conn.prepare_cached(
@@ -2471,6 +2502,110 @@ mod cjk_tests {
             )
             .unwrap();
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn single_key_changes_after_an_append_preserve_other_indexes_and_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("partial.db")).unwrap();
+        let mut files = [
+            pdf("size.pdf"),
+            pdf("time.pdf"),
+            pdf("kind.pdf"),
+            pdf("same.pdf"),
+        ];
+        index.insert_files(&files).unwrap();
+        let mut conn = index.writer().unwrap();
+        conn.execute_batch(
+            "UPDATE files SET stamp=x'01';
+             UPDATE files SET hash='cached';
+             INSERT INTO content(id,mtime,size) SELECT id,mtime,size FROM files;
+             INSERT INTO vectors SELECT id,mtime,size,1,x'01' FROM files;
+             INSERT INTO name_vectors SELECT id,mtime,size,1,x'01' FROM files;
+             CREATE TRIGGER protect_time BEFORE UPDATE OF mtime, kind ON files WHEN old.id=1
+             BEGIN SELECT raise(ABORT, 'rewrote time indexes'); END;
+             CREATE TRIGGER protect_size BEFORE UPDATE OF size, kind ON files WHEN old.id=2
+             BEGIN SELECT raise(ABORT, 'rewrote size index'); END;",
+        )
+        .unwrap();
+        files[0].size = 7;
+        files[0].cloud = true;
+        files[1].mtime = 8;
+        files[1].ctime = 9;
+        files[2].kind = Kind::Document;
+        files[3].ctime = 10;
+        for commit in [false, true] {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            let mut batch = FileBatch::new(&tx, Some(files.len() + 1)).unwrap();
+            let new = pdf("新增 fresh.pdf");
+            assert_eq!(batch.upsert(&new, 2, None).unwrap(), 1);
+            for (i, file) in files.iter().enumerate() {
+                let stamp: Option<&[u8]> = match i {
+                    0 => None,
+                    1 => Some(&[2]),
+                    _ => Some(&[1]),
+                };
+                assert_eq!(batch.upsert(file, 2, stamp).unwrap(), 1);
+            }
+            batch.finish().unwrap();
+            if commit {
+                tx.commit().unwrap();
+            } else {
+                tx.rollback().unwrap();
+            }
+            let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            let kept = if commit { 2 } else { 4 };
+            assert_eq!(
+                count("SELECT count(*) FROM files WHERE hash='cached' AND changed_gen=1"),
+                kept
+            );
+            for table in ["content", "vectors", "name_vectors"] {
+                assert_eq!(count(&format!("SELECT count(*) FROM {table}")), kept);
+                assert_eq!(
+                    count(&format!("SELECT count(*) FROM {table} WHERE id IN (3,4)")),
+                    2
+                );
+            }
+            assert_eq!(matches(&conn, "files_fts", "fresh"), i64::from(commit));
+            assert_eq!(matches(&conn, "files_cjk", "新增"), i64::from(commit));
+        }
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM files WHERE seen_gen=2"), 5);
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM files WHERE first_gen=1 AND changed_gen=2
+                 AND hash IS NULL AND ((id=1 AND size=7 AND mtime=1 AND cloud=1 AND stamp IS NULL)
+                 OR (id=2 AND size=1 AND mtime=8 AND ctime=9 AND stamp=x'02'))"
+            ),
+            2
+        );
+        assert_eq!(
+            count("SELECT kind FROM files WHERE id=3"),
+            Kind::Document.as_i64()
+        );
+        assert_eq!(count("SELECT ctime FROM files WHERE id=4"), 10);
+    }
+
+    #[test]
+    fn rescan_probe_backs_off_and_resumes_on_a_hit() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE sample(n); INSERT INTO sample VALUES(0);")
+            .unwrap();
+        let mut probe = RescanProbe::new("UPDATE sample SET n=n+1 WHERE ?1");
+        for _ in 0..PROBE_MISS_LIMIT {
+            assert!(!probe.update(&conn, params![false]).unwrap());
+        }
+        for (interval, hit) in [(64, false), (128, false), (256, false), (256, true)] {
+            for _ in 1..interval {
+                assert!(!probe.update(&conn, params![true]).unwrap());
+            }
+            assert_eq!(probe.update(&conn, params![hit]).unwrap(), hit);
+        }
+        assert!(probe.update(&conn, params![true]).unwrap());
+        assert!(!probe.update(&conn, params![false]).unwrap());
+        assert!(probe.update(&conn, params![true]).unwrap());
     }
 
     #[test]

@@ -43,9 +43,9 @@ Rows not seen are deleted — except under roots that are configured but not
 mounted (unplugged drive). The FTS trigger only fires on name/parent
 changes, so rescans don't churn the full-text index.
 
-- **EN** Before the first append in a bulk scan batch, a file with a new stamp or cloud state can keep its size, modification time and type index entries. The writer clears the hash in the same update. Version triggers invalidate text and both vector caches. The observation and version updates each stop probing after eight consecutive misses. The general update and UPSERT still compare versions.
-- **简** 在批量扫描的每批首次新增路径前，若文件指纹或云端状态变化，大小、修改时间和类型未变，可保留相应索引项。写入时一并清除哈希，版本触发器使正文及两种向量缓存失效。仅记录扫描信息和仅刷新版本这两条路径各自连续未命中八次后停止尝试。常规更新和 UPSERT 仍会比较版本。
-- **繁** 在批次掃描的每批首次新增路徑前，若檔案指紋或雲端狀態變動，大小、修改時間和類型未變，可保留相應索引項目。寫入時一併清除雜湊，版本觸發器使內文及兩種向量快取失效。僅記錄掃描資訊和僅更新版本這兩條路徑各自連續未命中八次後停止嘗試。一般更新和 UPSERT 仍會比較版本。
+- **EN** Bulk scans can update existing paths even after appending new ones. For a file of the same type, a size change alone leaves both time indexes intact. A modification time change alone leaves the size index intact. A new stamp or cloud state alone leaves all three intact. These updates clear the hash and trigger invalidation of text and both vector caches. Each specialized update backs off independently after eight misses and retries after 64, then 128, then every 256 eligible rows until a hit. The general update and UPSERT still compare versions.
+- **简** 批量扫描在追加新路径后仍可局部更新已有路径。文件类型不变时，仅大小变化可保留两个时间索引，仅修改时间变化可保留大小索引，仅指纹或云端状态变化可保留这三个索引。更新时一并清除哈希，触发器使正文和两种向量缓存失效。各条局部更新语句独立计数，连续未命中八次后，先隔 64 条、再隔 128 条、之后每 256 条符合条件的记录重试一次，命中后恢复逐条尝试。常规更新和 UPSERT 仍会比较版本。
+- **繁** 批次掃描在新增路徑後仍可局部更新既有路徑。檔案類型不變時，僅大小變動可保留兩個時間索引，僅修改時間變動可保留大小索引，僅指紋或雲端狀態變動可保留這三個索引。更新時一併清除雜湊，觸發器使內文和兩種向量快取失效。各條局部更新陳述式獨立計數，連續未命中八次後，先隔 64 筆、再隔 128 筆、之後每 256 筆符合條件的記錄重試一次，命中後恢復逐筆嘗試。一般更新和 UPSERT 仍會比較版本。
 
 **First search and progress.** The walker counts discoveries in `files_found`.
 The writer increments `files_indexed` only after SQLite commits. The first

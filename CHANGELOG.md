@@ -197,6 +197,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 启动时直接读取上次完成的扫描记录，省去重复统计。主窗口和快捷面板共享统计结果，索引或正文搜索设置变更后重新统计。启动统计和后台完整性复检各用独立的小型页面缓存。迁移前仍执行 SQLite 的 `PRAGMA quick_check`。重建索引时保留 OCR 设置。
   **繁** 啟動時直接讀取上次完成的掃描記錄，省去重複統計。主視窗和快捷面板共用統計結果，索引或內文搜尋設定變更後重新統計。啟動統計和背景完整性複查各用獨立的小型頁面快取。移轉前仍執行 SQLite 的 `PRAGMA quick_check`。重建索引時保留 OCR 設定。
 
+- **Smaller rescan writes / 减少重扫写入 / 減少重新掃描寫入**
+  **EN** When the file type stays the same and only one of size or modification time changes, bulk rescans can leave the other field’s index entries untouched. This also works after new paths appear in the batch. The Unix benchmark `index_partial_refresh` measures both cases on 1,024 files each. `index_append_then_rescan` covers 16 new paths followed by 3,984 unchanged files.
+  **简** 批量重扫时，如果文件类型不变，大小和修改时间中仅一项发生变化，就可以保留另一项的索引记录。同批出现新路径后仍可这样更新。Unix 短基准 `index_partial_refresh` 分别用 1,024 个文件测量两种情况。`index_append_then_rescan` 测量同一批中先新增 16 条路径、再重扫 3,984 个未变文件的耗时。
+  **繁** 批次重新掃描時，如果檔案類型不變，大小和修改時間中僅一項發生變化，就可以保留另一項的索引記錄。同一批出現新路徑後仍可這樣更新。Unix 短基準 `index_partial_refresh` 分別用 1,024 個檔案量測兩種情況。`index_append_then_rescan` 量測同一批先新增 16 筆路徑、再重新掃描 3,984 個未變檔案的時間。
+
 - **Replaced files / 文件替换 / 檔案替換**
   **EN** When a replacement keeps its size, modification time and type, a bulk rescan can record the new version without rewriting those index entries. Stale hashes, text and vectors still expire together. The Unix benchmark `index_stamp_refresh` replaces 1,024 files and reports commit time, total time including the checkpoint and WAL frames.
   **简** 替换后的文件大小、修改时间和类型都没变时，批量重扫可以直接记录新版本，省去这些索引项的重写。旧哈希、正文和向量仍会同时失效。Unix 短基准 `index_stamp_refresh` 替换 1,024 个文件，分别报告写入提交耗时、含回写的总耗时和 WAL 帧数。

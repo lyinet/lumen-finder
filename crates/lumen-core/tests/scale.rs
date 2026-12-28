@@ -255,6 +255,20 @@ fn index_metadata_refresh() {
 #[ignore]
 #[cfg(unix)]
 fn index_stamp_refresh() {
+    benchmark_replacements("stamp", 0, 0);
+}
+
+/// Change one indexed field at a time on independent real-file fixtures.
+#[test]
+#[ignore]
+#[cfg(unix)]
+fn index_partial_refresh() {
+    benchmark_replacements("size_only", 1, 0);
+    benchmark_replacements("mtime_only", 0, 1);
+}
+
+#[cfg(unix)]
+fn benchmark_replacements(label: &str, extra_bytes: u64, extra_seconds: u64) {
     use std::fs::{self, File};
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("versions.db")).unwrap();
@@ -267,21 +281,21 @@ fn index_stamp_refresh() {
         assert_eq!(flushed, frames);
         frames
     };
-    let replace = || {
+    let replace = |bytes: u64, seconds: u64| {
         let tmp = dir.path().join("next");
         (0..1024)
             .map(|i| {
                 let path = dir.path().join(format!("report-{i}.pdf"));
                 let file = File::create(&tmp).unwrap();
-                file.set_len(100).unwrap();
-                file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
-                    .unwrap();
+                file.set_len(100 + bytes).unwrap();
+                let mtime = Duration::from_secs(1_700_000_000 + seconds);
+                file.set_modified(std::time::UNIX_EPOCH + mtime).unwrap();
                 fs::rename(&tmp, &path).unwrap();
                 NewFile::from_path(&path, Kind::Pdf, &file.metadata().unwrap()).unwrap()
             })
             .collect::<Vec<_>>()
     };
-    index.insert_files(&replace()).unwrap();
+    index.insert_files(&replace(0, 0)).unwrap();
     index
         .conn()
         .execute_batch(
@@ -290,7 +304,7 @@ fn index_stamp_refresh() {
         )
         .unwrap();
     checkpoint("PRAGMA wal_checkpoint(TRUNCATE)");
-    let rows = replace();
+    let rows = replace(extra_bytes, extra_seconds);
     let start = Instant::now();
     index.insert_files(&rows).unwrap();
     let write = start.elapsed().as_secs_f64() * 1e3;
@@ -302,14 +316,60 @@ fn index_stamp_refresh() {
         .query_row(
             "SELECT count(*) FROM files f JOIN original o USING(id)
              WHERE o.stamp IS NOT NULL AND f.stamp IS NOT NULL AND o.stamp <> f.stamp
-               AND o.size=f.size AND o.mtime=f.mtime
+               AND o.size+?1=f.size AND o.mtime+?2=f.mtime
                AND f.first_gen=1 AND f.seen_gen=2 AND f.changed_gen=2 AND f.hash IS NULL",
-            [],
+            [extra_bytes, extra_seconds],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(count, rows.len() as i64);
-    println!("stamp rows={count} refresh_ms={elapsed:.2} commit_ms={write:.2} wal_frames={frames}");
+    println!(
+        "{label} rows={count} refresh_ms={elapsed:.2} commit_ms={write:.2} wal_frames={frames}"
+    );
+}
+
+/// A burst of new paths exhausts the initial probes before a large unchanged
+/// folder. Include the checkpoint and verify that existing versions survive.
+#[test]
+#[ignore]
+fn index_append_then_rescan() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("mixed.db")).unwrap();
+    let files = synth(4_000);
+    let prefix = 16;
+    index.insert_files(&files[prefix..]).unwrap();
+    let scalar = |sql: &str| {
+        index
+            .conn()
+            .query_row(sql, [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    index
+        .conn()
+        .execute("UPDATE files SET hash='cached'", [])
+        .unwrap();
+    assert_eq!(scalar("PRAGMA wal_checkpoint(TRUNCATE)"), 0);
+    let start = Instant::now();
+    index.insert_files(&files).unwrap();
+    assert_eq!(scalar("PRAGMA wal_checkpoint(TRUNCATE)"), 0);
+    let elapsed = start.elapsed().as_secs_f64() * 1e3;
+    let n = files.len() as i64;
+    assert_eq!(index.file_count().unwrap(), n);
+    assert_eq!(
+        scalar(
+            "SELECT count(*) FROM files WHERE first_gen=1 AND seen_gen=2
+                AND changed_gen=1 AND hash='cached'"
+        ),
+        n - prefix as i64
+    );
+    assert_eq!(
+        scalar(
+            "SELECT count(*) FROM files WHERE first_gen=2 AND seen_gen=2
+                AND changed_gen=2 AND hash IS NULL"
+        ),
+        prefix as i64
+    );
+    println!("mixed rows={n} prefix={prefix} refresh_ms={elapsed:.2}");
 }
 
 fn time<T>(label: &str, budget_ms: u64, f: impl Fn() -> T) -> Duration {
