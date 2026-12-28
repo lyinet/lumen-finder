@@ -424,13 +424,32 @@ fn later_pages_load_current_snippets_and_invalidate_rankings_on_write() {
     let page = check(&index, &req, false);
     assert_eq!(page.hits[0].snippet.as_deref(), Some("needle 245"));
     assert!(page.hits[0].ocr);
+    // The ranking starts at 80. Only the derived pages can supply these snippets.
+    for offset in [168, 176] {
+        req.offset = offset;
+        let page = check(&index, &req, false);
+        assert!(page.hits[0].ocr);
+        assert!(!page.hits[1].ocr);
+        check(&index, &req, true);
+    }
     req.names_only = true;
     assert_eq!(check(&index, &req, false).total, 0);
     req.names_only = false;
+    let other = Index::open(index.path()).unwrap();
+    other
+        .conn()
+        .execute(
+            "UPDATE content SET body='needle changed',ocr=0 WHERE id=221",
+            [],
+        )
+        .unwrap();
+    req.offset = 184;
+    let refreshed = check(&index, &req, false);
+    assert_eq!(refreshed.hits[0].snippet.as_deref(), Some("needle changed"));
+    assert!(!refreshed.hits[0].ocr);
     index.record_open("/synthetic/report-000.pdf").unwrap();
     req.offset = 240;
     assert_eq!(check(&index, &req, false).hits[0].id, 166);
-    let other = Index::open(index.path()).unwrap();
     other
         .conn()
         .execute("DELETE FROM files WHERE id=405", [])

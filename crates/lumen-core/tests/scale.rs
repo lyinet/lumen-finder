@@ -626,6 +626,16 @@ fn search_cache_latency() {
         limit,
         ..Default::default()
     };
+    // Keep moving past both the original 80 rows and the 16-page LRU.
+    // Include the first lookup so each trace starts with an empty cache.
+    let rolling = |query: &str| {
+        (0..24)
+            .map(|i| SearchRequest {
+                offset: i * 8,
+                ..request(query, 80)
+            })
+            .collect()
+    };
     let mixed = [
         ("inv", 80),
         ("invo", 80),
@@ -685,6 +695,8 @@ fn search_cache_latency() {
             0,
             Some(80),
         ),
+        ("rolling", rolling("report"), 0, None),
+        ("rolling_range", rolling("report >=1"), 0, None),
         (
             "distinct",
             WORDS[..24].iter().map(|q| request(q, 80)).collect(),

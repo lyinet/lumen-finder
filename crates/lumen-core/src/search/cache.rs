@@ -108,8 +108,7 @@ pub(super) struct RankedRow {
 }
 
 pub(super) struct Selection {
-    // Filtering preserves order, so the records already loaded from the
-    // start of a ranking always precede any records still needed.
+    // Reuse a contiguous prefix so only the suffix needs rows and snippets.
     pub prefix: Vec<FileRecord>,
     pub missing: Vec<i64>,
     pub total: i64,
@@ -261,11 +260,76 @@ impl SearchCache {
             if !(page.window.since..page.window.until).contains(&now) {
                 return None;
             }
-            page.select(key, offset, limit).map(|result| (i, result))
+            // Reject disjoint windows before looking through the LRU for rows.
+            let range = || {
+                let start = offset.checked_sub(page.offset)?;
+                let count = rows_needed(page.response.total, offset, limit);
+                Some(start..start.checked_add(count)?)
+            };
+            let result = match &page.ranked {
+                Ranking::Window(ids) if page.key == *key => {
+                    let ids = ids.get(range()?)?;
+                    self.select_exact(page, offset, ids.iter().copied())
+                }
+                Ranking::Complete(rows) if page.key == *key => {
+                    let rows = rows.get(range()?)?;
+                    self.select_exact(page, offset, rows.iter().map(|r| r.id))
+                }
+                Ranking::Complete(rows) if page.key.covers(key) => {
+                    let loaded = self.longest_prefix(key, offset, page.window);
+                    page.refine(rows, &key.parsed, offset, limit, loaded)
+                }
+                _ => return None,
+            };
+            Some((i, result))
         })?;
-        let page = self.pages.remove(i)?;
-        self.pages.push_front(page);
+        if i != 0 {
+            let page = self.pages.remove(i)?;
+            self.pages.push_front(page);
+        }
         Some(result)
+    }
+
+    // The ranking stays on its original page. A later page can cover more
+    // of the next request, even after a shorter page moves to the LRU front.
+    fn longest_prefix(&self, key: &Key, offset: usize, window: OpenWindow) -> &[FileRecord] {
+        self.pages
+            .iter()
+            .filter_map(|page| {
+                let first = offset.checked_sub(page.offset)?;
+                let hits = page.response.hits.get(first..)?;
+                (page.window == window && page.key == *key).then_some(hits)
+            })
+            .max_by_key(|hits| hits.len())
+            .unwrap_or_default()
+    }
+
+    fn select_exact(
+        &self,
+        owner: &Page,
+        offset: usize,
+        ids: impl ExactSizeIterator<Item = i64>,
+    ) -> Selection {
+        // Only the owner can start at zero for this key. Expanding the
+        // quick panel therefore needs no additional page lookup.
+        let loaded = if offset == 0 {
+            &owner.response.hits[..]
+        } else {
+            self.longest_prefix(&owner.key, offset, owner.window)
+        };
+        let n = loaded.len().min(ids.len());
+        let mut prefix = Vec::new();
+        if n > 0 {
+            prefix.reserve(ids.len());
+            prefix.extend_from_slice(&loaded[..n]);
+        }
+        Selection {
+            prefix,
+            missing: ids.skip(n).collect(),
+            total: owner.response.total,
+            kind_counts: owner.response.kind_counts.clone(),
+            window: owner.window,
+        }
     }
 
     pub(super) fn insert(
@@ -334,37 +398,20 @@ impl SearchCache {
 }
 
 impl Page {
-    fn select(&self, key: &Key, offset: usize, limit: usize) -> Option<Selection> {
-        let rows = match &self.ranked {
-            Ranking::Window(ids) if self.key == *key => {
-                let count = rows_needed(self.response.total, offset, limit);
-                let start = offset.checked_sub(self.offset)?;
-                let end = start.checked_add(count)?;
-                let ids = ids.get(start..end)?;
-                let loaded = self.response.hits.len().saturating_sub(start).min(count);
-                let mut prefix = Vec::new();
-                if loaded > 0 {
-                    prefix.reserve(count);
-                    prefix.extend_from_slice(&self.response.hits[start..start + loaded]);
-                }
-                return Some(Selection {
-                    prefix,
-                    missing: ids[loaded..].to_vec(),
-                    total: self.response.total,
-                    kind_counts: self.response.kind_counts.clone(),
-                    window: self.window,
-                });
-            }
-            Ranking::Complete(rows) if self.key.covers(key) => rows,
-            _ => return None,
-        };
-        let p = &key.parsed;
+    fn refine(
+        &self,
+        rows: &[RankedRow],
+        p: &Parsed,
+        offset: usize,
+        limit: usize,
+        loaded: &[FileRecord],
+    ) -> Selection {
         let mut counts = BTreeMap::new();
         let mut total = 0usize;
         let mut prefix = Vec::new();
         let mut missing = Vec::new();
-        // Complete rankings start at zero. Use the *original* position
-        // for the record lookup, even after skipping filtered rows.
+        // The matching page uses filtered positions. The original page
+        // starts at zero and still uses the unfiltered positions.
         for (i, row) in rows.iter().enumerate() {
             if p.min_size.is_some_and(|n| row.size < n)
                 || p.max_size.is_some_and(|n| row.size > n)
@@ -378,7 +425,10 @@ impl Page {
                 continue;
             }
             if total >= offset && total - offset < limit {
-                if let Some(hit) = self.response.hits.get(i) {
+                if let Some(hit) = loaded
+                    .get(total - offset)
+                    .or_else(|| self.response.hits.get(i))
+                {
                     debug_assert_eq!(hit.id, row.id);
                     prefix.push(hit.clone());
                 } else {
@@ -387,13 +437,13 @@ impl Page {
             }
             total += 1;
         }
-        Some(Selection {
+        Selection {
             prefix,
             missing,
             total: total as i64,
             kind_counts: super::kind_map(counts),
             window: self.window,
-        })
+        }
     }
 }
 
@@ -598,6 +648,61 @@ mod tests {
             .execute("DELETE FROM files WHERE id=1", [])
             .unwrap();
         assert_eq!(index.search(&req).unwrap().total, 1023);
+    }
+
+    #[test]
+    fn scrolling_reuses_the_longest_current_prefix_beyond_the_original_page() {
+        for (initial, query) in [
+            ("report", "report"),
+            ("report >=1", "report >=1"),
+            ("report >=1", "report >=1 <=800 kind:document"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let index = ranked_index(dir.path());
+            let mut req = SearchRequest {
+                query: initial.into(),
+                limit: MAIN_PAGE,
+                ..Default::default()
+            };
+            index.search(&req).unwrap();
+            req.query = query.into();
+            // Move the shorter overlap to the front without evicting the longer one.
+            for (offset, hit) in [(80, false), (88, false), (80, true)] {
+                req.offset = offset;
+                assert_eq!(index.search_measured(&req, true).unwrap().1, hit);
+            }
+            req.offset = 96;
+            let expected = index.search_measured(&req, false).unwrap().0;
+            let key = Key {
+                parsed: super::super::parse(query),
+                sort: req.sort,
+                content: index.content_search_enabled(),
+            };
+            let mut cache = index.lock_search_cache();
+            let version = cache.version.unwrap();
+            let now = crate::index::now();
+            let check = |cache: &mut SearchCache, n: usize| {
+                let page = cache
+                    .select(version, &key, req.offset, req.limit, now)
+                    .unwrap();
+                assert_eq!(page.prefix, expected.hits[..n]);
+                assert!(page
+                    .missing
+                    .iter()
+                    .copied()
+                    .eq(expected.hits[n..].iter().map(|h| h.id)));
+                assert_eq!(page.total, expected.total);
+                assert_eq!(page.kind_counts, expected.kind_counts);
+            };
+            check(&mut cache, 72);
+            let i = cache.pages.iter().position(|p| p.offset == 88).unwrap();
+            let window = cache.pages[i].window;
+            cache.pages[i].window.until = now;
+            check(&mut cache, 64);
+            cache.pages[i].window = window;
+            cache.pages[i].key.content = !key.content;
+            check(&mut cache, 64);
+        }
     }
 
     #[test]
