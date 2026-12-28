@@ -1,7 +1,7 @@
 // Deterministic browser-bridge checks for saved searches and dynamic
 // collections. No app data, network or native build is needed.
 import assert from 'node:assert/strict'
-import { collectionCards, presetInput, presetLists, presetRequest } from '../app/ui/presets.js'
+import { collectionCards, presetInput, presetLists, presetRequest, updateSavedRows } from '../app/ui/presets.js'
 
 globalThis.window = {}
 globalThis.location = { hash: '' }
@@ -121,6 +121,65 @@ await boot
 assert.deepEqual(state, { savedSearches: [changed], userCollections: [empty] })
 await assert.rejects(lists.saved(Promise.reject(new Error('write failed'))), /write failed/)
 assert.deepEqual(state.savedSearches, [changed])
+
+// Model the direct children and count work, including a fresh native object
+// for each unchanged preset. Every update must match a complete render.
+const rows = {
+  children: [], writes: 0, binds: 0,
+  item(id) {
+    const button = { id }
+    const row = {
+      id, button,
+      querySelector: () => button,
+      remove: () => this.children.splice(this.children.indexOf(row), 1),
+      insertAdjacentHTML: (where, value) => {
+        assert.equal(where, 'beforebegin')
+        this.children.splice(this.children.indexOf(row), 0, this.item(value))
+      },
+    }
+    return row
+  },
+  set innerHTML(value) {
+    this.writes++
+    this.children = value === 'empty' ? [] : value.match(/./gu).map(id => this.item(id))
+  },
+  insertAdjacentHTML(where, value) {
+    assert.equal(where, 'beforeend')
+    this.children.push(this.item(value))
+  },
+  querySelectorAll() { return this.children.map(row => row.button) },
+}
+const model = { savedSearches: [] }
+const view = presetLists({}, model, (_, __, previous) => {
+  updateSavedRows(rows, previous, model.savedSearches, s => s.id, (b, index) => {
+    assert.equal(b.bound, undefined)
+    b.bound = model.savedSearches[index]
+    rows.binds++
+  }, 'empty')
+})
+const [one, two, three] = ['1', '二', '參'].map(id => ({ ...saved, id, kinds: ['pdf'] }))
+async function display(next, writes, binds) {
+  rows.writes = rows.binds = 0
+  await view.saved(structuredClone(next))
+  assert.deepEqual(rows.children.map(row => row.id), next.map(s => s.id))
+  assert.deepEqual(rows.children.map(row => row.button.bound), next)
+  assert.deepEqual([rows.writes, rows.binds], [writes, binds])
+}
+await display([one, three], 1, 2)
+const [firstRow, lastRow] = rows.children
+await display([one, two, three], 0, 1)
+await display([one, two, three], 0, 0)
+const edited = { ...two, query: '發票 <新>', name: '简体 & 繁體' }
+await display([one, edited, three], 0, 1)
+await display([one, { ...edited, kinds: ['image'] }, three], 0, 1)
+await display([one, three], 0, 0)
+assert.equal(rows.children[0], firstRow)
+assert.equal(rows.children[1], lastRow)
+await display([one, three, two], 0, 1)
+await display([three, two], 0, 0)
+await display([two, three], 1, 2)
+await display([], 1, 0)
+await display([one], 1, 1)
 
 // Exercise the real bridge contract without a desktop runtime.
 let deliver

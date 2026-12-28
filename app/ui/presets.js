@@ -41,6 +41,40 @@ export async function collectionCards(api, presets) {
   return slots.map(i => summaries[i] ?? null)
 }
 
+// Native writes and storage events return fresh objects. Only reuse a row
+// (including a pending delete confirmation) if the entire preset is unchanged.
+function sameSearch(a, b) {
+  return a.id === b.id && a.name === b.name && a.query === b.query &&
+    a.sort === b.sort && a.semantic === b.semantic &&
+    (a.kinds === b.kinds || (Array.isArray(a.kinds) && Array.isArray(b.kinds) &&
+      a.kinds.length === b.kinds.length && a.kinds.every((kind, i) => kind === b.kinds[i])))
+}
+
+// Single edits keep the other buttons, focus and scroll in place. A bulk
+// change or a transition to/from the empty state uses the normal full render.
+export function updateSavedRows(list, before, after, html, bind, empty) {
+  if (before.length && after.length && list.children.length === before.length) {
+    let start = 0, oldEnd = before.length, newEnd = after.length
+    while (start < oldEnd && start < newEnd && sameSearch(before[start], after[start])) start++
+    while (oldEnd > start && newEnd > start && sameSearch(before[oldEnd - 1], after[newEnd - 1])) {
+      oldEnd--
+      newEnd--
+    }
+    if (oldEnd - start <= 1 && newEnd - start <= 1) {
+      if (oldEnd > start) list.children[start].remove()
+      if (newEnd > start) {
+        const next = list.children[start]
+        if (next) next.insertAdjacentHTML('beforebegin', html(after[start]))
+        else list.insertAdjacentHTML('beforeend', html(after[start]))
+        bind(list.children[start].querySelector('[data-a="delete"]'), start)
+      }
+      return
+    }
+  }
+  list.innerHTML = after.length ? after.map(html).join('') : empty
+  list.querySelectorAll('[data-a="delete"]').forEach(bind)
+}
+
 // Writes return the normalized list. Only other windows need to fetch it.
 // A slow read must never replace a newer response for the same list.
 export function presetLists(api, state, changed) {
@@ -51,8 +85,9 @@ export function presetLists(api, state, changed) {
     const values = await pending
     if (revision < applied[key]) return
     applied[key] = revision
+    const previous = state[key]
     state[key] = Array.isArray(values) ? values : []
-    changed(key, openId)
+    changed(key, openId, previous)
   }
   const saved = pending => apply('savedSearches', pending)
   const collections = (pending, openId) => apply('userCollections', pending, openId)

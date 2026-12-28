@@ -1,6 +1,6 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, presetInput, presetLists, presetRequest } from './presets.js'
+import { collectionCards, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
@@ -222,11 +222,12 @@ function renderSyntaxWarning() {
   help.onclick = () => { const syntax = $('#syntax'); if (syntax) syntaxMenu(syntax) }
   el.append(help)
 }
-const presets = presetLists(api, state, (key, openId) => {
+const presets = presetLists(api, state, (key, openId, previous) => {
   if (!state.ready) return
   if (key === 'savedSearches') {
     // Keep the current results, selection, scroll and semantic search intact.
-    if (state.view === 'search') $('.saved-searches')?.replaceWith(savedSearchesView())
+    const list = state.view === 'search' && $('.saved-search-list')
+    if (list) renderSavedRows(list, previous)
   } else if (state.view === 'collections') {
     if (openId) { state.customCollection = openId; state.collection = null }
     if (!state.collection) render()
@@ -279,19 +280,26 @@ function presetDialog(type, existing = null) {
   }
   trapFocus(modal, close, '#preset-name')
 }
+// Bind each rendered row once. Unchanged rows keep an equivalent preset,
+// and removed rows can be collected without rebuilding a lookup table.
+const savedByRow = new WeakMap()
+function renderSavedRows(list, previous) {
+  const html = s => `<div class="saved-item" data-id="${esc(s.id)}"><button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${esc(s.name)}</b><code>${esc(s.query)}</code></button><button class="saved-act" data-a="edit" aria-label="${esc(T.saved_search_edit)}">${T.saved_search_edit}</button><button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)}">${T.saved_search_delete}</button></div>`
+  const bind = (button, index) => {
+    const item = button.closest('.saved-item')
+    const { id } = item.dataset
+    savedByRow.set(item, state.savedSearches[index])
+    armed(button, T.saved_search_delete, async () => { await presets.saved(api.deleteSavedSearch(id)); toast(T.saved_search_deleted) })
+  }
+  updateSavedRows(list, previous, state.savedSearches, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
+}
 function savedSearchesView() {
   const wrap = h(`<section class="saved-searches" aria-label="${esc(T.saved_searches_title)}"><div class="section-title">${T.saved_searches_title}</div><div class="saved-search-list"></div></section>`)
   const list = $('.saved-search-list', wrap)
-  if (!state.savedSearches.length) { list.innerHTML = `<div class="saved-empty">${T.saved_searches_empty}</div>`; return wrap }
-  list.innerHTML = state.savedSearches.map(s => `<div class="saved-item" data-id="${esc(s.id)}"><button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${esc(s.name)}</b><code>${esc(s.query)}</code></button><button class="saved-act" data-a="edit" aria-label="${esc(T.saved_search_edit)}">${T.saved_search_edit}</button><button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)}">${T.saved_search_delete}</button></div>`).join('')
-  const byId = new Map(state.savedSearches.map(preset => [preset.id, preset]))
-  list.querySelectorAll('[data-a="delete"]').forEach(button => {
-    const id = button.closest('.saved-item').dataset.id
-    armed(button, T.saved_search_delete, async () => { await presets.saved(api.deleteSavedSearch(id)); toast(T.saved_search_deleted) })
-  })
+  renderSavedRows(list, [])
   list.onclick = async e => {
     const item = e.target.closest('.saved-item'); if (!item) return
-    const preset = byId.get(item.dataset.id); if (!preset) return
+    const preset = savedByRow.get(item); if (!preset) return
     const action = e.target.closest('[data-a]')?.dataset.a
     if (action === 'run') usePreset(preset)
     else if (action === 'edit') presetDialog('search', preset)

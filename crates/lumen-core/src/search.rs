@@ -378,6 +378,7 @@ fn cloud_where(id: &str) -> (String, Vec<Value>) {
     (sql, pats.into_iter().map(Value::Text).collect())
 }
 
+#[derive(Default)]
 struct Where {
     sql: Vec<String>,
     args: Vec<Value>,
@@ -549,6 +550,12 @@ fn build_where(
     with_kinds: bool,
     content: bool,
 ) -> Result<Where> {
+    let mut w = build_words(conn, p, content)?;
+    add_filters(&mut w, p, extra_kinds, with_kinds);
+    Ok(w)
+}
+
+fn build_words(conn: &rusqlite::Connection, p: &Parsed, content: bool) -> Result<Where> {
     // Read readiness inside the same snapshot as candidates and facets.
     let cjk_ready = p
         .terms
@@ -558,10 +565,8 @@ fn build_where(
         .any(|t| short_cjk(t))
         && crate::index::cjk_ready(conn)?;
     let mut w = Where {
-        sql: Vec::new(),
-        args: Vec::new(),
-        indexed_sources: Vec::new(),
         word_clauses: p.terms.len() + p.name_terms.len() + p.folders.len(),
+        ..Default::default()
     };
     for t in &p.terms {
         w.word(t, Field::Any, content, cjk_ready);
@@ -572,6 +577,10 @@ fn build_where(
     for folder in &p.folders {
         w.word(folder, Field::Folder, false, cjk_ready);
     }
+    Ok(w)
+}
+
+fn add_filters(w: &mut Where, p: &Parsed, extra_kinds: &[Kind], with_kinds: bool) {
     if with_kinds {
         let mut kinds: Vec<Kind> = p.kinds.clone();
         kinds.extend_from_slice(extra_kinds);
@@ -609,7 +618,6 @@ fn build_where(
         w.sql.push("f.mtime < ?".into());
         w.args.push(Value::Integer(t));
     }
-    Ok(w)
 }
 
 fn request_filters(req: &SearchRequest) -> Parsed {
@@ -642,6 +650,56 @@ fn collection_summary(conn: &rusqlite::Connection, key: &cache::Key) -> Result<C
     )
 }
 
+// Only share the word scan. Metadata-only rules benefit from their own indexes.
+fn can_group(a: &cache::Key, b: &cache::Key) -> bool {
+    let (p, q) = (&a.parsed, &b.parsed);
+    if p.terms.is_empty() && p.name_terms.is_empty() && p.folders.is_empty() {
+        return a == b;
+    }
+    a.content == b.content
+        && p.terms == q.terms
+        && p.name_terms == q.name_terms
+        && p.folders == q.folders
+}
+
+fn filtered_summaries(
+    conn: &rusqlite::Connection,
+    group: &[(usize, cache::Key)],
+) -> Result<Vec<CollectionSummary>> {
+    let first = &group[0].1;
+    let words = build_words(conn, &first.parsed, first.content)?;
+    let mut columns = Vec::with_capacity(group.len());
+    let mut args = Vec::new();
+    for (_, key) in group {
+        let mut filters = Where::default();
+        add_filters(&mut filters, &key.parsed, &[], true);
+        if filters.sql.is_empty() {
+            columns.push("count(*), coalesce(max(f.mtime), 0)".into());
+        } else {
+            let clause = filters.sql.join(" AND ");
+            columns.push(format!(
+                "count(*) FILTER (WHERE {clause}), coalesce(max(f.mtime) FILTER (WHERE {clause}), 0)"
+            ));
+            // Both FILTER expressions precede the MATCH bindings in the FROM clause.
+            args.extend_from_slice(&filters.args);
+            args.extend(filters.args);
+        }
+    }
+    let sql = format!("SELECT {} {}", columns.join(", "), words.ranked_sql(""));
+    args.extend(words.args);
+    let mut stmt = conn.prepare_cached(&sql)?;
+    Ok(stmt.query_row(rusqlite::params_from_iter(args), |row| {
+        (0..group.len())
+            .map(|i| {
+                Ok(CollectionSummary {
+                    total: row.get(2 * i)?,
+                    latest: row.get(2 * i + 1)?,
+                })
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })?)
+}
+
 impl Index {
     /// Count custom collections in request order in one index snapshot.
     /// Sort and pagination only matter when opening a card. A failing rule
@@ -657,27 +715,59 @@ impl Index {
         let conn = guard.transaction()?;
         let content = self.content_search_enabled();
         let version = cache::revision(&conn)?;
-        let mut out = Vec::with_capacity(requests.len());
-        for req in requests {
-            let key = cache::Key {
-                parsed: request_filters(req),
-                sort: Sort::Recent,
-                content: content && !req.names_only,
-            };
-            let cacheable = cache::eligible(req);
-            if cacheable {
-                if let Some(summary) = self.lock_search_cache().summary(version, &key) {
-                    out.push(Some(summary));
+        let mut out = vec![None; requests.len()];
+        // Bound pending keys and the width of a combined SELECT, even for
+        // large imported lists. Never keep oversized rules in a group.
+        const BATCH: usize = 32;
+        for (batch, slots) in requests.chunks(BATCH).zip(out.chunks_mut(BATCH)) {
+            let mut groups: Vec<Vec<(usize, cache::Key)>> = Vec::new();
+            let mut repeats = Vec::new();
+            for (i, req) in batch.iter().enumerate() {
+                let key = cache::Key {
+                    parsed: request_filters(req),
+                    sort: Sort::Recent,
+                    content: content && !req.names_only,
+                };
+                if !cache::eligible(req) {
+                    slots[i] = collection_summary(&conn, &key).ok();
                     continue;
                 }
-            }
-            let summary = collection_summary(&conn, &key).ok();
-            if let Some(value) = summary {
-                if cacheable && (!key.content || self.content_search_enabled()) {
-                    self.lock_search_cache().insert_summary(key, value);
+                if let Some(summary) = self.lock_search_cache().summary(version, &key) {
+                    slots[i] = Some(summary);
+                    continue;
+                }
+                if let Some(group) = groups.iter_mut().find(|g| can_group(&g[0].1, &key)) {
+                    if let Some((original, _)) = group.iter().find(|(_, k)| *k == key) {
+                        repeats.push((i, *original));
+                    } else {
+                        group.push((i, key));
+                    }
+                } else {
+                    groups.push(vec![(i, key)]);
                 }
             }
-            out.push(summary);
+            for group in groups {
+                let combined = if group.len() > 1 {
+                    filtered_summaries(&conn, &group).ok()
+                } else {
+                    None
+                };
+                for (j, (i, key)) in group.into_iter().enumerate() {
+                    // Retry individually on SQL limits or a broken rule.
+                    slots[i] = match &combined {
+                        Some(values) => Some(values[j]),
+                        None => collection_summary(&conn, &key).ok(),
+                    };
+                    if let Some(value) = slots[i] {
+                        if !key.content || self.content_search_enabled() {
+                            self.lock_search_cache().insert_summary(key, value);
+                        }
+                    }
+                }
+            }
+            for (i, original) in repeats {
+                slots[i] = slots[original];
+            }
         }
         Ok(out)
     }
@@ -1316,6 +1406,33 @@ mod tests {
         assert_eq!(rank, (7, 7, Reverse(0)));
         let coverage = (0.92f32 * 0.55) / (1.0 + 0.55 + 0.55);
         assert_eq!(keyword, 0.92 * 0.65 + coverage * 0.35);
+    }
+
+    #[test]
+    fn combined_filters_bind_before_literal_words() {
+        // Exercise the combined statement directly so a silent fallback to
+        // per-card queries cannot hide a broken SQL expression.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(name TEXT, name_py TEXT, ext TEXT, size INTEGER, mtime INTEGER);
+             INSERT INTO files VALUES ('ab.txt', '', 'txt', 5, -2),
+                                      ('ab.pdf', '', 'pdf', 15, 3),
+                                      ('z.pdf', '', 'pdf', 25, 7);",
+        )
+        .unwrap();
+        let key = |query| cache::Key {
+            parsed: parse(query),
+            sort: Sort::Recent,
+            content: false,
+        };
+        let group = [
+            (0, key("name:ab ext:txt <10b")),
+            (1, key("name:ab")),
+            (2, key("name:ab ext:pdf >20b")),
+        ];
+        let results = filtered_summaries(&conn, &group).unwrap();
+        let pairs: Vec<_> = results.iter().map(|s| (s.total, s.latest)).collect();
+        assert_eq!(pairs, [(1, -2), (2, 3), (0, 0)]);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! cargo test --locked --release -j 1 -p lumen-core --test collection_summaries -- --include-ignored --nocapture --test-threads=1
+//! Set LUMEN_COLLECTION_CASE=variants for 12 filters on the same keyword.
 use lumen_core::{index::NewFile, Index, Kind, SearchRequest, Sort};
 use std::path::Path;
 use std::time::Instant;
@@ -115,6 +116,96 @@ fn cards_match_recent_search_across_filters_and_content_modes() {
     }
 }
 
+fn variants() -> Vec<SearchRequest> {
+    [
+        "invoice",
+        "invoice kind:pdf",
+        "invoice ext:txt",
+        "invoice >10b <2000b",
+        "invoice kind:image",
+        "invoice ext:pdf >100b",
+        "invoice after:2020-01-01",
+        "invoice cloud:none before:2022-01-01",
+        "invoice <2b",
+        "invoice ext:png kind:pdf",
+        "invoice ext:txt ext:pdf",
+        "invoice >4kb",
+    ]
+    .into_iter()
+    .map(|query| SearchRequest {
+        query: query.into(),
+        sort: Sort::Recent,
+        limit: 1,
+        ..Default::default()
+    })
+    .collect()
+}
+
+#[test]
+fn shared_words_keep_filters_bindings_and_slots_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(&dir.path().join("variants.db"), 160);
+    let mut requests = variants();
+    requests.extend(variants().into_iter().map(|req| SearchRequest {
+        names_only: true,
+        ..req
+    }));
+    for query in [
+        "檔名：發票",
+        "name:發票 <5b",
+        "发票",
+        "发票 ext:pdf",
+        "in:synthetic",
+        "in:synthetic kind:pdf",
+        "name:in",
+        "name:in >20b",
+        "invoice number",
+        "invoice number ext:txt",
+        "invoice number ext:pdf",
+        "kind:image",
+        "kind:image",
+        "invoice number",
+    ] {
+        requests.push(SearchRequest {
+            query: query.into(),
+            ..requests[0].clone()
+        });
+    }
+    requests.push(SearchRequest {
+        kinds: vec![Kind::Pdf, Kind::Image, Kind::Pdf],
+        query: "invoice number".into(),
+        ..requests[0].clone()
+    });
+    requests.push(SearchRequest {
+        query: format!("invoice{}ext:txt", " ".repeat(1025)),
+        ..requests[0].clone()
+    });
+    for enabled in [true, false, true] {
+        index.set_content_search(enabled);
+        let expected = pages(&index, &requests);
+        assert_eq!(expected[8], (1, -10));
+        assert_eq!(expected[9], (0, 0));
+        assert_eq!(expected[0].0 > expected[12].0, enabled);
+        assert_eq!(summaries(&index, &requests), expected);
+        assert_eq!(summaries(&index, &requests), expected);
+        index
+            .conn()
+            .execute("UPDATE files SET mtime=mtime WHERE id=1", [])
+            .unwrap();
+        // Start with a partial cache, then change the group boundaries.
+        assert_eq!(
+            summaries(&index, &requests[..2]),
+            pages(&index, &requests[..2])
+        );
+        requests[24..].rotate_right(3);
+        assert_eq!(summaries(&index, &requests), pages(&index, &requests));
+        index
+            .conn()
+            .execute("UPDATE files SET mtime=mtime WHERE id=1", [])
+            .unwrap();
+    }
+}
+
 #[test]
 fn cards_follow_both_writers_without_evicting_search_pages() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,7 +246,16 @@ fn a_failed_rule_does_not_hide_neighbors_or_cache_a_false_zero() {
     let index = fixture(&dir.path().join("cards.db"), 40);
     index.set_content_search(true);
     let cards = cards();
-    let batch = [cards[4].clone(), cards[3].clone(), cards[5].clone()];
+    let batch = [
+        cards[4].clone(),
+        cards[3].clone(),
+        cards[5].clone(),
+        variants()[1].clone(),
+        SearchRequest {
+            names_only: true,
+            ..cards[3].clone()
+        },
+    ];
     index
         .conn()
         .execute_batch("ALTER TABLE content_fts RENAME TO suspended_fts")
@@ -164,6 +264,8 @@ fn a_failed_rule_does_not_hide_neighbors_or_cache_a_false_zero() {
     assert_eq!(partial[0].unwrap().total, 20);
     assert!(partial[1].is_none());
     assert_eq!(partial[2].unwrap().total, 10);
+    assert!(partial[3].is_none());
+    assert_eq!(partial[4].unwrap().total, 10);
     index
         .conn()
         .execute_batch("ALTER TABLE suspended_fts RENAME TO content_fts")
@@ -176,7 +278,11 @@ fn a_failed_rule_does_not_hide_neighbors_or_cache_a_false_zero() {
 fn collection_latency() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(&dir.path().join("cards.db"), 10_000);
-    let requests = cards();
+    let (case, requests) = if std::env::var("LUMEN_COLLECTION_CASE").as_deref() == Ok("variants") {
+        ("variants", variants())
+    } else {
+        ("mixed", cards())
+    };
     let expected = pages(&index, &requests);
     assert_eq!(summaries(&index, &requests), expected);
     let mut timings = [vec![], vec![], vec![], vec![]];
@@ -211,7 +317,7 @@ fn collection_latency() {
     {
         times.sort_unstable();
         eprintln!(
-            "{label} rows=10000 cards={} p50_us={} max_us={}",
+            "{label} case={case} rows=10000 cards={} p50_us={} max_us={}",
             requests.len(),
             times[5],
             times[10]

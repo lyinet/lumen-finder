@@ -39,9 +39,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 偵測到首個錯誤後，Lumen 即結束完整性檢查，在一個交易中建立新索引。損壞的資料庫及其 WAL 和 SHM 檔案會一併備份，方便查驗。
 
 - **Collections and saved searches**
-  **EN** Custom collection cards load counts and latest modification times in one batch. Saving, editing or deleting a saved search keeps the current results and selection in place.
-  **简** 自定义合集卡片批量加载文件数和最近修改时间。新增、编辑或删除已保存的搜索时，保留当前结果和选中项。
-  **繁** 自訂合集卡片批次載入檔案數和最近修改時間。新增、編輯或刪除已儲存的搜尋時，保留目前的結果和選取項目。
+  **EN** Custom collections with the same search terms can share one scan for counts and latest modification times. Adding, editing or deleting a saved search updates only the affected row and keeps the current results and selection in place.
+  **简** 关键词相同的自定义合集可共用一次扫描，分别统计文件数和最近修改时间。新增、编辑或删除已保存的搜索时，只更新受影响的行，保留当前结果和选中项。
+  **繁** 關鍵字相同的自訂合集可共用一次掃描，分別統計檔案數和最近修改時間。新增、編輯或刪除已儲存的搜尋時，只更新受影響的列，保留目前的結果和選取項目。
 
 - **Builds and releases**
   **EN** Preview builds use ad-hoc signing. Tagged releases require a verified updater signature. CI verifies published assets before updating Homebrew, and the cask now preserves macOS quarantine.
