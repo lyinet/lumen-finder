@@ -5,15 +5,15 @@ import { keywordRequest } from './search.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
-import { ICON, esc, bytes, ageFormatter, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
-import { searchKeyAction, moveSelection } from './keyboard.js'
+import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
+import { searchKeyAction } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
 const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
 const ROWS = 8
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
-let selectedRow = null
+let selection = null
 function clearPreviewError(resize = false) {
   previewError = null
   if (qerror.hidden) return
@@ -78,14 +78,12 @@ function draw() {
       $('#quick-empty-action').onclick = showAll
     } else list.innerHTML = hasQuery ? `<div class="qp-empty"><b>${T.quick_none}</b><span>${T.no_results_sub}</span><button id="quick-empty-action">${T.state_action_clear_search}</button></div>` : ''
     if (!stateInfo && hasQuery) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
-    selectedRow = null
+    selection = null
     q.removeAttribute('aria-activedescendant')
   } else {
     const mark = highlighterForQuery(query), age = ageFormatter()
     list.innerHTML = (hasQuery ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i, age)).join('')
-    const activeId = `quick-result-${sel}`
-    selectedRow = document.getElementById(activeId)
-    q.setAttribute('aria-activedescendant', activeId)
+    selection = initOptionSelection(q, 'quick-result-', sel, hits.length)
     if (previewError) showPreviewError()
   }
   const allLabel = hits.length && hasQuery ? T.quick_all(total.toLocaleString(LANG)) : ''
@@ -119,7 +117,7 @@ async function run() {
     }
   } catch {
     if (my !== seq) return
-    hits = []; total = 0; sel = 0; selectedRow = null
+    hits = []; total = 0; sel = 0; selection = null
     clearPreviewError()
     q.removeAttribute('aria-activedescendant')
     list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
@@ -156,26 +154,27 @@ async function openSel(reveal, preview = false) {
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
 function setSelection(next, keyboard = true) {
-  next = moveSelection(sel, hits.length, next - sel)
-  if (next === sel) return
-  const target = optionAt(q, selectedRow, 'quick-result-', sel, next)
+  // The panel has no next page to fetch or scroll position to restore.
+  if (next < 0 || next >= hits.length || next === sel || !selection) return
+  const previous = selection.row
+  const target = optionAt(selection, sel, next, hits.length)
   if (!target) return
   const active = keyboard && document.activeElement
-  selectOption(q, target, selectedRow)
-  selectedRow = target
+  selectOption(q, target, previous)
+  selection.row = target
   sel = next
-  if (active && active !== q && active.closest('.qr')) target.focus({ preventScroll: true })
+  if (active && active !== q && (active === previous || active.closest('.qr'))) target.focus({ preventScroll: true })
   if (previewError) clearPreviewError(true)
 }
 
 q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(timer); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
-  const action = searchKeyAction(e, q, !!hits[sel], true)
-  if (action === 'close') { e.preventDefault(); hide() }
-  else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
-  else if (action === 'next') { e.preventDefault(); setSelection(sel + 1) }
+  const action = searchKeyAction(e, q, !!hits[sel], true, selection)
+  if (action === 'next') { e.preventDefault(); setSelection(sel + 1) }
   else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1) }
+  else if (action === 'close') { e.preventDefault(); hide() }
+  else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
   else if (action === 'first') { e.preventDefault(); setSelection(0) }
   else if (action === 'last') { e.preventDefault(); setSelection(hits.length - 1) }
   else if (action === 'preview') { e.preventDefault(); openSel(false, true) }
@@ -235,7 +234,7 @@ function summon() {
   if (hash.startsWith('q=')) q.value = hash.slice(2)
   summon()
 })().catch(() => {
-  selectedRow = null
+  selection = null
   list.innerHTML = `<div class="qp-empty" role="alert">${esc(T.status_error)} <button id="quick-retry">${T.retry}</button></div>`
   $('#quick-retry').onclick = () => location.reload()
   fit()

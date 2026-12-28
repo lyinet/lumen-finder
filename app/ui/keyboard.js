@@ -21,17 +21,26 @@ function movementAction(key, event) {
   return null
 }
 
+// Home and End edit text while the field owns focus, otherwise they jump
+// between the endpoints of the result list.
+function jumpAction(key, hasSelection, targetIsSearch) {
+  if (!hasSelection || targetIsSearch) return null
+  return key === 'Home' ? 'first' : 'last'
+}
+
 // Only text editing and query-dependent commands need the input's DOM state.
-export function searchKeyAction(event, input, hasSelection, quick = false) {
+export function searchKeyAction(event, input, hasSelection, quick = false, selection = null) {
   const { key, target } = event
-  if (key !== 'Escape' && target !== input && target?.closest?.('button, a, select, textarea, [contenteditable="true"]')) return null
+  // Only the option itself is known to be a row. Its controls keep their keys.
+  if (target !== input && key !== 'Escape' && target !== selection?.row &&
+      target?.closest?.('button, a, select, textarea, [contenteditable="true"]')) return null
   const move = movementAction(key, event)
   if (move) return move
-  const checkFocus = key === 'Home' || key === 'End' || key === ' '
+  if (key === 'Home' || key === 'End') return jumpAction(key, hasSelection, input.ownerDocument.activeElement === input)
   const checkQuery = key === 'Escape' || key === ' ' || (quick && event.metaKey && key.toLowerCase() === 'o')
   return commandAction(event, {
     hasSelection, quick,
-    targetIsSearch: checkFocus && input.ownerDocument.activeElement === input,
+    targetIsSearch: key === ' ' && input.ownerDocument.activeElement === input,
     hasQuery: checkQuery && (quick ? !!input.value.trim() : !!input.value),
     cursorAtStart: key === ' ' && input.selectionStart === 0,
   })
@@ -39,6 +48,7 @@ export function searchKeyAction(event, input, hasSelection, quick = false) {
 
 export function keyboardAction(event, options = {}) {
   if (event.key !== 'Escape' && options.targetIsControl) return null
+  if (event.key === 'Home' || event.key === 'End') return jumpAction(event.key, options.hasSelection, options.targetIsSearch)
   return movementAction(event.key, event) || commandAction(event, options)
 }
 
@@ -46,11 +56,6 @@ function commandAction({ key, metaKey = false, shiftKey = false }, {
   hasSelection = false, hasQuery = false, targetIsSearch = false, cursorAtStart = false, quick = false,
 }) {
   if (key === 'Escape') return hasQuery ? 'clear-query' : 'close'
-  // Home and End move within the text field while it owns focus. A focused
-  // result is a roving list item, so those keys can jump to the first or last
-  // result without stealing normal text-editing behavior.
-  if (key === 'Home' && !targetIsSearch && hasSelection) return 'first'
-  if (key === 'End' && !targetIsSearch && hasSelection) return 'last'
   if (key === ' ' && hasSelection && (!targetIsSearch || !hasQuery || shiftKey || cursorAtStart)) return 'preview'
   if (key === 'Enter') return hasSelection ? (metaKey ? 'reveal' : 'open') : null
   if (quick && metaKey && key.toLowerCase() === 'o') return hasQuery ? 'show-all' : null

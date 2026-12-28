@@ -141,6 +141,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在整段複製無需調整的正文，包括漢字、日文假名、韓文音節和許多表情符號。單字間的單一空格會保留，常見的拉丁字母與重音符號直接合成。仍在完成 Unicode 正規化及合併空白後以 12 萬個字元為上限。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** With a result focused, repeated Home and End presses reuse the first and last rows in both windows. End follows new results as the main window loads more. In the search field, both keys still move the text cursor.
+  **简** 结果行获得焦点后，主窗口和快捷面板会在反复按 Home 和 End 时复用首尾行。主窗口加载更多结果后，End 会跳到新的末行。在搜索框中，这两个键仍用于移动光标。
+  **繁** 結果列取得焦點後，主視窗和快捷面板會在重複按下 Home 和 End 時重用首尾列。主視窗載入更多結果後，End 會跳到新的最後一列。在搜尋框中，這兩個鍵仍用於移動游標。
+
   **EN** In both windows, the arrow keys and Ctrl+N/P now move directly between neighboring results. The main window keeps the focused row selected when more results load. Holding an arrow key at the edge still brings the row into view without moving the selection marker again.
   **简** 在主窗口和快捷面板中，方向键和 Ctrl+N/P 现在可直接切换到相邻结果。主窗口追加结果时会保留当前行的焦点和选中状态。在首尾行长按方向键，仍会将该行滚入视野，同时省去重复移动指示条的开销。
   **繁** 在主視窗和快捷面板中，方向鍵和 Ctrl+N/P 現在可直接切換到相鄰結果。主視窗載入更多結果時會保留目前列的焦點和選取狀態。在首尾列長按方向鍵，仍會將該列捲入可見範圍，同時省去重複移動指示條的開銷。

@@ -47,16 +47,30 @@ export function ago(ts) {
   return ageFormatter()(ts)
 }
 
-// Both lists render contiguous options. Use the current row until a redraw.
-// Resolve jumps or missing siblings by ID.
-export function optionAt(input, current, prefix, from, to) {
+// Replace all row references together. Look up only the selected option on
+// redraw, even when the quick panel restores a selection in the middle.
+export function initOptionSelection(input, prefix, index, count) {
+  const id = prefix + index
+  input.setAttribute('aria-activedescendant', id)
+  const row = input.ownerDocument.getElementById(id)
+  return { input, prefix, row, first: index === 0 ? row : null, last: index === count - 1 ? row : null }
+}
+
+export function optionAt(selection, from, to, count) {
+  const current = selection.row
   if (current) {
     const delta = to - from
     if (delta === 0) return current
     const sibling = delta === 1 ? current.nextElementSibling : delta === -1 ? current.previousElementSibling : null
     if (sibling) return sibling
   }
-  return input.ownerDocument.getElementById(prefix + to)
+  if (to === 0 && selection.first) return selection.first
+  if (to === count - 1 && selection.last) return selection.last
+  // Resolve jumps and missing siblings by ID, skipping the optional heading.
+  const row = selection.input.ownerDocument.getElementById(selection.prefix + to)
+  if (to === 0) selection.first = row
+  if (to === count - 1) selection.last = row
+  return row
 }
 
 export function selectOption(input, row, previous = null) {

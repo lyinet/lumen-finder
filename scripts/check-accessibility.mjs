@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { keyboardAction, moveSelection, rovingTabIndex, searchKeyAction } from '../app/ui/keyboard.js'
-import { optionAt, selectOption } from '../app/ui/common.js'
+import { initOptionSelection, optionAt, selectOption } from '../app/ui/common.js'
 import { translations } from '../app/ui/i18n.js'
 
 const main = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
@@ -85,6 +85,8 @@ for (const quick of [false, true]) {
     closest() { assert.fail('unexpected ancestor lookup') },
   }
   const row = { closest: () => null }, button = { closest: () => button }
+  const selected = { closest() { assert.fail('checked ancestors of the selected option') } }
+  const selection = { row: selected }
   for (const [key, action, ctrlKey = false] of [
     ['ArrowDown', 'next'], ['ArrowUp', 'previous'], ['Enter', 'open'], ['Tab', null],
     ['n', 'next', true], ['N', 'next', true], ['p', 'previous', true], ['P', 'previous', true],
@@ -92,6 +94,8 @@ for (const quick of [false, true]) {
     for (const target of [input, row, button]) {
       assert.equal(searchKeyAction({ key, target, ctrlKey }, input, true, quick), target === button ? null : action)
     }
+    assert.equal(searchKeyAction({ key, target: selected, ctrlKey }, input, true, quick, selection), action)
+    assert.equal(searchKeyAction({ key, target: button, ctrlKey }, input, true, quick, selection), null)
   }
   for (const [key, ctrlKey] of [['ArrowDown', false], ['N', true]]) {
     const move = {
@@ -108,6 +112,16 @@ for (const quick of [false, true]) {
   assert.equal(press('Escape'), quick ? 'close' : 'clear-query')
   assert.equal(press(' '), quick ? 'preview' : null)
   assert.equal(press('Home'), null)
+  assert.equal(press('End'), null)
+  for (const [key, action] of [['Home', 'first'], ['End', 'last']]) {
+    const jump = { key, target: selected, get metaKey() { assert.fail('jump checked a command modifier') } }
+    assert.equal(searchKeyAction(jump, field, true, quick, selection), null)
+    field.ownerDocument.activeElement = selected
+    assert.equal(searchKeyAction(jump, field, true, quick, selection), action)
+    assert.equal(searchKeyAction(jump, field, false, quick, selection), null)
+    assert.equal(searchKeyAction({ key, target: button }, field, true, quick, selection), null)
+    field.ownerDocument.activeElement = field
+  }
   assert.equal(press('n', { ctrlKey: true }), 'next')
   field.value = 'invoice'
   assert.equal(press('o', { metaKey: true }), quick ? 'show-all' : null)
@@ -147,31 +161,45 @@ for (const quick of [false, true]) {
   assert.equal(input['aria-activedescendant'], 'a')
 
   // The optional Quick Search heading precedes the first option. Adjacent
-  // movements never select it or look up the old ID. Jumps still use the ID.
-  const first = rows.get('a'), second = option('b'), last = rows.get('c')
-  rows.set('b', second)
+  // movements never select it or look up the old ID.
+  const first = option('result-0'), second = option('result-1'), last = option('result-2')
+  first.tabIndex = 0
+  first.selected = 'true'
   first.previousElementSibling = { setAttribute() { assert.fail('heading changed') } }
   first.nextElementSibling = second
   second.previousElementSibling = first
   input.getAttribute = () => assert.fail('unexpected active descendant read')
+  input.ownerDocument.getElementById = id => {
+    assert.equal(id, 'result-0')
+    return first
+  }
+  const selection = initOptionSelection(input, 'result-', 0, 3)
+  assert.equal(input['aria-activedescendant'], 'result-0')
   input.ownerDocument.getElementById = () => assert.fail('unexpected ID lookup')
-  assert.equal(optionAt(input, first, 'result-', 0, 0), first)
-  assert.equal(optionAt(input, first, 'result-', 0, 1), second)
+  assert.equal(optionAt(selection, 0, 0, 3), first)
+  assert.equal(optionAt(selection, 0, 1, 3), second)
   selectOption(input, second, first)
-  assert.deepEqual([first.tabIndex, second.tabIndex, input['aria-activedescendant']], [-1, 0, 'b'])
-  assert.equal(optionAt(input, second, 'result-', 1, 0), first)
-  selectOption(input, first, second)
-  assert.deepEqual([first.selected, second.selected, input['aria-activedescendant']], ['true', 'false', 'a'])
-
-  // Jumps and a missing adjacent node both resolve the destination, not the old ID.
+  selection.row = second
+  assert.deepEqual([first.tabIndex, second.tabIndex, input['aria-activedescendant']], [-1, 0, second.id])
+  // Missing siblings fall back to ID. A failed lookup must be retried.
+  input.ownerDocument.getElementById = () => null
+  assert.equal(optionAt(selection, 1, 2, 3), null)
   input.ownerDocument.getElementById = id => {
     assert.equal(id, 'result-2')
     return last
   }
-  assert.equal(optionAt(input, first, 'result-', 0, 2), last)
-  assert.equal(optionAt(input, second, 'result-', 1, 2), last)
+  assert.equal(optionAt(selection, 1, 2, 3), last)
+  input.ownerDocument.getElementById = () => assert.fail('repeated endpoint lookup')
+  assert.equal(optionAt(selection, 1, 0, 3), first)
+  selectOption(input, first, second)
+  assert.deepEqual([first.selected, second.selected, input['aria-activedescendant']], ['true', 'false', first.id])
+
+  selection.row = first
+  assert.equal(optionAt(selection, 0, 2, 3), last)
   selectOption(input, last, first)
-  assert.deepEqual([first.selected, last.selected, input['aria-activedescendant']], ['false', 'true', 'c'])
+  selection.row = last
+  assert.equal(optionAt(selection, 2, 0, 3), first)
+  assert.deepEqual([first.selected, last.selected, input['aria-activedescendant']], ['false', 'true', last.id])
 }
 
 // Static DOM contracts that are important to VoiceOver and keyboard users.

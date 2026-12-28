@@ -76,6 +76,12 @@ async function loadUI(dir, quick) {
            export function seed(rows) {
              Object.assign(state, { view: "search", sel: 0, hits: rows, total: rows.length, home: "/Home", query: document.activeElement.value })
            }
+           export function append(file) {
+             const from = state.hits.length
+             state.hits = state.hits.concat(file)
+             state.total = state.hits.length
+             renderRows(from)
+           }
            export function recent(rows) {
              state.view = "recent"
              // Older versions inlined this map in viewList.
@@ -123,20 +129,21 @@ async function fixture(dir, quick) {
     keydown(event)
     return event.defaultPrevented
   }
+  function makeRow(i) {
+    const row = new Element((quick ? 'quick-result-' : 'result-') + i)
+    row.container = results
+    row.rowSelector = quick ? '.qr' : '.row'
+    row.tabIndex = i ? -1 : 0
+    row.attrs.set('aria-selected', String(!i))
+    row.dataset = { i: String(i) }; row.offsetTop = i * 56
+    ids.set(row.id, row)
+    return row
+  }
   function seed(rows) {
     globalThis.document = doc
     doc.activeElement = input
     for (const row of doc.rows) ids.delete(row.id)
-    doc.rows = rows.map((_, i) => {
-      const row = new Element((quick ? 'quick-result-' : 'result-') + i)
-      row.container = results
-      row.rowSelector = quick ? '.qr' : '.row'
-      row.tabIndex = i ? -1 : 0
-      row.attrs.set('aria-selected', String(!i))
-      row.dataset = { i: String(i) }; row.offsetTop = i * 56
-      ids.set(row.id, row)
-      return row
-    })
+    doc.rows = rows.map((_, i) => makeRow(i))
     for (const [i, row] of doc.rows.entries()) {
       row.previousElementSibling = doc.rows[i - 1] ?? null
       row.nextElementSibling = doc.rows[i + 1] ?? null
@@ -158,6 +165,42 @@ async function fixture(dir, quick) {
     edge()
     assert.equal(input.getAttribute('aria-activedescendant'), doc.rows[0].id)
     return list.html
+  }
+  // Check cold and repeated jumps outside the timing loop. A redraw reuses
+  // IDs with different elements, whereas an append keeps the original rows.
+  function checkJumps() {
+    const n = quick ? 8 : 80
+    const jump = (key, index) => {
+      assert.ok(focused(key))
+      const row = doc.rows[index]
+      assert.equal(doc.activeElement, row)
+      assert.equal(input.getAttribute('aria-activedescendant'), row.id)
+      assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0), [row])
+      assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true'), [row])
+    }
+    for (let redraw = 0; redraw < 2; redraw++) {
+      seed(files.slice(0, n))
+      doc.rows[0].focus()
+      const get = doc.getElementById, lookups = []
+      doc.getElementById = id => { lookups.push(id); return get(id) }
+      jump('End', n - 1)
+      jump('Home', 0)
+      jump('End', n - 1)
+      jump('ArrowDown', n - 1)
+      jump('Home', 0)
+      jump('ArrowUp', 0)
+      doc.getElementById = get
+      if (dir === dirs.at(-1)) assert.deepEqual(lookups, [doc.rows[n - 1].id])
+    }
+    if (!quick) {
+      const row = makeRow(n)
+      row.previousElementSibling = doc.rows[n - 1]
+      row.previousElementSibling.nextElementSibling = row
+      doc.rows.push(row)
+      ui.append(files[n])
+      jump('End', n)
+      jump('Home', 0)
+    }
   }
   function progress() {
     globalThis.document = doc
@@ -183,7 +226,7 @@ async function fixture(dir, quick) {
     ids.get('quick-empty-action').onclick()
     assert.equal(opened, 'invoice 資料')
   }
-  return { doc, input, seed, press, ctrl, edge, focused, draw, progress, checkEmpty, recent: ui.recent }
+  return { doc, input, seed, press, ctrl, edge, focused, draw, progress, checkEmpty, checkJumps, recent: ui.recent }
 }
 
 function measure(label, fixtures, iterations, run) {
@@ -262,4 +305,5 @@ for (const quick of [false, true]) {
     assert.ok(html[0].length && html[0] === html.at(-1))
     measure('List 60 HTML mixed / 列表混合 / 清單混合', fixtures, 3, f => f.recent(rows))
   }
+  for (const f of fixtures) f.checkJumps()
 }

@@ -6,7 +6,7 @@ import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
-import { ICON, esc, bytes, ago, ageFormatter, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
+import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { searchKeyAction, moveSelection } from './keyboard.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
@@ -473,13 +473,16 @@ function renderRows(from) {
   const format = { mark: state.semantic ? esc : highlighterForQuery(state.query), age: ageFormatter() }
   const page = from ? state.hits.slice(from) : state.hits
   const html = page.map((f, i) => rowHTML(f, from + i, format)).join('')
-  if (from) rows.insertAdjacentHTML('beforeend', html)
-  else {
+  if (from) {
+    rows.insertAdjacentHTML('beforeend', html)
+    // The first and focused rows remain mounted, but End now has a new target.
+    if (searchSelection) searchSelection.last = null
+  } else {
     rows.innerHTML = html
     // The replacement markup already sets tabIndex and aria-selected.
     const input = $('#q'), marker = $('#sel')
-    input.setAttribute('aria-activedescendant', 'result-0')
-    searchSelection = { input, marker, row: document.getElementById('result-0') }
+    searchSelection = initOptionSelection(input, 'result-', 0, state.hits.length)
+    searchSelection.marker = marker
     marker.style.opacity = 1
     marker.style.transform = 'translateY(0%)'
   }
@@ -533,7 +536,7 @@ function emptyHTML() {
 function moveSel(next, scroll = true) {
   if (!searchSelection) return
   const { input, marker, row: previous } = searchSelection
-  const row = optionAt(input, previous, 'result-', state.sel, next)
+  const row = optionAt(searchSelection, state.sel, next, state.hits.length)
   if (!row) return
   // Reveal even a clamped selection after manual scrolling. Scroll before
   // changing styles, and leave the marker alone on repeated boundary keys.
@@ -545,7 +548,9 @@ function moveSel(next, scroll = true) {
   state.sel = next
   // The marker and each row share a height. Percentages avoid reading layout.
   marker.style.transform = `translateY(${state.sel * 100}%)`
-  if (active !== input && active !== row && active?.closest('.row')) row.focus({ preventScroll: true })
+  if (active && active !== input && active !== row && (active === previous || active.closest('.row'))) {
+    row.focus({ preventScroll: true })
+  }
 }
 const selected = () => state.hits[state.sel]
 
@@ -1398,17 +1403,19 @@ function toast(text, action) {
 }
 
 // ------------------------------------------------------------ keyboard ---
+// The stage stays mounted across views. Its visibility changes during setup.
+const stageOverlay = document.getElementById('stage')
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
   if (e.key === 'Escape' && $('#menu')) return closeMenu()
-  if (!document.getElementById('stage').hidden) return
+  if (!stageOverlay.hidden) return
   if (e.metaKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(e.key) - 1][0]); return }
   if (e.metaKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search') return
   const q = searchSelection?.input ?? document.getElementById('q')
   if (!q) return
   const f = selected()
-  const action = searchKeyAction(e, q, !!f)
+  const action = searchKeyAction(e, q, !!f, false, searchSelection)
   if (action === 'next' || action === 'previous') {
     e.preventDefault()
     const delta = action === 'next' ? 1 : -1
