@@ -192,6 +192,75 @@ fn overlapping_roots_cache_ancestor_rules_per_selected_root() {
 }
 
 #[test]
+fn sibling_matches_respect_root_depth_and_unicode_spelling() {
+    // Kelvin sign normalizes to ASCII K. The first two siblings are at
+    // root depth, and the last three alternate literal and Unicode lookup.
+    let roots = [PathBuf::from("docs"), PathBuf::from("docs/\u{212a}")];
+    let events = [
+        PathBuf::from("docs/笔记.txt"),
+        roots[1].clone(),
+        PathBuf::from("docs/K/a.txt"),
+        PathBuf::from("docs/K/笔记.txt"),
+        PathBuf::from("docs/K/b.txt"),
+    ];
+    let mut batch = EventRoots::new(&roots, &events);
+    let mut listings = Listings::new();
+    for (path, expected) in events.iter().zip([0, 1, 0, 1, 0]) {
+        let (i, spelled) = batch.resolve(path, &mut listings).unwrap();
+        assert_eq!(i, expected, "{path:?}");
+        assert!(spelled.path.starts_with(&roots[expected]));
+    }
+    assert!(batch.targets.is_none());
+}
+
+#[test]
+fn unicode_events_keep_the_innermost_root_before_and_after_a_link_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, mut cfg) = setup(dir.path());
+    let skipped = cfg.roots[0].join("跳过");
+    let inner = skipped.join("Cafe\u{301}");
+    let target = dir.path().join("target");
+    let link = dir.path().join("链接");
+    fs::create_dir_all(&inner).unwrap();
+    fs::create_dir(&target).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    cfg.excluded_paths.push(skipped.clone());
+    cfg.roots.extend([inner.clone(), link.clone()]);
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+
+    // In the event's spelling only the outer root matches. After resolving
+    // the accent the inner root takes precedence over the skipped directory.
+    let direct = inner.join("笔记.txt");
+    let alias = skipped.join("Café/笔记.txt");
+    let linked = link.join("图片.txt");
+    fs::write(&direct, b"one").unwrap();
+    fs::write(&linked, b"two").unwrap();
+    let real = fs::canonicalize(&target).unwrap().join("图片.txt");
+    let events = [alias, real, direct.clone()];
+    assert_eq!(
+        apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
+        (3, 0)
+    );
+    let paths: Vec<String> = conn
+        .prepare("SELECT path FROM files ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(paths, [direct.to_string_lossy(), linked.to_string_lossy()]);
+
+    fs::remove_file(&direct).unwrap();
+    fs::remove_file(&linked).unwrap();
+    assert_eq!(
+        apply_paths(&mut conn, &events[..2], &filter, &cfg.roots).unwrap(),
+        (0, 2)
+    );
+    assert_eq!(index.file_count().unwrap(), 0);
+}
+
+#[test]
 fn waiting_stale_spelling_preserves_a_restored_directory() {
     let dir = tempfile::tempdir().unwrap();
     let (index, cfg) = setup(dir.path());

@@ -206,3 +206,53 @@ fn incremental_latency() {
     }
     report("atomic64", &mut atomic);
 }
+
+/// Isolate root resolution on unchanged files, without the queue's quiet
+/// period or a search. Keep the active root last in both configurations.
+/// cargo test --release -p lumen-core --lib incremental_root_latency -- --ignored --nocapture --test-threads=1
+#[test]
+#[ignore]
+fn incremental_root_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots: Vec<_> = (0..16)
+        .map(|i| dir.path().join(format!("docs-{i:02}")))
+        .collect();
+    for root in &roots {
+        fs::create_dir(root).unwrap();
+    }
+    let root = roots.last().unwrap();
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    let mut conn = index.writer().unwrap();
+    for (label, name) in [("ascii", "note"), ("cjk", "笔记")] {
+        let paths: Vec<_> = (0..64)
+            .map(|i| root.join(format!("{name}-{i:03}.txt")))
+            .collect();
+        for path in &paths {
+            fs::write(path, b"same").unwrap();
+        }
+        for scope in [std::slice::from_ref(root), roots.as_slice()] {
+            let filter = config(root.clone()).filter_for(scope);
+            for n in [1, paths.len()] {
+                let mut times = Vec::new();
+                for round in 0..=21 {
+                    let start = Instant::now();
+                    let counts = apply_paths(&mut conn, &paths[..n], &filter, scope).unwrap();
+                    let elapsed = start.elapsed();
+                    assert_eq!(counts, (n, 0));
+                    assert_eq!(
+                        conn.execute("DELETE FROM temp.lumen_touched", []).unwrap(),
+                        n
+                    );
+                    if round != 0 {
+                        times.push(elapsed);
+                    }
+                }
+                report(
+                    &format!("{label}_roots{}_replay{n}", scope.len()),
+                    &mut times,
+                );
+            }
+        }
+    }
+    assert_eq!(index.file_count().unwrap(), 128);
+}

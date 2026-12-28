@@ -889,6 +889,16 @@ struct Spelled {
     stale: Vec<PathBuf>,
 }
 
+impl Spelled {
+    fn unchanged(p: &Path) -> Self {
+        Self {
+            path: p.to_path_buf(),
+            missing: 0,
+            stale: Vec::new(),
+        }
+    }
+}
+
 /// An event may spell an accented (or Hangul) name in the other Unicode
 /// form than the folder lists it, and the disk opens either. The walk
 /// stores the folder's spelling, so a live update in the event's spelling
@@ -943,25 +953,32 @@ impl Listing {
 
 type Listings = std::collections::HashMap<PathBuf, Listing>;
 
+fn needs_spelling(p: &Path) -> bool {
+    !p.as_os_str().as_encoded_bytes().is_ascii() && p.to_str().is_some()
+}
+
 fn spell_as_listed(p: &Path, roots: &[PathBuf], listings: &mut Listings) -> Spelled {
-    let unchanged = || Spelled { path: p.to_path_buf(), missing: 0, stale: Vec::new() };
-    if p.to_str().is_none_or(|s| s.is_ascii()) {
-        return unchanged();
+    if !needs_spelling(p) {
+        return Spelled::unchanged(p);
     }
-    let comps: Vec<&std::ffi::OsStr> = p.iter().collect();
-    // The innermost root it lies under, in the root's configured spelling.
-    let root = roots
+    // Keep the iterator at the first name below the chosen root. A root
+    // can match in another Unicode form even inside a literal outer root.
+    let matched = roots
         .iter()
-        .filter(|r| {
-            let rc: Vec<&std::ffi::OsStr> = r.iter().collect();
-            rc.len() <= comps.len() && rc.iter().zip(&comps).all(|(a, b)| same_name(a, b))
+        .filter_map(|root| {
+            let mut names = p.iter();
+            root.iter()
+                .all(|a| names.next().is_some_and(|b| same_name(a, b)))
+                .then_some((root, names))
         })
-        .max_by_key(|r| r.as_os_str().len());
-    let Some(root) = root else { return unchanged() };
+        .max_by_key(|(root, _)| root.as_os_str().len());
+    let Some((root, names)) = matched else {
+        return Spelled::unchanged(p);
+    };
     let mut out = root.clone();
     let mut stale = Vec::new();
     let mut missing = 0;
-    for name in &comps[root.iter().count()..] {
+    for name in names {
         if missing > 0 {
             out.push(name);
             missing += 1;
@@ -973,7 +990,7 @@ fn spell_as_listed(p: &Path, roots: &[PathBuf], listings: &mut Listings) -> Spel
         }
         let listed = listings.entry(out.clone()).or_insert_with(|| Listing::read(&out));
         match listed.find(name) {
-            Some(real) if real == *name => out.push(name),
+            Some(real) if real == name => out.push(name),
             Some(real) => {
                 stale.push(out.join(name));
                 out.push(real);
@@ -1011,24 +1028,97 @@ fn alternate_spellings(p: &Path, missing: usize) -> Vec<PathBuf> {
     out
 }
 
-/// `p` under the root it belongs to, when it was reported under the real
-/// location of a root that is a link.
-fn as_under_root<'a>(
-    p: &'a Path,
-    roots: &[PathBuf],
-    targets: &[(PathBuf, &PathBuf)],
-) -> std::borrow::Cow<'a, Path> {
-    use std::borrow::Cow;
-    if targets.is_empty() || roots.iter().any(|r| p.starts_with(r)) {
-        return Cow::Borrowed(p);
+/// Root selection state for one batch of file-system events.
+struct EventRoots<'a> {
+    roots: &'a [PathBuf],
+    targets: Option<Vec<(PathBuf, &'a PathBuf)>>,
+    max_depth: Option<usize>,
+    sibling: Option<(&'a Path, bool, usize)>,
+}
+
+impl<'a> EventRoots<'a> {
+    fn new(roots: &'a [PathBuf], paths: &[PathBuf]) -> Self {
+        let max_depth = if paths.len() > 1 {
+            roots.iter().map(|r| r.components().count()).max()
+        } else {
+            None
+        };
+        Self {
+            roots,
+            targets: None,
+            max_depth,
+            sibling: None,
+        }
     }
-    match targets
-        .iter()
-        .filter(|(c, _)| p.starts_with(c))
-        .max_by_key(|(c, _)| c.as_os_str().len())
-    {
-        Some((c, r)) => Cow::Owned(r.join(p.strip_prefix(c).unwrap_or(p))),
-        None => Cow::Borrowed(p),
+
+    fn root_for(&self, path: &Path) -> Option<usize> {
+        self.roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| path.starts_with(root))
+            .max_by_key(|(_, root)| root.as_os_str().len())
+            .map(|(i, _)| i)
+    }
+
+    // FSEvents can report a linked root under its real location. Only
+    // events outside every literal root need the target map.
+    fn as_under_root<'p>(&mut self, p: &'p Path) -> std::borrow::Cow<'p, Path> {
+        use std::borrow::Cow;
+        let targets = self.targets.get_or_insert_with(|| {
+            self.roots
+                .iter()
+                .filter_map(|root| {
+                    let target = std::fs::canonicalize(root).ok()?;
+                    (target != *root).then_some((target, root))
+                })
+                .collect()
+        });
+        targets
+            .iter()
+            .filter_map(|(target, root)| {
+                let tail = p.strip_prefix(target).ok()?;
+                Some((target.as_os_str().len(), root, tail))
+            })
+            .max_by_key(|(len, _, _)| *len)
+            .map_or(Cow::Borrowed(p), |(_, root, tail)| {
+                Cow::Owned(root.join(tail))
+            })
+    }
+
+    fn resolve(&mut self, p: &'a Path, listings: &mut Listings) -> Option<(usize, Spelled)> {
+        // A Unicode event can select an inner root in another spelling
+        // where an ASCII event only sees a literal outer root.
+        let parent = self.max_depth.and_then(|_| p.parent());
+        let unicode = parent.is_some() && needs_spelling(p);
+        if let (Some(dir), Some((prev, was_unicode, i))) = (parent, self.sibling) {
+            if dir.as_os_str() == prev.as_os_str() && unicode == was_unicode {
+                let spelled = if unicode {
+                    spell_as_listed(p, std::slice::from_ref(&self.roots[i]), listings)
+                } else {
+                    Spelled::unchanged(p)
+                };
+                return Some((i, spelled));
+            }
+        }
+
+        let direct = self.root_for(p);
+        let spelled = if direct.is_some() {
+            spell_as_listed(p, self.roots, listings)
+        } else {
+            spell_as_listed(&self.as_under_root(p), self.roots, listings)
+        };
+        if spelled.path.as_os_str() != p.as_os_str() {
+            return Some((self.root_for(&spelled.path)?, spelled));
+        }
+        let i = direct?;
+        // Only cache an unchanged match below the deepest root. Otherwise
+        // the next sibling could itself be a separately configured root.
+        if let (Some(dir), Some(depth)) = (parent, self.max_depth) {
+            if dir.components().count() >= depth {
+                self.sibling = Some((dir, unicode, i));
+            }
+        }
+        Some((i, spelled))
     }
 }
 
@@ -1200,57 +1290,16 @@ pub(crate) fn apply_paths(
     let mut listings = std::collections::HashMap::new();
     let mut allowed_parents = std::collections::HashMap::new();
     let mut offline_roots = vec![None; roots.len()];
-    // A root that is a link (to a drive, or another folder): FSEvents reports
-    // its files under the link's target, which lies under no root, so every
-    // live change in it was dropped until the next scan.
-    let mut targets: Option<Vec<(PathBuf, &PathBuf)>> = None;
+    let mut event_roots = EventRoots::new(roots, paths);
     for (i, p) in paths.iter().enumerate() {
         if i != 0 && i % LIVE_BATCH == 0 {
             flush_live(conn, &mut changes, filter, &mut counts)?;
         }
-        // ASCII paths cannot change spelling, so select their root once and
-        // skip the normalization-insensitive directory lookup below.
-        let direct_root = if p.to_str().is_some_and(|s| s.is_ascii()) {
-            roots
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| p.starts_with(r))
-                .max_by_key(|(_, r)| r.as_os_str().len())
-        } else {
-            None
-        };
-        let p: std::borrow::Cow<'_, Path> = if direct_root.is_some() {
-            std::borrow::Cow::Borrowed(p)
-        } else {
-            let targets = targets.get_or_insert_with(|| {
-                roots
-                    .iter()
-                    .filter_map(|r| {
-                        std::fs::canonicalize(r)
-                            .ok()
-                            .filter(|c| c != r)
-                            .map(|c| (c, r))
-                    })
-                    .collect()
-            });
-            as_under_root(p, roots, targets)
-        };
-        let p = p.as_ref();
-        let spelled = if direct_root.is_some() {
-            Spelled { path: p.to_path_buf(), missing: 0, stale: Vec::new() }
-        } else {
-            spell_as_listed(p, roots, &mut listings)
-        };
-        let p = &spelled.path;
-        let Some((root_index, root)) = direct_root.or_else(|| {
-            roots
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| p.starts_with(r))
-                .max_by_key(|(_, r)| r.as_os_str().len())
-        }) else {
+        let Some((root_index, spelled)) = event_roots.resolve(p, &mut listings) else {
             continue;
         };
+        let root = &roots[root_index];
+        let p = &spelled.path;
         let allowed = p.parent().map_or_else(
             || filter.allow_path_chain_from_root(p, root),
             |parent| {
