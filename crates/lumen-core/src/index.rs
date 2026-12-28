@@ -1190,13 +1190,102 @@ fn prefetch_for_check(conn: &mut Connection, open_time: Duration) {
         }
         (len, read)
     };
-    prefetch_cold_pages(len, open_time, |offset, buf| {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let advise = |end| {
+        // SAFETY: main's file is still borrowed from the private probe.
+        // No SQLite calls or reads run concurrently with the hint.
+        unsafe { advise_cold_pages(conn.handle(), file, end) }
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let advise = |_| {};
+    prefetch_cold_pages(len, open_time, advise, |offset, buf| {
         let start = std::time::Instant::now();
         // SAFETY: same exclusive connection and VFS file. xRead receives a
         // live writable slice of exactly the requested length (<= 128 KiB).
         let rc = unsafe { read(file, buf.as_mut_ptr().cast(), buf.len() as i32, offset) };
         (rc == ffi::SQLITE_OK).then(|| start.elapsed())
     });
+}
+
+/// Queue bounded read-ahead before the synchronous sweep. A single large
+/// hint may only bring in the first part of the range. Keep the sweep even
+/// on success because the OS is free to ignore any or all of the hints.
+///
+/// # Safety
+/// `file` must be main's live VFS file with a valid methods table on the
+/// exclusively held probe `db`. The hint is bounded to 260 KiB..=32 MiB.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+unsafe fn advise_cold_pages(
+    db: *mut rusqlite::ffi::sqlite3,
+    file: *mut rusqlite::ffi::sqlite3_file,
+    end: usize,
+) {
+    use rusqlite::ffi;
+    use std::ptr::{addr_of_mut, null_mut};
+
+    // Only use the built-in Unix VFS. An arbitrary xFetch implementation
+    // could return a pointer into a heap allocation instead of a mapping.
+    let mut vfs: *mut ffi::sqlite3_vfs = null_mut();
+    let rc = unsafe {
+        ffi::sqlite3_file_control(
+            db,
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_VFS_POINTER,
+            addr_of_mut!(vfs).cast(),
+        )
+    };
+    if rc != ffi::SQLITE_OK
+        || vfs.is_null()
+        || vfs != unsafe { ffi::sqlite3_vfs_find(c"unix".as_ptr()) }
+    {
+        return;
+    }
+    let methods = unsafe { &*(*file).pMethods };
+    if methods.iVersion < 3 {
+        return;
+    }
+    let (Some(control), Some(fetch), Some(unfetch)) =
+        (methods.xFileControl, methods.xFetch, methods.xUnfetch)
+    else {
+        return;
+    };
+
+    // Leave any existing mapping policy alone. The temporary limit applies
+    // to this handle only and does not enable mmap reads in SQLite's pager.
+    let limit = |mut bytes: i64| unsafe {
+        (control(
+            file,
+            ffi::SQLITE_FCNTL_MMAP_SIZE,
+            addr_of_mut!(bytes).cast(),
+        ) == ffi::SQLITE_OK)
+            .then_some(bytes)
+    };
+    if limit(-1) != Some(0) {
+        return;
+    }
+
+    // The sweep covers 260 KiB..=32 MiB. Leave room at the end for the
+    // Unix VFS's fetch padding. The sweep still reads the entire tail.
+    debug_assert!((260 * 1024..=32 * 1024 * 1024).contains(&end));
+    let len = end - 4096;
+    let mut base = null_mut();
+    if limit(end as i64).is_some()
+        && unsafe { fetch(file, 0, len as i32, &mut base) } == ffi::SQLITE_OK
+        && !base.is_null()
+    {
+        // Never dereference the mapping, even if the file is truncated.
+        const CHUNK: usize = 256 * 1024;
+        for offset in (0..len).step_by(CHUNK) {
+            let addr = base.wrapping_add(offset);
+            let size = CHUNK.min(len - offset);
+            if unsafe { libc::madvise(addr, size, libc::MADV_WILLNEED) } != 0 {
+                break;
+            }
+        }
+        unsafe { unfetch(file, 0, base) };
+    }
+    // Release the mapping before xRead or quick_check touches any pages.
+    let _ = limit(0);
 }
 
 // A slow open already suggests a cold header. Avoid a second random
@@ -1206,6 +1295,7 @@ fn prefetch_for_check(conn: &mut Connection, open_time: Duration) {
 fn prefetch_cold_pages(
     len: i64,
     open_time: Duration,
+    advise: impl FnOnce(usize),
     mut read: impl FnMut(i64, &mut [u8]) -> Option<Duration>,
 ) {
     const MIB: usize = 1024 * 1024;
@@ -1229,6 +1319,7 @@ fn prefetch_cold_pages(
         cold = elapsed >= Duration::from_micros(100);
     }
     if cold {
+        advise(end);
         let mut buf = vec![0u8; 128 * 1024];
         for pos in (0..end).step_by(buf.len()) {
             let n = buf.len().min(end - pos);
@@ -1623,16 +1714,26 @@ mod startup_tests {
     fn prefetch_skips_small_files_and_only_samples_warm_pages() {
         for len in [-1, 0, 256 * 1024, 260 * 1024 - 1] {
             for open in [Duration::ZERO, Duration::from_millis(2)] {
-                prefetch_cold_pages(len, open, |_, _| panic!("unexpected read"));
+                prefetch_cold_pages(
+                    len,
+                    open,
+                    |_| panic!("unexpected hint"),
+                    |_, _| panic!("unexpected read"),
+                );
             }
         }
         let mut probes = 0;
-        prefetch_cold_pages(i64::MAX, Duration::from_micros(1999), |offset, buf| {
-            assert_eq!(buf.len(), 4096);
-            assert_eq!(offset, 256 * 1024 + probes * 1024 * 1024);
-            probes += 1;
-            Some(Duration::from_micros(1))
-        });
+        prefetch_cold_pages(
+            i64::MAX,
+            Duration::from_micros(1999),
+            |_| panic!("unexpected hint"),
+            |offset, buf| {
+                assert_eq!(buf.len(), 4096);
+                assert_eq!(offset, 256 * 1024 + probes * 1024 * 1024);
+                probes += 1;
+                Some(Duration::from_micros(1))
+            },
+        );
         assert_eq!(probes, 32);
     }
 
@@ -1641,24 +1742,34 @@ mod startup_tests {
         for len in [1_500_000, i64::MAX] {
             let mut next = 0;
             let mut sampled = false;
-            prefetch_cold_pages(len, Duration::ZERO, |offset, buf| {
-                if sampled {
-                    assert_eq!(offset, next);
-                    assert!((1..=128 * 1024).contains(&buf.len()));
-                    next += buf.len() as i64;
-                } else {
-                    sampled = true;
-                }
-                Some(Duration::from_millis(1))
-            });
+            prefetch_cold_pages(
+                len,
+                Duration::ZERO,
+                |end| assert_eq!(end as i64, len.min(32 * 1024 * 1024)),
+                |offset, buf| {
+                    if sampled {
+                        assert_eq!(offset, next);
+                        assert!((1..=128 * 1024).contains(&buf.len()));
+                        next += buf.len() as i64;
+                    } else {
+                        sampled = true;
+                    }
+                    Some(Duration::from_millis(1))
+                },
+            );
             assert_eq!(next, len.min(32 * 1024 * 1024));
         }
         for fail_at in [1, 3] {
             let mut calls = 0;
-            prefetch_cold_pages(i64::MAX, Duration::ZERO, |_, _| {
-                calls += 1;
-                (calls != fail_at).then_some(Duration::from_millis(1))
-            });
+            prefetch_cold_pages(
+                i64::MAX,
+                Duration::ZERO,
+                |_| assert_ne!(fail_at, 1),
+                |_, _| {
+                    calls += 1;
+                    (calls != fail_at).then_some(Duration::from_millis(1))
+                },
+            );
             assert_eq!(calls, fail_at);
         }
     }
@@ -1668,35 +1779,89 @@ mod startup_tests {
         for len in [260 * 1024, 1_500_000, i64::MAX] {
             let mut next = 0;
             let end = len.min(32 * 1024 * 1024);
-            prefetch_cold_pages(len, Duration::from_millis(2), |offset, buf| {
-                assert_eq!(offset, next);
-                assert_eq!(buf.len() as i64, (end - next).min(128 * 1024));
-                next += buf.len() as i64;
-                Some(Duration::ZERO)
-            });
+            let mut hinted = None;
+            prefetch_cold_pages(
+                len,
+                Duration::from_millis(2),
+                |bytes| hinted = Some(bytes as i64),
+                |offset, buf| {
+                    assert_eq!(offset, next);
+                    assert_eq!(buf.len() as i64, (end - next).min(128 * 1024));
+                    next += buf.len() as i64;
+                    Some(Duration::ZERO)
+                },
+            );
+            assert_eq!(hinted, Some(end));
             assert_eq!(next, end);
         }
         let mut calls = 0;
-        prefetch_cold_pages(i64::MAX, Duration::from_secs(1), |offset, _| {
-            assert_eq!(offset, 0);
-            calls += 1;
-            None
-        });
+        prefetch_cold_pages(
+            i64::MAX,
+            Duration::from_secs(1),
+            |_| {},
+            |offset, _| {
+                assert_eq!(offset, 0);
+                calls += 1;
+                None
+            },
+        );
         assert_eq!(calls, 1);
     }
 
     #[test]
     fn fast_open_still_detects_a_partially_cached_file() {
         let mut offsets = Vec::new();
-        prefetch_cold_pages(3 * 1024 * 1024, Duration::ZERO, |offset, _| {
-            offsets.push(offset);
-            match offsets.len() {
-                1 => Some(Duration::from_micros(99)),
-                2 => Some(Duration::from_micros(100)),
-                _ => None,
-            }
-        });
+        let mut hinted = None;
+        prefetch_cold_pages(
+            3 * 1024 * 1024,
+            Duration::ZERO,
+            |bytes| hinted = Some(bytes),
+            |offset, _| {
+                offsets.push(offset);
+                match offsets.len() {
+                    1 => Some(Duration::from_micros(99)),
+                    2 => Some(Duration::from_micros(100)),
+                    _ => None,
+                }
+            },
+        );
+        assert_eq!(hinted, Some(3 * 1024 * 1024));
         assert_eq!(offsets, [256 * 1024, 1280 * 1024, 0]);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn cold_sweep_preserves_the_probe_mapping_limit_and_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefetch.db");
+        {
+            let index = Index::open(&path).unwrap();
+            index
+                .conn()
+                .execute_batch(
+                    "CREATE TABLE payload(data BLOB);
+                 INSERT INTO payload VALUES(zeroblob(1048576));",
+                )
+                .unwrap();
+        }
+        let (mut conn, _, _) = open_startup_probe(&path).unwrap();
+        // Some SQLite builds disable mmap and return no row for this pragma.
+        let mapping_limit = |db: &Connection| {
+            db.query_row("PRAGMA mmap_size", [], |r| r.get::<_, i64>(0))
+                .optional()
+                .unwrap()
+        };
+        for bytes in [0, 524288] {
+            conn.pragma_update(None, "mmap_size", bytes).unwrap();
+            let before = mapping_limit(&conn);
+            prefetch_for_check(&mut conn, Duration::from_millis(2));
+            assert_eq!(mapping_limit(&conn), before);
+            assert!(check_integrity_conn(&conn).unwrap());
+            let len: i64 = conn
+                .query_row("SELECT length(data) FROM payload", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(len, 1048576);
+        }
     }
 
     #[test]
