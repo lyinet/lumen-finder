@@ -1336,6 +1336,31 @@ impl TopRows {
     }
 }
 
+// A lone MATCH streams unique file IDs. Adding a second source makes
+// SQLite build a deduplicated IN list even when no document matches.
+// Probe in the ranking's snapshot only when dropping the body branch can
+// leave a single trigram MATCH. Keep short terms and folded alternatives
+// on their usual paths, including the pending CJK fallback.
+fn needs_body_index(conn: &rusqlite::Connection, p: &Parsed) -> Result<bool> {
+    let [term] = p.terms.as_slice() else {
+        return Ok(true);
+    };
+    if !p.name_terms.is_empty()
+        || !p.folders.is_empty()
+        || term.chars().nth(2).is_none()
+        || term.contains('\0')
+        || (!term.is_ascii() && crate::fold(term) != term.to_lowercase())
+    {
+        return Ok(true);
+    }
+    let Some(expr) = crate::cjk::match_expr(term) else {
+        return Ok(false);
+    };
+    Ok(conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM content_fts WHERE content_fts MATCH ?)")?
+        .query_row([expr], |r| r.get(0))?)
+}
+
 /// Searches with words. Matching a word means scanning names (or the
 /// full-text index), so this makes that pass once: it reads every match's
 /// sort keys and kind, counts the kinds, and loads only the requested records.
@@ -1353,7 +1378,8 @@ fn ranked(
     let sort = key.sort;
     // Chip counts ignore the kind filter, so the pass does too and the kind
     // filter is applied to its rows below.
-    let w = build_where(conn, p, &[], false, key.content)?;
+    let content = key.content && (!cacheable || needs_body_index(conn, p)?);
+    let w = build_where(conn, p, &[], false, content)?;
     let words = std::cell::LazyCell::new(|| Relevance::new(p));
     // Read only the selected sort keys. SQLite lower() only handles ASCII,
     // so the Unicode name sort still folds names in Rust.
@@ -1579,8 +1605,22 @@ fn add_snippets(
 ) -> Result<bool> {
     let mut stmt = conn.prepare_cached("SELECT body, ocr FROM content WHERE id = ?1")?;
     let folded: Vec<_> = terms.iter().map(|t| crate::fold(t)).collect();
+    // A common single-term title prefix needs neither a folded name
+    // allocation nor a substring search. ASCII folds byte for byte.
+    let prefix = match folded.as_slice() {
+        [term] if term.is_ascii() => Some(term.as_bytes()),
+        _ => None,
+    };
     let mut complete = true;
     for h in hits.iter_mut() {
+        if prefix.is_some_and(|term| {
+            h.name
+                .as_bytes()
+                .get(..term.len())
+                .is_some_and(|name| name.eq_ignore_ascii_case(term))
+        }) {
+            continue;
+        }
         let name = crate::fold(&h.name);
         if folded.iter().all(|t| name.contains(t)) {
             continue;
@@ -1817,6 +1857,33 @@ mod tests {
             pending.contains("instr(") && !pending.contains("INTERSECT"),
             "{pending}"
         );
+    }
+
+    #[test]
+    fn a_single_file_match_can_stream_when_the_body_index_has_no_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("body.db")).unwrap();
+        let conn = index.conn();
+        let sql = |query: &str| {
+            let p = parse(query);
+            build_where(&conn, &p, &[], false, needs_body_index(&conn, &p).unwrap())
+                .unwrap()
+                .ranked_sql("")
+        };
+        for query in ["report", "年度报告", "年度報告 ext:pdf"] {
+            let plan = sql(query);
+            assert!(plan.contains("CROSS JOIN files"), "{plan}");
+            assert!(!plan.contains("content_fts"), "{plan}");
+        }
+        for query in ["合同", "résumé", "report plan", "report in:docs"] {
+            assert!(sql(query).contains("content_fts"), "{query}");
+        }
+        conn.execute(
+            "INSERT INTO content_fts(rowid,toks) VALUES(1,'reporting')",
+            [],
+        )
+        .unwrap();
+        assert!(sql("report").contains("content_fts"));
     }
 
     #[test]

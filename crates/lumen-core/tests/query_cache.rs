@@ -401,6 +401,61 @@ fn ranked_pages_match_full_order_across_jumps_and_ties() {
 }
 
 #[test]
+fn ranked_pages_recheck_body_matches_after_another_writer_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 161);
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET name='a合同.pdf',path='/synthetic/a合同.pdf' WHERE id=1;
+             UPDATE files SET name='RePoRt-001.txt' WHERE id=2;
+             INSERT INTO content(id,mtime,size,body)
+             SELECT id,mtime,size,'unrelated' FROM files WHERE id=3;
+             INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;",
+        )
+        .unwrap();
+    let mut req = SearchRequest {
+        limit: 80,
+        ..request("report")
+    };
+    let first = check(&index, &req, false);
+    assert_eq!(first.total, 160);
+    req.offset = 80;
+    check(&index, &req, false);
+    req.offset = 160;
+    assert!(check(&index, &req, true).hits.is_empty());
+
+    // The prefix MATCH adds one body-only hit and one overlapping name hit.
+    let writer = Index::open(index.path()).unwrap();
+    writer
+        .conn()
+        .execute_batch(
+            "INSERT INTO content(id,mtime,size,body)
+             SELECT id,mtime,size,'reporting' FROM files WHERE id IN (1,2);
+             INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content WHERE id IN (1,2);",
+        )
+        .unwrap();
+    req.offset = 0;
+    let refreshed = check(&index, &req, false);
+    assert_eq!(refreshed.total, 161);
+    assert_eq!(refreshed.hits, first.hits);
+    req.offset = 80;
+    let middle = check(&index, &req, false);
+    let overlap = middle.hits.iter().find(|r| r.id == 2).unwrap();
+    assert!(overlap.snippet.is_none());
+    req.offset = 160;
+    let last = check(&index, &req, false);
+    assert_eq!(last.hits.len(), 1);
+    assert_eq!(last.hits[0].id, 1);
+    assert_eq!(last.hits[0].snippet.as_deref(), Some("reporting"));
+    req.names_only = true;
+    assert_eq!(check(&index, &req, false).total, 160);
+    req.names_only = false;
+    writer.conn().execute("DELETE FROM content", []).unwrap();
+    assert_eq!(check(&index, &req, false).total, 160);
+}
+
+#[test]
 fn ranked_expansion_keeps_the_prefix_and_skips_unreadable_rows_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 16);
