@@ -1,7 +1,7 @@
 //! Read selected XML parts in place. Never follow relationships or run macros.
 use super::{append_markup, MAX_TEXT_CHARS};
 use anyhow::Result;
-use memchr::{memchr, memmem, memrchr};
+use memchr::{memchr, memchr2_iter, memmem, memrchr};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
@@ -105,74 +105,84 @@ fn decode(xml: &[u8]) -> Cow<'_, str> {
 
 // Look for <is or <prefix:is in the original bytes. A shared-only worksheet
 // needs no decoding, and references between plain cells need no tag parsing.
-fn append_worksheet(mut xml: &[u8], out: &mut String) {
-    let marker = memmem::Finder::new(b"is");
-    loop {
-        let Some(pos) = marker
-            .find_iter(xml)
-            .find(|&i| i > 0 && matches!(xml[i - 1], b'<' | b':'))
-        else {
-            return;
-        };
-        // A candidate in a comment or CDATA must be parsed from its opener.
-        if memchr(b'!', &xml[..pos]).is_some() {
-            break;
-        }
-        let Some((value, tail)) = plain_cell(&xml[pos - 1..]) else {
-            // Keep the full opening tag for namespaces, attributes and rich text.
-            xml = &xml[memrchr(b'<', &xml[..pos]).unwrap_or(0)..];
-            break;
-        };
-        out.push(' ');
-        append_markup(&decode(value), out);
-        xml = tail;
+fn next_inline_tag(xml: &[u8]) -> Option<usize> {
+    let pos = memchr2_iter(b'i', b'!', xml).find(|&pos| {
+        pos > 0
+            && matches!(
+                &xml[pos - 1..],
+                [b'<', b'!', ..] | [b'<' | b':', b'i', b's', ..]
+            )
+    })?;
+    if xml[pos - 1] == b'<' {
+        Some(pos - 1)
+    } else {
+        memrchr(b'<', &xml[..pos]).or_else(|| memchr(b'<', xml))
     }
-    append_inline_strings(&decode(xml), out);
 }
 
-fn plain_cell(cell: &[u8]) -> Option<(&[u8], &[u8])> {
-    let text = cell.strip_prefix(b"<is><t>")?;
+fn append_plain_text<'a>(tag: &'a [u8], inline: bool, out: &mut String) -> Option<&'a [u8]> {
+    let (text, closing) = if inline {
+        (tag.strip_prefix(b"<t>")?, b"</t>".as_slice())
+    } else {
+        (tag.strip_prefix(b"<is><t>")?, b"</t></is>".as_slice())
+    };
     let (value, rest) = text.split_at(memchr(b'<', text)?);
-    Some((value, rest.strip_prefix(b"</t></is>")?))
+    let tail = rest.strip_prefix(closing)?;
+    if !inline {
+        out.push(' ');
+    }
+    append_markup(&decode(value), out);
+    Some(tail)
 }
 
 // An inline cell stores text in <is><t> or in several <is><r><t> runs.
 // <v> may be a shared-string index, a number or a cached formula result.
 // Keep only text runs and allow an XML namespace prefix on every element.
-fn append_inline_strings(mut xml: &str, out: &mut String) {
+fn append_worksheet(mut xml: &[u8], out: &mut String) {
     let mut inline = false;
     let mut text = false;
     let mut phonetic = false;
-    while let Some((before, tag)) = xml.split_once('<') {
+    while let Some(start) = if inline {
+        memchr(b'<', xml)
+    } else {
+        next_inline_tag(xml)
+    } {
+        let (before, tag) = xml.split_at(start);
         if text {
-            append_markup(before, out);
+            append_markup(&decode(before), out);
+        } else if !phonetic {
+            if let Some(tail) = append_plain_text(tag, inline, out) {
+                xml = tail;
+                continue;
+            }
         }
-        if let Some(comment) = tag.strip_prefix("!--") {
-            let Some((_, tail)) = comment.split_once("-->") else {
+        let tag = &tag[1..];
+        if let Some(comment) = tag.strip_prefix(b"!--") {
+            let Some(end) = memmem::find(comment, b"-->") else {
                 break;
             };
-            xml = tail;
+            xml = &comment[end + 3..];
             continue;
         }
-        if let Some(data) = tag.strip_prefix("![CDATA[") {
-            let Some((value, tail)) = data.split_once("]]>") else {
+        if let Some(data) = tag.strip_prefix(b"![CDATA[") {
+            let Some(end) = memmem::find(data, b"]]>") else {
                 break;
             };
             if text {
-                out.push_str(value);
+                out.push_str(&decode(&data[..end]));
             }
-            xml = tail;
+            xml = &data[end + 3..];
             continue;
         }
-        let Some((tag, tail)) = tag.split_once('>') else {
+        let Some(end) = memchr(b'>', tag) else {
             break;
         };
-        xml = tail;
-        let open = !tag.starts_with('/') && !tag.ends_with('/');
+        xml = &tag[end + 1..];
+        let tag = &tag[..end];
+        let open = !tag.starts_with(b"/") && !tag.ends_with(b"/");
         let name = tag
-            .strip_prefix('/')
+            .strip_prefix(b"/")
             .unwrap_or(tag)
-            .as_bytes()
             .split(|b| b.is_ascii_whitespace() || *b == b'/')
             .next()
             .unwrap_or_default();

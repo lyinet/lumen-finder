@@ -24,9 +24,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 索引較大時，Lumen 利用檔名和內文索引加快內建智慧型合集重新整理的速度。檔名和內文同時符合條件時，同一檔案只統計一次。
 
 - **Excel text extraction**
-  **EN** Lumen skips text decoding when a worksheet contains no inline text markers. It still finds inline text after long runs of shared string references and preserves the reading order of rich text.
-  **简** 工作表没有内联文字标记时，Lumen 会跳过文本解码。即使前面有大量连续的共享字符串引用，后面的内联文字仍可搜到，富文本的阅读顺序也保持不变。
-  **繁** 工作表沒有內嵌文字標記時，Lumen 會略過文字解碼。即使前面有大量連續的共用字串參照，後面的內嵌文字仍可搜尋，富文字的閱讀順序也保持不變。
+  **EN** After a rich text cell, Lumen can again skip long runs of shared string references without decoding them. It still finds later inline text and keeps rich text in reading order.
+  **简** 读取富文本单元格后，Lumen 会继续跳过成片的共享字符串引用，无需逐一解码。后面的内联文字仍可搜到，富文本的阅读顺序也保持不变。
+  **繁** 讀取富文字儲存格後，Lumen 會繼續略過連續的共用字串參照，無需逐一解碼。後面的內嵌文字仍可搜尋，富文字的閱讀順序也保持不變。
 
 - **Preview highlighting**
   **EN** The main window and quick panel can highlight mixed Chinese and English text with emoji directly when lowercasing preserves character positions. Both windows use just two offsets for a single match, reuse accent folding for Latin letters and skip unnecessary HTML escaping.

@@ -398,6 +398,32 @@ fn sparse_workbooks_keep_late_inline_text_and_skip_markup_decoys() {
 }
 
 #[test]
+fn worksheet_resumes_after_rich_cells_and_ignores_embedded_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.xlsx");
+    let gap = "<row><c t='s'><v>0</v></c><c><f>A1</f><v>72</v></c></row>".repeat(1500);
+    let xml = format!(
+        r#"<worksheet xmlns:x="urn:sheet"><sheetData>
+        <x:is><x:r><x:t>年</x:t></x:r><x:rPh><x:t>skip</x:t></x:rPh><x:t>報</x:t></x:is>
+        {gap}<!-- </is><is><t>hidden</t></is> --><is><t>first</t></is>
+        <is><t><![CDATA[</is>]]></t><r><t>!</t></r></is>
+        {gap}<![CDATA[<is><t>hidden</t></is>]]><is/><is><t xml:space="preserve"> a </t><t>b</t></is>
+        <is><t>c &amp; d</t></is><x:is><x:t>尾</x:t></x:is>
+        <is><t>kept</t><!-- <is><t>unfinished</t></is>"#
+    );
+    let bytes = archive(&[
+        ("xl/sharedStrings.xml", "<sst><si><t>Shared</t></si></sst>"),
+        ("xl/worksheets/sheet1.xml", &xml),
+        ("xl/worksheets/sheet2.xml", "<is><t>next</t></is>"),
+    ]);
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("Shared 年報 first </is>! a b c & d 尾 kept next")
+    );
+}
+
+#[test]
 fn inline_cells_keep_boundaries_across_plain_and_rich_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runs.xltx");
@@ -490,6 +516,34 @@ fn inline_throughput() {
         &bytes,
         "預算 ".repeat(1500).trim_end(),
     );
+}
+
+#[test]
+#[ignore]
+fn mixed_worksheet_throughput() {
+    let dir = tempfile::tempdir().unwrap();
+    let header = "<row><c t='inlineStr'><is><r><t>Q</t></r><r><t>1</t></r></is></c></row>";
+    let shared = "<row><c t='s'><v>0</v></c><c><v>347</v></c></row>";
+    let plain = "<row><c t='inlineStr'><is><t>預算</t></is></c></row>";
+    for (label, rows, expected) in [
+        ("rich_shared", shared.repeat(1500), String::new()),
+        ("rich_plain", plain.repeat(1500), "預算 ".repeat(1500)),
+        ("rich_dense", header.repeat(1500), "Q1 ".repeat(1500)),
+    ] {
+        let sheet = format!("<worksheet><sheetData>{header}{rows}{plain}</sheetData></worksheet>");
+        let bytes = archive(&[
+            ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ]);
+        measure(
+            dir.path(),
+            label,
+            "xlsx",
+            12,
+            &bytes,
+            &format!("Budget Q1 {expected}預算"),
+        );
+    }
 }
 
 #[test]
