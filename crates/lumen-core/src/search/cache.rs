@@ -214,29 +214,33 @@ impl SearchCache {
         now: i64,
     ) -> Option<SearchResponse> {
         self.check_revision(version);
-        let (i, range) = self.pages.iter().enumerate().find_map(|(i, page)| {
+        let (i, response, hits) = self.pages.iter().enumerate().find_map(|(i, page)| {
             if page.key != *key || !(page.window.since..page.window.until).contains(&now) {
                 return None;
             }
             // A main-window page can answer the quick panel, but a short
             // page cannot imply that there are no more matches.
-            let count = rows_needed(page.response.total, offset, limit);
+            let response = &page.response;
+            let count = rows_needed(response.total, offset, limit);
             let start = if count == 0 {
                 0
             } else {
                 offset.checked_sub(page.offset)?
             };
             let end = start.checked_add(count)?;
-            (end <= page.response.hits.len()).then_some((i, start..end))
+            Some((i, response, response.hits.get(start..end)?))
         })?;
-        let page = self.pages.remove(i)?;
         let result = SearchResponse {
-            hits: page.response.hits[range].to_vec(),
-            total: page.response.total,
-            kind_counts: page.response.kind_counts.clone(),
+            hits: hits.to_vec(),
+            total: response.total,
+            kind_counts: response.kind_counts.clone(),
             took_us: 0,
         };
-        self.pages.push_front(page);
+        // The most recently used page is already in place.
+        if i != 0 {
+            let page = self.pages.remove(i)?;
+            self.pages.push_front(page);
+        }
         Some(result)
     }
 

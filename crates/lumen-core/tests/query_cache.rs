@@ -69,6 +69,9 @@ fn pages_reuse_only_covered_ranges_and_equivalent_filters() {
         check(&index, &req, true);
         req.offset = 73;
         check(&index, &req, false);
+        // The newest page starts too late, but the first page still covers 72..80.
+        req.offset = 72;
+        check(&index, &req, true);
         req.offset = 85;
         assert_eq!(check(&index, &req, false).hits.len(), 5);
         req.limit = usize::MAX;
