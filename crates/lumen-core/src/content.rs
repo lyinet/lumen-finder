@@ -20,7 +20,7 @@ use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 mod ocr;
@@ -384,14 +384,8 @@ fn pending_jobs(
     paced: bool,
     generation: Option<i64>,
 ) -> rusqlite::Result<Vec<Job>> {
-    let extensions = |exts: &[&str]| {
-        exts.iter()
-            .map(|e| format!("'{e}'"))
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    let document = format!("f.ext IN ({})", extensions(EXTS));
-    let image = format!("f.ext IN ({})", extensions(OCR_EXTS));
+    let document = document_extension_filter();
+    let image = image_extension_filter();
     let image_size = format!("f.size BETWEEN {OCR_MIN_BYTES} AND {OCR_MAX_BYTES}");
     // The watcher reads only what was just saved; the rest of the queue is
     // the background pass's, which may be holding for power.
@@ -479,19 +473,51 @@ fn mostly_indexed(conn: &Connection) -> rusqlite::Result<bool> {
     )?;
     let step = last.saturating_sub(first) / (REGIONS + 1);
     if step < 64 {
-        // On small libraries the extra lookups cost more than they save.
         return Ok(false);
     }
-    let mut sample = conn.prepare(
-        "SELECT count(c.id) FROM
-             (SELECT id, mtime, size FROM files WHERE id >= ?1 ORDER BY id LIMIT ?2) f
-         LEFT JOIN content c USING (id, mtime, size)",
-    )?;
-    let mut hits = 0i64;
-    for i in 1..=REGIONS {
-        hits += sample.query_row([first + i * step, ROWS], |r| r.get::<_, i64>(0))?;
-    }
-    Ok(hits * 2 > REGIONS * ROWS)
+    conn.query_row(
+        "WITH sample AS (
+             SELECT id, mtime, size FROM
+                 (SELECT id, mtime, size FROM files WHERE id >= ?1 ORDER BY id LIMIT ?4)
+             UNION ALL
+             SELECT id, mtime, size FROM
+                 (SELECT id, mtime, size FROM files WHERE id >= ?2 ORDER BY id LIMIT ?4)
+             UNION ALL
+             SELECT id, mtime, size FROM
+                 (SELECT id, mtime, size FROM files WHERE id >= ?3 ORDER BY id LIMIT ?4)
+         )
+         SELECT count(c.id) * 2 > count(*)
+         FROM sample f LEFT JOIN content c USING (id, mtime, size)",
+        params![first + step, first + 2 * step, first + 3 * step, ROWS],
+        |row| row.get::<_, i64>(0).map(|value| value != 0),
+    )
+}
+
+fn document_extension_filter() -> &'static str {
+    static FILTER: OnceLock<String> = OnceLock::new();
+    FILTER.get_or_init(|| {
+        format!(
+            "f.ext IN ({})",
+            EXTS.iter()
+                .map(|ext| format!("'{ext}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    })
+}
+
+fn image_extension_filter() -> &'static str {
+    static FILTER: OnceLock<String> = OnceLock::new();
+    FILTER.get_or_init(|| {
+        format!(
+            "f.ext IN ({})",
+            OCR_EXTS
+                .iter()
+                .map(|ext| format!("'{ext}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    })
 }
 
 pub(crate) fn index_pending(
