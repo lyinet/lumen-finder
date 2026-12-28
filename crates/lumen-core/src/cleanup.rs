@@ -284,6 +284,51 @@ fn stamp(path: &Path, size: u64) -> Result<Stamp, Reason> {
     if let Some(root) = crate::config::volume_root(path) {
         check_volume(&root)?;
     }
+    check_parents(path)?;
+    file_stamp(path, size, fs::symlink_metadata(path).map_err(io_reason)?)
+}
+
+#[cfg(target_os = "macos")]
+fn open_directory_no_links(parent: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_EVTONLY | libc::O_NONBLOCK)
+        .open(parent)
+}
+
+#[cfg(target_os = "linux")]
+fn open_directory_no_links(parent: &Path) -> io::Result<fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = CString::new(parent.as_os_str().as_bytes())?;
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            &how as *const libc::open_how,
+            std::mem::size_of_val(&how),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_fd(fd as libc::c_int) })
+}
+
+fn check_parents(path: &Path) -> Result<(), Reason> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let saw_link = match path.parent().map(open_directory_no_links) {
+        Some(Ok(_)) => return Ok(()),
+        Some(Err(error)) => error.raw_os_error() == Some(libc::ELOOP),
+        None => false,
+    };
     // symlink_metadata and O_NOFOLLOW alone protect only the last component.
     // A directory replaced by a link to its old contents preserves file IDs.
     for parent in path.ancestors().skip(1) {
@@ -291,7 +336,11 @@ fn stamp(path: &Path, size: u64) -> Result<Stamp, Reason> {
             return Err(Reason::Symlink);
         }
     }
-    file_stamp(path, size, fs::symlink_metadata(path).map_err(io_reason)?)
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if saw_link {
+        return Err(Reason::Symlink);
+    }
+    Ok(())
 }
 
 // An unmounted /Volumes drive can leave an ordinary directory behind.

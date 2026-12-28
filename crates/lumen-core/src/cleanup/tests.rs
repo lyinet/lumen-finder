@@ -325,6 +325,33 @@ fn rejects_symlinked_parents_even_when_the_file_identity_is_unchanged() {
 
 #[cfg(unix)]
 #[test]
+fn rejects_a_link_above_an_unchanged_parent_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let before = root.join("before");
+    let after = root.join("after");
+    let group = copies(&before.join("nested/parent"), 2, b"original");
+    let mut review = DuplicateReview::default();
+    let revision = review.replace(std::slice::from_ref(&group));
+
+    fs::rename(&before, &after).unwrap();
+    std::os::unix::fs::symlink(&after, &before).unwrap();
+    let parent = before.join("nested/parent");
+    assert!(!fs::symlink_metadata(&parent).unwrap().is_symlink());
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(open_directory_no_links(&parent).is_err());
+    rejected(&mut review, revision, 1, Some(1), Reason::Symlink);
+
+    let revision = review.replace(&[group]);
+    rejected(&mut review, revision, 0, Some(0), Reason::Symlink);
+    assert_eq!(
+        stamp(&before.join("missing/file"), 8).err(),
+        Some(Reason::Missing)
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn rechecks_parent_directories_after_each_move() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -429,9 +456,12 @@ fn cleanup_latency() {
             .map(|group| DuplicateChoice { group, keep: 1 })
             .collect();
         let expected: Vec<_> = (0..count).filter(|&i| i != 1).collect();
+        let mut previews = Vec::new();
         let mut samples = Vec::new();
         for round in 0..=9 {
+            let preview = Instant::now();
             let rev = review.replace(&fixtures);
+            let preview_elapsed = preview.elapsed();
             let start = Instant::now();
             let results = review.cleanup(rev, &choices, move_aside);
             let elapsed = start.elapsed();
@@ -448,12 +478,15 @@ fn cleanup_latency() {
                 }
             }
             if round > 0 {
+                previews.push(preview_elapsed);
                 samples.push(elapsed);
             }
         }
+        previews.sort_unstable();
         samples.sort_unstable();
         eprintln!(
-            "{groups} × {count} × {mib} MiB  P50={:?}",
+            "{groups} × {count} × {mib} MiB  replace P50={:?}  cleanup P50={:?}",
+            previews[previews.len() / 2],
             samples[samples.len() / 2]
         );
     }
