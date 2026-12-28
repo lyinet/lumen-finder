@@ -12,7 +12,7 @@ use settings::{RunningConfig, Settings, SettingsEdit, SnapshotConfig, SnapshotVi
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
-use lumen_core::config::{normalize_excluded_name, volume_offline, Config as CoreConfig, UiLanguage};
+use lumen_core::config::{prepare_excluded_names, volume_offline, Config as CoreConfig, UiLanguage};
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
@@ -491,19 +491,7 @@ fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> R
 
 #[tauri::command(async)]
 fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<Settings> {
-    // Keep the first occurrence and its spelling, including dot-prefixed folders.
-    let mut seen = std::collections::HashSet::with_capacity(names.len());
-    let mut normalized = Vec::with_capacity(names.len());
-    for name in &names {
-        let name = name.trim();
-        if !seen.insert(name) {
-            continue;
-        }
-        if normalize_excluded_name(name).is_none() {
-            return Err("invalid_exclusion".into());
-        }
-        normalized.push(name.to_owned());
-    }
+    let normalized = prepare_excluded_names(names).ok_or("invalid_exclusion")?;
     let cfg = save_settings(&state, SettingsEdit {
         excluded_names: Some(normalized),
         ..Default::default()
@@ -647,17 +635,7 @@ fn save_saved_search(
     search.query = query;
     search.kinds = kinds;
     search.sort = sort;
-    let searches = state.config.lock().unwrap().save_presets(
-        &state.config_path,
-        |cfg| &mut cfg.saved_searches,
-        |items| {
-            if let Some(old) = items.iter_mut().find(|old| old.id == search.id) {
-                *old = search;
-            } else {
-                items.push(search);
-            }
-        },
-    )?;
+    let searches = state.config.lock().unwrap().save_preset(&state.config_path, search)?;
     changed_presets(&app, &window, "saved_searches");
     Ok(searches)
 }
@@ -669,12 +647,7 @@ fn delete_saved_search(
     state: State<AppState>,
     id: String,
 ) -> Res<Vec<SavedSearch>> {
-    let id = id.trim().to_string();
-    let searches = state.config.lock().unwrap().save_presets(
-        &state.config_path,
-        |cfg| &mut cfg.saved_searches,
-        |items| items.retain(|search| search.id != id),
-    )?;
+    let searches = state.config.lock().unwrap().delete_preset(&state.config_path, id.trim())?;
     changed_presets(&app, &window, "saved_searches");
     Ok(searches)
 }
@@ -701,17 +674,7 @@ fn save_user_collection(
     // presets remain supported as saved searches, while a collection must
     // stay countable and browsable across every index refresh.
     collection.semantic = false;
-    let collections = state.config.lock().unwrap().save_presets(
-        &state.config_path,
-        |cfg| &mut cfg.user_collections,
-        |items| {
-            if let Some(old) = items.iter_mut().find(|old| old.id == collection.id) {
-                *old = collection;
-            } else {
-                items.push(collection);
-            }
-        },
-    )?;
+    let collections = state.config.lock().unwrap().save_preset(&state.config_path, collection)?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }
@@ -723,12 +686,7 @@ fn delete_user_collection(
     state: State<AppState>,
     id: String,
 ) -> Res<Vec<UserCollection>> {
-    let id = id.trim().to_string();
-    let collections = state.config.lock().unwrap().save_presets(
-        &state.config_path,
-        |cfg| &mut cfg.user_collections,
-        |items| items.retain(|collection| collection.id != id),
-    )?;
+    let collections = state.config.lock().unwrap().delete_preset(&state.config_path, id.trim())?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }

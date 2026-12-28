@@ -448,6 +448,53 @@ fn same_contents(path: &Path, expected: &[u8]) -> std::io::Result<bool> {
     Ok(bytes == expected && file.read(&mut [0])? == 0)
 }
 
+/// Immutable bytes of one validated configuration. A repeat save must
+/// still compare the destination with these bytes before skipping a write.
+pub struct PreparedConfig(Vec<u8>);
+
+impl PreparedConfig {
+    /// Atomically replace changed settings. Identical regular files keep their
+    /// existing modification time.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let json = &self.0;
+        // Recheck the actual file, even if the in-memory preference did not
+        // change. A missing, externally edited or symlinked path needs a save.
+        if let Ok(meta) = path.symlink_metadata() {
+            if meta.is_file()
+                && meta.len() == json.len() as u64
+                && same_contents(path, json).unwrap_or(false)
+            {
+                return Ok(());
+            }
+        } else if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Readers see the last complete file or the new one. A leftover
+        // temporary file after a crash shouldn't block future saves.
+        let (tmp, mut file) = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
+            match std::fs::File::create_new(&tmp) {
+                Ok(file) => break (tmp, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let saved = file
+            .write_all(json)
+            .and_then(|_| file.sync_all())
+            .and_then(|_| std::fs::rename(&tmp, path));
+        if saved.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        saved?;
+        Ok(())
+    }
+}
+
 impl Config {
     /// Never fails: absence is a first run. Unreadable or malformed settings
     /// must not opt a returning user into a full-home scan or cached text.
@@ -590,7 +637,9 @@ impl Config {
         }
     }
 
-    fn encode_for_save(&self) -> anyhow::Result<Vec<u8>> {
+    /// Validate and encode this exact state for one or more saves.
+    /// Prepare a new value after any configuration change.
+    pub fn prepare_save(&self) -> anyhow::Result<PreparedConfig> {
         // Use the same validation for both directions. A rejected change
         // must leave the last usable settings file and runtime scope intact.
         if self
@@ -615,11 +664,11 @@ impl Config {
         // Normal edits can serialize the existing search and collection lists
         // directly. Only callers supplying untrimmed or duplicate rules need a copy.
         if !cleanup {
-            return Ok(serde_json::to_vec(self)?);
+            return Ok(PreparedConfig(serde_json::to_vec(self)?));
         }
         let mut persisted = self.clone();
         persisted.clean_excluded_names();
-        Ok(serde_json::to_vec(&persisted)?)
+        Ok(PreparedConfig(serde_json::to_vec(&persisted)?))
     }
 
     /// Persist a pause change without cloning the saved rules. Restore the
@@ -636,42 +685,7 @@ impl Config {
     /// Atomically replace changed settings. Identical regular files keep their
     /// existing modification time.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        use std::io::Write;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let json = self.encode_for_save()?;
-        // Recheck the actual file, even if the in-memory preference did not
-        // change. A missing, externally edited or symlinked path needs a save.
-        if let Ok(meta) = path.symlink_metadata() {
-            if meta.is_file()
-                && meta.len() == json.len() as u64
-                && same_contents(path, &json).unwrap_or(false)
-            {
-                return Ok(());
-            }
-        } else if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        // Readers see the last complete file or the new one. A leftover
-        // temporary file after a crash shouldn't block future saves.
-        let (tmp, mut file) = loop {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let tmp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
-            match std::fs::File::create_new(&tmp) {
-                Ok(file) => break (tmp, file),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.into()),
-            }
-        };
-        let saved = file
-            .write_all(&json)
-            .and_then(|_| file.sync_all())
-            .and_then(|_| std::fs::rename(&tmp, path));
-        if saved.is_err() {
-            let _ = std::fs::remove_file(tmp);
-        }
-        saved?;
-        Ok(())
+        self.prepare_save()?.save(path)
     }
 
     /// Roots with overlaps removed: scanning ~/ and ~/Documents scans ~/ once.
@@ -723,6 +737,41 @@ impl Config {
             include_hidden: self.include_hidden,
         }
     }
+}
+
+/// Validate a settings edit without expanding dot-prefixed folder names.
+/// Preserve the spelling and position of each first occurrence after trimming.
+pub fn prepare_excluded_names(names: Vec<String>) -> Option<Vec<String>> {
+    let mut seen = std::collections::HashSet::with_capacity(names.len());
+    let mut keep = Vec::with_capacity(names.len());
+    for raw in &names {
+        let name = raw.trim();
+        let first = seen.insert(name);
+        if first {
+            parse_excluded_name(name)?;
+        }
+        keep.push(first);
+    }
+
+    // The set borrows the input only during validation. Move unchanged
+    // strings into the result instead of allocating another copy of each.
+    Some(
+        names
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(raw, first)| {
+                if !first {
+                    return None;
+                }
+                let trimmed = raw.trim();
+                Some(if trimmed.len() == raw.len() {
+                    raw
+                } else {
+                    trimmed.to_owned()
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Convert a user exclusion to the form understood by `PathFilter`.
@@ -937,6 +986,28 @@ mod tests {
         }
         std::fs::write(&path, r#"{"auto_update":"maybe"}"#).unwrap();
         assert!(!Config::load(&path).auto_update);
+    }
+
+    #[test]
+    fn settings_rules_keep_the_first_spelling_and_reject_the_whole_invalid_edit() {
+        let names = [
+            " .git ",
+            "*.log",
+            " .log",
+            "Cache",
+            " .git",
+            "cache",
+            "Cache",
+            "　临时　",
+        ];
+        assert_eq!(
+            prepare_excluded_names(names.map(str::to_owned).to_vec()).unwrap(),
+            [".git", "*.log", ".log", "Cache", "cache", "临时"]
+        );
+        assert_eq!(prepare_excluded_names(vec![]), Some(vec![]));
+        for bad in [" ", ".", "..", "a/b", "a\\b", "*.bad.ext", "foo*", "a\0b"] {
+            assert!(prepare_excluded_names(vec!["valid".into(), bad.into()]).is_none());
+        }
     }
 
     #[test]

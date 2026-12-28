@@ -1,7 +1,10 @@
 use super::*;
-use lumen_core::{SavedSearch, UserCollection};
 use serde_json::{json, to_value, to_vec};
 use std::{hint::black_box, time::Instant};
+
+fn uncached_settings(config: &Config) -> Settings {
+    Settings::new(config, Arc::new(Scope::from(config)))
+}
 
 fn sample(count: usize) -> Config {
     let mut c = Config {
@@ -44,14 +47,15 @@ fn snapshot_fields_match_the_full_config() {
     guarded.scope_needs_review = true;
     guarded.roots.clear();
     for c in [Config::default(), sample(2), guarded] {
-        let snapshot = |view| to_value(SnapshotConfig::new(&c, view)).unwrap();
+        let running = RunningConfig::new(c.clone());
+        let snapshot = |view| to_value(running.snapshot(view, None).0).unwrap();
         let mut expected = to_value(&c).unwrap();
         assert_eq!(snapshot(None), expected);
         let settings = serde_json::from_value(json!("settings")).unwrap();
         expected.as_object_mut().unwrap().remove("saved_searches");
         expected.as_object_mut().unwrap().remove("user_collections");
         assert_eq!(snapshot(Some(settings)), expected);
-        assert_eq!(to_value(Settings::from(&c)).unwrap(), expected);
+        assert_eq!(to_value(uncached_settings(&c)).unwrap(), expected);
 
         let quick = serde_json::from_value(json!("quick")).unwrap();
         expected.as_object_mut().unwrap().retain(|key, _| {
@@ -86,14 +90,135 @@ fn only_matching_settings_can_skip_the_payload() {
     assert_eq!(to_value(full).unwrap(), to_value(&*running).unwrap());
 }
 
-#[test]
-fn settings_and_preset_writes_preserve_the_other_fields_and_rollback_on_error() {
+fn test_dir() -> PathBuf {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!("lumen-settings-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn repeated_saves_recheck_disk_and_only_reuse_successful_edits() {
+    use std::fs;
+
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut c = sample(2);
+    let mut running = RunningConfig::new(c.clone());
+    let theme = || SettingsEdit {
+        theme: Some("dark".into()),
+        ..Default::default()
+    };
+    let first = running.settings();
+    running.apply(&path, theme()).unwrap();
+    let original = to_vec(&c).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    // Same file length, different bytes. Restoring the original preference
+    // still requires a real write, even with an unchanged in-memory value.
+    let mut other = c.clone();
+    other.theme = "auto".into();
+    other.save(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), original.len() as u64);
+    running.apply(&path, theme()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(Arc::ptr_eq(&first.scope, &running.settings().scope));
+    running.save_paused(&path, !c.background_paused).unwrap();
+    let paused = running.settings();
+    assert!(Arc::ptr_eq(&first.scope, &paused.scope));
+    assert_ne!(first.background_paused, paused.background_paused);
+    running.save_paused(&path, c.background_paused).unwrap();
+    let revision = running.revision;
+    assert!(running.apply(&path.join("invalid"), theme()).is_err());
+    let invalid = SettingsEdit {
+        excluded_names: Some(vec!["a/b".into()]),
+        ..Default::default()
+    };
+    assert!(running.apply(&path, invalid).is_err());
+    assert_eq!(running.revision, revision);
+    assert!(Arc::ptr_eq(&first.scope, &running.settings().scope));
+
+    fs::remove_file(&path).unwrap();
+    running.save_paused(&path, c.background_paused).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    #[cfg(unix)]
+    {
+        let link = dir.join("alias.json");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        running.apply(&link, theme()).unwrap();
+        assert!(!link.is_symlink());
+        assert_eq!(fs::read(&link).unwrap(), original);
+    }
+
+    // Equivalent Path values can have different JSON representations.
+    let roots = vec![PathBuf::from("/Documents//example")];
+    assert_eq!(roots, c.roots);
+    c.roots = roots.clone();
+    running
+        .apply(
+            &path,
+            SettingsEdit {
+                roots: Some(roots),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        to_value(running.settings()).unwrap()["roots"],
+        json!(["/Documents//example"])
+    );
+    assert_eq!(fs::read(&path).unwrap(), to_vec(&c).unwrap());
+    c.saved_searches[0].query = "updated".into();
+    running
+        .save_preset(&path, c.saved_searches[0].clone())
+        .unwrap();
+    let mut failed = c.saved_searches[0].clone();
+    failed.query = "rejected".into();
+    assert!(running.save_preset(&path.join("invalid"), failed).is_err());
+    fs::remove_file(&path).unwrap();
+    running.apply(&path, theme()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), to_vec(&c).unwrap());
+    assert_eq!(to_vec(&*running).unwrap(), to_vec(&c).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn deletion_rolls_back_duplicate_ids_in_order_and_keeps_settings_reusable() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut c = sample(5);
+    c.user_collections[2].id = "c0".into();
+    c.user_collections[4].id = "c0".into();
+    let mut running = RunningConfig::new(c.clone());
+    let reply = running.settings();
+    running
+        .delete_preset::<UserCollection>(&path, "absent")
+        .unwrap();
+    assert!(running
+        .delete_preset::<UserCollection>(&path.join("child"), "c0")
+        .is_err());
+    assert_eq!(running.user_collections, c.user_collections);
+    assert_eq!(std::fs::read(&path).unwrap(), to_vec(&c).unwrap());
+    let kept = running
+        .delete_preset::<UserCollection>(&path, "c0")
+        .unwrap();
+    assert_eq!(
+        kept,
+        [c.user_collections[1].clone(), c.user_collections[3].clone()]
+    );
+    c.user_collections = kept;
+    assert_eq!(std::fs::read(&path).unwrap(), to_vec(&c).unwrap());
+    assert_eq!(running.revision, 0);
+    assert!(Arc::ptr_eq(&reply.scope, &running.settings().scope));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn settings_and_preset_writes_preserve_the_other_fields_and_rollback_on_error() {
+    let dir = test_dir();
     let path = dir.join("config.json");
     let original = sample(2);
     let mut running = RunningConfig::new(original.clone());
@@ -107,7 +232,20 @@ fn settings_and_preset_writes_preserve_the_other_fields_and_rollback_on_error() 
         excluded_names: Some(vec![".git".into()]),
         ..Default::default()
     };
+    let original_reply = running.settings();
+    assert!(Arc::ptr_eq(
+        &original_reply.scope,
+        &running.settings().scope
+    ));
     let undo = running.apply(&path, edit()).unwrap();
+    assert!(!Arc::ptr_eq(
+        &original_reply.scope,
+        &running.settings().scope
+    ));
+    assert_eq!(
+        to_value(&original_reply).unwrap(),
+        to_value(uncached_settings(&original)).unwrap()
+    );
     let changed = running.snapshot(Some(SnapshotView::Settings), Some(0));
     assert_eq!(changed.1, Some(1));
     assert_eq!(
@@ -125,15 +263,7 @@ fn settings_and_preset_writes_preserve_the_other_fields_and_rollback_on_error() 
     assert_eq!(running.user_collections, original.user_collections);
 
     // A later index failure must not undo an intervening preset edit.
-    let saved = running
-        .save_presets(
-            &path,
-            |c| &mut c.saved_searches,
-            |items| {
-                items.remove(0);
-            },
-        )
-        .unwrap();
+    let saved = running.delete_preset::<SavedSearch>(&path, "s0").unwrap();
     assert_eq!(saved, original.saved_searches[1..]);
     assert!(running
         .snapshot(Some(SnapshotView::Settings), changed.1)
@@ -152,8 +282,13 @@ fn settings_and_preset_writes_preserve_the_other_fields_and_rollback_on_error() 
     let invalid = path.join("child");
     assert!(running.apply(&invalid, edit()).is_err());
     assert!(running.save_paused(&invalid, false).is_err());
+    let mut search = running.saved_searches[0].clone();
+    search.name = "Updated".into();
+    assert!(running.save_preset(&invalid, search.clone()).is_err());
+    search.id = "added".into();
+    assert!(running.save_preset(&invalid, search).is_err());
     assert!(running
-        .save_presets(&invalid, |c| &mut c.user_collections, Vec::clear)
+        .delete_preset::<UserCollection>(&invalid, "c0")
         .is_err());
     assert!(running
         .snapshot(Some(SnapshotView::Settings), revision)
@@ -196,7 +331,15 @@ fn settings_sync_latency() {
             let known = (name == "reused").then_some(0);
             let baseline = || {
                 to_vec(&Reply {
-                    config: Some(SnapshotConfig::new(black_box(&running), view())),
+                    config: Some(match view() {
+                        None => SnapshotConfig::Full(black_box(&running.config).clone()),
+                        Some(SnapshotView::Quick) => {
+                            SnapshotConfig::Quick(QuickSettings::from(black_box(&running.config)))
+                        }
+                        Some(SnapshotView::Settings) => {
+                            SnapshotConfig::Settings(uncached_settings(black_box(&running.config)))
+                        }
+                    }),
                     settings_revision: None,
                 })
                 .unwrap()

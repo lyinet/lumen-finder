@@ -1,14 +1,20 @@
 //! Only copy the preferences a window will consume. The main window still
 //! bootstraps both preset lists from a complete snapshot.
-use lumen_core::{config::UiLanguage, Config};
+use lumen_core::{
+    config::{PreparedConfig, UiLanguage},
+    Config, SavedSearch, UserCollection,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 /// The config and its revision share one lock. Reads can borrow the config,
 /// but preference changes must update the revision before releasing it.
 pub(crate) struct RunningConfig {
     config: Config,
     revision: u64,
+    scope: OnceLock<Arc<Scope>>,
+    saved: Option<PreparedConfig>,
 }
 
 impl std::ops::Deref for RunningConfig {
@@ -19,30 +25,114 @@ impl std::ops::Deref for RunningConfig {
     }
 }
 
+pub(crate) trait Preset: Clone + PartialEq {
+    fn list(config: &mut Config) -> &mut Vec<Self>;
+    fn id(&self) -> &str;
+}
+
+impl Preset for SavedSearch {
+    fn list(config: &mut Config) -> &mut Vec<Self> {
+        &mut config.saved_searches
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl Preset for UserCollection {
+    fn list(config: &mut Config) -> &mut Vec<Self> {
+        &mut config.user_collections
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 impl RunningConfig {
     pub(crate) fn new(config: Config) -> Self {
         Self {
             config,
             revision: 0,
+            scope: OnceLock::new(),
+            saved: None,
         }
     }
 
-    // Presets have their own change events. Keep a rollback copy of just
-    // the edited list and leave the settings revision valid.
-    pub(crate) fn save_presets<T: Clone>(
+    // Only reuse bytes from a successful save of this exact config. A failed
+    // write leaves the old bytes valid once the caller rolls its edit back.
+    fn persist(&mut self, path: &Path, changed: bool) -> Result<(), String> {
+        if !changed {
+            if let Some(saved) = &self.saved {
+                return saved.save(path).map_err(|error| error.to_string());
+            }
+        }
+        let saved = self
+            .config
+            .prepare_save()
+            .map_err(|error| error.to_string())?;
+        saved.save(path).map_err(|error| error.to_string())?;
+        self.saved = Some(saved);
+        Ok(())
+    }
+
+    // Presets use their own change events. Leave the settings projection
+    // and revision intact, even when the saved JSON changes.
+    pub(crate) fn save_preset<T: Preset>(
         &mut self,
         path: &Path,
-        list: fn(&mut Config) -> &mut Vec<T>,
-        edit: impl FnOnce(&mut Vec<T>),
+        preset: T,
     ) -> Result<Vec<T>, String> {
-        let presets = list(&mut self.config);
-        let previous = presets.clone();
-        edit(presets);
-        if let Err(error) = self.config.save(path) {
-            *list(&mut self.config) = previous;
-            return Err(error.to_string());
+        let items = T::list(&mut self.config);
+        let index = items
+            .iter()
+            .position(|old| old.id() == preset.id())
+            .unwrap_or(items.len());
+        let previous = if let Some(slot) = items.get_mut(index) {
+            Some(std::mem::replace(slot, preset))
+        } else {
+            items.push(preset);
+            None
+        };
+        let changed = previous.as_ref() != Some(&items[index]);
+        if let Err(error) = self.persist(path, changed) {
+            let items = T::list(&mut self.config);
+            if let Some(old) = previous {
+                items[index] = old;
+            } else {
+                items.pop();
+            }
+            return Err(error);
         }
-        Ok(list(&mut self.config).clone())
+        Ok(T::list(&mut self.config).clone())
+    }
+
+    pub(crate) fn delete_preset<T: Preset + Default>(
+        &mut self,
+        path: &Path,
+        id: &str,
+    ) -> Result<Vec<T>, String> {
+        // Older files may contain duplicate IDs. Remove every match in one
+        // pass and keep only those entries, with their original positions.
+        let mut removed = Vec::new();
+        let mut index = 0;
+        T::list(&mut self.config).retain_mut(|item| {
+            let keep = item.id() != id;
+            if !keep {
+                removed.push((index, std::mem::take(item)));
+            }
+            index += 1;
+            keep
+        });
+        if let Err(error) = self.persist(path, !removed.is_empty()) {
+            let items = T::list(&mut self.config);
+            for (index, item) in removed {
+                items.insert(index, item);
+            }
+            return Err(error);
+        }
+        Ok(T::list(&mut self.config).clone())
     }
 
     /// Exchange only the requested fields while the caller holds the lock.
@@ -52,24 +142,37 @@ impl RunningConfig {
         path: &Path,
         mut edit: SettingsEdit,
     ) -> Result<SettingsEdit, String> {
-        edit.swap(&mut self.config);
-        if let Err(error) = self.config.save(path) {
+        let changed = edit.swap(&mut self.config);
+        if let Err(error) = self.persist(path, changed) {
             edit.swap(&mut self.config);
-            return Err(error.to_string());
+            return Err(error);
+        }
+        if changed
+            && (edit.roots.is_some()
+                || edit.excluded_paths.is_some()
+                || edit.excluded_names.is_some())
+        {
+            self.scope.take();
         }
         self.revision += 1;
         Ok(edit)
     }
 
     pub(crate) fn settings(&self) -> Settings {
-        Settings::from(&self.config)
+        let scope = self
+            .scope
+            .get_or_init(|| Arc::new(Scope::from(&self.config)));
+        Settings::new(&self.config, Arc::clone(scope))
     }
 
     pub(crate) fn save_paused(&mut self, path: &Path, paused: bool) -> Result<(), String> {
-        self.config
-            .save_background_paused(path, paused)
-            .map_err(|error| error.to_string())?;
-        self.revision += 1;
+        self.apply(
+            path,
+            SettingsEdit {
+                background_paused: Some(paused),
+                ..Default::default()
+            },
+        )?;
         Ok(())
     }
 
@@ -84,7 +187,12 @@ impl RunningConfig {
         if revision.is_some() && revision == known_settings {
             return (None, revision);
         }
-        (Some(SnapshotConfig::new(self, view)), revision)
+        let payload = match view {
+            None => SnapshotConfig::Full(self.config.clone()),
+            Some(SnapshotView::Quick) => SnapshotConfig::Quick(QuickSettings::from(&self.config)),
+            Some(SnapshotView::Settings) => SnapshotConfig::Settings(self.settings()),
+        };
+        (Some(payload), revision)
     }
 }
 
@@ -107,35 +215,59 @@ pub(crate) struct SettingsEdit {
     pub include_icloud: Option<bool>,
     pub include_cloud_storage: Option<bool>,
     pub pause_on_battery: Option<bool>,
+    pub background_paused: Option<bool>,
 }
 
 impl SettingsEdit {
-    fn swap(&mut self, config: &mut Config) {
-        fn exchange<T>(edit: &mut Option<T>, current: &mut T) {
+    fn swap(&mut self, config: &mut Config) -> bool {
+        fn exchange<T: PartialEq>(edit: &mut Option<T>, current: &mut T) -> bool {
             if let Some(value) = edit {
-                std::mem::swap(value, current);
+                if value != current {
+                    std::mem::swap(value, current);
+                    return true;
+                }
             }
+            false
         }
-        exchange(&mut self.roots, &mut config.roots);
-        exchange(&mut self.scope_needs_review, &mut config.scope_needs_review);
-        exchange(&mut self.excluded_paths, &mut config.excluded_paths);
-        exchange(&mut self.excluded_names, &mut config.excluded_names);
-        exchange(&mut self.hotkey, &mut config.hotkey);
-        exchange(&mut self.content_search, &mut config.content_search);
-        exchange(&mut self.include_external, &mut config.include_external);
-        exchange(&mut self.ocr, &mut config.ocr);
-        exchange(&mut self.quick_panel, &mut config.quick_panel);
-        exchange(&mut self.launch_at_login, &mut config.launch_at_login);
-        exchange(&mut self.theme, &mut config.theme);
-        exchange(&mut self.language, &mut config.language);
-        exchange(&mut self.auto_update, &mut config.auto_update);
-        exchange(&mut self.semantic, &mut config.semantic);
-        exchange(&mut self.include_icloud, &mut config.include_icloud);
-        exchange(
+
+        // Path equality can ignore repeated separators and "." components.
+        // The persisted strings and the window's reply must agree exactly.
+        fn paths(edit: &mut Option<Vec<PathBuf>>, current: &mut Vec<PathBuf>) -> bool {
+            if let Some(value) = edit {
+                if value
+                    .iter()
+                    .map(|p| p.as_os_str())
+                    .ne(current.iter().map(|p| p.as_os_str()))
+                {
+                    std::mem::swap(value, current);
+                    return true;
+                }
+            }
+            false
+        }
+
+        let mut changed = paths(&mut self.roots, &mut config.roots);
+        changed |= exchange(&mut self.scope_needs_review, &mut config.scope_needs_review);
+        changed |= paths(&mut self.excluded_paths, &mut config.excluded_paths);
+        changed |= exchange(&mut self.excluded_names, &mut config.excluded_names);
+        changed |= exchange(&mut self.hotkey, &mut config.hotkey);
+        changed |= exchange(&mut self.content_search, &mut config.content_search);
+        changed |= exchange(&mut self.include_external, &mut config.include_external);
+        changed |= exchange(&mut self.ocr, &mut config.ocr);
+        changed |= exchange(&mut self.quick_panel, &mut config.quick_panel);
+        changed |= exchange(&mut self.launch_at_login, &mut config.launch_at_login);
+        changed |= exchange(&mut self.theme, &mut config.theme);
+        changed |= exchange(&mut self.language, &mut config.language);
+        changed |= exchange(&mut self.auto_update, &mut config.auto_update);
+        changed |= exchange(&mut self.semantic, &mut config.semantic);
+        changed |= exchange(&mut self.include_icloud, &mut config.include_icloud);
+        changed |= exchange(
             &mut self.include_cloud_storage,
             &mut config.include_cloud_storage,
         );
-        exchange(&mut self.pause_on_battery, &mut config.pause_on_battery);
+        changed |= exchange(&mut self.pause_on_battery, &mut config.pause_on_battery);
+        changed |= exchange(&mut self.background_paused, &mut config.background_paused);
+        changed
     }
 }
 
@@ -152,16 +284,6 @@ pub(crate) enum SnapshotConfig {
     Full(Config),
     Quick(QuickSettings),
     Settings(Settings),
-}
-
-impl SnapshotConfig {
-    pub(crate) fn new(config: &Config, view: Option<SnapshotView>) -> Self {
-        match view {
-            None => Self::Full(config.clone()),
-            Some(SnapshotView::Quick) => Self::Quick(QuickSettings::from(config)),
-            Some(SnapshotView::Settings) => Self::Settings(Settings::from(config)),
-        }
-    }
 }
 
 // Language and theme are needed at startup. The other three fields drive
@@ -188,15 +310,33 @@ impl From<&Config> for QuickSettings {
     }
 }
 
-// After startup, presets.js owns both lists and refreshes them by kind.
-// Omit their keys entirely so a refresh cannot be mistaken for empty lists.
+// Share the large lists across unrelated edits. Replies already being
+// serialized keep the original scope after the mutex has been released.
+#[derive(Debug, Serialize)]
+struct Scope {
+    roots: Vec<PathBuf>,
+    excluded_paths: Vec<PathBuf>,
+    excluded_names: Vec<String>,
+}
+
+impl From<&Config> for Scope {
+    fn from(c: &Config) -> Self {
+        Self {
+            roots: c.roots.clone(),
+            excluded_paths: c.excluded_paths.clone(),
+            excluded_names: c.excluded_names.clone(),
+        }
+    }
+}
+
+// After startup, presets.js owns both preset lists. Omit their keys entirely
+// so a refresh cannot be mistaken for empty lists.
 #[derive(Debug, Serialize)]
 pub(crate) struct Settings {
     #[serde(flatten)]
     quick: QuickSettings,
-    roots: Vec<PathBuf>,
-    excluded_paths: Vec<PathBuf>,
-    excluded_names: Vec<String>,
+    #[serde(flatten, serialize_with = "Scope::serialize")]
+    scope: Arc<Scope>,
     min_size: u64,
     include_hidden: bool,
     ocr: bool,
@@ -211,13 +351,11 @@ pub(crate) struct Settings {
     background_paused: bool,
 }
 
-impl From<&Config> for Settings {
-    fn from(c: &Config) -> Self {
+impl Settings {
+    fn new(c: &Config, scope: Arc<Scope>) -> Self {
         Self {
             quick: QuickSettings::from(c),
-            roots: c.roots.clone(),
-            excluded_paths: c.excluded_paths.clone(),
-            excluded_names: c.excluded_names.clone(),
+            scope,
             min_size: c.min_size,
             include_hidden: c.include_hidden,
             ocr: c.ocr,

@@ -31,6 +31,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 主窗口启动时加载已保存搜索和自定义合集，刷新状态时复用未变的设置。保存偏好设置时不再复制这两份列表。快捷面板仍只请求所需的设置。
   **繁** 主視窗啟動時載入已儲存的搜尋和自訂合集，重新整理狀態時沿用未變更的設定。儲存偏好設定時不再複製這兩份清單。快速搜尋面板仍只要求所需的設定。
 
+- **Repeated settings saves / 重复保存设置 / 重複儲存設定**
+  **EN** Changing a preference such as the theme now reuses the folder and exclusion lists. Saving unchanged settings reuses the last encoded configuration and still checks the file on disk. Editing a saved search or collection now keeps only the affected entries for rollback.
+  **简** 更改主题等偏好设置时，窗口可复用目录和排除列表。重复保存时复用上次编码的配置，仍会核对磁盘文件。编辑已保存搜索或自定义合集时，只保留受影响的条目用于回滚。
+  **繁** 變更佈景主題等偏好設定時，視窗可沿用資料夾和排除清單。重複儲存時沿用上次編碼的設定，仍會核對磁碟檔案。編輯已儲存的搜尋或自訂合集時，僅保留受影響的項目以便復原。
+
 - **Smart collection pages / 智能合集详情页 / 智慧型合集詳細頁面**
   **EN** The first page of a built-in collection opens faster on large indexes with a mix of file types or many matching names. Files with the same modification time now appear in a consistent order by type and file ID across pages.
   **简** 在文件类型混合或大量文件名命中的大型索引上，内置智能合集的首屏打开更快。修改时间相同的文件按类型和文件 ID 排列，翻页时顺序一致。
