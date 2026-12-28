@@ -524,8 +524,8 @@ impl Index {
     fn recover(path: &Path, reason: RecoveryReason) -> Result<(Index, Option<IndexRecovery>)> {
         let backup_created = path.try_exists()?;
         if backup_created {
-            Self::isolate(path)?;
-            seed_replacement(path)?;
+            let publication = Self::isolate(path)?;
+            seed_replacement(path, publication)?;
         }
         let index = Index::open(path)?;
         Ok((
@@ -537,32 +537,32 @@ impl Index {
         ))
     }
 
-    /// Move the database and any SQLite sidecars together. If a sidecar cannot
-    /// be moved, roll back the earlier moves and leave the original untouched.
-    fn isolate(path: &Path) -> Result<()> {
+    /// Move the database and its SQLite sidecars. On failure try to restore
+    /// earlier moves in reverse order without clobbering a new arrival.
+    fn isolate(path: &Path) -> Result<Publication> {
         let (aside, targets) = unique_backup_paths(path, now())?;
         let sources = sqlite_sidecars(path);
         let mut moved = [false; 2];
-        let result = (|| -> std::io::Result<()> {
+        let result = (|| -> std::io::Result<Publication> {
             for (i, source) in sources.iter().enumerate() {
-                match std::fs::rename(source, &targets[i]) {
-                    Ok(()) => moved[i] = true,
+                match move_aside(source, &targets[i]) {
+                    Ok(_) => moved[i] = true,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e),
                 }
             }
-            std::fs::rename(path, &aside)
+            move_aside(path, &aside)
         })();
-        if let Err(e) = result {
+        if result.is_err() {
             for (i, source) in sources.iter().enumerate().rev() {
                 if moved[i] {
-                    let _ = std::fs::rename(&targets[i], source);
+                    let _ = move_aside(&targets[i], source);
                 }
             }
-            return Err(e).with_context(|| format!("isolating {}", path.display()));
+        } else {
+            log::warn!("isolated index backup at {}", aside.display());
         }
-        log::warn!("isolated index backup at {}", aside.display());
-        Ok(())
+        result.with_context(|| format!("isolating {}", path.display()))
     }
 
     /// The full integrity check used by startup recovery and diagnostics.
@@ -1443,7 +1443,7 @@ fn check_integrity_conn(conn: &Connection) -> Result<bool> {
     }
 }
 
-/// Publish the closed header without replacing a competing opener's file.
+/// Move a backup or publish the closed header without replacing an existing file.
 /// An exclusive rename also works on volumes that do not allow hard links.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1493,11 +1493,68 @@ fn publication_unavailable(error: &std::io::Error) -> bool {
     })
 }
 
-/// Let SQLite write just the empty WAL-mode header in a private directory.
-/// There is no old page to roll back there. Never publish a live connection.
-fn seed_replacement(path: &Path) -> Result<()> {
-    use std::io::ErrorKind;
+// Even a dangling symlink occupies a name. Propagate I/O errors
+// instead of treating an inaccessible entry as missing.
+fn vacant(path: &Path) -> std::io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
 
+#[derive(Debug, PartialEq, Eq)]
+enum Publication {
+    Rename,
+    HardLink,
+}
+
+/// Protect the backup even when another process takes a checked name
+/// between selecting the three paths and moving a file. The main move
+/// also tells us which publication method to try on this volume.
+fn move_aside(from: &Path, to: &Path) -> std::io::Result<Publication> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    match rename_exclusive(from, to) {
+        Ok(()) => return Ok(Publication::Rename),
+        Err(e) if publication_unavailable(&e) => {}
+        Err(e) => return Err(e),
+    }
+    // The portable fallback cannot check and move atomically. Recheck
+    // as late as possible, including for rollback.
+    if !vacant(to)? {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)?;
+    Ok(Publication::HardLink)
+}
+
+/// Claim the name even when SQLite must initialize the file normally.
+/// A zero-length file is retryable after an interruption.
+fn reserve_empty(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?;
+    Ok(())
+}
+
+/// Return false only when we should use ordinary SQLite creation.
+fn try_link(seed: &Path, to: &Path) -> std::io::Result<bool> {
+    match std::fs::hard_link(seed, to) {
+        Ok(()) => Ok(true),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Err(e) if publication_unavailable(&e) => Ok(false),
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn staging_directory(path: &Path) -> Option<PathBuf> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -1507,18 +1564,50 @@ fn seed_replacement(path: &Path) -> Result<()> {
     let pid = std::process::id();
     let mut dir = path.with_extension(format!("building-{pid}"));
     if let Err(e) = builder.create(&dir) {
-        // An interrupted build may have left this name occupied. Try one
-        // more private directory, never reuse or clean up someone else's.
-        if e.kind() != ErrorKind::AlreadyExists {
-            return Ok(());
+        // A reused PID can have several stale directories. Vary the retry
+        // name across launches. Only create() decides whether we own it.
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return None;
         }
-        dir = path.with_extension(format!("building-{pid}-1"));
-        if builder.create(&dir).is_err() {
-            return Ok(());
-        }
+        let nonce = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_nanos();
+        dir = path.with_extension(format!("building-{pid}-{nonce}"));
+        builder.create(&dir).ok()?;
     }
+    Some(dir)
+}
+
+/// Let SQLite write just the empty WAL-mode header in a private directory.
+/// There is no old page to roll back there. Never publish a live connection.
+fn seed_replacement(path: &Path, publication: Publication) -> Result<()> {
+    use std::io::ErrorKind;
+
+    // A competing opener may have claimed the name since isolation.
+    // Reject it before syncing a disposable header. Publication below
+    // still has to be exclusive in case the name is taken later.
+    if !vacant(path)? {
+        return Err(std::io::Error::from(ErrorKind::AlreadyExists).into());
+    }
+    let Some(dir) = staging_directory(path) else {
+        reserve_empty(path)?;
+        return Ok(());
+    };
     let seed = dir.join("empty.db");
     let moved = (|| -> Result<bool> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if publication == Publication::HardLink {
+            // Isolation already ruled out exclusive rename. Probe links
+            // privately before syncing a header we may not be able to use.
+            reserve_empty(&seed)?;
+            let probe = dir.join("probe");
+            if !try_link(&seed, &probe)? {
+                reserve_empty(path)?;
+                return Ok(false);
+            }
+            std::fs::remove_file(probe)?;
+        }
         let conn = Connection::open(&seed)?;
         conn.execute_batch(
             "PRAGMA synchronous=NORMAL;
@@ -1526,20 +1615,18 @@ fn seed_replacement(path: &Path) -> Result<()> {
              PRAGMA journal_mode=WAL;",
         )?;
         conn.close().map_err(|(_, e)| e)?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        match rename_exclusive(&seed, path) {
-            Ok(()) => return Ok(true),
-            Err(e) if publication_unavailable(&e) => {}
-            Err(e) => return Err(e.into()),
-        }
-        // Where neither primitive is available, use ordinary creation.
-        match std::fs::hard_link(&seed, path) {
+        if publication == Publication::Rename {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Err(e) if !publication_unavailable(&e) => Err(e.into()),
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(e.into()),
-            _ => Ok(false),
+            match rename_exclusive(&seed, path) {
+                Ok(()) => return Ok(true),
+                Err(e) if publication_unavailable(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
         }
+        if !try_link(&seed, path)? {
+            reserve_empty(path)?;
+        }
+        Ok(false)
     })();
     if !matches!(moved, Ok(true)) {
         let _ = std::fs::remove_file(seed);
@@ -1557,16 +1644,6 @@ fn sqlite_sidecars(path: &Path) -> [PathBuf; 2] {
 }
 
 fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2])> {
-    // Even a dangling symlink occupies a backup name. Propagate I/O errors
-    // before moving anything and reuse the exact paths checked here.
-    fn vacant(path: &Path) -> std::io::Result<bool> {
-        match path.symlink_metadata() {
-            Ok(_) => Ok(false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(e) => Err(e),
-        }
-    }
-
     for n in 0..1000 {
         let suffix = if n == 0 {
             format!("damaged-{stamp}.db")
@@ -2021,12 +2098,12 @@ mod startup_tests {
     fn interrupted_replacement_has_a_standalone_retryable_header() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.db");
-        seed_replacement(&path).unwrap();
+        seed_replacement(&path, Publication::Rename).unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         let header = std::fs::read(&path).unwrap();
         assert!(!header.is_empty());
         // A competing opener has already claimed this path.
-        assert!(seed_replacement(&path).is_err());
+        assert!(seed_replacement(&path, Publication::Rename).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), header);
         {
             let conn = Connection::open(&path).unwrap();
@@ -2061,7 +2138,11 @@ mod startup_tests {
         let path = dir.path().join("index.db");
         let target = dir.path().join("unrelated.db");
         symlink(&target, &path).unwrap();
-        assert!(seed_replacement(&path).is_err());
+        assert_eq!(
+            reserve_empty(&path).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(seed_replacement(&path, Publication::Rename).is_err());
         assert_eq!(std::fs::read_link(&path).unwrap(), target);
         assert!(!target.exists());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -2072,11 +2153,62 @@ mod startup_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.db");
         let occupied = path.with_extension(format!("building-{}", std::process::id()));
+        let stale = path.with_extension(format!("building-{}-1", std::process::id()));
         std::fs::write(&occupied, b"unrelated").unwrap();
-        seed_replacement(&path).unwrap();
-        assert!(path.is_file());
+        std::fs::write(&stale, b"previous launch").unwrap();
+        seed_replacement(&path, Publication::Rename).unwrap();
+        assert!(path.metadata().unwrap().len() > 0);
         assert_eq!(std::fs::read(&occupied).unwrap(), b"unrelated");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read(&stale).unwrap(), b"previous launch");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn link_fallback_leaves_only_a_retryable_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        seed_replacement(&path, Publication::HardLink).unwrap();
+        assert!(path.is_file());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let (index, recovery) = Index::open_or_recover(&path).unwrap();
+        assert!(recovery.is_none());
+        assert_eq!(index.file_count().unwrap(), 0);
+        assert!(index.check_integrity().unwrap());
+    }
+
+    #[test]
+    fn late_backup_collision_keeps_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let (backup, targets) = unique_backup_paths(&path, 42).unwrap();
+        for (from, to) in sqlite_sidecars(&path)
+            .iter()
+            .zip(&targets)
+            .chain([(&path, &backup)])
+        {
+            std::fs::write(from, b"source").unwrap();
+            std::fs::write(to, b"competitor").unwrap();
+            let err = move_aside(from, to).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(from).unwrap(), b"source");
+            assert_eq!(std::fs::read(to).unwrap(), b"competitor");
+        }
+    }
+
+    #[test]
+    fn ordinary_creation_claim_is_exclusive_and_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        reserve_empty(&path).unwrap();
+        assert_eq!(path.metadata().unwrap().len(), 0);
+        let (index, recovery) = Index::open_or_recover(&path).unwrap();
+        assert!(recovery.is_none());
+        assert!(index.check_integrity().unwrap());
+        drop(index);
+        let bytes = std::fs::read(&path).unwrap();
+        let err = reserve_empty(&path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(std::fs::read(&path).unwrap() == bytes);
     }
 
     #[test]

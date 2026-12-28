@@ -177,7 +177,7 @@ fn recovery_preserves_damaged_pages_and_uncheckpointed_changes() {
 }
 
 #[test]
-fn occupied_staging_paths_fall_back_without_touching_either_occupant() {
+fn recovery_preserves_stale_staging_paths_from_previous_launches() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("index.db");
     let pid = std::process::id();
@@ -238,11 +238,12 @@ fn failed_unversioned_initialization_rolls_back_and_can_retry() {
 #[ignore = "short on-disk recovery benchmark"]
 fn recovery_latency() {
     for (case, occupied) in [
-        (Damage::Header, false),
-        (Damage::Tree, false),
-        (Damage::Wal, false),
-        (Damage::FutureWal, false),
-        (Damage::Header, true),
+        (Damage::Header, 0),
+        (Damage::Tree, 0),
+        (Damage::Wal, 0),
+        (Damage::FutureWal, 0),
+        (Damage::Header, 1),
+        (Damage::Header, 2),
     ] {
         // Build the large trees once. Each trial gets a pristine copy and
         // times open_or_recover and the first insert independently.
@@ -256,9 +257,12 @@ fn recovery_latency() {
                 fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
             }
             let path = dir.path().join("index.db");
-            if occupied {
-                fs::create_dir(path.with_extension(format!("building-{}", std::process::id())))
-                    .unwrap();
+            let pid = std::process::id();
+            if occupied >= 1 {
+                fs::create_dir(path.with_extension(format!("building-{pid}"))).unwrap();
+            }
+            if occupied >= 2 {
+                fs::create_dir(path.with_extension(format!("building-{pid}-1"))).unwrap();
             }
             recover(&path, case)
         };
