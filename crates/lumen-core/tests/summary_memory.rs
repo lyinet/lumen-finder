@@ -3,6 +3,8 @@
 //! Set LUMEN_SUMMARY_BODY=1 for text matches on every file, including name overlaps.
 //! Use LUMEN_SUMMARY_BODY=mixed to vary the final words of matching phrases.
 //! Set LUMEN_SUMMARY_INTERLEAVED=20 or 40 to scatter that many files per folder.
+//! The after_* samples share the pre-warm-up baseline. The collections_*
+//! deltas start after the overview, so they also include reloading freed pages.
 
 mod common;
 use common::peak_kib;
@@ -264,6 +266,7 @@ fn measure(n: i64) {
             rusqlite::ffi::sqlite3_memory_used(),
         )
     };
+    let after_overview_sqlite_bytes = sqlite_start - warmup_start;
     let collections_start = Instant::now();
     let collections = index.collections().unwrap();
     let collections_us = collections_start.elapsed().as_micros();
@@ -271,8 +274,9 @@ fn measure(n: i64) {
     let collections_sqlite_bytes =
         unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) } - sqlite_start;
     // SAFETY: Same isolated process. Include any retained schema and page caches.
-    let collections_sqlite_retained =
-        unsafe { rusqlite::ffi::sqlite3_memory_used() } - sqlite_start;
+    let after_collections = unsafe { rusqlite::ffi::sqlite3_memory_used() };
+    let collections_sqlite_retained = after_collections - sqlite_start;
+    let after_collections_sqlite_bytes = after_collections - warmup_start;
     // Sample the process high-water mark on either side of the timeline.
     // Exclude the sampling itself from the warm-up time.
     let before_kib = peak_kib();
@@ -312,7 +316,14 @@ fn measure(n: i64) {
         };
         assert_eq!((stat(id).files, stat(id).bytes), expected);
     }
+    // Revisit all three cached summaries outside the warm-up measurement.
+    let cached_overview = index.overview().unwrap();
+    let cached_collections = index.collections().unwrap();
     let months = index.timeline(usize::MAX).unwrap();
+    // SAFETY: Still in the isolated sample, using the original baseline.
+    let after_hits_sqlite_bytes = unsafe { rusqlite::ffi::sqlite3_memory_used() } - warmup_start;
+    assert_eq!(cached_overview.kinds.len(), overview.kinds.len());
+    assert_eq!(cached_collections.len(), collections.len());
     assert_eq!(months.len(), 12);
     assert_eq!(months.iter().map(|m| m.files).sum::<i64>(), n);
     assert_eq!(months.iter().map(|m| m.bytes).sum::<i64>(), bytes);
@@ -323,7 +334,10 @@ fn measure(n: i64) {
          overview_us={overview_us} collections_us={collections_us} timeline_us={timeline_us} \
          warmup_us={elapsed_us} collections_sqlite_bytes={collections_sqlite_bytes} \
          collections_sqlite_retained={collections_sqlite_retained} before_kib={before_kib} peak_kib={peak} \
-         warmup_sqlite_bytes={warmup_sqlite_bytes} warmup_sqlite_retained={warmup_sqlite_retained}"
+         warmup_sqlite_bytes={warmup_sqlite_bytes} warmup_sqlite_retained={warmup_sqlite_retained} \
+         after_overview_sqlite_bytes={after_overview_sqlite_bytes} \
+         after_collections_sqlite_bytes={after_collections_sqlite_bytes} \
+         after_hits_sqlite_bytes={after_hits_sqlite_bytes}"
     );
 }
 

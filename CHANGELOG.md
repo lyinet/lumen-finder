@@ -125,6 +125,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Memory after index summaries refresh / 索引统计刷新后的内存占用 / 索引統計重新整理後的記憶體用量**
+  **EN** After refreshing the overview, smart collections or timeline, Lumen asks SQLite to release idle pages while keeping the results ready to reopen.
+  **简** 刷新概览、智能合集或时间线后，Lumen 会请求 SQLite 释放闲置页，并保留统计结果供下次打开时使用。
+  **繁** 重新整理概覽、智慧型合集或時間軸後，Lumen 會請求 SQLite 釋放閒置頁面，並保留統計結果供下次開啟時使用。
+
 - **Smart collections during name updates / 文件名更新期间的智能合集 / 檔名更新期間的智慧型合集**
   **EN** On large indexes, smart collection counts and pages can refresh faster while a small batch of renamed files awaits CJK indexing. Lumen checks the current names and counts each matching file once.
   **简** 大型索引中，少量改名文件等待更新中日韩短词索引时，智能合集统计和详情页可更快刷新。Lumen 核对当前文件名，每个命中文件只计一次。

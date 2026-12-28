@@ -963,8 +963,15 @@ impl Index {
                 }
             }
         }
-        let (value, until) = compute(&tx)?;
-        tx.commit()?;
+        let result = compute(&tx).and_then(|summary| {
+            tx.commit()?;
+            Ok(summary)
+        });
+        // Once the snapshot is closed (including rollback on error), keep
+        // the memo and connection but release idle scan pages. This hint
+        // must never mask the query result or run on a cache hit.
+        let _ = reader.conn.execute_batch("PRAGMA shrink_memory");
+        let (value, until) = result?;
         reader.memo.insert(
             key,
             Memo {
@@ -2556,6 +2563,60 @@ mod startup_tests {
             .unwrap();
         assert_eq!(index.overview().unwrap().kinds[0].bytes, 7);
         check_cache();
+    }
+
+    #[test]
+    fn summary_scans_release_idle_pages_after_success_and_error() {
+        fn cache_bytes(conn: &Connection) -> i32 {
+            use rusqlite::ffi;
+            let (mut used, mut high) = (0, 0);
+            // SAFETY: The summary reader is locked, both outputs are live,
+            // and this only inspects the cache of the borrowed connection.
+            let rc = unsafe {
+                ffi::sqlite3_db_status(
+                    conn.handle(),
+                    ffi::SQLITE_DBSTATUS_CACHE_USED,
+                    &mut used,
+                    &mut high,
+                    0,
+                )
+            };
+            assert_eq!(rc, ffi::SQLITE_OK);
+            used
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("scan.db")).unwrap();
+        index
+            .conn()
+            .execute_batch(
+                "CREATE TABLE pages(data BLOB);
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<128)
+             INSERT INTO pages SELECT zeroblob(2048) FROM ids",
+            )
+            .unwrap();
+        for fail in [true, false] {
+            let mut during = 0;
+            let result = index.memo("scan", |conn| {
+                let count: i64 =
+                    conn.query_row("SELECT count(data) FROM pages", [], |r| r.get(0))?;
+                during = cache_bytes(conn);
+                if fail {
+                    bail!("failed scan");
+                }
+                Ok(count)
+            });
+            if fail {
+                assert_eq!(result.unwrap_err().to_string(), "failed scan");
+            } else {
+                assert_eq!(result.unwrap(), 128);
+            }
+            let slot = index.summary_reader.lock().unwrap();
+            let reader = slot.as_ref().unwrap();
+            assert!(reader.conn.is_autocommit());
+            assert!(cache_bytes(&reader.conn) < during);
+            assert_eq!(reader.memo.contains_key("scan"), !fail);
+        }
     }
 
     #[test]
