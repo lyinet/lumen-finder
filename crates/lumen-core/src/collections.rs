@@ -61,13 +61,52 @@ pub struct CollectionStat {
 }
 
 impl Rule {
-    fn filter(&self, content: bool) -> (String, Vec<Value>) {
-        let kinds = self.kinds.iter().map(|k| k.as_i64().to_string()).collect::<Vec<_>>().join(",");
-        let mut ors: Vec<String> = Vec::new();
-        let mut args: Vec<Value> = Vec::new();
-        for n in self.names {
-            ors.push("f.name LIKE ?".into());
-            args.push(Value::Text((*n).into()));
+    // A LIKE match must contain each literal run. Use one run per pattern
+    // as a candidate, then let LIKE check prefixes, wildcards and case.
+    fn candidate_files(&self, body: Option<&str>, args: &mut Vec<Value>) -> String {
+        let mut long = Vec::new();
+        let mut short = Vec::new();
+        let mut sources = Vec::new();
+        for pattern in self.names {
+            let literal = pattern
+                .split(['%', '_'])
+                .max_by_key(|s| s.chars().count())
+                .unwrap_or_default();
+            let terms = if literal.chars().nth(2).is_some() {
+                &mut long
+            } else if !literal.is_empty() && literal.chars().all(crate::cjk::is_cjk) {
+                &mut short
+            } else {
+                // CV% has no trigram or CJK token.
+                sources.push("SELECT id FROM files WHERE name LIKE ?".to_owned());
+                args.push(Value::Text((*pattern).into()));
+                continue;
+            };
+            terms.push(format!("\"{}\"", literal.replace('"', "\"\"")));
+        }
+        for (table, terms) in [("files_fts", long), ("files_cjk", short)] {
+            if !terms.is_empty() {
+                sources.push(format!(
+                    "SELECT rowid AS id FROM {table} WHERE {table} MATCH ?"
+                ));
+                args.push(Value::Text(format!("name : ({})", terms.join(" OR "))));
+            }
+        }
+        if let Some(expr) = body {
+            sources.push("SELECT rowid AS id FROM content_fts WHERE content_fts MATCH ?".into());
+            args.push(Value::Text(expr.into()));
+        }
+        // Merge sorted rowids, counting a name/body match only once. LIMIT -1
+        // keeps SQLite from discarding the ordering inside the join.
+        format!(
+            "({} ORDER BY 1 LIMIT -1) hits CROSS JOIN files f ON f.id = hits.id",
+            sources.join(" UNION ")
+        )
+    }
+
+    fn content_match(&self, enabled: bool) -> Option<String> {
+        if !enabled {
+            return None;
         }
         let expr = self
             .phrases
@@ -75,11 +114,23 @@ impl Rule {
             .filter_map(|p| crate::cjk::match_expr(p))
             .collect::<Vec<_>>()
             .join(" OR ");
-        if content && !expr.is_empty() {
-            ors.push("f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)".into());
+        (!expr.is_empty()).then_some(expr)
+    }
+
+    fn filter(&self, body: Option<String>, args: &mut Vec<Value>) -> String {
+        let kinds = self
+            .kinds
+            .iter()
+            .map(|k| k.as_i64().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut ors = vec!["f.name LIKE ?"; self.names.len()];
+        args.extend(self.names.iter().map(|n| Value::Text((*n).into())));
+        if let Some(expr) = body {
+            ors.push("f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)");
             args.push(Value::Text(expr));
         }
-        (format!("f.kind IN ({kinds}) AND ({})", ors.join(" OR ")), args)
+        format!("f.kind IN ({kinds}) AND ({})", ors.join(" OR "))
     }
 }
 
@@ -92,9 +143,8 @@ impl Index {
     pub fn collections(&self) -> Result<Vec<CollectionStat>> {
         let content = self.content_search_enabled();
         self.memo(if content { "collections" } else { "collections_names" }, |conn| {
-            // The covering kind index gives cheap counts. For common kinds,
-            // following it in mtime order repeatedly evicts table pages from
-            // the small summary cache. Keep indexed lookups for sparse rules.
+            // The covering kind index gives cheap counts. For common kinds
+            // following it in mtime order evicts the small reader's pages.
             let mut counts = [0i64; Kind::ALL.len()];
             let mut total = 0;
             {
@@ -108,19 +158,26 @@ impl Index {
                     }
                 }
             }
+            // Avoid FTS setup on small indexes. A pending or legacy CJK
+            // index can miss short names, so keep the literal scan there.
+            let indexed = total >= 1024 && crate::index::cjk_ready(conn)?;
             let mut out = Vec::with_capacity(RULES.len());
             for r in RULES {
                 let candidates: i64 = r.kinds.iter().map(|&k| counts[k as usize]).sum();
-                let plan = if candidates > total / 10 {
-                    "NOT INDEXED"
+                let body = r.content_match(content);
+                let mut args = Vec::new();
+                let from = if candidates <= total / 10 {
+                    "files f".to_owned()
+                } else if indexed {
+                    r.candidate_files(body.as_deref(), &mut args)
                 } else {
-                    ""
+                    "files f NOT INDEXED".to_owned()
                 };
-                let (w, args) = r.filter(content);
+                let w = r.filter(body, &mut args);
                 let (files, bytes, latest) = conn.query_row(
                     &format!(
                         "SELECT count(*), coalesce(sum(f.size),0), coalesce(max(f.mtime),0)
-                         FROM files f {plan} WHERE {w}"
+                         FROM {from} WHERE {w}"
                     ),
                     rusqlite::params_from_iter(args),
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -134,7 +191,8 @@ impl Index {
     /// One collection's files, newest first.
     pub fn collection(&self, id: &str, limit: usize, offset: usize) -> Result<Vec<FileRecord>> {
         let Some(r) = rule(id) else { return Ok(Vec::new()) };
-        let (w, mut args) = r.filter(self.content_search_enabled());
+        let mut args = Vec::new();
+        let w = r.filter(r.content_match(self.content_search_enabled()), &mut args);
         args.push(Value::Integer(crate::index::sql_int(limit)));
         args.push(Value::Integer(crate::index::sql_int(offset)));
         let conn = self.conn();
