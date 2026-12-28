@@ -60,11 +60,11 @@ impl Key {
     }
 }
 
-// A panel can supply IDs within its prefix for the exact same query.
+// A window starts at the owning page's offset and requires the exact key.
 // Only a complete ordering can answer tighter filters and recount facets.
 pub(super) enum Ranking {
     None,
-    Prefix(Box<[i64]>),
+    Window(Box<[i64]>),
     Complete(Box<[RankedRow]>),
 }
 
@@ -72,7 +72,7 @@ impl Ranking {
     fn bytes(&self) -> usize {
         match self {
             Self::None => 0,
-            Self::Prefix(ids) => std::mem::size_of_val(&**ids),
+            Self::Window(ids) => std::mem::size_of_val(&**ids),
             Self::Complete(rows) => std::mem::size_of_val(&**rows),
         }
     }
@@ -295,11 +295,12 @@ impl SearchCache {
 impl Page {
     fn select(&self, key: &Key, offset: usize, limit: usize) -> Option<Selection> {
         let rows = match &self.ranked {
-            Ranking::Prefix(ids) if self.key == *key => {
+            Ranking::Window(ids) if self.key == *key => {
                 let count = rows_needed(self.response.total, offset, limit);
-                let end = offset.checked_add(count)?;
+                let start = offset.checked_sub(self.offset)?;
+                let end = start.checked_add(count)?;
                 return Some(Selection {
-                    ids: ids.get(offset..end)?.to_vec(),
+                    ids: ids.get(start..end)?.to_vec(),
                     total: self.response.total,
                     kind_counts: self.response.kind_counts.clone(),
                     window: self.window,
@@ -420,10 +421,8 @@ mod tests {
         assert!(cache.get(version, &key(), 0, 8, now - 1).is_none());
     }
 
-    #[test]
-    fn only_complete_orderings_within_the_page_budget_survive() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = Index::open(dir.path().join("rank.db")).unwrap();
+    fn ranked_index(dir: &std::path::Path) -> Index {
+        let index = Index::open(dir.join("rank.db")).unwrap();
         index
             .conn()
             .execute_batch(
@@ -432,6 +431,58 @@ mod tests {
              SELECT '/report'||i,'report'||i,'/','','',0,i,i,0,0,1,1,1 FROM n;",
             )
             .unwrap();
+        index
+    }
+
+    #[test]
+    fn ranked_windows_require_full_coverage_and_a_current_exact_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index(dir.path());
+        let req = SearchRequest {
+            query: "report".into(),
+            offset: 80,
+            limit: MAIN_PAGE,
+            ..Default::default()
+        };
+        index.search_measured(&req, false).unwrap();
+        assert!(index.lock_search_cache().pages.is_empty());
+        index.search(&req).unwrap();
+        let mut cache = index.lock_search_cache();
+        let version = cache.version.unwrap();
+        let page = &mut cache.pages[0];
+        assert_eq!(
+            page.ranked.bytes(),
+            8 * MAIN_PAGE * std::mem::size_of::<i64>()
+        );
+        page.window = OpenWindow {
+            since: 100,
+            until: 110,
+        };
+        let key = |query| Key {
+            parsed: super::super::parse(query),
+            sort: Sort::Relevance,
+            content: index.content_search_enabled(),
+        };
+        let query = key("report");
+        let last = cache.select(version, &query, 640, 80, 109).unwrap();
+        assert_eq!(last.ids, (305..=384).rev().collect::<Vec<_>>());
+        assert_eq!(last.window.until, 110);
+        assert!(cache.select(version, &query, 79, 80, 105).is_none());
+        assert!(cache.select(version, &query, 641, 80, 105).is_none());
+        assert!(cache.select(version, &query, 640, 80, 110).is_none());
+        assert!(cache.select(version, &query, 640, 80, 99).is_none());
+        assert!(cache
+            .select(version, &key("report >1"), 640, 80, 105)
+            .is_none());
+        assert!(cache
+            .select(version, &key("report kind:pdf"), 640, 80, 105)
+            .is_none());
+    }
+
+    #[test]
+    fn only_complete_orderings_within_the_page_budget_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index(dir.path());
         let mut req = SearchRequest {
             query: "report".into(),
             limit: 8,

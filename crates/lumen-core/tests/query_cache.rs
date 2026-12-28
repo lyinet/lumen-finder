@@ -278,3 +278,171 @@ fn oversized_results_and_incomplete_snippets_do_not_enter_the_cache() {
     assert!(check(&index, &req, false).hits[0].snippet.is_none());
     check(&index, &req, false);
 }
+
+#[test]
+fn ranked_pages_match_full_order_across_jumps_and_ties() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 1051);
+    index
+        .conn()
+        .execute_batch("UPDATE files SET mtime=id%9, size=id%5")
+        .unwrap();
+    index.record_open("/synthetic/report-042.pdf").unwrap();
+    for sort in [
+        Sort::Relevance,
+        Sort::Name,
+        Sort::Recent,
+        Sort::Oldest,
+        Sort::Largest,
+    ] {
+        let mut req = SearchRequest {
+            sort,
+            limit: 80,
+            ..request("report >=1")
+        };
+        for (offset, len) in [
+            (0, 80),
+            (80, 80),
+            (400, 60),
+            (460, 80),
+            (320, 80),
+            (619, 80),
+        ] {
+            req.offset = offset;
+            req.limit = len;
+            check(&index, &req, false);
+            check(&index, &req, true);
+        }
+        req.kinds = vec![Kind::Pdf];
+        req.offset = 0;
+        req.limit = 500;
+        let all = index.search_measured(&req, false).unwrap().0;
+        assert!(all.total > 320 && all.total < 500);
+        req.limit = 80;
+        for (i, chunk) in all.hits.chunks(80).enumerate() {
+            req.offset = i * 80;
+            let page = check(&index, &req, false);
+            assert_eq!(page.hits, chunk);
+            assert_eq!(page.kind_counts, all.kind_counts);
+            assert_eq!(page.total, all.total);
+        }
+    }
+}
+
+#[test]
+fn later_pages_load_current_snippets_and_invalidate_rankings_on_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 405);
+    index.set_ocr_enabled(true).unwrap();
+    index.conn().execute_batch(
+        "INSERT INTO content(id,mtime,size,body,ocr) SELECT id,mtime,size,'needle ' || id,id%2 FROM files;
+         INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;",
+    ).unwrap();
+    let mut req = SearchRequest {
+        offset: 80,
+        limit: 80,
+        ..request("needle")
+    };
+    check(&index, &req, false);
+    req.offset = 160;
+    let page = check(&index, &req, false);
+    assert_eq!(page.hits[0].snippet.as_deref(), Some("needle 245"));
+    assert!(page.hits[0].ocr);
+    req.names_only = true;
+    assert_eq!(check(&index, &req, false).total, 0);
+    req.names_only = false;
+    index.record_open("/synthetic/report-000.pdf").unwrap();
+    req.offset = 240;
+    assert_eq!(check(&index, &req, false).hits[0].id, 166);
+    let other = Index::open(index.path()).unwrap();
+    other
+        .conn()
+        .execute("DELETE FROM files WHERE id=405", [])
+        .unwrap();
+    req.offset = 320;
+    let updated = check(&index, &req, false);
+    assert_eq!(updated.total, 404);
+    assert_eq!(updated.hits[0].id, 85);
+}
+
+/// cargo test --locked --release -j 1 -p lumen-core --test query_cache -- --ignored --exact ranked_paging_latency --nocapture --test-threads=1
+#[test]
+#[ignore]
+fn ranked_paging_latency() {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 10_000);
+    index
+        .conn()
+        .execute_batch(
+            "INSERT INTO opens SELECT id,1,unixepoch() FROM files WHERE id%37=0;
+             UPDATE files SET mtime=(id*7919)%1000;",
+        )
+        .unwrap();
+
+    for (label, sort, start, pages) in [
+        ("scroll", Sort::Relevance, 0, 10),
+        ("deep", Sort::Relevance, 4000, 5),
+        ("size", Sort::Largest, 0, 5),
+    ] {
+        let requests: Vec<_> = (0..pages)
+            .map(|i| SearchRequest {
+                limit: 80,
+                offset: start + i * 80,
+                sort,
+                ..request("report")
+            })
+            .collect();
+        let reference: Vec<_> = requests
+            .iter()
+            .map(|req| index.search_measured(req, false).unwrap().0)
+            .collect();
+        assert_eq!(reference[0].total, 10_000);
+        let mut first = Vec::new();
+        let mut next = Vec::new();
+        let mut rest = Vec::new();
+        let mut trace = Vec::new();
+        for round in 0..=11 {
+            // Invalidate once per traversal without changing any match.
+            index
+                .conn()
+                .execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES ('paging_bench',?1)",
+                    [round],
+                )
+                .unwrap();
+            let mut elapsed = Vec::new();
+            for (req, expected) in requests.iter().zip(&reference) {
+                let timer = Instant::now();
+                let (page, hit) = index.search_measured(req, true).unwrap();
+                elapsed.push(timer.elapsed().as_nanos());
+                assert!(!hit);
+                assert_eq!(page.total, expected.total);
+                assert_eq!(page.kind_counts, expected.kind_counts);
+                assert_eq!(page.hits, expected.hits);
+                assert_eq!(page.hits.len(), 80);
+            }
+            if round != 0 {
+                first.push(elapsed[0]);
+                next.push(elapsed[1]);
+                rest.extend_from_slice(&elapsed[1..]);
+                trace.push(elapsed.iter().sum::<u128>());
+            }
+        }
+        for (stage, mut samples) in [
+            ("first", first),
+            ("next", next),
+            ("follow", rest),
+            ("trace", trace),
+        ] {
+            samples.sort_unstable();
+            let n = samples.len();
+            println!(
+                "case={label} pages={pages} stage={stage} n={n} p50_us={:.1} p95_us={:.1}",
+                samples[n / 2] as f64 / 1000.0,
+                samples[(n * 95).div_ceil(100) - 1] as f64 / 1000.0,
+            );
+        }
+    }
+}

@@ -82,6 +82,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Ranked search pages / 排名分页 / 排名分頁**
+  **EN** Scrolling through keyword results can reuse the order of nearby matches. Lumen loads file details and text snippets only for the requested page. Index changes and changes to search filters invalidate that order for the new request.
+  **简** 连续翻看关键词搜索结果时，Lumen 可复用相邻页面的排名，只读取当前页的文件详情和正文片段。索引更新或筛选条件变化后，新请求不会沿用这段排名。
+  **繁** 連續瀏覽關鍵字搜尋結果時，Lumen 可沿用相鄰頁面的排名，只讀取目前頁面的檔案詳細資料與內文片段。索引更新或篩選條件變更後，新請求不會沿用這段排名。
+
 - **Document text extraction / 正文抽取 / 正文擷取**
   **EN** Lumen now cleans ASCII text byte by byte. For documents made up of common Latin letters, Han characters and punctuation, it skips Unicode normalization after checking the entire text. The 120,000-character limit still applies after composition and whitespace cleanup.
   **简** 纯 ASCII 正文改为按字节清理。全文检查确认只含常用拉丁字母、汉字和标点等字符时，跳过 Unicode 规范化。仍在合成字符、合并空白后按 12 万个字符截断。

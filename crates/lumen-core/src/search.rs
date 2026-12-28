@@ -776,7 +776,7 @@ impl Index {
         Ok(self.search_measured(req, true)?.0)
     }
 
-    /// For benchmarks and parity tests. The flag in the result reports an
+    /// For benchmarks and parity tests. The flag in the result reports a
     /// full page hit. A reused ranking still loads records and counts as a
     /// page miss. Bypassing the cache neither reads nor populates it.
     #[doc(hidden)]
@@ -1170,9 +1170,18 @@ fn ranked(
         ("", "")
     };
     let mut collect = cacheable && key.keep_range(offset, limit);
-    // "See all" uses the same ranking as the eight-row quick panel.
-    // Keep only IDs up to the main window size and defer all extra row reads.
-    let panel = cacheable && sort == Sort::Relevance && offset == 0 && limit <= 8;
+    // Keep a short run of IDs for scrolling. The quick panel still needs
+    // just enough for "See all". Only the requested rows are materialized.
+    let span = if !cacheable || limit > cache::MAIN_PAGE {
+        limit
+    } else if sort == Sort::Relevance && offset == 0 && limit <= 8 {
+        cache::MAIN_PAGE
+    } else if offset == 0 {
+        limit * 4
+    } else {
+        // Once the user is paging, amortize rescans over a longer run.
+        limit * 8
+    };
     let size = if collect { ", f.size" } else { "" };
     let sql = format!(
         "SELECT f.id, f.kind, {fields}{extra}{size} {}",
@@ -1181,7 +1190,9 @@ fn ranked(
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     // offset is untrusted. Never allocate from it. An overflowing window
     // is beyond the last possible page, but counts must still be exact.
-    let window = offset.checked_add(if panel { cache::MAIN_PAGE } else { limit });
+    let window = offset
+        .checked_add(span)
+        .or_else(|| offset.checked_add(limit));
     let mut total = 0i64;
     let mut rows = BinaryHeap::new();
     let mut candidates = Vec::new();
@@ -1277,8 +1288,8 @@ fn ranked(
         Vec::new()
     };
     let hits = records_by_id(conn, &ids[..ids.len().min(limit)])?;
-    let ordering = if panel && ids.len() > limit {
-        cache::Ranking::Prefix(ids.into_boxed_slice())
+    let ordering = if ids.len() > limit {
+        cache::Ranking::Window(ids.into_boxed_slice())
     } else {
         cache::Ranking::None
     };
@@ -1335,7 +1346,10 @@ fn records_by_id(conn: &rusqlite::Connection, ids: &[i64]) -> Result<Vec<FileRec
         return Ok(Vec::new());
     }
     let marks = vec!["?"; ids.len()].join(",");
-    let mut stmt = conn.prepare(&format!("SELECT {} FROM files f WHERE f.id IN ({marks})", FileRecord::COLS))?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {} FROM files f WHERE f.id IN ({marks})",
+        FileRecord::COLS
+    ))?;
     let mut by_id: std::collections::HashMap<i64, FileRecord> = stmt
         .query_map(rusqlite::params_from_iter(ids.iter()), FileRecord::from_row)?
         .filter_map(|r| r.ok())
