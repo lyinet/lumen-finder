@@ -431,7 +431,10 @@ pub(crate) const READER_CACHE_KIB: i64 = 32_768;
 pub(crate) const WRITER_CACHE_KIB: i64 = 8_192;
 // Sequential checks and counts have little page reuse. Keep them out of
 // the search connection's page cache and off its mutex.
-const BULK_READ_CACHE_KIB: i64 = 256;
+pub(crate) const BULK_READ_CACHE_KIB: i64 = 256;
+// Summaries retain their connection between refreshes. Keep a smaller
+// cache here without changing short-lived bulk reads or search.
+pub(crate) const SUMMARY_CACHE_KIB: i64 = 128;
 
 /// Why the on-disk cache was moved aside before a fresh index was created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -933,7 +936,7 @@ impl Index {
         let reader = match slot.as_mut() {
             Some(reader) => reader,
             None => {
-                let conn = open_bulk_reader(&self.path)?;
+                let conn = open_read_only(&self.path, SUMMARY_CACHE_KIB)?;
                 // Keep temporary grouping data in memory as on the main connection.
                 conn.pragma_update(None, "temp_store", "MEMORY")?;
                 slot.insert(SummaryReader {
@@ -1411,10 +1414,14 @@ fn prefetch_cold_pages(
 }
 
 pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
+    open_read_only(path, BULK_READ_CACHE_KIB)
+}
+
+fn open_read_only(path: &Path, cache_kib: i64) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("reading index ({})", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
-    conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
+    conn.pragma_update(None, "cache_size", -cache_kib)?;
     Ok(conn)
 }
 
@@ -2336,6 +2343,34 @@ mod startup_tests {
     }
 
     #[test]
+    fn overview_restores_the_summary_cache_after_success_and_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("overview.db")).unwrap();
+        let check_cache = || {
+            let slot = index.summary_reader.lock().unwrap();
+            let conn = &slot.as_ref().unwrap().conn;
+            let kib: i64 = conn
+                .query_row("PRAGMA cache_size", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(kib, -SUMMARY_CACHE_KIB);
+        };
+        index.overview().unwrap();
+        check_cache();
+        index.conn().execute_batch(
+            "INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+             VALUES ('/a','a','/','',-1,7,1,1,1,1,1)",
+        ).unwrap();
+        assert!(index.overview().is_err());
+        check_cache();
+        index
+            .conn()
+            .execute_batch("UPDATE files SET kind=0")
+            .unwrap();
+        assert_eq!(index.overview().unwrap().kinds[0].bytes, 7);
+        check_cache();
+    }
+
+    #[test]
     fn summaries_pin_the_revision_and_observe_commits_from_either_writer() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("summaries.db")).unwrap();
@@ -2345,7 +2380,7 @@ mod startup_tests {
         let value = index
             .memo("probe", |conn| {
                 let cache: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-                assert_eq!(cache, -BULK_READ_CACHE_KIB);
+                assert_eq!(cache, -SUMMARY_CACHE_KIB);
                 assert!(conn.is_readonly(rusqlite::DatabaseName::Main)?);
                 set_meta(&writer, "probe", 1)?;
                 read(conn)

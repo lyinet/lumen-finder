@@ -1,7 +1,7 @@
 //! The "where did all my stuff go" views: totals by kind, how scattered each
 //! kind is, recent activity, space hogs, forgotten files and duplicates.
 
-use crate::index::{now, FileRecord, Index};
+use crate::index::{now, FileRecord, Index, BULK_READ_CACHE_KIB, SUMMARY_CACHE_KIB};
 use crate::kind::Kind;
 use crate::version::Version;
 use anyhow::{Context, Result};
@@ -123,7 +123,14 @@ impl Index {
 
     fn overview_at(&self, at: i64) -> Result<Overview> {
         self.memo_until("overview", at, |conn| {
-            let (kinds, top_folders) = folder_stats(conn)?;
+            // The parent index can revisit many table pages when folders
+            // are interleaved. Restore the smaller target even on read errors.
+            conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
+            let folders = folder_stats(conn);
+            conn.pragma_update(None, "cache_size", -SUMMARY_CACHE_KIB)?;
+            // Lowering the target alone can leave the old pages resident.
+            conn.execute_batch("PRAGMA shrink_memory")?;
+            let (kinds, top_folders) = folders?;
 
             // Future dates enter the week at their timestamp. A file exactly
             // seven days old leaves it one second later. The same strict

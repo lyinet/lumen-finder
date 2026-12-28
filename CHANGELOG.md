@@ -115,6 +115,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Post-scan memory / 扫描后内存 / 掃描後記憶體**
+  **EN** After counting files by folder, Lumen releases unused database pages and keeps a smaller cache for the overview, smart collections and timeline. Search and indexing keep their existing cache sizes.
+  **简** 按目录统计文件后，Lumen 会释放闲置的数据库页，并为概览、智能合集和时间线保留较小的缓存。搜索和索引写入的缓存大小不变。
+  **繁** 按資料夾統計檔案後，Lumen 會釋放閒置的資料庫頁面，並為概覽、智慧型合集與時間軸保留較小的快取。搜尋和索引寫入的快取大小不變。
+
 - **Smart collection memory / 智能合集内存 / 智慧型合集記憶體**
   **EN** Smart collections reuse identical filename searches. On large indexes, counts use exact matches for short lists of English word endings to reduce peak memory while still finding words such as “numbers” for “number”.
   **简** 智能合集会复用相同的文件名候选查询。在大型索引中，如果英文词尾变化较少，统计时会逐个匹配这些词形，降低内存峰值。搜索“number”仍能找到“numbers”。

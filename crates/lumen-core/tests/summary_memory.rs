@@ -2,6 +2,7 @@
 //! cargo test --locked --release -j 1 -p lumen-core --test summary_memory -- --ignored --nocapture --test-threads=1
 //! Set LUMEN_SUMMARY_BODY=1 for text matches on every file, including name overlaps.
 //! Use LUMEN_SUMMARY_BODY=mixed to vary the final words of matching phrases.
+//! Set LUMEN_SUMMARY_INTERLEAVED=20 or 40 to scatter that many files per folder.
 
 mod common;
 use common::peak_kib;
@@ -10,7 +11,14 @@ use std::path::Path;
 use std::time::Instant;
 
 const DB: &str = "summaries.db";
-const PER_FOLDER: i64 = 20;
+
+fn folder_layout() -> (i64, bool) {
+    match std::env::var("LUMEN_SUMMARY_INTERLEAVED").as_deref() {
+        Ok("20") => (20, true),
+        Ok("40") => (40, true),
+        _ => (20, false),
+    }
+}
 
 #[test]
 fn overview_matches_sql_for_repeated_kinds_and_folder_ties() {
@@ -183,6 +191,7 @@ fn dense_text() -> bool {
 
 fn seed(path: &Path, n: i64) {
     let index = Index::open(path).unwrap();
+    let (per_folder, interleaved) = folder_layout();
     let files: Vec<_> = (0..n)
         .map(|i| {
             let (prefix, ext, kind) = if i % 2 == 0 {
@@ -190,10 +199,14 @@ fn seed(path: &Path, n: i64) {
             } else {
                 ("Screenshot", "png", Kind::Image)
             };
-            let parent = format!(
-                "/synthetic/Projects/资料/檔案/Archive-{:05}",
-                i / PER_FOLDER
-            );
+            let folder = if interleaved {
+                // Rotate each pass so every folder still has both file kinds.
+                let folders = n / per_folder;
+                (i % folders + i / folders) % folders
+            } else {
+                i / per_folder
+            };
+            let parent = format!("/synthetic/Projects/资料/檔案/Archive-{folder:05}");
             let name = format!("{prefix}-{i:06}.{ext}");
             // Twelve distinct local months, away from calendar boundaries.
             let mtime = 1_610_712_000 + (i % 12) * 30 * 86_400;
@@ -235,14 +248,21 @@ fn seed(path: &Path, n: i64) {
 fn measure(n: i64) {
     assert!(Path::new(DB).is_file());
     let index = Index::open(DB).unwrap();
+    // SAFETY: This sample runs in its own process. Exclude opening the
+    // index, but include the first allocation of the summary reader.
+    let warmup_start = unsafe {
+        rusqlite::ffi::sqlite3_memory_highwater(1);
+        rusqlite::ffi::sqlite3_memory_used()
+    };
     let start = Instant::now();
     let overview = index.overview().unwrap();
     let overview_us = start.elapsed().as_micros();
-    // SAFETY: These SQLite counters take no pointers. This sample runs in
-    // its own process, so resetting the global peak isolates this phase.
-    let sqlite_start = unsafe {
-        rusqlite::ffi::sqlite3_memory_highwater(1);
-        rusqlite::ffi::sqlite3_memory_used()
+    // SAFETY: Save the absolute peak before resetting it for collections.
+    let (overview_peak, sqlite_start) = unsafe {
+        (
+            rusqlite::ffi::sqlite3_memory_highwater(1),
+            rusqlite::ffi::sqlite3_memory_used(),
+        )
     };
     let collections_start = Instant::now();
     let collections = index.collections().unwrap();
@@ -261,15 +281,21 @@ fn measure(n: i64) {
     let timeline_us = timeline_start.elapsed().as_micros();
     let elapsed_us = overview_us + collections_us + timeline_us;
     let peak = peak_kib();
+    // SAFETY: No resets since the overview. Compare absolute high-water
+    // marks before subtracting the common pre-warm-up baseline.
+    let warmup_sqlite_bytes =
+        unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) }.max(overview_peak) - warmup_start;
+    let warmup_sqlite_retained = unsafe { rusqlite::ffi::sqlite3_memory_used() } - warmup_start;
 
     let bytes = n * (n + 1) / 2;
     assert_eq!(overview.kinds.len(), 2);
     assert_eq!(overview.kinds.iter().map(|k| k.bytes).sum::<i64>(), bytes);
+    let (per_folder, interleaved) = folder_layout();
     for kind in &overview.kinds {
-        assert_eq!((kind.files, kind.folders), (n / 2, n / PER_FOLDER));
+        assert_eq!((kind.files, kind.folders), (n / 2, n / per_folder));
     }
     assert_eq!(overview.top_folders.len(), 8);
-    assert!(overview.top_folders.iter().all(|f| f.files == PER_FOLDER));
+    assert!(overview.top_folders.iter().all(|f| f.files == per_folder));
     let body = dense_text();
     let stat = |id| collections.iter().find(|s| s.id == id).unwrap();
     let contracts = stat("contracts");
@@ -293,9 +319,11 @@ fn measure(n: i64) {
     assert_eq!(latest.len(), 1);
     assert_eq!(latest[0].month, months[0].month);
     println!(
-        "rows={n} body={body} overview_us={overview_us} collections_us={collections_us} timeline_us={timeline_us} \
+        "rows={n} body={body} per_folder={per_folder} interleaved={interleaved} \
+         overview_us={overview_us} collections_us={collections_us} timeline_us={timeline_us} \
          warmup_us={elapsed_us} collections_sqlite_bytes={collections_sqlite_bytes} \
-         collections_sqlite_retained={collections_sqlite_retained} before_kib={before_kib} peak_kib={peak}"
+         collections_sqlite_retained={collections_sqlite_retained} before_kib={before_kib} peak_kib={peak} \
+         warmup_sqlite_bytes={warmup_sqlite_bytes} warmup_sqlite_retained={warmup_sqlite_retained}"
     );
 }
 
