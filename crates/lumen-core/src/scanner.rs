@@ -1208,7 +1208,18 @@ pub(crate) fn apply_paths(
         if i != 0 && i % LIVE_BATCH == 0 {
             flush_live(conn, &mut changes, filter, &mut counts)?;
         }
-        let p: std::borrow::Cow<'_, Path> = if roots.iter().any(|r| p.starts_with(r)) {
+        // ASCII paths cannot change spelling, so select their root once and
+        // skip the normalization-insensitive directory lookup below.
+        let direct_root = if p.to_str().is_some_and(|s| s.is_ascii()) {
+            roots
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| p.starts_with(r))
+                .max_by_key(|(_, r)| r.as_os_str().len())
+        } else {
+            None
+        };
+        let p: std::borrow::Cow<'_, Path> = if direct_root.is_some() {
             std::borrow::Cow::Borrowed(p)
         } else {
             let targets = targets.get_or_insert_with(|| {
@@ -1225,14 +1236,19 @@ pub(crate) fn apply_paths(
             as_under_root(p, roots, targets)
         };
         let p = p.as_ref();
-        let spelled = spell_as_listed(p, roots, &mut listings);
+        let spelled = if direct_root.is_some() {
+            Spelled { path: p.to_path_buf(), missing: 0, stale: Vec::new() }
+        } else {
+            spell_as_listed(p, roots, &mut listings)
+        };
         let p = &spelled.path;
-        let Some((root_index, root)) = roots
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| p.starts_with(r))
-            .max_by_key(|(_, r)| r.as_os_str().len())
-        else {
+        let Some((root_index, root)) = direct_root.or_else(|| {
+            roots
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| p.starts_with(r))
+                .max_by_key(|(_, r)| r.as_os_str().len())
+        }) else {
             continue;
         };
         let allowed = p.parent().map_or_else(
