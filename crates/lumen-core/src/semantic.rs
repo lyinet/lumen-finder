@@ -363,12 +363,12 @@ fn cached_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
     debug_assert!(blobs.iter().all(|blob| blob.len() == query.len() + 4));
     #[cfg(target_arch = "x86_64")]
     if blobs.len() == DOT_ROWS && std::is_x86_feature_detected!("avx2") {
-        #[target_feature(enable = "avx2")]
-        fn avx2(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
-            block_dots(blobs, query)
+        if std::is_x86_feature_detected!("avx512f") {
+            // SAFETY: the runtime check above guarantees AVX-512F support.
+            return unsafe { avx512_dots(blobs, query) };
         }
         // SAFETY: the runtime check above guarantees AVX2 support.
-        return unsafe { avx2(blobs, query) };
+        return unsafe { avx2_dots(blobs, query) };
     }
     portable_dots(blobs, query)
 }
@@ -392,8 +392,60 @@ fn portable_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
     sums
 }
 
-// Expose the same independent sums to the compiler on both paths. Split
-// the unaligned payload into words once per row, outside the hot loop.
+// Transpose one tile in registers. Each unpack doubles the number of
+// rows represented in a lane, leaving the columns in dimension order.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_tile(tile: [[u8; 16]; DOT_ROWS]) -> [std::arch::x86_64::__m128i; 16] {
+    use std::arch::x86_64::*;
+    // SAFETY: by-value conversion of initialized 16-byte rows. Every bit
+    // pattern is valid for __m128i, and no pointer is reinterpreted.
+    let mut lanes: [__m128i; 16] = unsafe { std::mem::transmute(tile) };
+    macro_rules! unpack {
+        ($stride:expr, $lo:ident, $hi:ident) => {{
+            let input = lanes;
+            for (j, pair) in lanes.chunks_exact_mut(2).enumerate() {
+                // Pair the two halves of each group of 2 * stride rows.
+                let k = j + (j / $stride) * $stride;
+                pair[0] = $lo(input[k], input[k + $stride]);
+                pair[1] = $hi(input[k], input[k + $stride]);
+            }
+        }};
+    }
+    unpack!(1, _mm_unpacklo_epi8, _mm_unpackhi_epi8);
+    unpack!(2, _mm_unpacklo_epi16, _mm_unpackhi_epi16);
+    unpack!(4, _mm_unpacklo_epi32, _mm_unpackhi_epi32);
+    unpack!(8, _mm_unpacklo_epi64, _mm_unpackhi_epi64);
+    lanes
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn avx2_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
+    block_dots(blobs, query)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+fn avx512_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
+    use std::arch::x86_64::*;
+    let words: [_; DOT_ROWS] = std::array::from_fn(|row| blobs[row][4..].as_chunks::<16>().0);
+    let (chunks, tail) = query.as_chunks::<16>();
+    let mut acc = _mm512_setzero_ps();
+    for (i, xs) in chunks.iter().enumerate() {
+        let cols = transpose_tile(std::array::from_fn(|row| words[row][i]));
+        for (&x, bytes) in xs.iter().zip(cols) {
+            let values = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(bytes));
+            acc = _mm512_add_ps(acc, _mm512_mul_ps(values, _mm512_set1_ps(x)));
+        }
+    }
+    // SAFETY: one initialized 16-lane float vector in row order.
+    let sums = unsafe { std::mem::transmute::<__m512, [f32; DOT_ROWS]>(acc) };
+    finish_dots(sums, blobs, tail)
+}
+
+// The AVX2 and portable paths split each unaligned row into four-byte words.
 #[inline(always)]
 fn block_dots<const N: usize>(blobs: &[&[u8]], query: &[f32]) -> [f32; N] {
     debug_assert_eq!(blobs.len(), N);
@@ -411,7 +463,11 @@ fn block_dots<const N: usize>(blobs: &[&[u8]], query: &[f32]) -> [f32; N] {
             }
         }
     }
-    let tail = chunks.remainder();
+    finish_dots(sums, blobs, chunks.remainder())
+}
+
+#[inline(always)]
+fn finish_dots<const N: usize>(mut sums: [f32; N], blobs: &[&[u8]], tail: &[f32]) -> [f32; N] {
     for (sum, blob) in sums.iter_mut().zip(blobs) {
         for (&b, &x) in blob[blob.len() - tail.len()..].iter().zip(tail) {
             *sum += b as i8 as f32 * x;
@@ -1232,7 +1288,9 @@ mod tests {
 
     #[test]
     fn cached_dots_preserve_every_scalar_bit_in_full_and_partial_blocks() {
-        for dims in [0, 1, 2, 3, 4, 5, 8, 17, 510, 512, 1024, 1027] {
+        for dims in [
+            0, 1, 2, 3, 4, 5, 8, 15, 16, 17, 31, 32, 33, 510, 512, 1024, 1027,
+        ] {
             let q: Vec<_> = (0..dims).map(|i| (i % 29) as f32 / 17.0 - 0.8).collect();
             let bytes: [_; DOT_ROWS] = std::array::from_fn(|row| {
                 let mut blob = ((row + 1) as f32 / 127.0).to_le_bytes().to_vec();
@@ -1242,7 +1300,14 @@ mod tests {
             let blobs = bytes.each_ref().map(Vec::as_slice);
             for n in 0..=DOT_ROWS {
                 let dots = cached_dots(&blobs[..n], &q);
-                // Exercise the fallback even when this host selects AVX2.
+                // Exercise AVX2 separately on hosts that select AVX-512F.
+                #[cfg(target_arch = "x86_64")]
+                if n == DOT_ROWS && std::is_x86_feature_detected!("avx2") {
+                    // SAFETY: AVX2 was detected above.
+                    let narrow = unsafe { avx2_dots(&blobs, &q) };
+                    assert_eq!(narrow.map(f32::to_bits), dots.map(f32::to_bits));
+                }
+                // Always exercise the portable fallback.
                 let portable = portable_dots(&blobs[..n], &q);
                 for row in 0..DOT_ROWS {
                     let expected = if row < n {
@@ -1291,18 +1356,33 @@ mod tests {
             db.execute("INSERT INTO files VALUES (?1,'a','','/docs',?1)", [id])
                 .unwrap();
         }
+        // Two full 16-row batches plus a tail, with a per-vector scale
+        // and three dimensions beyond the last 16-byte tile.
+        for id in 85..=120 {
+            let mut blob = (0.01 + (id % 3) as f32 * 0.001).to_le_bytes().to_vec();
+            blob.extend((0..35).map(|i| ((id + i) % 23) as u8));
+            db.execute("INSERT INTO vectors VALUES (?1, 0, ?2)", params![id, blob])
+                .unwrap();
+            db.execute("INSERT INTO files VALUES (?1,'b','','/docs',?1)", [id])
+                .unwrap();
+        }
         let bytes = db
             .query_row("SELECT sum(length(vec)) FROM vectors", [], |r| r.get(0))
             .unwrap();
-        let cached = load_rows(&db, "vectors", 84, bytes, 16384)
+        let cached = load_rows(&db, "vectors", 120, bytes, 16384)
             .unwrap()
             .unwrap();
         // IDs 3, 6 and 9 reuse six bytes each. ID 10 reuses ID 7's seven.
         assert_eq!(cached.vectors.len(), bytes as usize - 3 * 6 - 7);
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
         // Exclude the first occurrences (1, 2 and 8), but keep repeats.
-        let subset = (3..=84).filter(|&id| id != 8 && id % 5 != 0).collect();
-        for zh in [Some(vec![0.0, 1.0]), Some(vec![0.6, 0.0, 0.8]), None] {
+        let subset = (3..=120).filter(|&id| id != 8 && id % 5 != 0).collect();
+        for zh in [
+            Some(vec![0.0, 1.0]),
+            Some(vec![0.6, 0.0, 0.8]),
+            Some(vec![1.0 / 6.0; 35]),
+            None,
+        ] {
             let queries = [zh, Some(vec![0.8, -0.6])];
             for (allowed, own) in [
                 (None, Model::En),
@@ -1310,7 +1390,7 @@ mod tests {
                 (None, Model::Zh),
                 (Some(&subset), Model::Zh),
             ] {
-                for limit in [1, 10, 84] {
+                for limit in [1, 10, 120] {
                     let run = |packed| {
                         let mut scores = Scorer {
                             words: &words,
