@@ -1403,9 +1403,12 @@ fn copy_plain_prefix<'a>(
     s: &'a str,
     mut left: usize,
 ) -> Option<(&'a str, usize)> {
+    use unicode_normalization::char::compose;
+
     let mut start = 0;
     let mut space = out.is_empty() || out.ends_with(' ');
-    for (i, c) in s.char_indices() {
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
         if let Some(separator) = plain_separator(c) {
             // A following starter confirms the last slot cannot change.
             if left == 0 {
@@ -1433,19 +1436,25 @@ fn copy_plain_prefix<'a>(
             out.push_str(&s[start..i]);
             return (left != 0).then_some((&s[i..], left));
         }
-        // A directly composed pair is always followed by a plain starter
-        // or EOF, so the pending slice here contains at least one scalar.
+        // A direct composition always leaves a plain starter or EOF next,
+        // so the pending slice here contains at least one scalar.
         let (base_start, base) = s[..i].char_indices().next_back().unwrap();
         out.push_str(&s[start..base_start]);
-        let end = i + c.len_utf8();
-        // A second mark may reorder the first. Only commit a pair at
-        // a known starter boundary or the end of the input.
-        if s[end..].chars().next().is_none_or(plain_char) {
-            if let Some(joined) = unicode_normalization::char::compose(base, c) {
-                out.push(joined);
-                start = end;
-                continue;
+        // Another mark may reorder the first. Check the boundary before
+        // composing, including after an optional Hangul final consonant.
+        let mut following = chars.as_str().chars();
+        let joined = match following.next() {
+            Some(t @ '\u{11a8}'..='\u{11c2}') if following.next().is_none_or(plain_char) => {
+                chars.next();
+                compose(base, c).and_then(|lv| compose(lv, t))
             }
+            next if next.is_none_or(plain_char) => compose(base, c),
+            _ => None,
+        };
+        if let Some(joined) = joined {
+            out.push(joined);
+            start = chars.offset();
+            continue;
         }
         return Some((&s[base_start..], left + 1));
     }
@@ -1475,33 +1484,36 @@ fn append_normalized(out: &mut String, rest: &str, left: usize) {
     }
 }
 
-// Every scalar in these ranges is NFC_Quick_Check=Yes with combining class 0.
+// Every recognized scalar is NFC_Quick_Check=Yes with combining class 0.
 fn plain_char(c: char) -> bool {
-    // Check the most frequent ranges before the remaining punctuation and scripts.
-    if c <= '\u{ff}' || ('\u{4e00}'..='\u{9fff}').contains(&c) {
-        return true;
-    }
-    matches!(
-        c,
-        '\u{200c}'..='\u{2027}' // Join controls, direction marks, dashes and quotes
-        | '\u{3000}'..='\u{301f}' // Ideographic space and punctuation
-        | '\u{3041}'..='\u{3096}' | '\u{309b}'..='\u{30ff}' // Kana, except combining marks
-        | '\u{3400}'..='\u{4dbf}' // Han extension A
-        | '\u{ac00}'..='\u{d7a3}' // Hangul syllables, excluding Jamo
-        | '\u{ff01}'..='\u{ff5e}' // Fullwidth ASCII
-        | '\u{1f300}'..='\u{1faff}' // Pictographs
-    )
+    plain_separator(c).is_some()
 }
 
-// None requires normalization. Above Latin-1 the only separator in
-// the plain ranges is the ideographic space.
+// None requires normalization. Check frequent ranges first.
+#[inline]
 fn plain_separator(c: char) -> Option<bool> {
-    if c <= '\u{ff}' {
-        Some(clean_latin1(c) == ' ')
-    } else if plain_char(c) {
-        Some(c == '\u{3000}')
-    } else {
-        None
+    // Send combining diacritics straight to the composition path.
+    if c < '\u{388}' {
+        return (c <= '\u{2ff}').then_some(clean_latin1(c) == ' ');
+    }
+    // Kana and Han (excluding U+3099 and U+309A), then Hangul syllables.
+    if ('\u{309b}'..='\u{9fff}').contains(&c) || ('\u{ac00}'..='\u{d7a3}').contains(&c) {
+        return Some(false);
+    }
+    match c {
+        '\u{2002}'..='\u{200a}' | '\u{2028}'..='\u{2029}' | '\u{202f}' | '\u{205f}'
+        | '\u{3000}' | '\u{fffd}' => Some(true),
+        '\u{388}'..='\u{482}' // Greek and Cyrillic
+        | '\u{1100}'..='\u{1112}' // Leading Hangul consonants
+        | '\u{1e00}'..='\u{1eff}' // Latin Extended Additional
+        | '\u{200b}'..='\u{2027}' // Join controls, direction marks, dashes and quotes
+        | '\u{2600}'..='\u{27bf}' // Symbols and dingbats
+        | '\u{3001}'..='\u{3029}' // Ideographic punctuation
+        | '\u{3030}'..='\u{3096}' // Kana, excluding combining marks
+        | '\u{fe00}'..='\u{fe0f}' // Variation selectors
+        | '\u{ff01}'..='\u{ff5e}' // Fullwidth ASCII
+        | '\u{1f300}'..='\u{1faff}' => Some(false), // Pictographs
+        _ => None,
     }
 }
 
@@ -1572,6 +1584,18 @@ mod tests {
     }
 
     #[test]
+    fn decomposed_hangul_syllables_stay_in_the_copy_loop() {
+        use unicode_normalization::UnicodeNormalization;
+
+        // Each group starts with an LV syllable, followed by all 27 finals.
+        let expected: String = ('\u{ac00}'..='\u{d7a3}').collect();
+        let input: String = expected.nfd().collect();
+        let mut out = String::new();
+        assert_eq!(copy_plain_prefix(&mut out, &input, MAX_TEXT_CHARS), None);
+        assert_eq!(out, expected);
+    }
+
+    #[test]
     fn copied_runs_match_full_nfc_and_whitespace_cleanup() {
         use unicode_normalization::UnicodeNormalization;
 
@@ -1600,6 +1624,12 @@ mod tests {
             "\u{fb1d}",
             "\u{2028}",
             "\u{1100}\u{1161}\u{11a8}",
+            "\u{1100}",
+            "\u{1161}",
+            "\u{1112}\u{1175}\u{11c2}",
+            "ŁộΏЙ",
+            "\u{2009}\u{202f}\u{205f}",
+            "✈\u{fe0f}",
             "🧑\u{200d}💻",
             "  \t  ",
         ];

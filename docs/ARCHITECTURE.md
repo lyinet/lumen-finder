@@ -166,6 +166,12 @@ watcher.
 
 **繁** 讀取器成段複製已符合 NFC 且不會與前一個字元組合的文字。遇到組合標記時，即使前一個起始字元已經占用 12 萬字元額度的最後一位，也會保留它參與組合。讀取器可以直接合併一對字元，或正規化短片段後從確定的起始字元繼續複製。若緊接著沒有適合複製的連續文字，就以串流方式處理剩餘部分。字元數在組合字元、合併分隔符號之後計算，最後才去掉末尾空格。
 
+**EN** For decomposed Korean, the reader combines a leading consonant and a vowel, then checks for a final consonant. It commits the syllable only at the end of the input or before a known starter. If another mark follows, the full sequence goes through NFC normalization. A test checks this path for all 11,172 modern Hangul syllables.
+
+**简** 读取分解形式的韩文时，读取器先合并初声和元音，再检查是否有收音。只有到达文末或确认下一个字符是新的起始字符时，才写入合成的音节。若后面还有组合标记，就对整个序列做 NFC 规范化。测试覆盖全部 11,172 个现代韩文音节。
+
+**繁** 讀取分解形式的韓文時，讀取器先合併初聲和母音，再檢查是否有收音。只有到達文末或確認下一個字元是新的起始字元時，才寫入合成的音節。若後面還有組合標記，就對整個序列做 NFC 正規化。測試涵蓋全部 11,172 個現代韓文音節。
+
 ### Office text extraction · Office 正文抽取 · Office 內文擷取
 
 | Format / 格式 | Extensions / 扩展名 / 副檔名 |
