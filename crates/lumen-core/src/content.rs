@@ -962,7 +962,16 @@ fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String
         } else if SHARED_STRINGS && s.starts_with("</t>") {
             // Adjacent Excel strings use </t></si><si><t>. Formatting runs
             // inside one item use </t></r><r><t> without a word boundary.
+            if let Some(next) = s.strip_prefix("</t></si><si><t>") {
+                out.push('\n');
+                s = next;
+                continue;
+            }
             let tail = &s[4..];
+            if let Some(next) = tail.strip_prefix("</r><r><t>") {
+                s = next;
+                continue;
+            }
             let tail = tail.strip_prefix("</r>").unwrap_or(tail);
             let next = if let Some(next) = tail.strip_prefix("</si>") {
                 out.push('\n');
@@ -974,10 +983,13 @@ fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String
             s = next.strip_prefix("<t>").unwrap_or(next);
             continue;
         } else if s.starts_with("<!--") {
-            let Some((_, tail)) = s.split_once("-->") else {
+            // A '>' inside a comment only closes it after two dashes.
+            let Some(end) = memchr::memchr_iter(b'>', s.as_bytes())
+                .find(|&end| s.as_bytes()[..end].ends_with(b"--"))
+            else {
                 return;
             };
-            s = tail;
+            s = &s[end + 1..];
             continue;
         } else if s
             .as_bytes()
@@ -1002,13 +1014,18 @@ fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String
                 _ => None,
             };
             if let Some(end) = end {
-                let Some(close) = s
-                    .match_indices('<')
-                    .map(|(i, _)| &s[i..])
+                let Some(close) = memchr::memchr_iter(b'<', &s.as_bytes()[1..])
+                    .map(|i| &s[i + 1..])
                     .find(|tail| starts_with_ignore_ascii_case(tail, end.as_bytes()))
                 else {
                     return;
                 };
+                // Exact closing tags add no separator. Leave longer names
+                // and incomplete tags to the regular parser.
+                if close.as_bytes().get(end.len()) == Some(&b'>') {
+                    s = &close[end.len() + 1..];
+                    continue;
+                }
                 s = close;
             }
             if !no_more_closers {
@@ -1046,14 +1063,21 @@ fn tag_separator(tag: &str) -> Option<char> {
     let local = name.rsplit(|&b| b == b':').next()?;
     // All separator names are at most three ASCII bytes. Avoid allocating
     // a lowercase string for every opening and closing tag.
+    if let [one] = local {
+        return match one.to_ascii_lowercase() {
+            b'p' if tag.starts_with('/') => Some('\n'),
+            b'c' | b's' => Some(' '),
+            _ => None,
+        };
+    }
     let mut buf = [0; 3];
     let key = buf.get_mut(..local.len())?;
     key.copy_from_slice(local);
     key.make_ascii_lowercase();
     match (&*key, tag.starts_with('/')) {
-        (b"p" | b"div" | b"li" | b"tr" | b"h1" | b"h2" | b"h3" | b"h4", true)
+        (b"div" | b"li" | b"tr" | b"h1" | b"h2" | b"h3" | b"h4", true)
         | (b"si" | b"br" | b"td" | b"row", true) => Some('\n'),
-        (b"br" | b"tab" | b"c" | b"s", _) => Some(' '),
+        (b"br" | b"tab", _) => Some(' '),
         _ => None,
     }
 }
@@ -2036,11 +2060,12 @@ mod tests {
         for (xml, expected) in [
             (
                 concat!(
-                    "<sst><si><t>甲&amp;乙</t></si><si><r><t>co</t></r><r><t>st</t></r></si>",
+                    "<sst><si><t>甲&amp;乙</t></si><si><t>丙</t></si>",
+                    "<si><r><t>co</t></r><r><t>st</t></r></si>",
                     "<si><r><t xml:space='preserve'> A </t></r><r><rPr/><t>&#x5E74;</t></r></si>",
                     "<!-- </t></si> --><x:si><x:t>報</x:t></x:si></sst>"
                 ),
-                "甲&乙\ncost\n A 年\n報\n",
+                "甲&乙\n丙\ncost\n A 年\n報\n",
             ),
             (
                 "<w:r><w:t>co</w:t></w:r><a:r><a:t>st</a:t></a:r><w:tab/><w:t xml:space='preserve'> 1</w:t>",

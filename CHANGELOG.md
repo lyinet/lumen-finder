@@ -46,6 +46,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。
   **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
+- **HTML and Excel text extraction / HTML 与 Excel 正文抽取 / HTML 與 Excel 內文擷取**
+  **EN** Lumen extracts text faster from saved web pages with comments, scripts or styles and from Excel worksheets with many plain inline cells. Formatting changes within a cell still keep words together.
+  **简** 对于含有注释、脚本或样式的网页文件，以及包含大量普通内联文本单元格的 Excel 工作表，Lumen 能更快地抽取正文。单元格内的格式变化仍不会拆开单词。
+  **繁** 對於含有註解、指令碼或樣式的網頁檔案，以及含有大量一般內嵌文字儲存格的 Excel 工作表，Lumen 能更快地擷取內文。儲存格內的格式變化仍不會拆開單字。
+
 - **Excel shared strings / Excel 共享字符串 / Excel 共用字串**
   **EN** Lumen extracts text faster from Excel workbooks with many distinct shared strings. Formatting changes within a string keep words together, and separate entries stay distinct.
   **简** 对于含有大量不同共享字符串的 Excel 工作簿，Lumen 能更快地抽取正文。同一条文本中的格式变化不会拆开单词，不同条目之间仍保留分隔。

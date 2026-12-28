@@ -134,6 +134,14 @@ fn next_inline_tag(xml: &[u8]) -> Option<usize> {
     None
 }
 
+// Match the entire single-value cell before writing anything. An entity
+// or a different closing tag leaves the original input for the run parser.
+fn plain_inline_cell(tag: &[u8]) -> Option<(&[u8], &[u8])> {
+    let text = tag.strip_prefix(b"<is><t>")?;
+    let (value, rest) = text.split_at(memchr2(b'<', b'&', text)?);
+    Some((value, rest.strip_prefix(b"</t></is>")?))
+}
+
 // A bare <r> groups text without changing its value or spacing. Commit
 // nothing until the entire text element is known to be plain.
 fn append_plain_text<'a>(tag: &'a [u8], out: &mut String) -> Option<&'a [u8]> {
@@ -143,7 +151,12 @@ fn append_plain_text<'a>(tag: &'a [u8], out: &mut String) -> Option<&'a [u8]> {
         .or_else(|| tag.strip_prefix(br#"<t xml:space="preserve">"#))?;
     // A plain value ends at the first '<'. Only an '&' before it needs
     // the entity decoder.
-    let first = memchr2(b'<', b'&', text)?;
+    // Rich text often changes formatting after just one character.
+    let first = match text {
+        [b'<' | b'&', ..] => 0,
+        [_, b'<' | b'&', ..] => 1,
+        _ => memchr2(b'<', b'&', text)?,
+    };
     let escaped = text[first] == b'&';
     let end = if escaped {
         first + memchr(b'<', &text[first..])?
@@ -152,11 +165,10 @@ fn append_plain_text<'a>(tag: &'a [u8], out: &mut String) -> Option<&'a [u8]> {
     };
     let (value, rest) = text.split_at(end);
     let tail = rest.strip_prefix(b"</t>")?;
-    let value = decode(value);
     if escaped {
-        append_markup(&value, out);
+        append_markup(&decode(value), out);
     } else {
-        out.push_str(&value);
+        out.push_str(&decode(value));
     }
     Some(tail.strip_prefix(b"</r>").unwrap_or(tail))
 }
@@ -197,6 +209,14 @@ fn append_worksheet(mut xml: &[u8], out: &mut String) {
         next_inline_tag(xml)
     } {
         let (before, tag) = xml.split_at(start);
+        if !inline {
+            if let Some((value, tail)) = plain_inline_cell(tag) {
+                out.push(' ');
+                out.push_str(&decode(value));
+                xml = tail;
+                continue;
+            }
+        }
         if text {
             append_markup(&decode(before), out);
         } else if !phonetic {

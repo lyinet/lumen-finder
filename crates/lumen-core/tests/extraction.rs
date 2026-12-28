@@ -32,6 +32,17 @@ fn markup_preserves_text_boundaries_and_malformed_input() {
             "ABC",
         ),
         (
+            "A<!-- x > y -> 旧 -->B<script>if (a < b) f()</ScRiPt>C<style>p {}</STYLE>D",
+            "ABCD",
+        ),
+        (
+            "甲<script>skip</script:p>乙<style>skip</style >丙",
+            "甲 乙丙",
+        ),
+        ("A<x:C>B</x:C>C<S>D</s>E<x:P>F</x:P>G", "A B C D EF G"),
+        ("a<style>hidden</style", "a</style"),
+        ("a<!-- x > y -> still hidden", "a"),
+        (
             "a < b &amp; c &#X4E2D; &中文; &#xD800;",
             "a < b & c 中 &中文; &#xD800;",
         ),
@@ -348,6 +359,14 @@ fn extraction_throughput() {
             "预算 & costs ",
         ),
         (
+            "html_tags",
+            "html",
+            12,
+            1000,
+            "<article><h1>報告</h1><div id='main'><p>one&nbsp;<a href='x'>link</a></p><br/><span>two</span></div></article>",
+            "報告 one link two ",
+        ),
+        (
             "docx",
             "docx",
             12,
@@ -617,6 +636,24 @@ fn worksheet_keeps_spaces_and_entities_across_formatted_runs() {
 }
 
 #[test]
+fn inline_values_resume_at_entities_runs_and_incomplete_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.xlsx");
+    let rows = concat!(
+        "<c t='inlineStr'><is><t>甲</t></is></c><is><t></t></is>",
+        "<is><t>&amp;A</t></is><is><t>B&#38;C</t></is>",
+        "<is><t>co</t><r><t>s</t></r><r><t>t</t></r><rPh><t>skip</t></rPh></is>",
+        "<is><t>pre<!-- hidden -->fix</t></is><is><t><![CDATA[<&>]]></t></is>",
+        "<v>123</v><x:is><x:t>乙</x:t></x:is><is><t>last</t></is><is><t>unfinished"
+    );
+    fs::write(&path, archive(&[("xl/worksheets/sheet1.xml", rows)])).unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("甲 &A B&C cost prefix <&> 乙 last")
+    );
+}
+
+#[test]
 fn inline_cells_keep_boundaries_across_plain_and_rich_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runs.xltx");
@@ -764,6 +801,11 @@ fn mixed_worksheet_throughput() {
         ("rich_shared", shared.repeat(1500), String::new()),
         ("rich_plain", plain.repeat(1500), "預算 ".repeat(1500)),
         ("rich_dense", header.repeat(1500), "Q1 ".repeat(1500)),
+        (
+            "inline_mixed",
+            r#"<row><c r="A1" t="inlineStr" s="3"><is><t>January</t></is></c><c t="inlineStr"><is><t>R&amp;D</t></is></c><c><is><t>年</t><r><t>報</t></r></is></c></row>"#.repeat(500),
+            "January R&D 年報 ".repeat(500),
+        ),
         (
             "preserve",
             r#"<row><c t="inlineStr"><is><t xml:space="preserve"> 年報 </t></is></c></row>"#.repeat(1500),
