@@ -19,9 +19,9 @@ All notable changes to Lumen are documented here. This project follows the struc
 ### Changed · 变更
 
 - **Smart collection refresh**
-  **EN** On larger indexes, Lumen uses file name and document text indexes to refresh built-in smart collections faster. Each file counts once even when both its name and text match.
-  **简** 索引较大时，Lumen 利用文件名和正文索引加快内置智能合集刷新。文件名和正文同时命中时，同一文件只统计一次。
-  **繁** 索引較大時，Lumen 利用檔名和內文索引加快內建智慧型合集重新整理的速度。檔名和內文同時符合條件時，同一檔案只統計一次。
+  **EN** Lumen uses less temporary memory when refreshing built-in smart collections on large indexes. Files that match both by name and by text still count once.
+  **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。
+  **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
 - **Excel text extraction**
   **EN** After a rich text cell, Lumen can again skip long runs of shared string references without decoding them. It still finds later inline text and keeps rich text in reading order.

@@ -63,7 +63,7 @@ pub struct CollectionStat {
 impl Rule {
     // A LIKE match must contain each literal run. Use one run per pattern
     // as a candidate, then let LIKE check prefixes, wildcards and case.
-    fn candidate_files(&self, body: Option<&str>, args: &mut Vec<Value>) -> String {
+    fn candidate_files(&self, args: &mut Vec<Value>) -> String {
         let mut long = Vec::new();
         let mut short = Vec::new();
         let mut sources = Vec::new();
@@ -82,7 +82,17 @@ impl Rule {
                 args.push(Value::Text((*pattern).into()));
                 continue;
             };
-            terms.push(format!("\"{}\"", literal.replace('"', "\"\"")));
+            // Long trigram phrases open a posting list for every overlapping
+            // triple. Probe only the two ends, then check the full LIKE below.
+            let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+            let term = if literal.chars().count() >= 6 {
+                let prefix = &literal[..literal.char_indices().nth(3).unwrap().0];
+                let suffix = &literal[literal.char_indices().rev().nth(2).unwrap().0..];
+                format!("({} AND {})", quote(prefix), quote(suffix))
+            } else {
+                quote(literal)
+            };
+            terms.push(term);
         }
         for (table, terms) in [("files_fts", long), ("files_cjk", short)] {
             if !terms.is_empty() {
@@ -92,11 +102,7 @@ impl Rule {
                 args.push(Value::Text(format!("name : ({})", terms.join(" OR "))));
             }
         }
-        if let Some(expr) = body {
-            sources.push("SELECT rowid AS id FROM content_fts WHERE content_fts MATCH ?".into());
-            args.push(Value::Text(expr.into()));
-        }
-        // Merge sorted rowids, counting a name/body match only once. LIMIT -1
+        // A name may match both indexes. Merge sorted rowids once. LIMIT -1
         // keeps SQLite from discarding the ordering inside the join.
         format!(
             "({} ORDER BY 1 LIMIT -1) hits CROSS JOIN files f ON f.id = hits.id",
@@ -117,20 +123,53 @@ impl Rule {
         (!expr.is_empty()).then_some(expr)
     }
 
-    fn filter(&self, body: Option<String>, args: &mut Vec<Value>) -> String {
+    fn kind_filter(&self) -> String {
         let kinds = self
             .kinds
             .iter()
             .map(|k| k.as_i64().to_string())
             .collect::<Vec<_>>()
             .join(",");
-        let mut ors = vec!["f.name LIKE ?"; self.names.len()];
-        args.extend(self.names.iter().map(|n| Value::Text((*n).into())));
+        format!("f.kind IN ({kinds})")
+    }
+
+    fn name_filter(&self, args: &mut Vec<Value>) -> String {
+        // Number the parameters so both summary branches can reuse them.
+        self.names
+            .iter()
+            .map(|pattern| {
+                args.push(Value::Text((*pattern).into()));
+                format!("f.name LIKE ?{}", args.len())
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    }
+
+    fn filter(&self, body: Option<String>, args: &mut Vec<Value>) -> String {
+        let mut matches = self.name_filter(args);
         if let Some(expr) = body {
-            ors.push("f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)");
+            matches
+                .push_str(" OR f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)");
             args.push(Value::Text(expr));
         }
-        format!("f.kind IN ({kinds}) AND ({})", ors.join(" OR "))
+        format!("{} AND ({matches})", self.kind_filter())
+    }
+
+    // Stream disjoint sets into the aggregate. An IN subquery would build
+    // a second copy of every matching body rowid in the summary reader.
+    fn summary_rows(&self, from: &str, body: Option<String>, args: &mut Vec<Value>) -> String {
+        let kinds = self.kind_filter();
+        let names = self.name_filter(args);
+        let mut sql = format!("SELECT f.size, f.mtime FROM {from} WHERE {kinds} AND ({names})");
+        if let Some(expr) = body {
+            args.push(Value::Text(expr));
+            sql.push_str(&format!(
+                " UNION ALL SELECT f.size, f.mtime FROM content_fts
+                  CROSS JOIN files f ON f.id = content_fts.rowid
+                  WHERE content_fts MATCH ? AND {kinds} AND NOT ({names})"
+            ));
+        }
+        sql
     }
 }
 
@@ -164,20 +203,24 @@ impl Index {
             let mut out = Vec::with_capacity(RULES.len());
             for r in RULES {
                 let candidates: i64 = r.kinds.iter().map(|&k| counts[k as usize]).sum();
+                if candidates == 0 {
+                    out.push(CollectionStat { id: r.id, files: 0, bytes: 0, latest: 0 });
+                    continue;
+                }
                 let body = r.content_match(content);
                 let mut args = Vec::new();
                 let from = if candidates <= total / 10 {
                     "files f".to_owned()
                 } else if indexed {
-                    r.candidate_files(body.as_deref(), &mut args)
+                    r.candidate_files(&mut args)
                 } else {
                     "files f NOT INDEXED".to_owned()
                 };
-                let w = r.filter(body, &mut args);
+                let rows = r.summary_rows(&from, body, &mut args);
                 let (files, bytes, latest) = conn.query_row(
                     &format!(
-                        "SELECT count(*), coalesce(sum(f.size),0), coalesce(max(f.mtime),0)
-                         FROM {from} WHERE {w}"
+                        "SELECT count(*), coalesce(sum(size),0), coalesce(max(mtime),0)
+                         FROM ({rows})"
                     ),
                     rusqlite::params_from_iter(args),
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

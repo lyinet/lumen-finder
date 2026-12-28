@@ -87,7 +87,7 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
     let cases = [
         ("INVOICE-发票-領収書", Pdf),
         ("invoice", Audio),
-        ("other", Document),
+        ("inv-ice", Document), // A name candidate that only matches via its body.
         ("协议-合約", Document),
         ("draft-Nda", Pdf),
         ("notNDA", Pdf),
@@ -105,6 +105,12 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         ("RÉSUMÉ", Pdf), // SQLite LIKE folds ASCII only.
         ("résumé-簡歷", Document),
         ("work-CV", Pdf),
+        // Both end trigrams match, but the full LIKE patterns do not.
+        ("inv-ice", Pdf),
+        ("act-con", Document),
+        ("rés-umé", Pdf),
+        ("Scr日hot", Image),
+        ("スクリーンショット別紙", Document),
     ];
     // All five rules have common kinds. Folder and pinyin hits must not leak in.
     let rows: Vec<_> = (0..2048)

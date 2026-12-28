@@ -1,5 +1,6 @@
 //! Post-scan warm-up in a fresh process, excluding fixture construction.
 //! cargo test --locked --release -j 1 -p lumen-core --test summary_memory -- --ignored --nocapture --test-threads=1
+//! Set LUMEN_SUMMARY_BODY=1 for text matches on every file, including name overlaps.
 
 mod common;
 use common::peak_kib;
@@ -172,6 +173,10 @@ fn timeline_rejects_invalid_totals_and_kinds_without_caching_partial_results() {
     assert_eq!((months[0].files, months[0].bytes), (2, 3));
 }
 
+fn dense_text() -> bool {
+    std::env::var("LUMEN_SUMMARY_BODY").as_deref() == Ok("1")
+}
+
 fn seed(path: &Path, n: i64) {
     let index = Index::open(path).unwrap();
     let files: Vec<_> = (0..n)
@@ -203,6 +208,16 @@ fn seed(path: &Path, n: i64) {
         })
         .collect();
     index.insert_files(&files).unwrap();
+    if dense_text() {
+        index
+            .conn()
+            .execute_batch(
+                "INSERT INTO content(id,mtime,size,body)
+             SELECT id,mtime,size,'invoice number this agreement' FROM files;
+             INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;",
+            )
+            .unwrap();
+    }
 }
 
 fn measure(n: i64) {
@@ -211,8 +226,18 @@ fn measure(n: i64) {
     let start = Instant::now();
     let overview = index.overview().unwrap();
     let overview_us = start.elapsed().as_micros();
+    // SAFETY: These SQLite counters take no pointers. This sample runs in
+    // its own process, so resetting the global peak isolates this phase.
+    let sqlite_start = unsafe {
+        rusqlite::ffi::sqlite3_memory_highwater(1);
+        rusqlite::ffi::sqlite3_memory_used()
+    };
+    let collections_start = Instant::now();
     let collections = index.collections().unwrap();
-    let collections_us = start.elapsed().as_micros() - overview_us;
+    let collections_us = collections_start.elapsed().as_micros();
+    // SAFETY: Read the same process-wide counter without resetting it.
+    let collections_sqlite_bytes =
+        unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) } - sqlite_start;
     // Sample the process high-water mark on either side of the timeline.
     // Exclude the sampling itself from the warm-up time.
     let before_kib = peak_kib();
@@ -230,23 +255,21 @@ fn measure(n: i64) {
     }
     assert_eq!(overview.top_folders.len(), 8);
     assert!(overview.top_folders.iter().all(|f| f.files == PER_FOLDER));
-    for id in ["invoices", "screenshots"] {
-        let stat = collections.iter().find(|s| s.id == id).unwrap();
-        assert_eq!(stat.files, n / 2);
-        let kind = if id == "invoices" {
-            Kind::Pdf
+    let body = dense_text();
+    let stat = |id| collections.iter().find(|s| s.id == id).unwrap();
+    let contracts = stat("contracts");
+    assert_eq!(
+        (contracts.files, contracts.bytes),
+        if body { (n, bytes) } else { (0, 0) }
+    );
+    for (id, kind) in [("invoices", Kind::Pdf), ("screenshots", Kind::Image)] {
+        let expected = if body && id == "invoices" {
+            (n, bytes)
         } else {
-            Kind::Image
+            let kind = overview.kinds.iter().find(|k| k.kind == kind).unwrap();
+            (kind.files, kind.bytes)
         };
-        assert_eq!(
-            stat.bytes,
-            overview
-                .kinds
-                .iter()
-                .find(|k| k.kind == kind)
-                .unwrap()
-                .bytes
-        );
+        assert_eq!((stat(id).files, stat(id).bytes), expected);
     }
     let months = index.timeline(usize::MAX).unwrap();
     assert_eq!(months.len(), 12);
@@ -255,8 +278,9 @@ fn measure(n: i64) {
     assert_eq!(latest.len(), 1);
     assert_eq!(latest[0].month, months[0].month);
     println!(
-        "rows={n} overview_us={overview_us} collections_us={collections_us} timeline_us={timeline_us} \
-         warmup_us={elapsed_us} before_kib={before_kib} peak_kib={peak}"
+        "rows={n} body={body} overview_us={overview_us} collections_us={collections_us} timeline_us={timeline_us} \
+         warmup_us={elapsed_us} collections_sqlite_bytes={collections_sqlite_bytes} \
+         before_kib={before_kib} peak_kib={peak}"
     );
 }
 
