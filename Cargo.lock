@@ -567,6 +567,7 @@ dependencies = [
  "ignore",
  "libc",
  "log",
+ "memchr",
  "notify",
  "pdf-extract",
  "pinyin",

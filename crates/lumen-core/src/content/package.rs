@@ -1,6 +1,7 @@
 //! Read selected XML parts in place. Never follow relationships or run macros.
 use super::{append_markup, MAX_TEXT_CHARS};
 use anyhow::Result;
+use memchr::{memchr, memmem, memrchr};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
@@ -80,15 +81,10 @@ impl Package {
             xml.clear();
             xml.reserve(part.size().min(SMALL_ARCHIVE) as usize + 1);
             (&mut part).take(PART_LIMIT).read_to_end(&mut xml)?;
-            // Lossy decoding also handles a character split by the byte cap.
-            let source = match std::str::from_utf8(&xml) {
-                Ok(s) => Cow::Borrowed(s),
-                Err(_) => String::from_utf8_lossy(&xml),
-            };
             if matches!(self, Self::Workbook) && part.name() != "xl/sharedStrings.xml" {
-                append_inline_strings(&source, &mut out);
+                append_worksheet(&xml, &mut out);
             } else {
-                append_markup(&source, &mut out);
+                append_markup(&decode(&xml), &mut out);
             }
             out.push('\n');
             if out.len() > MAX_TEXT_CHARS * 4 {
@@ -99,13 +95,51 @@ impl Package {
     }
 }
 
+// Lossy decoding also handles a character split by the byte cap.
+fn decode(xml: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(xml) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(xml),
+    }
+}
+
+// Look for <is or <prefix:is in the original bytes. A shared-only worksheet
+// needs no decoding, and references between plain cells need no tag parsing.
+fn append_worksheet(mut xml: &[u8], out: &mut String) {
+    let marker = memmem::Finder::new(b"is");
+    loop {
+        let Some(pos) = marker
+            .find_iter(xml)
+            .find(|&i| i > 0 && matches!(xml[i - 1], b'<' | b':'))
+        else {
+            return;
+        };
+        // A candidate in a comment or CDATA must be parsed from its opener.
+        if memchr(b'!', &xml[..pos]).is_some() {
+            break;
+        }
+        let Some((value, tail)) = plain_cell(&xml[pos - 1..]) else {
+            // Keep the full opening tag for namespaces, attributes and rich text.
+            xml = &xml[memrchr(b'<', &xml[..pos]).unwrap_or(0)..];
+            break;
+        };
+        out.push(' ');
+        append_markup(&decode(value), out);
+        xml = tail;
+    }
+    append_inline_strings(&decode(xml), out);
+}
+
+fn plain_cell(cell: &[u8]) -> Option<(&[u8], &[u8])> {
+    let text = cell.strip_prefix(b"<is><t>")?;
+    let (value, rest) = text.split_at(memchr(b'<', text)?);
+    Some((value, rest.strip_prefix(b"</t></is>")?))
+}
+
 // An inline cell stores text in <is><t> or in several <is><r><t> runs.
 // <v> may be a shared-string index, a number or a cached formula result.
 // Keep only text runs and allow an XML namespace prefix on every element.
 fn append_inline_strings(mut xml: &str, out: &mut String) {
-    if !xml.contains("<is") && !xml.contains(":is") {
-        return;
-    }
     let mut inline = false;
     let mut text = false;
     let mut phonetic = false;

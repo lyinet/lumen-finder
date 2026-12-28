@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Excel text extraction**
+  **EN** Lumen skips text decoding when a worksheet contains no inline text markers. It still finds inline text after long runs of shared string references and preserves the reading order of rich text.
+  **简** 工作表没有内联文字标记时，Lumen 会跳过文本解码。即使前面有大量连续的共享字符串引用，后面的内联文字仍可搜到，富文本的阅读顺序也保持不变。
+  **繁** 工作表沒有內嵌文字標記時，Lumen 會略過文字解碼。即使前面有大量連續的共用字串參照，後面的內嵌文字仍可搜尋，富文字的閱讀順序也保持不變。
+
 - **Preview highlighting**
   **EN** The main window and quick panel now use only the start and end positions to highlight a single match. Both reuse accent folding for individual Latin letters and skip HTML escaping when the text needs none.
   **简** 主窗口和快捷面板只需记录起止位置就能高亮单处命中。两处都会复用单个拉丁字母的去重音结果，并跳过不必要的 HTML 转义。

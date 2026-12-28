@@ -335,6 +335,64 @@ fn spreadsheet_combines_shared_and_inline_text_without_formulas_or_indices() {
 }
 
 #[test]
+fn sparse_workbooks_keep_late_inline_text_and_skip_markup_decoys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sparse.xlsx");
+    let rows = "<row><c t='s'><v>0</v></c><c><v>19</v></c></row>".repeat(1500);
+    let late = format!("<worksheet>{rows}<x:is><x:t>預算 &amp; sales</x:t></x:is></worksheet>");
+    let decoys = r#"<worksheet>
+        <!-- <is><t>comment</t></is> -->
+        <![CDATA[<a:is><a:t>literal</a:t></a:is>]]>
+        <is/><is><t>年</t><rPh><t>phonetic</t></rPh><r><t>报</t></r></is>
+        <is><t><![CDATA[<ok>]]></t></is>
+    </worksheet>"#;
+    fs::write(
+        &path,
+        archive(&[
+            ("xl/worksheets/sheet4.xml", decoys),
+            ("xl/worksheets/sheet3.xml", &late),
+            ("xl/worksheets/sheet2.xml", &rows),
+            (
+                "xl/worksheets/sheet1.xml",
+                "<worksheet><autoFilter/></worksheet>",
+            ),
+            ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("Budget 預算 & sales 年报 <ok>")
+    );
+}
+
+#[test]
+fn inline_cells_keep_boundaries_across_plain_and_rich_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs.xltx");
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        "xl/worksheets/sheet1.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(b"<is><t>Cafe&#769; &amp; tea</t></is><is><t></t></is>")
+        .unwrap();
+    zip.write_all(b"<c><v>42</v></c><is><t>bad\xffbyte</t></is>")
+        .unwrap();
+    zip.write_all(
+        br#"<is><r><t xml:space="preserve">a </t></r><r><t>b</t></r></is>
+        <is><t>last</t></is><is><t>unfinished"#,
+    )
+    .unwrap();
+    fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+    assert_eq!(
+        extract(&path, "xltx").unwrap().as_deref(),
+        Some("Café & tea bad byte a b last")
+    );
+}
+
+#[test]
 #[ignore]
 fn package_throughput() {
     let dir = tempfile::tempdir().unwrap();
@@ -369,7 +427,22 @@ fn package_throughput() {
         ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
         ("xl/worksheets/sheet1.xml", &sheet),
     ]);
-    measure(dir.path(), "shared", "xlsx", 12, &shared, "Budget");
+    measure(dir.path(), "shared", "xlsx", 48, &shared, "Budget");
+
+    let sparse =
+        format!("{sheet}<row><c t='inlineStr'><x:is><x:t>預算 &amp; sales</x:t></x:is></c></row>");
+    let mixed = archive(&[
+        ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+        ("xl/worksheets/sheet1.xml", &sparse),
+    ]);
+    measure(
+        dir.path(),
+        "sparse",
+        "xlsx",
+        48,
+        &mixed,
+        "Budget 預算 & sales",
+    );
 }
 
 #[test]

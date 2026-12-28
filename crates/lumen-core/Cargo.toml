@@ -17,6 +17,7 @@ blake3.workspace = true
 pinyin.workspace = true
 dirs.workspace = true
 log.workspace = true
+memchr = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.7"
 encoding_rs = "0.8"
