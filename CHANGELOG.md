@@ -137,6 +137,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 索引图片和扫描版 PDF 时，每个工作线程复用随应用提供的 Vision 助手，减少文件之间的启动等待。每个文件仍可取消，超时上限为 60 秒。自定义单文件助手的调用方式不变。
   **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
+- **OCR queue selection / OCR 队列筛选 / OCR 佇列篩選**
+  **EN** After a scan, Lumen finds new and changed images faster in large photo libraries. The file watcher still reserves a place for an image when documents fill a batch.
+  **简** 扫描大型图片库后，Lumen 能更快找出新增和变更的图片。文件监听批次被文档占满时，仍会为图片预留一个位置。
+  **繁** 掃描大型圖片庫後，Lumen 能更快找出新增和變更的圖片。檔案監看的批次被文件占滿時，仍會為圖片保留一個位置。
+
 - **Semantic retrieval / 语义检索 / 語意檢索**
   **EN** Semantic search keeps only the requested top results while comparing vectors. It reuses unchanged vector counts and reads large indexes through a separate small SQLite page cache. Equal scores still use title, pinyin and folder matches, then modification time and file ID.
   **简** 语义检索在比较向量时只保留请求数量的最佳结果。索引未变时复用向量计数，大索引通过独立的小型 SQLite 页缓存读取。同分时仍按标题、拼音和目录匹配情况排序，再比较修改时间和文件 ID。

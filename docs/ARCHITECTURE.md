@@ -70,6 +70,10 @@ remain in the document count because they are identified during extraction.
 - **简** 每个索引工作线程按需启动随应用提供的 Vision 助手，每次发送一个路径。回复包含请求编号和 UTF-8 字节数。零字节表示没有文字，短横线表示该文件失败，可重试。取消、单文件超时 60 秒或回复损坏时丢弃会话，暂停或结束时释放助手。直接读取、含换行的路径和单文件助手仍须成功退出才接收结果。短基准用本地脚本核对入库文字和 OCR 标记，不含 Vision 推理。
 - **繁** 每個索引工作執行緒按需啟動隨應用程式提供的 Vision 輔助程式，每次傳送一個路徑。回覆包含請求編號和 UTF-8 位元組數。零位元組表示沒有文字，短橫線表示該檔案失敗，可重試。取消、單檔逾時 60 秒或回覆損壞時捨棄工作階段，暫停或結束時釋放輔助程式。直接讀取、含換行的路徑和單檔輔助程式仍須成功結束才接收結果。短基準用本機指令碼核對寫入的文字和 OCR 標記，不含 Vision 推論。
 
+- **EN** With OCR enabled, the queue first skips files over 80 MiB, then applies the 20 KiB–40 MiB range to images. A SQL `CASE` avoids two overlapping scans of the file size index. The watcher checks for a separate image only when all 501 candidates are documents. It keeps at most 500 jobs. Set `LUMEN_OCR_CACHED=10000` and `LUMEN_OCR_FILES=8` in `ocr_queue_throughput` to time eight additions and a second pass with no pending files.
+- **简** 启用 OCR 时，队列先跳过超过 80 MiB 的文件，再对图片应用 20 KiB 至 40 MiB 的范围。SQL 的 `CASE` 避免对文件大小索引做两次范围重叠的扫描。仅当 501 个候选项全是文档时，文件监听器才另查一张图片，每批最多保留 500 项。运行 `ocr_queue_throughput` 时设置 `LUMEN_OCR_CACHED=10000` 和 `LUMEN_OCR_FILES=8`，可分别测量新增 8 张图片和无待处理文件时的复查耗时。
+- **繁** 啟用 OCR 時，佇列先略過超過 80 MiB 的檔案，再對圖片套用 20 KiB 至 40 MiB 的範圍。SQL 的 `CASE` 避免對檔案大小索引進行兩次範圍重疊的掃描。僅當 501 個候選項全是文件時，檔案監看器才會另查一張圖片，每批最多保留 500 項。執行 `ocr_queue_throughput` 時設定 `LUMEN_OCR_CACHED=10000` 和 `LUMEN_OCR_FILES=8`，可分別測量新增 8 張圖片和沒有待處理檔案時的複查耗時。
+
 **Live indexing / 增量索引 / 即時索引**
 
 - **EN** The watcher waits for 25 ms of quiet for one distinct path, including repeated events for that path. The second distinct path extends the quiet period to 100 ms. Collection stops at 700 ms from the first event or 8,192 distinct paths. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. The watcher commits pending changes and checks for symlinks again before walking a directory in separate transactions.

@@ -378,6 +378,89 @@ pub(crate) fn prepare_ocr_once(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+fn pending_jobs(
+    conn: &Connection,
+    ocr_active: bool,
+    paced: bool,
+    generation: Option<i64>,
+) -> rusqlite::Result<Vec<Job>> {
+    let extensions = |exts: &[&str]| {
+        exts.iter()
+            .map(|e| format!("'{e}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let document = format!("f.ext IN ({})", extensions(EXTS));
+    let image = format!("f.ext IN ({})", extensions(OCR_EXTS));
+    let image_size = format!("f.size BETWEEN {OCR_MIN_BYTES} AND {OCR_MAX_BYTES}");
+    // The size ranges overlap. An OR lets SQLite walk files_size twice,
+    // visiting most files on both passes. Choose the bound by extension
+    // instead, leaving the watcher's time and rowid indexes available.
+    let eligible = if ocr_active {
+        // Reject large media before either extension lookup.
+        const _: () = assert!(OCR_MAX_BYTES <= MAX_FILE_BYTES);
+        format!("CASE WHEN f.size > ?1 THEN 0 WHEN {image} THEN {image_size} ELSE {document} END")
+    } else {
+        format!("{document} AND f.size <= ?1")
+    };
+    // The watcher reads only what was just saved; the rest of the queue is
+    // the background pass's, which may be holding for power.
+    // Rows the watcher just wrote count as recent whatever their mtime (a
+    // document moved into another folder keeps its old date but is a new
+    // row with no words yet). Capped: a big folder moved in is mostly the
+    // background pass's.
+    let recent = if let Some(generation) = generation {
+        format!("AND f.id IN temp.lumen_scope AND f.seen_gen = {generation}")
+    } else if paced {
+        String::new()
+    } else {
+        conn.execute_batch(crate::scanner::TOUCHED)?;
+        format!(
+            "AND (f.mtime >= {} OR f.id IN (SELECT id FROM temp.lumen_touched))",
+            crate::index::now() - 3600
+        )
+    };
+    let capped = !paced && generation.is_none();
+    let limit = if capped {
+        format!("LIMIT {}", WATCHER_MAX_JOBS + 1)
+    } else {
+        String::new()
+    };
+    let select = "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.ext FROM files f
+                  LEFT JOIN content c ON c.id = f.id";
+    let pending = format!(
+        "f.cloud = 0 AND f.stamp IS NOT NULL {recent}
+         AND (c.id IS NULL OR c.mtime <> f.mtime OR c.size <> f.size)"
+    );
+    let job = |r: &rusqlite::Row<'_>| {
+        Ok(Job {
+            version: Version::from_row(r)?,
+            ext: r.get(6)?,
+        })
+    };
+    let mut jobs = {
+        let mut stmt = conn.prepare(&format!(
+            "{select} WHERE {eligible} AND {pending}
+             ORDER BY CASE WHEN {image} THEN 1 ELSE 0 END, f.mtime DESC, f.id ASC {limit}"
+        ))?;
+        let rows = stmt.query_map([MAX_FILE_BYTES], job)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    // Only a full SQL page of documents can hide an image from the
+    // watcher's reserved slot. Shorter pages already contain every match.
+    if capped && ocr_active && jobs.len() > WATCHER_MAX_JOBS && !jobs.iter().any(is_ocr_job) {
+        let mut stmt = conn.prepare(&format!(
+            "{select} WHERE {image} AND {image_size} AND {pending}
+             ORDER BY f.mtime DESC, f.id ASC LIMIT 1"
+        ))?;
+        let mut rows = stmt.query_map([], job)?;
+        if let Some(row) = rows.next() {
+            jobs.push(row?);
+        }
+    }
+    Ok(jobs)
+}
+
 pub(crate) fn index_pending(
     conn: &mut Connection,
     cancel: &Arc<AtomicBool>,
@@ -397,64 +480,7 @@ pub(crate) fn index_pending(
     if scope.is_none() && ocr_active {
         prepare_ocr_once(conn)?;
     }
-    let marks = EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
-    let ocr_marks = OCR_EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
-    // Images join the queue only with OCR on, after the documents (they are slower).
-    let images = if ocr_active {
-        format!("OR (f.ext IN ({ocr_marks}) AND f.size BETWEEN {OCR_MIN_BYTES} AND {OCR_MAX_BYTES})")
-    } else {
-        String::new()
-    };
-    // The watcher reads only what was just saved; the rest of the queue is
-    // the background pass's, which may be holding for power.
-    // Rows the watcher just wrote count as recent whatever their mtime (a
-    // document moved into another folder keeps its old date but is a new
-    // row with no words yet). Capped: a big folder moved in is mostly the
-    // background pass's.
-    let (recent, limit) = if let Some((generation, _, _)) = scope {
-        (format!("AND f.id IN temp.lumen_scope AND f.seen_gen = {generation}"), String::new())
-    } else if paced {
-        (String::new(), String::new())
-    } else {
-        conn.execute_batch(crate::scanner::TOUCHED)?;
-        (
-            format!("AND (f.mtime >= {} OR f.id IN (SELECT id FROM temp.lumen_touched))", crate::index::now() - 3600),
-            format!("LIMIT {}", WATCHER_MAX_JOBS + 1),
-        )
-    };
-    let mut jobs: Vec<Job> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.ext FROM files f
-             LEFT JOIN content c ON c.id = f.id
-             WHERE ((f.ext IN ({marks}) AND f.size <= ?1) {images})
-               AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}
-               AND (c.id IS NULL OR c.mtime <> f.mtime OR c.size <> f.size)
-             ORDER BY CASE WHEN f.ext IN ({ocr_marks}) THEN 1 ELSE 0 END, f.mtime DESC, f.id ASC {limit}"
-        ))?;
-        let rows = stmt.query_map([MAX_FILE_BYTES], |r| {
-            Ok(Job { version: Version::from_row(r)?, ext: r.get(6)? })
-        })?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    if !paced && ocr_active && !jobs.iter().any(is_ocr_job) {
-        // The main query is deliberately capped before the reserve step. If
-        // documents fill that cap, fetch one image separately so it cannot be
-        // hidden behind the SQL LIMIT forever.
-        let mut stmt = conn.prepare(&format!(
-            "SELECT f.id, f.path, f.size, f.mtime, f.cloud, f.stamp, f.ext FROM files f
-             LEFT JOIN content c ON c.id = f.id
-             WHERE ((f.ext IN ({marks}) AND f.size <= ?1) {images})
-               AND f.ext IN ({ocr_marks}) AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}
-               AND (c.id IS NULL OR c.mtime <> f.mtime OR c.size <> f.size)
-             ORDER BY f.mtime DESC, f.id ASC LIMIT 1"
-        ))?;
-        let mut rows = stmt.query_map([MAX_FILE_BYTES], |r| {
-            Ok(Job { version: Version::from_row(r)?, ext: r.get(6)? })
-        })?;
-        if let Some(job) = rows.next() {
-            jobs.push(job?);
-        }
-    }
+    let mut jobs = pending_jobs(conn, ocr_active, paced, scope.map(|s| s.0))?;
     if let Some((_, roots, filter)) = scope {
         // Check each parent once, even for large directories.
         let mut parents = std::collections::HashMap::new();
@@ -1576,18 +1602,88 @@ mod tests {
 
     #[test]
     fn capped_live_queue_reserves_an_ocr_slot_after_many_documents() {
-        let mut jobs = (0..=WATCHER_MAX_JOBS)
-            .map(|id| Job {
-                version: Version { id: id as i64, path: format!("/doc{id}.txt"), size: 1, mtime: id as i64, cloud: false, stamp: vec![1] },
-                ext: "txt".into(),
-            })
-            .collect::<Vec<_>>();
-        jobs.push(Job {
-            version: Version { id: 99_999, path: "/image.jpg".into(), size: 1, mtime: 1, cloud: false, stamp: vec![1] },
-            ext: "jpg".into(),
-        });
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let conn = index.conn();
+        conn.execute(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < ?1)
+             INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                               first_gen, seen_gen, changed_gen, stamp)
+             SELECT i, '/' || i, i, '/', 'txt', 1, 1, ?2, 1, 1, 1, 1, x'01' FROM ids",
+            params![WATCHER_MAX_JOBS + 1, crate::index::now()],
+        )
+        .unwrap();
+        // The newest image is old and untouched. Only the other two moved
+        // into the watched folder, and the more recent of those gets a slot.
+        conn.execute_batch(crate::scanner::TOUCHED).unwrap();
+        conn.execute_batch(
+            "INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                               first_gen, seen_gen, changed_gen, stamp) VALUES
+             (9001, '/a.jpg', 'a.jpg', '/', 'jpg', 1, 24576, 3, 1, 1, 1, 1, x'01'),
+             (9002, '/b.jpg', 'b.jpg', '/', 'jpg', 1, 24576, 1, 1, 1, 1, 1, x'01'),
+             (9003, '/c.jpg', 'c.jpg', '/', 'jpg', 1, 24576, 2, 1, 1, 1, 1, x'01');
+             INSERT INTO temp.lumen_touched VALUES (9002), (9003);",
+        )
+        .unwrap();
+        let mut jobs = pending_jobs(&conn, true, false, None).unwrap();
+        assert_eq!(jobs.len(), WATCHER_MAX_JOBS + 2);
         reserve_ocr_slot(&mut jobs, WATCHER_MAX_JOBS);
-        assert_eq!(jobs[WATCHER_MAX_JOBS - 1].ext, "jpg");
+        assert_eq!(jobs[WATCHER_MAX_JOBS - 1].version.id, 9003);
+        // Exactly one page of documents leaves the first image visible
+        // in the extra row. It must not be queued twice.
+        conn.execute("DELETE FROM files WHERE id = 1", []).unwrap();
+        let jobs = pending_jobs(&conn, true, false, None).unwrap();
+        assert_eq!(jobs.len(), WATCHER_MAX_JOBS + 1);
+        assert_eq!(jobs[WATCHER_MAX_JOBS].version.id, 9003);
+    }
+
+    #[test]
+    fn pending_ocr_respects_size_versions_order_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let conn = index.conn();
+        for (id, ext, size) in [
+            (1, "png", OCR_MIN_BYTES),
+            (2, "heic", OCR_MAX_BYTES),
+            (3, "jpg", OCR_MIN_BYTES - 1),
+            (4, "jpg", OCR_MAX_BYTES + 1),
+            (5, "pdf", MAX_FILE_BYTES),
+            (6, "txt", MAX_FILE_BYTES + 1),
+            (7, "txt", 1),
+            (8, "mp4", OCR_MIN_BYTES),
+            (9, "jpg", OCR_MIN_BYTES),
+            (10, "jpg", OCR_MIN_BYTES),
+            (11, "jpg", OCR_MIN_BYTES),
+        ] {
+            conn.execute(
+                "INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                                   first_gen, seen_gen, changed_gen, stamp)
+                 VALUES (?1, '/' || ?1, ?1, '/', ?2, 1, ?3, 100 - ?1, 1, 1, 1, 1, x'01')",
+                params![id, ext, size],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "UPDATE files SET cloud = 1 WHERE id = 9;
+             UPDATE files SET stamp = NULL WHERE id = 10;
+             UPDATE files SET seen_gen = 2 WHERE id = 2;
+             INSERT INTO content(id, mtime, size, ocr)
+             SELECT id, mtime - (id = 1), size - (id = 2), 1 FROM files WHERE id IN (1, 2, 11);
+             CREATE TEMP TABLE lumen_scope(id INTEGER PRIMARY KEY);
+             INSERT INTO lumen_scope VALUES (1), (2), (7);",
+        )
+        .unwrap();
+        let ids = |ocr, generation| {
+            pending_jobs(&conn, ocr, true, generation)
+                .unwrap()
+                .into_iter()
+                .map(|job| job.version.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(false, None), [5, 7]);
+        assert_eq!(ids(true, None), [5, 7, 1, 2]);
+        assert_eq!(ids(true, Some(1)), [7, 1]);
+        assert_eq!(ids(true, Some(2)), [2]);
     }
 
     #[test]

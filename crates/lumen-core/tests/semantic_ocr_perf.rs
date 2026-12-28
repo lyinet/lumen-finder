@@ -4,6 +4,7 @@
 //! normal test run because the semantic probe writes tens of thousands of
 //! vectors and the OCR probe runs a local helper over an image queue.
 //! Set `LUMEN_OCR_SINGLE=1` to compare one process per image on the same build.
+//! Set `LUMEN_OCR_CACHED=10000` to queue new images in an existing library.
 //! Equal vectors deliberately stress tie-breaking. This measures retrieval
 //! and queue overhead, not NaturalLanguage or Vision inference.
 //! Set LUMEN_SEMANTIC_MIXED=1 for different signed vectors per file.
@@ -247,6 +248,32 @@ done
 
     let files = fixture_files(&dir.path().join("images"), count, "jpg", 24 * 1024);
     let index = Index::open(dir.path().join("index.db")).unwrap();
+    let cached = std::env::var("LUMEN_OCR_CACHED")
+        .ok()
+        .map(|v| v.parse::<usize>().unwrap())
+        .unwrap_or(0);
+    if cached > 0 {
+        // Finish one-time migrations before timing an incremental pass. Model
+        // successful empty reads with varied image sizes and no extra disk I/O.
+        index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+        let conn = index.conn();
+        conn.execute(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < ?1)
+             INSERT INTO files(path, name, parent, ext, kind, size, mtime, ctime,
+                               first_gen, seen_gen, changed_gen, stamp)
+             SELECT ?2 || '/cached-' || i || '.jpg', 'cached-' || i || '.jpg', ?2, 'jpg',
+                    ?3, 24576 + (i * 104729) % 10000000, i, i, 1, 1, 1, zeroblob(56) FROM ids",
+            rusqlite::params![cached, files[0].parent, Kind::Image as i64],
+        )
+        .unwrap();
+        let seeded = conn
+            .execute(
+                "INSERT INTO content(id, mtime, size, ocr) SELECT id, mtime, size, 1 FROM files",
+                [],
+            )
+            .unwrap();
+        assert_eq!(seeded, cached);
+    }
     index.insert_files(&files).unwrap();
     let mut progress = None;
     let started = Instant::now();
@@ -273,13 +300,19 @@ done
         )
         .unwrap();
     assert_eq!(stored, count as i64);
-    let retry = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    let started = Instant::now();
+    let retry = index_content(&index, Arc::new(AtomicBool::new(false)), |p| {
+        assert_eq!((p.total, p.images_total, p.finished), (0, 0, true));
+    })
+    .unwrap();
+    let recheck = started.elapsed();
     assert_eq!(retry.read, 0);
     println!(
-        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single}",
+        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3}",
         elapsed.as_secs_f64() * 1000.0,
         count as f64 / elapsed.as_secs_f64(),
-        report.elapsed_ms
+        report.elapsed_ms,
+        recheck.as_secs_f64() * 1000.0
     );
     set_ocr_helper(None);
 }
