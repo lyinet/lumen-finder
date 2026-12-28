@@ -98,6 +98,80 @@ fn collection_counts_match_pages_for_common_and_sparse_kinds() {
     check();
 }
 
+#[test]
+fn timeline_matches_local_sql_including_tied_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join(DB)).unwrap();
+    assert!(index.timeline(10).unwrap().is_empty());
+    // Interleave months, with dates around UTC midnight on the first of
+    // each month. Every pair of kinds ties, regardless of the local zone.
+    index.conn().execute_batch(&format!(
+        "WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids WHERE i < 499),
+         kinds(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM kinds WHERE k+1 < {})
+         INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+         SELECT '/'||i||'-'||k,'file','/','',k,i*1000000+k,
+                unixepoch('2020-01-01',printf('+%d months',i%25)) + (i/25-10)*3600,
+                1,1,1,1 FROM ids CROSS JOIN kinds WHERE i/25 >= k/2 ORDER BY i,k DESC",
+        Kind::ALL.len()
+    )).unwrap();
+    let months = index.timeline(usize::MAX).unwrap();
+    assert!(months.len() >= 25);
+    let first = index.timeline(1).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].month, months[0].month);
+    let actual: Vec<_> = months
+        .iter()
+        .flat_map(|m| {
+            m.kinds
+                .iter()
+                .map(move |k| (m.month.clone(), m.files, m.bytes, k.kind.as_i64(), k.files))
+        })
+        .collect();
+    let conn = index.conn();
+    let mut stmt = conn
+        .prepare(
+            "WITH grouped AS (
+                SELECT strftime('%Y-%m',mtime,'unixepoch','localtime') AS m,
+                       kind, count(*) AS n, sum(size) AS bytes
+                FROM files GROUP BY m,kind
+             )
+             SELECT m,sum(n) OVER (PARTITION BY m),sum(bytes) OVER (PARTITION BY m),kind,n
+             FROM grouped ORDER BY m DESC,n DESC,kind",
+        )
+        .unwrap();
+    let expected: Vec<(String, i64, i64, i64, i64)> = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn timeline_rejects_invalid_totals_and_kinds_without_caching_partial_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join(DB)).unwrap();
+    index.conn().execute_batch(
+        "INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+         VALUES (1,'/a','a','/','',0,9223372036854775807,1610712000,1,1,1,1),
+                (2,'/b','b','/','',0,1,1610712000,1,1,1,1);"
+    ).unwrap();
+    assert!(index.timeline(1).is_err());
+    index
+        .conn()
+        .execute_batch("UPDATE files SET size=2, kind=-1 WHERE id=1")
+        .unwrap();
+    assert!(index.timeline(1).is_err());
+    index
+        .conn()
+        .execute_batch("UPDATE files SET kind=1 WHERE id=1")
+        .unwrap();
+    let months = index.timeline(1).unwrap();
+    assert_eq!((months[0].files, months[0].bytes), (2, 3));
+}
+
 fn seed(path: &Path, n: i64) {
     let index = Index::open(path).unwrap();
     let files: Vec<_> = (0..n)
@@ -139,8 +213,13 @@ fn measure(n: i64) {
     let overview_us = start.elapsed().as_micros();
     let collections = index.collections().unwrap();
     let collections_us = start.elapsed().as_micros() - overview_us;
+    // Sample the process high-water mark on either side of the timeline.
+    // Exclude the sampling itself from the warm-up time.
+    let before_kib = peak_kib();
+    let timeline_start = Instant::now();
     let latest = index.timeline(1).unwrap();
-    let elapsed_us = start.elapsed().as_micros();
+    let timeline_us = timeline_start.elapsed().as_micros();
+    let elapsed_us = overview_us + collections_us + timeline_us;
     let peak = peak_kib();
 
     let bytes = n * (n + 1) / 2;
@@ -176,7 +255,8 @@ fn measure(n: i64) {
     assert_eq!(latest.len(), 1);
     assert_eq!(latest[0].month, months[0].month);
     println!(
-        "rows={n} overview_us={overview_us} collections_us={collections_us} warmup_us={elapsed_us} peak_kib={peak}"
+        "rows={n} overview_us={overview_us} collections_us={collections_us} timeline_us={timeline_us} \
+         warmup_us={elapsed_us} before_kib={before_kib} peak_kib={peak}"
     );
 }
 

@@ -7,6 +7,7 @@ use crate::kind::Kind;
 use anyhow::{Context, Result};
 use rusqlite::params;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct KindCount {
@@ -30,6 +31,31 @@ const EARLIEST: i64 = 631_152_000;
 const CLOCK_GRACE: i64 = 86_400;
 const MONTH: &str = "strftime('%Y-%m', f.mtime, 'unixepoch', 'localtime')";
 
+#[derive(Default)]
+struct MonthTotals {
+    bytes: i64,
+    counts: [i64; Kind::ALL.len()],
+}
+
+impl MonthTotals {
+    fn into_stat(self, month: String) -> MonthStat {
+        // Stable sorting keeps the old SQL kind order for tied counts.
+        let mut kinds: Vec<_> = Kind::ALL
+            .into_iter()
+            .zip(self.counts)
+            .filter(|&(_, files)| files > 0)
+            .map(|(kind, files)| KindCount { kind, files })
+            .collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.files));
+        MonthStat {
+            month,
+            files: self.counts.iter().sum(),
+            bytes: self.bytes,
+            kinds,
+        }
+    }
+}
+
 fn valid_month(m: &str) -> bool {
     let b = m.as_bytes();
     b.len() == 7 && b[4] == b'-' && b[..4].iter().all(u8::is_ascii_digit)
@@ -47,31 +73,32 @@ impl Index {
     fn timeline_all(&self, at: i64) -> Result<Vec<MonthStat>> {
         self.memo_until("timeline", at, |conn| {
             let end = at + CLOCK_GRACE;
-            // Almost every row qualifies. Read the table sequentially instead
-            // of seeking from the date index to the table for every file.
+            // Keep SQLite's local calendar in sync with month(). GROUP BY
+            // would buffer a sort record per file on this in-memory reader.
             let mut stmt = conn.prepare_cached(&format!(
-                "SELECT {MONTH} AS m, f.kind, count(*), coalesce(sum(f.size),0) FROM files f NOT INDEXED
-                 WHERE f.mtime > ?1 AND f.mtime < ?2
-                 GROUP BY m, f.kind ORDER BY m DESC, f.kind"
+                "SELECT {MONTH}, f.kind, f.size FROM files f NOT INDEXED
+                 WHERE f.mtime > ?1 AND f.mtime < ?2"
             ))?;
-            let rows = stmt.query_map([EARLIEST, end], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
-            })?;
-            let mut out: Vec<MonthStat> = Vec::new();
-            for row in rows {
-                let (month, kind, files, bytes) = row?;
-                if out.last().map(|m| m.month != month).unwrap_or(true) {
-                    out.push(MonthStat { month, files: 0, bytes: 0, kinds: Vec::new() });
-                }
-                let m = out.last_mut().unwrap();
-                m.files += files;
-                m.bytes += bytes;
-                let kind = Kind::from_i64(kind).context("unknown indexed file kind")?;
-                m.kinds.push(KindCount { kind, files });
+            let mut rows = stmt.query([EARLIEST, end])?;
+            let mut months = BTreeMap::<String, MonthTotals>::new();
+            while let Some(row) = rows.next()? {
+                let month = row.get_ref(0)?.as_str()?;
+                let kind = Kind::from_i64(row.get(1)?).context("unknown indexed file kind")?;
+                let totals = match months.get_mut(month) {
+                    Some(totals) => totals,
+                    None => months.entry(month.to_owned()).or_default(),
+                };
+                totals.counts[kind as usize] += 1;
+                totals.bytes = totals
+                    .bytes
+                    .checked_add(row.get(2)?)
+                    .context("month size overflow")?;
             }
-            for m in &mut out {
-                m.kinds.sort_by_key(|k| std::cmp::Reverse(k.files));
-            }
+            let out = months
+                .into_iter()
+                .rev()
+                .map(|(month, totals)| totals.into_stat(month))
+                .collect();
             let next: Option<i64> = conn.query_row(
                 "SELECT min(mtime) FROM files WHERE mtime >= ?1", [end], |r| r.get(0),
             )?;

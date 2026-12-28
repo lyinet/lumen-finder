@@ -163,9 +163,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 每個索引在記憶體中最多保留 16 個最近使用的結果頁。快捷面板可重用主視窗中相符的頁面。索引變更、內文搜尋開關切換或檔案開啟後的 30 天排序加權到期時，查詢會重新計算。每次查詢都會複查外接磁碟的連線狀態。
 
 - **Large indexes / 大型索引 / 大型索引**
-  **EN** After a scan, the overview, smart collections and timeline now use a separate small page cache. The overview counts files by kind and folder in one pass, keeping only the eight busiest folders.
-  **简** 扫描后，概览、智能集合和时间线共用独立的小型页缓存。概览一次读取就能按分类和文件夹统计文件，只保留文件数最多的八个文件夹。
-  **繁** 掃描後，概覽、智慧型集合與時間軸共用獨立的小型頁面快取。概覽只需讀取一次即可依分類和資料夾統計檔案，僅保留檔案數最多的八個資料夾。
+  **EN** After a scan, the overview, smart collections and timeline share a separate small page cache. The overview counts files by kind and folder in one pass, keeping only the eight busiest folders. The timeline updates monthly totals as it reads each file record, avoiding a large in-memory sort.
+  **简** 扫描后，概览、智能集合和时间线共用独立的小型页缓存。概览一次读取就能按分类和文件夹统计文件，只保留文件数最多的八个文件夹。时间线每读一条文件记录就更新对应月份的统计，省去对大量记录的内存排序。
+  **繁** 掃描後，概覽、智慧型集合與時間軸共用獨立的小型頁面快取。概覽只需讀取一次即可依分類和資料夾統計檔案，僅保留檔案數最多的八個資料夾。時間軸每讀取一筆檔案記錄就更新對應月份的統計，省去在記憶體中排序大量記錄的步驟。
 
 - **Cold startup / 冷启动 / 冷啟動**
   **EN** When SQLite takes at least 2 ms to open the index, Lumen skips the extra random read and starts sequential read-ahead right away. Faster opens still sample the file for cold pages. Read-ahead stays within the first 32 MiB. SQLite checks the entire index before migration.

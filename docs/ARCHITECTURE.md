@@ -233,6 +233,10 @@ substring search.
   - **EN** The overview, smart collections and timeline share a lazy read-only connection with a 256 KiB SQLite page cache target. Each summary reads its `data_version` and data in one WAL snapshot. The overview walks the parent index once for folder and kind totals, retaining the top eight folders in path order for ties. Collection counts use a sequential scan when eligible kinds exceed 10% of files. SQLite temporary grouping memory is separate from the page cache.
   - **简** 概览、智能集合和时间线共用按需打开的只读连接，SQLite 页缓存目标为 256 KiB。每项统计在同一份 WAL 快照中读取 `data_version` 和数据。概览按父目录索引一次汇总文件夹和分类，保留前八个文件夹，同数按路径排序。适用分类占文件总数超过 10% 时，集合统计顺序扫描文件表。SQLite 临时分组内存另计。
   - **繁** 概覽、智慧型集合與時間軸共用按需開啟的唯讀連線，SQLite 頁面快取目標為 256 KiB。每項統計在同一份 WAL 快照中讀取 `data_version` 和資料。概覽依父資料夾索引一次彙總資料夾與分類，保留前八個資料夾，同數依路徑排序。適用分類占檔案總數超過 10% 時，集合統計循序掃描檔案表。SQLite 暫時分組記憶體另計。
+- **Timeline memory / 时间线内存 / 時間軸記憶體**
+  - **EN** SQLite computes the same local month for the timeline and its detail pages. A sequential scan updates one byte total and a fixed set of kind counts per month. Working memory for grouping grows with the number of distinct months. Months appear newest first, with ties in file counts resolved by kind ID. The `summary_warmup` benchmark reports peak RSS before and after the timeline query.
+  - **简** 时间线与详情页都由 SQLite 按本地时间计算月份。顺序扫描时，每个月只累计字节总数和固定数量的分类计数。分组所需内存随不同月份数增长。月份从新到旧排列，文件数相同的分类按分类 ID 升序排列。`summary_warmup` 短基准分别记录时间线查询前后的峰值 RSS。
+  - **繁** 時間軸與詳細資料頁都由 SQLite 依本機時間計算月份。循序掃描時，每個月只累計位元組總數和固定數量的分類計數。分組所需記憶體隨不同月份數增加。月份由新到舊排列，檔案數相同的分類依分類 ID 遞增排列。`summary_warmup` 短基準分別記錄時間軸查詢前後的峰值 RSS。
 - **Load test status**: an earlier v0.8 baseline used `tests/scale.rs` (ignored)
   with 300,000 synthetic rows. The current v0.9.2 short-CJK change has bounded
   10k and 50k isolation evidence documented in `search-performance.md`. The
