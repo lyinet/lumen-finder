@@ -80,6 +80,74 @@ fn editing_a_preference_preserves_the_scan_guard_and_saved_rules() {
     assert_eq!(reopened.user_collections, legacy.user_collections);
 }
 
+#[test]
+fn recovery_keeps_independent_lists_and_protects_the_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut cfg = settings(32);
+    cfg.language = UiLanguage::Traditional;
+    let mut json = serde_json::to_value(&cfg).unwrap();
+    json["auto_update"] = "bad".into();
+    json["excluded_paths"] = false.into();
+    for broken in ["neither", "saved_searches", "user_collections"] {
+        let mut input = json.clone();
+        if broken != "neither" {
+            input[broken][31]["kinds"] = false.into();
+        }
+        fs::write(&path, serde_json::to_vec(&input).unwrap()).unwrap();
+        let restored = Config::load(&path);
+        assert_eq!(restored.language, cfg.language);
+        assert!(restored.scope_needs_review && restored.roots.is_empty());
+        assert!(!restored.auto_update && !restored.ocr && !restored.content_search);
+        if broken == "saved_searches" {
+            assert!(restored.saved_searches.is_empty());
+        } else {
+            assert_eq!(restored.saved_searches, cfg.saved_searches);
+        }
+        if broken == "user_collections" {
+            assert!(restored.user_collections.is_empty());
+        } else {
+            assert_eq!(restored.user_collections, cfg.user_collections);
+        }
+    }
+}
+
+#[test]
+fn settings_accept_a_bom_but_reject_invalid_utf8_even_in_unknown_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let prefix = "\u{feff}{\"language\":\"zh\",\"extra\":\"";
+    let mut input = format!("{prefix}檔\"}}").into_bytes();
+    fs::write(&path, &input).unwrap();
+    assert_eq!(Config::load(&path).language, UiLanguage::Simplified);
+    input[prefix.len()] = 0xff;
+    fs::write(&path, input).unwrap();
+    assert!(Config::load(&path).scope_needs_review);
+}
+
+#[test]
+fn pause_save_rolls_back_on_failure_and_repairs_a_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut cfg = settings(32);
+    cfg.save_background_paused(&path, true).unwrap();
+    assert!(Config::load(&path).background_paused);
+    // Replacing an existing directory fails even when running as root.
+    let invalid = dir.path().join("directory");
+    fs::create_dir(&invalid).unwrap();
+    assert!(cfg.save_background_paused(&invalid, false).is_err());
+    assert!(cfg.background_paused);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    fs::remove_file(&path).unwrap();
+    cfg.save_background_paused(&path, true).unwrap();
+    assert_eq!(
+        serde_json::to_value(Config::load(&path)).unwrap(),
+        serde_json::to_value(&cfg).unwrap()
+    );
+    cfg.save_background_paused(&path, false).unwrap();
+    assert!(!Config::load(&path).background_paused);
+}
+
 #[cfg(unix)]
 #[test]
 fn repeated_save_checks_current_bytes_and_preserves_atomic_replacement() {
@@ -121,31 +189,41 @@ fn repeated_save_checks_current_bytes_and_preserves_atomic_replacement() {
 fn settings_latency() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
+    let damaged = dir.path().join("damaged.json");
     for count in [0, 100] {
         let mut cfg = settings(count);
         cfg.save(&path).unwrap();
+        let mut input = serde_json::to_value(&cfg).unwrap();
+        input["auto_update"] = "bad".into();
+        fs::write(&damaged, serde_json::to_vec(&input).unwrap()).unwrap();
+        let recovered = Config::load(&damaged);
+        assert!(!recovered.auto_update);
+        assert_eq!(recovered.saved_searches, cfg.saved_searches);
+        assert_eq!(recovered.user_collections, cfg.user_collections);
         let reads = if count == 0 { 128 } else { 8 };
-        let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+        let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         for round in 0..=7 {
+            let [read, recover] = [&path, &damaged].map(|file| {
+                let start = Instant::now();
+                for _ in 0..reads {
+                    black_box(Config::load(file));
+                }
+                start.elapsed() / reads
+            });
+            let paused = !cfg.background_paused;
             let start = Instant::now();
-            for _ in 0..reads {
-                black_box(Config::load(&path));
-            }
-            let read = start.elapsed() / reads;
-            cfg.background_paused = !cfg.background_paused;
-            let start = Instant::now();
-            cfg.save(&path).unwrap();
+            cfg.save_background_paused(&path, paused).unwrap();
             let changed = start.elapsed();
-            assert_eq!(Config::load(&path).background_paused, cfg.background_paused);
+            assert_eq!(Config::load(&path).background_paused, paused);
             let start = Instant::now();
-            cfg.save(&path).unwrap();
+            cfg.save_background_paused(&path, paused).unwrap();
             let repeated = start.elapsed();
             assert_eq!(
                 serde_json::to_value(Config::load(&path)).unwrap(),
                 serde_json::to_value(&cfg).unwrap()
             );
             if round > 0 {
-                for (group, time) in samples.iter_mut().zip([read, changed, repeated]) {
+                for (group, time) in samples.iter_mut().zip([read, recover, changed, repeated]) {
                     group.push(time);
                 }
             }
@@ -155,7 +233,7 @@ fn settings_latency() {
             group[group.len() / 2]
         });
         eprintln!(
-            "count={count} bytes={} read/changed/repeated p50={medians:?}",
+            "count={count} bytes={} read/recover/changed/repeated p50={medians:?}",
             fs::metadata(&path).unwrap().len()
         );
     }

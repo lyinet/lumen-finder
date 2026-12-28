@@ -107,6 +107,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 设置改用紧凑的 JSON 保存，文件内容完全相同时跳过写盘。读取时，若文件中已有扫描目录和排除规则，就不再构造对应的默认列表。旧版设置仍可读取。实际修改仍会先同步临时文件，再原子替换原文件。
   **繁** 設定改用精簡的 JSON 儲存，檔案內容完全相同時略過寫入。讀取時，若檔案中已有掃描資料夾和排除規則，就不再建立對應的預設清單。舊版設定仍可讀取。實際修改仍會先同步暫存檔，再以原子操作取代原檔。
 
+- **Settings recovery and pause / 设置恢复与暂停 / 設定復原與暫停**
+  **EN** When a preference is damaged, Lumen recovers saved searches and collections independently without copying both lists for validation. Pausing or resuming background work now keeps only the previous switch value for rollback. Changed settings still use a synced temporary file and atomic replacement.
+  **简** 个别偏好损坏时，Lumen 分别恢复保存的搜索和合集，校验时省去两份列表的复制。暂停或恢复后台任务时，只保留开关原值供写入失败时回滚。实际修改仍会先同步临时文件，再原子替换原文件。
+  **繁** 個別偏好損壞時，Lumen 分別復原已儲存的搜尋和合集，驗證時省去兩份清單的複製。暫停或恢復背景工作時，只保留開關原值供寫入失敗時回復。實際修改仍會先同步暫存檔，再原子取代原檔。
+
 - **CLI query responses**
   **EN** `search`, `s` and `ask` now write compact, single-line JSON with `--json`. Alfred reuses each file path for opening, previewing and revealing the file. Both formats preserve result order.
   **简** `search`、`s` 和 `ask` 使用 `--json` 时输出紧凑的单行 JSON。Alfred 在生成打开、预览和定位操作时复用同一条文件路径。两种格式都保留原有结果顺序。

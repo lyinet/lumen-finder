@@ -438,6 +438,16 @@ pub(crate) fn provider_alias(v: &str) -> String {
     id.to_string()
 }
 
+// The caller already checked the file length. Still require EOF in case
+// the file grew between the metadata lookup and the read.
+fn same_contents(path: &Path, expected: &[u8]) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = vec![0; expected.len()];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes == expected && file.read(&mut [0])? == 0)
+}
+
 impl Config {
     /// Never fails: absence is a first run. Unreadable or malformed settings
     /// must not opt a returning user into a full-home scan or cached text.
@@ -453,37 +463,11 @@ impl Config {
         if !text.trim_start().starts_with('{') {
             return Self::default().unconfirmed();
         }
-        let mut cfg = match serde_json::from_str::<Self>(text) {
-            Ok(cfg) => cfg,
-            Err(_) => {
-                let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(text) else {
-                    return Self::default().unconfirmed();
-                };
-                let mut review = false;
-                fields.retain(|key, value| {
-                    let mut one = serde_json::Map::new();
-                    one.insert(key.clone(), value.clone());
-                    if serde_json::from_value::<Self>(serde_json::Value::Object(one)).is_ok() {
-                        return true;
-                    }
-                    log::warn!("config: ignoring bad value for {key:?}");
-                    match key.as_str() {
-                        "roots" | "excluded_paths" | "excluded_names" | "scope_needs_review" => review = true,
-                        "include_external" | "include_icloud" | "include_cloud_storage" | "content_search"
-                        | "ocr" | "semantic" | "auto_update" => {
-                            *value = false.into();
-                            return true;
-                        }
-                        _ => {}
-                    }
-                    false
-                });
-                let Ok(mut cfg) = serde_json::from_value::<Self>(serde_json::Value::Object(fields)) else {
-                    return Self::default().unconfirmed();
-                };
-                cfg.scope_needs_review |= review;
-                cfg
-            }
+        let Some(mut cfg) = serde_json::from_str::<Self>(text)
+            .ok()
+            .or_else(|| Self::recover_settings(text))
+        else {
+            return Self::default().unconfirmed();
         };
         if !matches!(cfg.theme.as_str(), "light" | "dark" | "auto") {
             cfg.theme = "auto".into();
@@ -502,6 +486,61 @@ impl Config {
             return cfg.unconfirmed();
         }
         cfg
+    }
+
+    #[cold]
+    fn recover_settings(text: &str) -> Option<Self> {
+        let serde_json::Value::Object(mut fields) = serde_json::from_str(text).ok()? else {
+            return None;
+        };
+        // Decode large lists once. Testing them in a one-field Config
+        // would clone the entire JSON tree and then discard the rules.
+        fn take_rules<T: serde::de::DeserializeOwned>(
+            fields: &mut serde_json::Map<String, serde_json::Value>,
+            key: &str,
+        ) -> Vec<T> {
+            let Some(value) = fields.remove(key) else {
+                return Vec::new();
+            };
+            serde_json::from_value(value).unwrap_or_else(|_| {
+                log::warn!("config: ignoring bad value for {key:?}");
+                Vec::new()
+            })
+        }
+        let searches = take_rules(&mut fields, "saved_searches");
+        let collections = take_rules(&mut fields, "user_collections");
+        let mut review = false;
+        fields.retain(|key, value| {
+            // Check a borrowed field with the same defaults as a normal load.
+            let field = std::iter::once((key.as_str(), &*value));
+            let one = serde::de::value::MapDeserializer::<_, serde_json::Error>::new(field);
+            if Self::deserialize(one).is_ok() {
+                return true;
+            }
+            log::warn!("config: ignoring bad value for {key:?}");
+            match key.as_str() {
+                "roots" | "excluded_paths" | "excluded_names" | "scope_needs_review" => {
+                    review = true
+                }
+                "include_external"
+                | "include_icloud"
+                | "include_cloud_storage"
+                | "content_search"
+                | "ocr"
+                | "semantic"
+                | "auto_update" => {
+                    *value = false.into();
+                    return true;
+                }
+                _ => {}
+            }
+            false
+        });
+        let mut cfg = serde_json::from_value::<Self>(serde_json::Value::Object(fields)).ok()?;
+        cfg.saved_searches = searches;
+        cfg.user_collections = collections;
+        cfg.scope_needs_review |= review;
+        Some(cfg)
     }
 
     fn clean_excluded_names(&mut self) {
@@ -583,6 +622,17 @@ impl Config {
         Ok(serde_json::to_vec(&persisted)?)
     }
 
+    /// Persist a pause change without cloning the saved rules. Restore the
+    /// previous preference on failure before the caller releases its lock.
+    pub fn save_background_paused(&mut self, path: &Path, paused: bool) -> anyhow::Result<()> {
+        let previous = std::mem::replace(&mut self.background_paused, paused);
+        if let Err(error) = self.save(path) {
+            self.background_paused = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Atomically replace changed settings. Identical regular files keep their
     /// existing modification time.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -595,7 +645,7 @@ impl Config {
         if let Ok(meta) = path.symlink_metadata() {
             if meta.is_file()
                 && meta.len() == json.len() as u64
-                && std::fs::read(path).is_ok_and(|current| current == json)
+                && same_contents(path, &json).unwrap_or(false)
             {
                 return Ok(());
             }

@@ -502,7 +502,12 @@ fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>
 
 #[tauri::command(async)]
 fn set_paused(app: AppHandle, state: State<AppState>, on: bool) -> Res<Option<Hold>> {
-    save_config(&state, |cfg| cfg.background_paused = on)?;
+    state
+        .config
+        .lock()
+        .unwrap()
+        .save_background_paused(&state.config_path, on)
+        .map_err(err)?;
     pace::set_paused(on);
     let h = pace::hold();
     let _ = app.emit("pace://hold", h);
