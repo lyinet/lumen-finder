@@ -500,11 +500,11 @@ impl Index {
     }
 
     fn recover(path: &Path, reason: RecoveryReason) -> Result<(Index, Option<IndexRecovery>)> {
-        let backup_created = if path.exists() {
-            Self::isolate(path)?
-        } else {
-            false
-        };
+        let backup_created = path.try_exists()?;
+        if backup_created {
+            Self::isolate(path)?;
+            seed_replacement(path)?;
+        }
         let index = Index::open(path)?;
         Ok((
             index,
@@ -517,32 +517,30 @@ impl Index {
 
     /// Move the database and any SQLite sidecars together. If a sidecar cannot
     /// be moved, roll back the earlier moves and leave the original untouched.
-    fn isolate(path: &Path) -> Result<bool> {
-        let aside = unique_backup_path(path);
-        let wal = PathBuf::from(format!("{}-wal", path.display()));
-        let shm = PathBuf::from(format!("{}-shm", path.display()));
-        let aside_wal = PathBuf::from(format!("{}-wal", aside.display()));
-        let aside_shm = PathBuf::from(format!("{}-shm", aside.display()));
-        let mut moved = Vec::new();
-        for (source, target) in [(&wal, &aside_wal), (&shm, &aside_shm)] {
-            if source.exists() {
-                if let Err(e) = std::fs::rename(source, target) {
-                    for (from, to) in moved.into_iter().rev() {
-                        let _ = std::fs::rename(from, to);
-                    }
-                    return Err(e).with_context(|| format!("isolating {}", path.display()));
+    fn isolate(path: &Path) -> Result<()> {
+        let (aside, targets) = unique_backup_paths(path, now())?;
+        let sources = sqlite_sidecars(path);
+        let mut moved = [false; 2];
+        let result = (|| -> std::io::Result<()> {
+            for (i, source) in sources.iter().enumerate() {
+                match std::fs::rename(source, &targets[i]) {
+                    Ok(()) => moved[i] = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
                 }
-                moved.push((target.clone(), source.clone()));
             }
-        }
-        if let Err(e) = std::fs::rename(path, &aside) {
-            for (from, to) in moved.into_iter().rev() {
-                let _ = std::fs::rename(from, to);
+            std::fs::rename(path, &aside)
+        })();
+        if let Err(e) = result {
+            for (i, source) in sources.iter().enumerate().rev() {
+                if moved[i] {
+                    let _ = std::fs::rename(&targets[i], source);
+                }
             }
             return Err(e).with_context(|| format!("isolating {}", path.display()));
         }
         log::warn!("isolated index backup at {}", aside.display());
-        Ok(true)
+        Ok(())
     }
 
     /// The full integrity check used by startup recovery and diagnostics.
@@ -736,49 +734,59 @@ impl Index {
                  DELETE FROM content;",
             )?;
         }
+        // A zero version can also mean a legacy database. Inspect the schema
+        // inside the initialization transaction, after any WAL replay.
+        let fresh = version == 0
+            && !conn
+                .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
+                .exists([])?;
         // Invalidate progress *before* recreating either auxiliary table.
         // Even a crash between these steps must leave literal search enabled.
-        if conn
-            .prepare(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'
-             AND (SELECT count(*) FROM sqlite_master
-                  WHERE type='table' AND name IN ('files_cjk','cjk_pending')) < 2",
-            )?
-            .exists([])?
+        if !fresh
+            && conn
+                .prepare(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'
+                     AND (SELECT count(*) FROM sqlite_master
+                          WHERE type='table' AND name IN ('files_cjk','cjk_pending')) < 2",
+                )?
+                .exists([])?
         {
             conn.execute("DELETE FROM meta WHERE key IN ('cjk_v1','cjk_at')", [])?;
         }
         conn.execute_batch(SCHEMA).context("creating schema")?;
         conn.execute_batch(INSERT_TRIGGERS)?;
         // v0.7: files.cloud (iCloud files not on this Mac).
-        let has_cloud: bool = conn
-            .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'cloud'")?
-            .exists([])?;
-        if !has_cloud {
+        if !fresh
+            && !conn
+                .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'cloud'")?
+                .exists([])?
+        {
             conn.execute_batch("ALTER TABLE files ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0;")?;
         }
         // Additive migration, like cloud and ocr. No destructive version
         // reset: even the files on currently detached disks must survive.
-        if !conn
-            .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'stamp'")?
-            .exists([])?
+        if !fresh
+            && !conn
+                .prepare("SELECT 1 FROM pragma_table_info('files') WHERE name = 'stamp'")?
+                .exists([])?
         {
             conn.execute_batch("ALTER TABLE files ADD COLUMN stamp BLOB;")?;
         }
         conn.execute_batch(VERSION_TRIGGER)?;
         // v0.8.3: content.ocr (text read by OCR, labelled "in image").
-        let has_ocr: bool = conn
-            .prepare("SELECT 1 FROM pragma_table_info('content') WHERE name = 'ocr'")?
-            .exists([])?;
-        if !has_ocr {
+        if !fresh
+            && !conn
+                .prepare("SELECT 1 FROM pragma_table_info('content') WHERE name = 'ocr'")?
+                .exists([])?
+        {
             conn.execute_batch("ALTER TABLE content ADD COLUMN ocr INTEGER NOT NULL DEFAULT 0;")?;
         }
         // A fresh index is complete even if a watcher or partial scan
         // writes first. An existing database is backfilled by the scanner.
-        if version == 0 && !conn.prepare("SELECT 1 FROM files LIMIT 1")?.exists([])? {
+        if version == 0 && (fresh || !conn.prepare("SELECT 1 FROM files LIMIT 1")?.exists([])?) {
             set_meta(conn, "cjk_v1", 1)?;
         }
-        let ocr_enabled = read_ocr_enabled(conn)?;
+        let ocr_enabled = fresh || read_ocr_enabled(conn)?;
         // Only write when something changed: a write waits for any other
         // connection's transaction (a scan still finishing in a Lumen that is
         // quitting), and launch must not.
@@ -1107,14 +1115,11 @@ pub struct IndexDiagnostics {
 impl Index {
     pub fn diagnostics(&self) -> Result<IndexDiagnostics> {
         let status = self.status()?;
-        let database_bytes = [
-            self.path.clone(),
-            PathBuf::from(format!("{}-wal", self.path.display())),
-            PathBuf::from(format!("{}-shm", self.path.display())),
-        ]
-        .into_iter()
-        .filter_map(|path| std::fs::metadata(path).ok().map(|m| m.len()))
-        .fold(0u64, u64::saturating_add);
+        let sidecars = sqlite_sidecars(&self.path);
+        let database_bytes = std::iter::once(&self.path)
+            .chain(&sidecars)
+            .filter_map(|path| std::fs::metadata(path).ok().map(|m| m.len()))
+            .fold(0u64, u64::saturating_add);
         Ok(IndexDiagnostics {
             schema_version: SCHEMA_VERSION,
             files: status.files,
@@ -1356,8 +1361,60 @@ fn check_integrity_conn(conn: &Connection) -> Result<bool> {
     }
 }
 
-fn unique_backup_path(path: &Path) -> PathBuf {
-    let stamp = now();
+/// Let SQLite write just the empty WAL-mode header in a private directory.
+/// There is no old page to roll back there. Only link the closed, synced
+/// database into place, never replacing a file another opener created.
+fn seed_replacement(path: &Path) -> Result<()> {
+    let dir = path.with_extension(format!("building-{}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if builder.create(&dir).is_err() {
+        return Ok(()); // Fall back to ordinary creation on e.g. a name collision.
+    }
+    let seed = dir.join("empty.db");
+    let result = (|| -> Result<()> {
+        let conn = Connection::open(&seed)?;
+        conn.execute_batch(
+            "PRAGMA synchronous=NORMAL;
+             PRAGMA journal_mode=MEMORY;
+             PRAGMA journal_mode=WAL;",
+        )?;
+        conn.close().map_err(|(_, e)| e)?;
+        // Some volumes do not support hard links. Index::open can still
+        // initialize the database there, just as on a normal first launch.
+        match std::fs::hard_link(&seed, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e.into()),
+            _ => Ok(()),
+        }
+    })();
+    let _ = std::fs::remove_file(seed);
+    let _ = std::fs::remove_dir(dir);
+    result
+}
+
+fn sqlite_sidecars(path: &Path) -> [PathBuf; 2] {
+    ["-wal", "-shm"].map(|suffix| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    })
+}
+
+fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2])> {
+    // Even a dangling symlink occupies a backup name. Propagate I/O errors
+    // before moving anything and reuse the exact paths checked here.
+    fn vacant(path: &Path) -> std::io::Result<bool> {
+        match path.symlink_metadata() {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     for n in 0..1000 {
         let suffix = if n == 0 {
             format!("damaged-{stamp}.db")
@@ -1365,14 +1422,15 @@ fn unique_backup_path(path: &Path) -> PathBuf {
             format!("damaged-{stamp}-{n}.db")
         };
         let candidate = path.with_extension(suffix);
-        if !candidate.exists()
-            && !PathBuf::from(format!("{}-wal", candidate.display())).exists()
-            && !PathBuf::from(format!("{}-shm", candidate.display())).exists()
-        {
-            return candidate;
+        if vacant(&candidate)? {
+            let sidecars = sqlite_sidecars(&candidate);
+            if vacant(&sidecars[0])? && vacant(&sidecars[1])? {
+                return Ok((candidate, sidecars));
+            }
         }
     }
-    path.with_extension(format!("damaged-{}-{}.db", stamp, std::process::id()))
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+        .with_context(|| format!("isolating {}", path.display()))
 }
 
 /// SQLite says the file is not a database, or is corrupt. Busy, locked,
@@ -1743,6 +1801,83 @@ pub(crate) fn remove_tree(conn: &Connection, path: &str) -> Result<usize> {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[test]
+    fn interrupted_replacement_has_a_standalone_retryable_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        seed_replacement(&path).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let header = std::fs::read(&path).unwrap();
+        assert!(!header.is_empty());
+        // A competing opener has already claimed this path.
+        assert!(seed_replacement(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), header);
+        {
+            let conn = Connection::open(&path).unwrap();
+            let mode: String = conn
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            assert!(!conn
+                .prepare("SELECT 1 FROM sqlite_schema")
+                .unwrap()
+                .exists([])
+                .unwrap());
+        }
+        let (index, recovery) = Index::open_or_recover(&path).unwrap();
+        assert!(recovery.is_none());
+        assert!(index.ocr_enabled());
+        assert_eq!(index.meta("cjk_v1").unwrap().as_deref(), Some("1"));
+        assert!(index.check_integrity().unwrap());
+    }
+
+    #[test]
+    fn failed_main_move_restores_both_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.db");
+        let [wal, shm] = sqlite_sidecars(&path);
+        std::fs::write(&wal, b"pending data").unwrap();
+        std::fs::write(&shm, b"shared").unwrap();
+        assert!(Index::isolate(&path).is_err());
+        assert_eq!(std::fs::read(wal).unwrap(), b"pending data");
+        assert_eq!(std::fs::read(shm).unwrap(), b"shared");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_avoids_dangling_links_and_keeps_raw_path_bytes() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(std::ffi::OsStr::from_bytes(b"raw-\xff.db"));
+        let taken = path.with_extension("damaged-42.db");
+        symlink("missing", sqlite_sidecars(&taken)[1].as_path()).unwrap();
+        let (free, _) = unique_backup_paths(&path, 42).unwrap();
+        assert_eq!(free, path.with_extension("damaged-42-1.db"));
+        let wal = dir
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"raw-\xff.db-wal"));
+        std::fs::write(&path, b"broken").unwrap();
+        std::fs::write(&wal, b"pending").unwrap();
+        Index::isolate(&path).unwrap();
+        let backup = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|f| f.extension().is_some_and(|e| e == "db"))
+            .unwrap();
+        assert!(!wal.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"broken");
+        assert_eq!(
+            std::fs::read(&sqlite_sidecars(&backup)[0]).unwrap(),
+            b"pending"
+        );
+    }
 
     #[test]
     fn prefetch_skips_small_files_and_only_samples_warm_pages() {

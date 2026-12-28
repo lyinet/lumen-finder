@@ -49,9 +49,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 每批重複檔案清理會在各組間重複使用一個 256 KiB 讀取緩衝區，並減少對上層資料夾的重複檢查。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。
 
 - **Faster recovery from a damaged index**
-  **EN** Lumen stops the integrity check at the first fault and creates the replacement index in one transaction. It keeps the damaged database and its WAL and SHM files together for inspection.
-  **简** 检测到首个错误后，Lumen 即结束完整性检查，在一个事务中创建新索引。损坏的数据库及其 WAL 和 SHM 文件会一起备份，便于排查。
-  **繁** 偵測到首個錯誤後，Lumen 即結束完整性檢查，在一個交易中建立新索引。損壞的資料庫及其 WAL 和 SHM 檔案會一併備份，方便查驗。
+  **EN** Lumen keeps the damaged database, WAL and SHM files together. Where hard links are available, it prepares the empty replacement header in a private directory to reduce disk syncs. It skips migration checks only after confirming the new schema is empty.
+  **简** Lumen 将损坏的数据库与 WAL、SHM 文件一同备份。在支持硬链接的卷上，Lumen 在独立目录中准备空库页头，减少磁盘同步次数。仅在确认库中没有任何表结构后才跳过迁移检查。
+  **繁** Lumen 將損壞的資料庫與 WAL、SHM 檔案一併備份。在支援硬連結的卷宗上，Lumen 於獨立目錄中準備空資料庫的頁首，減少磁碟同步次數。僅在確認資料庫沒有任何資料表結構後才略過移轉檢查。
 
 - **Collections and saved searches**
   **EN** Custom collections with the same search terms can share one scan for counts and latest modification times. Adding, editing or deleting a saved search updates only the affected row and keeps the current results and selection in place.

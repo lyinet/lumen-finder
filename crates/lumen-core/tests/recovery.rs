@@ -107,6 +107,8 @@ fn recover(path: &Path, case: Damage) -> Duration {
         );
         assert!(backup.with_extension("db-shm").is_file());
     }
+    assert!(index.ocr_enabled());
+    assert_eq!(index.meta("cjk_v1").unwrap().as_deref(), Some("1"));
     assert_eq!(index.file_count().unwrap(), 0);
     assert!(!index.has_completed_scan().unwrap());
     assert!(index.check_integrity().unwrap());
@@ -141,6 +143,19 @@ fn recovery_preserves_damaged_pages_and_uncheckpointed_changes() {
         damage(&path, case);
         recover(&path, case);
     }
+}
+
+#[test]
+fn occupied_staging_path_falls_back_without_touching_the_occupant() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.db");
+    let occupied = path.with_extension(format!("building-{}", std::process::id()));
+    fs::create_dir(&occupied).unwrap();
+    let marker = occupied.join("empty.db");
+    fs::write(&marker, b"unrelated file").unwrap();
+    damage(&path, Damage::Header);
+    recover(&path, Damage::Header);
+    assert_eq!(fs::read(marker).unwrap(), b"unrelated file");
 }
 
 #[test]
@@ -187,7 +202,7 @@ fn failed_unversioned_initialization_rolls_back_and_can_retry() {
 #[test]
 #[ignore = "short on-disk recovery benchmark"]
 fn recovery_latency() {
-    for case in [Damage::Header, Damage::Tree, Damage::Wal] {
+    for case in [Damage::Header, Damage::Tree, Damage::Wal, Damage::FutureWal] {
         // Build the large trees once. Each trial gets a pristine copy and
         // only open_or_recover is timed, including isolation and recreation.
         let fixture = tempfile::tempdir().unwrap();
