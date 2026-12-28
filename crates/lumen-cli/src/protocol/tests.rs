@@ -72,10 +72,24 @@ fn compact_line(value: &impl Serialize) -> Vec<u8> {
 }
 
 #[test]
+fn string_fragments_match_serde_across_block_boundaries() {
+    // Check every ASCII byte in every lane, in the tail and after a clean block.
+    for offset in 0..=32 {
+        let prefix = "a".repeat(offset);
+        for byte in 0..=127u8 {
+            let text = format!("{prefix}{}繁简🔎\u{2028}\u{2029}", char::from(byte));
+            let expected = serde_json::to_vec(&text).unwrap();
+            let mut encoded = Vec::new();
+            write_fragment(&mut encoded, &text).unwrap();
+            assert_eq!(encoded, expected[1..expected.len() - 1], "{offset} {byte}");
+        }
+    }
+}
+
+#[test]
 fn query_json_preserves_both_response_shapes() {
-    fn check(response: &impl Serialize, hits: usize) {
+    fn check(response: &impl Serialize, bytes: Vec<u8>) {
         let pretty = serde_json::to_vec_pretty(response).unwrap();
-        let bytes = json_line(response, hits).unwrap();
         assert_eq!(bytes, compact_line(response));
         assert_eq!(
             document(&bytes),
@@ -84,9 +98,72 @@ fn query_json_preserves_both_response_shapes() {
         assert!(bytes.len() < pretty.len());
     }
     let search = keyword();
-    check(&search, search.hits.len());
+    check(&search, search_line(&search).unwrap());
     let ask = meaning();
-    check(&ask, ask.hits.len());
+    check(&ask, ask_line(&ask).unwrap());
+}
+
+#[test]
+fn query_json_matches_serde_for_sparse_records_and_numeric_limits() {
+    let mut search = keyword();
+    let mut ask = meaning();
+    search.hits.clear();
+    search.total = 0;
+    search.kind_counts.clear();
+    ask.hits.clear();
+    assert_eq!(search_line(&search).unwrap(), compact_line(&search));
+    assert_eq!(ask_line(&ask).unwrap(), compact_line(&ask));
+
+    for (i, kind) in Kind::ALL.into_iter().enumerate() {
+        let mut f = file(i as i64);
+        f.kind = kind;
+        f.ext = "a\"\0\\b".into();
+        f.size = i64::MAX;
+        f.mtime = i64::MIN;
+        f.offline = i % 2 == 0;
+        f.snippet = (i % 2 == 0).then(String::new);
+        f.ocr = i % 3 == 1;
+        search.hits.push(f.clone());
+        ask.hits.push(SemanticHit {
+            file: f,
+            score: [-0.0, f32::NAN, f32::INFINITY, f32::MAX][i % 4],
+            evidence: SemanticEvidence {
+                semantic: f32::MIN_POSITIVE,
+                keyword: f32::NEG_INFINITY,
+            },
+        });
+    }
+    search.took_us = u64::MAX;
+    search.total = i64::MAX;
+    search.kind_counts = [("a\n\"".into(), 1), ("文檔".into(), i64::MAX)].into();
+    ask.indexed = i64::MAX;
+    ask.took_us = u64::MAX;
+    assert_eq!(search_line(&search).unwrap(), compact_line(&search));
+    assert_eq!(ask_line(&ask).unwrap(), compact_line(&ask));
+}
+
+#[test]
+fn display_name_and_literal_disk_path_remain_independent() {
+    let mut search = keyword();
+    search.hits.truncate(3);
+    for (f, (path, name)) in search.hits.iter_mut().zip([
+        ("/Cafe\u{301}/e\u{301}.txt", "é.txt"),
+        ("/.晚報 \"A\".txt.icloud", "晚報 \"A\".txt"),
+        ("/\"prefix\\\n/name\t.txt", "name\t.txt"),
+    ]) {
+        f.path = path.into();
+        f.name = name.into();
+        f.parent = "/Café".into();
+    }
+    assert_eq!(search_line(&search).unwrap(), compact_line(&search));
+    let bytes = alfred_line(search.hits.iter().map(|f| (f, None)), HOME).unwrap();
+    let response = document(&bytes);
+    for (i, f) in search.hits.iter().enumerate() {
+        let item = &response["items"][i];
+        assert_eq!(item["arg"], f.path);
+        assert_eq!(item["title"], f.name);
+        assert_eq!(item["quicklookurl"], f.path);
+    }
 }
 
 #[test]
@@ -113,7 +190,7 @@ fn alfred_preserves_actions_order_and_escaped_subtitles() {
     assert_eq!(bytes, compact_line(&expected));
     assert_eq!(document(&bytes), expected);
 
-    // Meaning search never forwards a snippet, even if a record carries one.
+    // Meaning search never forwards a snippet in Alfred, even if a record carries one.
     let bytes = alfred_line(std::iter::once((&files[0], None)), "").unwrap();
     assert_eq!(
         document(&bytes)["items"][0]["subtitle"],
@@ -149,6 +226,10 @@ fn alfred_escaped_paths_survive_growth_and_subtitles_reset() {
     assert_eq!(item["subtitle"], format!("☁ A\\B\" · {name} · ~/報告\n"));
     assert_eq!(items[1]["arg"], second.path);
     assert_eq!(items[1]["subtitle"], "~/Work papers/簡報");
+
+    let mut search = keyword();
+    search.hits = vec![first, second];
+    assert_eq!(search_line(&search).unwrap(), compact_line(&search));
 }
 
 #[test]
@@ -198,10 +279,8 @@ fn protocol_throughput() {
     }
     let search = keyword();
     let ask = meaning();
-    measure("search-json", || {
-        json_line(&search, search.hits.len()).unwrap()
-    });
-    measure("ask-json", || json_line(&ask, ask.hits.len()).unwrap());
+    measure("search-json", || search_line(&search).unwrap());
+    measure("ask-json", || ask_line(&ask).unwrap());
     measure("search-alfred", || {
         alfred_line(search.hits.iter().map(|f| (f, f.snippet.as_deref())), HOME).unwrap()
     });

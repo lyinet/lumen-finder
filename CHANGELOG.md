@@ -143,9 +143,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 個別偏好損壞時，Lumen 分別復原已儲存的搜尋和合集，驗證時省去兩份清單的複製。暫停或恢復背景工作時，只保留開關原值供寫入失敗時回復。實際修改仍會先同步暫存檔，再原子取代原檔。
 
 - **CLI query responses**
-  **EN** `search`, `s` and `ask` now write compact, single-line JSON with `--json`. Both formats reserve output space based on the number of results. Alfred escapes each path once for all four fields and reuses one subtitle buffer per page. Result order and output fields are unchanged.
-  **简** `search`、`s` 和 `ask` 使用 `--json` 时输出紧凑的单行 JSON。两种格式都按结果条数预留输出空间。Alfred 只转义一次文件路径，供四个字段共用，每页复用一个副标题缓冲区。结果顺序和输出字段保持不变。
-  **繁** `search`、`s` 和 `ask` 使用 `--json` 時輸出精簡的單行 JSON。兩種格式都按結果筆數預留輸出空間。Alfred 只對檔案路徑進行一次跳脫，供四個欄位共用，每頁重用一個副標題緩衝區。結果順序和輸出欄位維持不變。
+  **EN** `search`, `s` and `ask` write compact, single-line JSON with `--json` and emit fixed field names directly. Both output formats reserve space per page and reuse the escaped file name when it exactly matches the end of the path. Alfred shares each encoded path across four fields and writes subtitles directly into the response. Result order and output fields are unchanged.
+  **简** `search`、`s` 和 `ask` 使用 `--json` 时输出紧凑的单行 JSON，直接写入固定字段名。两种格式都按页预留空间，文件名与路径末尾完全一致时复用已转义的文件名。Alfred 的四个字段共用同一份已编码的路径，副标题直接写入响应。结果顺序和输出字段保持不变。
+  **繁** `search`、`s` 和 `ask` 使用 `--json` 時輸出精簡的單行 JSON，直接寫入固定欄位名稱。兩種格式都按頁預留空間，檔名與路徑尾端完全一致時重用已跳脫的檔名。Alfred 的四個欄位共用同一份已編碼的路徑，副標題直接寫入回應。結果順序和輸出欄位維持不變。
 
 - **Office files and templates / Office 文件与模板 / Office 檔案與範本**
   **EN** Search text in 14 more file extensions, including XLSM, DOCM, PPSX and OpenDocument templates. Excel search now includes inline cell text alongside shared strings. Small archives need fewer disk seeks, especially for slide decks. Checking every worksheet adds work for shared-string-only files. Lumen never runs macros.

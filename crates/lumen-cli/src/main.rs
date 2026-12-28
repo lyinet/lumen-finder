@@ -183,7 +183,7 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
             if alfred {
                 protocol::print_alfred(r.hits.iter().map(|h| (h, h.snippet.as_deref())))?;
             } else if json {
-                protocol::print_json(&r, r.hits.len())?;
+                protocol::print_search_json(&r)?;
             } else {
                 for h in &r.hits {
                     let tag = if h.offline {
@@ -232,7 +232,7 @@ fn run(mut args: Vec<String>, json: bool, alfred: bool) -> Result<()> {
             if alfred {
                 protocol::print_alfred(r.hits.iter().map(|h| (&h.file, None)))?;
             } else if json {
-                protocol::print_json(&r, r.hits.len())?;
+                protocol::print_ask_json(&r)?;
             } else {
                 for h in &r.hits {
                     println!("{:>4.0}%  {:<12} {}", h.score * 100.0, h.file.kind.slug(), h.file.path);
