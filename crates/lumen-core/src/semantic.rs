@@ -354,6 +354,48 @@ fn dot_batch<const N: usize>(blobs: [&[u8]; N], queries: [&[f32]; N]) -> [f32; N
     sums
 }
 
+// A full block shares one query. Load four adjacent signed bytes per row
+// so the compiler can vectorize across rows without reassociating a dot
+// product. The blob layout and the order of the f32 additions stay intact.
+const DOT_ROWS: usize = 16;
+
+fn cached_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
+    debug_assert!(blobs.len() <= DOT_ROWS);
+    debug_assert!(blobs.iter().all(|blob| blob.len() == query.len() + 4));
+    let mut sums = [0.0; DOT_ROWS];
+    if blobs.len() < DOT_ROWS {
+        // A partial block ends at a repeated vector or the last file.
+        for (src, dst) in blobs.chunks(2).zip(sums.chunks_exact_mut(2)) {
+            if src.len() == 2 {
+                dst.copy_from_slice(&dot_batch([src[0], src[1]], [query; 2]));
+            } else {
+                dst[0] = dequant_dot(src[0], query);
+            }
+        }
+        return sums;
+    }
+    let mut chunks = query.chunks_exact(4);
+    for (i, xs) in chunks.by_ref().enumerate() {
+        let start = 4 + i * 4;
+        let words: [i32; DOT_ROWS] = std::array::from_fn(|row| {
+            i32::from_le_bytes(blobs[row][start..start + 4].try_into().unwrap())
+        });
+        for (byte, &x) in xs.iter().enumerate() {
+            for row in 0..DOT_ROWS {
+                sums[row] += (words[row] >> (8 * byte)) as i8 as f32 * x;
+            }
+        }
+    }
+    let tail = chunks.remainder();
+    for (sum, blob) in sums.iter_mut().zip(blobs) {
+        for (&b, &x) in blob[blob.len() - tail.len()..].iter().zip(tail) {
+            *sum += b as i8 as f32 * x;
+        }
+        *sum *= f32::from_le_bytes(blob[..4].try_into().unwrap());
+    }
+    sums
+}
+
 /// The sentence Lumen embeds for a file: a readable name, where it lives and
 /// what it starts with.
 pub fn describe(name: &str, parent: &str, body: Option<&str>) -> String {
@@ -667,11 +709,32 @@ struct CachedRows {
     files: Vec<CachedFile>,
 }
 
+impl CachedRows {
+    fn for_model(&self, model: Model) -> impl Iterator<Item = (&CachedFile, &[u8])> {
+        let mut start = 0;
+        let mut blob = &[][..];
+        self.files.iter().filter_map(move |file| {
+            let end = file.end as usize;
+            let begin = std::mem::replace(&mut start, end);
+            if file.model != model {
+                return None;
+            }
+            // Resolve repeats before applying filters. The file that
+            // introduced this vector may be outside the requested scope.
+            if begin != end {
+                blob = &self.vectors[begin..end];
+            }
+            Some((file, blob))
+        })
+    }
+}
+
 struct CachedFile {
     id: i64,
     mtime: i64,
     model: Model,
-    // Exclusive end of this blob in the packed, at most 32 MiB buffer.
+    // End of the packed buffer after this file. An unchanged offset
+    // reuses the last blob of this model.
     end: u32,
     name: Box<str>,
     name_py: Box<str>,
@@ -698,6 +761,7 @@ fn load_rows(
     }
     let mut vectors = Vec::with_capacity(vector_bytes as usize);
     let mut files = Vec::with_capacity(indexed as usize);
+    let mut last = [0..0, 0..0];
     let mut stmt = conn.prepare(&select_vectors(table))?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
@@ -711,7 +775,12 @@ fn load_rows(
         if remaining < 0 {
             return Ok(None);
         }
-        vectors.extend_from_slice(r.get_ref(2)?.as_blob()?);
+        let blob = r.get_ref(2)?.as_blob()?;
+        let previous = &mut last[model as usize];
+        if &vectors[previous.clone()] != blob {
+            *previous = vectors.len()..vectors.len() + blob.len();
+            vectors.extend_from_slice(blob);
+        }
         files.push(CachedFile {
             id: r.get(0)?,
             mtime: r.get(6)?,
@@ -844,43 +913,50 @@ impl<'a> Scorer<'a> {
     }
 
     fn scan_cached(&mut self, rows: &CachedRows) {
-        // Cached blobs stay valid for the whole scan, so the last dot per
-        // model can borrow its bytes. SQLite rows still need an owned copy.
-        let mut last = [(&[][..], 0.0); 2];
-        let mut start = 0;
-        let mut files = rows.files.iter();
-        let mut next = |scores: &Self| {
-            files.find_map(|file| {
-                let blob = &rows.vectors[start..file.end as usize];
-                start = file.end as usize;
-                let q = scores.query(file.id, file.model, blob)?;
-                Some((file, blob, q))
-            })
+        // The query's own language has no cross-language penalty. Scoring
+        // it first can raise the cutoff before we visit the other model.
+        let other = match self.own {
+            Model::Zh => Model::En,
+            Model::En => Model::Zh,
         };
-        while let Some((a, va, qa)) = next(self) {
-            let ma = a.model as usize;
-            if last[ma].0 == va {
-                self.consider_cached(a, last[ma].1);
+        for model in [self.own, other] {
+            let Some(query) = self.queries[model as usize].as_deref() else {
                 continue;
+            };
+            let allowed = self.allowed;
+            let mut candidates = rows
+                .for_model(model)
+                .filter(|(file, blob)| {
+                    blob.len() == query.len() + 4
+                        && allowed.is_none_or(|ids| ids.contains(&file.id))
+                })
+                .peekable();
+            let mut last = (&[][..], 0.0);
+            while let Some((file, blob)) = candidates.next() {
+                if std::ptr::eq(blob, last.0) {
+                    self.consider_cached(file, last.1);
+                    continue;
+                }
+                let mut files = [file; DOT_ROWS];
+                let mut blobs = [blob; DOT_ROWS];
+                let mut n = 1;
+                while n < DOT_ROWS {
+                    // Leave repeats for the fast path above.
+                    let Some((file, blob)) =
+                        candidates.next_if(|&(_, v)| !std::ptr::eq(v, blobs[n - 1]))
+                    else {
+                        break;
+                    };
+                    files[n] = file;
+                    blobs[n] = blob;
+                    n += 1;
+                }
+                let dots = cached_dots(&blobs[..n], query);
+                for i in 0..n {
+                    self.consider_cached(files[i], dots[i]);
+                }
+                last = (blobs[n - 1], dots[n - 1]);
             }
-            let Some((b, vb, qb)) = next(self) else {
-                self.consider_cached(a, dequant_dot(va, qa));
-                break;
-            };
-            let mb = b.model as usize;
-            let [x, y] = if ma == mb && va == vb {
-                [dequant_dot(va, qa); 2]
-            } else if ma != mb && last[mb].0 == vb {
-                [dequant_dot(va, qa), last[mb].1]
-            } else if qa.len() == qb.len() {
-                dot_batch([va, vb], [qa, qb])
-            } else {
-                [dequant_dot(va, qa), dequant_dot(vb, qb)]
-            };
-            last[ma] = (va, x);
-            last[mb] = (vb, y);
-            self.consider_cached(a, x);
-            self.consider_cached(b, y);
         }
     }
 
@@ -1123,7 +1199,30 @@ mod tests {
     }
 
     #[test]
-    fn cached_pairs_and_streaming_agree_after_filters_and_dimension_changes() {
+    fn cached_dots_preserve_every_scalar_bit_in_full_and_partial_blocks() {
+        for dims in [1, 3, 4, 17, 510, 1024, 1027] {
+            let q: Vec<_> = (0..dims).map(|i| (i % 29) as f32 / 17.0 - 0.8).collect();
+            let bytes: [_; DOT_ROWS] = std::array::from_fn(|row| {
+                let mut blob = ((row + 1) as f32 / 127.0).to_le_bytes().to_vec();
+                blob.extend((0..dims).map(|i| (i * 89 + row * 23 + 128) as u8));
+                blob
+            });
+            let blobs = bytes.each_ref().map(Vec::as_slice);
+            for n in 1..=DOT_ROWS {
+                let dots = cached_dots(&blobs[..n], &q);
+                for row in 0..n {
+                    assert_eq!(
+                        dots[row].to_bits(),
+                        dequant_dot(blobs[row], &q).to_bits(),
+                        "dims={dims} n={n} row={row}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_blocks_and_streaming_agree_after_filters_and_dimension_changes() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE files(id INTEGER PRIMARY KEY, name, name_py, parent, mtime);
@@ -1138,18 +1237,44 @@ mod tests {
                 '', '/docs', id FROM vectors;",
         )
         .unwrap();
-        let cached = load_rows(&db, "vectors", 10, 64, 4096).unwrap().unwrap();
+        // Interleave both models, then cross full blocks and partial tails.
+        // The small scale keeps the best title in the original fixture.
+        for id in 11..=84 {
+            let mut blob = 0.01f32.to_le_bytes().to_vec();
+            blob.extend([id, 0]);
+            db.execute(
+                "INSERT INTO vectors VALUES (?1, ?1 % 2, ?2)",
+                params![id, blob],
+            )
+            .unwrap();
+            db.execute("INSERT INTO files VALUES (?1,'a','','/docs',?1)", [id])
+                .unwrap();
+        }
+        let bytes = db
+            .query_row("SELECT sum(length(vec)) FROM vectors", [], |r| r.get(0))
+            .unwrap();
+        let cached = load_rows(&db, "vectors", 84, bytes, 16384)
+            .unwrap()
+            .unwrap();
+        // IDs 3, 6 and 9 reuse six bytes each. ID 10 reuses ID 7's seven.
+        assert_eq!(cached.vectors.len(), bytes as usize - 3 * 6 - 7);
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
-        let subset = [1, 3, 4, 5, 6, 7, 9, 10].into_iter().collect();
+        // Exclude the first occurrences (1, 2 and 8), but keep repeats.
+        let subset = (3..=84).filter(|&id| id != 8 && id % 5 != 0).collect();
         for zh in [Some(vec![0.0, 1.0]), Some(vec![0.6, 0.0, 0.8]), None] {
             let queries = [zh, Some(vec![0.8, -0.6])];
-            for allowed in [None, Some(&subset)] {
-                for limit in [1, 10] {
+            for (allowed, own) in [
+                (None, Model::En),
+                (Some(&subset), Model::En),
+                (None, Model::Zh),
+                (Some(&subset), Model::Zh),
+            ] {
+                for limit in [1, 10, 84] {
                     let run = |packed| {
                         let mut scores = Scorer {
                             words: &words,
                             queries: &queries,
-                            own: Model::En,
+                            own,
                             allowed,
                             limit,
                             best: BinaryHeap::with_capacity(limit),
@@ -1181,7 +1306,9 @@ mod tests {
                     };
                     let packed = run(true);
                     assert_eq!(packed, run(false));
-                    assert_eq!(packed[0].0, 9);
+                    if own == Model::En {
+                        assert_eq!(packed[0].0, 9);
+                    }
                 }
             }
         }

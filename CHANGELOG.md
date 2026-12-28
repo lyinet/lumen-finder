@@ -24,9 +24,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 主視窗和快速搜尋面板只需記錄起訖位置就能醒目標示單處相符的文字。兩處都會重用單一拉丁字母的去重音結果，並略過不必要的 HTML 跳脫處理。
 
 - **Semantic ranking**
-  **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It can score two cached vectors together on one thread while preserving the order of additions for each score.
-  **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。缓存中的向量可在单线程内成对计算，每个分数的累加顺序保持不变。
-  **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。快取中的向量可在單一執行緒內成對計算，每個分數的累加順序維持不變。
+  **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It scores up to 16 cached vectors per model at a time on one thread, preserving the order of additions for each score. Consecutive identical vectors within a model share storage and a dot product.
+  **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。单线程每次最多计算同一模型的 16 条缓存向量，保持每个分数的累加顺序。同一模型中连续相同的向量共用一份存储和一次点积结果。
+  **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每次最多計算同一模型的 16 筆快取向量，維持每個分數的累加順序。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。
 
 - **Duplicate cleanup**
   **EN** Each cleanup batch now reuses one 256 KiB read buffer across groups. Before each move to the Trash, Lumen still checks the metadata and reads the full contents of both the selected keeper and the copy to be moved.

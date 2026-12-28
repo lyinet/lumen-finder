@@ -6,6 +6,7 @@
 //! Set `LUMEN_OCR_SINGLE=1` to compare one process per image on the same build.
 //! Equal vectors deliberately stress tie-breaking. This measures retrieval
 //! and queue overhead, not NaturalLanguage or Vision inference.
+//! Set LUMEN_SEMANTIC_MIXED=1 for different signed vectors per file.
 
 mod common;
 use lumen_core::{
@@ -52,7 +53,9 @@ fn fixture_files(root: &Path, count: usize, ext: &str, bytes: usize) -> Vec<NewF
     out
 }
 
-struct BenchEmbedder;
+struct BenchEmbedder {
+    mixed: bool,
+}
 
 impl Embedder for BenchEmbedder {
     fn embed(
@@ -60,7 +63,25 @@ impl Embedder for BenchEmbedder {
         items: &[(lumen_core::semantic::Model, String)],
     ) -> anyhow::Result<Vec<Option<Vec<f32>>>> {
         const DIMENSIONS: usize = 1024;
-        Ok(items.iter().map(|_| Some(vec![1.0; DIMENSIONS])).collect())
+        Ok(items
+            .iter()
+            .map(|(_, text)| {
+                let mut vector = vec![1.0; DIMENSIONS];
+                if self.mixed {
+                    // Descriptions start with "semantic <id>". Leave the query
+                    // positive. Each flipped sign lowers the dot by 2 / 1024.
+                    if let Some(id) = text
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse::<usize>().ok())
+                    {
+                        vector[..id % 256].fill(-1.0);
+                        vector.rotate_right((id / 256) % DIMENSIONS);
+                    }
+                }
+                Some(vector)
+            })
+            .collect())
     }
 }
 
@@ -68,6 +89,7 @@ impl Embedder for BenchEmbedder {
 #[ignore]
 fn semantic_latency() {
     const CHILD: &str = "LUMEN_SEMANTIC_SAMPLE";
+    let mixed = std::env::var("LUMEN_SEMANTIC_MIXED").as_deref() == Ok("1");
     let count = std::env::var("LUMEN_SEMANTIC_FILES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -78,15 +100,15 @@ fn semantic_latency() {
         assert!(path.is_file());
         let index = Index::open(path).unwrap();
         index.set_content_search(false);
-        set_embedder(Some(Arc::new(BenchEmbedder)));
-        return measure_semantic(&index, count);
+        set_embedder(Some(Arc::new(BenchEmbedder { mixed })));
+        return measure_semantic(&index, count, mixed);
     }
     let dir = tempfile::tempdir().unwrap();
     let files = fixture_files(&dir.path().join("files"), count, "txt", 32);
     let index = Index::open(dir.path().join("index.db")).unwrap();
     index.set_content_search(false);
     index.insert_files(&files).unwrap();
-    set_embedder(Some(Arc::new(BenchEmbedder)));
+    set_embedder(Some(Arc::new(BenchEmbedder { mixed })));
     let indexed = index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     assert!(!indexed.cancelled && indexed.failed == 0);
     assert_eq!(indexed.embedded, count as u64);
@@ -121,7 +143,7 @@ fn semantic_latency() {
     println!("semantic files={line}");
 }
 
-fn measure_semantic(index: &Index, count: usize) {
+fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     let request = SemanticRequest {
         query: "semantic files".into(),
         limit: 40,
@@ -146,13 +168,16 @@ fn measure_semantic(index: &Index, count: usize) {
             .eq(expected.iter().copied()));
     }
     let peak = common::peak_kib();
-    // Every mock score and title tier is identical. Check page boundaries
-    // independently of the first response, including recency and ID ties.
+    // File names are semantic-<id>.txt. Fewer negative coordinates win,
+    // then newer timestamps and smaller database IDs break ties.
     let ordered = {
         let conn = index.conn();
-        let mut ids = conn
-            .prepare("SELECT id FROM files ORDER BY mtime DESC, id LIMIT 40")
-            .unwrap();
+        let sql = if mixed {
+            "SELECT id FROM files ORDER BY CAST(substr(name, 10) AS INTEGER) % 256, mtime DESC, id LIMIT 40"
+        } else {
+            "SELECT id FROM files ORDER BY mtime DESC, id LIMIT 40"
+        };
+        let mut ids = conn.prepare(sql).unwrap();
         let ordered: Vec<i64> = ids
             .query_map([], |row| row.get(0))
             .unwrap()
@@ -175,7 +200,7 @@ fn measure_semantic(index: &Index, count: usize) {
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0
