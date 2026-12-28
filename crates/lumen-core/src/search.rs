@@ -777,8 +777,8 @@ impl Index {
     }
 
     /// For benchmarks and parity tests. The flag in the result reports a
-    /// full page hit. A reused ranking still loads records and counts as a
-    /// page miss. Bypassing the cache neither reads nor populates it.
+    /// full page hit. Deriving a page from a ranking counts as a page
+    /// miss. Bypassing the cache neither reads nor populates it.
     #[doc(hidden)]
     pub fn search_measured(
         &self,
@@ -808,10 +808,7 @@ impl Index {
             let cached = cache.get(version, &key, req.offset, limit, window.since);
             if let Some(mut response) = cached {
                 drop(cache);
-                // Mount state may change without a commit to the index.
-                for hit in &mut response.hits {
-                    hit.offline = crate::config::volume_offline(std::path::Path::new(&hit.path));
-                }
+                refresh_offline(&mut response.hits);
                 response.took_us = started.elapsed().as_micros() as u64;
                 return Ok((response, true));
             }
@@ -822,15 +819,15 @@ impl Index {
         // SQLite NOCASE only folds ASCII. Use the same Unicode name sort
         // whether or not the query contains free text.
         let mut ordering = cache::Ranking::None;
+        let mut reused = 0;
         let (mut hits, total, kind_counts) = if let Some(page) = selection {
-            // Reusing just the ranking still requires a record lookup.
             // Inherit the original deadline, including off-page opens.
             window = page.window;
-            (
-                records_by_id(&conn, &page.ids)?,
-                page.total,
-                page.kind_counts,
-            )
+            let mut hits = page.prefix;
+            reused = hits.len();
+            refresh_offline(&mut hits);
+            append_records(&conn, &page.missing, &mut hits)?;
+            (hits, page.total, page.kind_counts)
         } else if has_words || req.sort == Sort::Name {
             let (found, ranked_rows) =
                 ranked(&conn, &key, limit, req.offset, &mut window, cacheable)?;
@@ -839,8 +836,8 @@ impl Index {
         } else {
             browse(&conn, p, req.sort, limit, req.offset)?
         };
-        let snippets_complete = if content && !p.terms.is_empty() {
-            add_snippets(&conn, &mut hits, &p.terms)?
+        let snippets_complete = if content && !p.terms.is_empty() && reused < hits.len() {
+            add_snippets(&conn, &mut hits[reused..], &p.terms)?
         } else {
             true
         };
@@ -862,6 +859,13 @@ impl Index {
 }
 
 type Found = (Vec<FileRecord>, i64, BTreeMap<String, i64>);
+
+// Mount state may change without a commit to the index.
+fn refresh_offline(hits: &mut [FileRecord]) {
+    for hit in hits {
+        hit.offline = crate::config::volume_offline(std::path::Path::new(&hit.path));
+    }
+}
 
 fn kind_map(counts: impl IntoIterator<Item = (i64, i64)>) -> BTreeMap<String, i64> {
     counts
@@ -1269,7 +1273,8 @@ fn ranked(
             .take(limit)
             .map(|(_, row)| row.id)
             .collect::<Vec<_>>();
-        let hits = records_by_id(conn, &ids)?;
+        let mut hits = Vec::new();
+        append_records(conn, &ids, &mut hits)?;
         let ordered = candidates.into_iter().map(|(_, row)| row).collect();
         return Ok((
             (hits, total, kind_map(counts)),
@@ -1287,7 +1292,8 @@ fn ranked(
     } else {
         Vec::new()
     };
-    let hits = records_by_id(conn, &ids[..ids.len().min(limit)])?;
+    let mut hits = Vec::new();
+    append_records(conn, &ids[..ids.len().min(limit)], &mut hits)?;
     let ordering = if ids.len() > limit {
         cache::Ranking::Window(ids.into_boxed_slice())
     } else {
@@ -1340,10 +1346,14 @@ fn browse(
     Ok((hits, total, kind_map(counts)))
 }
 
-/// Records for these ids, in this order.
-fn records_by_id(conn: &rusqlite::Connection, ids: &[i64]) -> Result<Vec<FileRecord>> {
+/// Append records after any cached prefix, in the requested order.
+fn append_records(
+    conn: &rusqlite::Connection,
+    ids: &[i64],
+    hits: &mut Vec<FileRecord>,
+) -> Result<()> {
     if ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let marks = vec!["?"; ids.len()].join(",");
     let mut stmt = conn.prepare_cached(&format!(
@@ -1355,7 +1365,9 @@ fn records_by_id(conn: &rusqlite::Connection, ids: &[i64]) -> Result<Vec<FileRec
         .filter_map(|r| r.ok())
         .map(|r| (r.id, r))
         .collect();
-    Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+    hits.reserve(ids.len());
+    hits.extend(ids.iter().filter_map(|id| by_id.remove(id)));
+    Ok(())
 }
 
 /// For hits whose name does not show why they matched, an excerpt of the

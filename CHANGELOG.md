@@ -153,9 +153,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 重複使用 UTF-8 文字的讀取緩衝區，在合併分解形式的字元時省去整篇文字的暫存副本。解析 HTML 和 Office 文件時，無須再為每個標籤建立暫存字串。保留每份文件 12 萬字元的上限和僅在線上檔案的檢查。
 
 - **Expanding and refining searches / 展开与细化查询 / 展開與細化查詢**
-  **EN** The quick panel can keep the first 80 ranked file IDs so “See all” loads the larger page without repeating the search. When a size or date filter narrows, Lumen can reuse a complete ranking of up to 1,024 matches and recount each file type. Both use the existing page memory budget.
-  **简** 快捷面板可保留排名前 80 的文件 ID，点击“查看全部”时直接加载更多结果。收窄大小或日期范围时，Lumen 可复用最多 1,024 条匹配记录的完整排名，并重新统计各文件类型的数量。两者均计入原有的页面缓存内存上限。
-  **繁** 快捷面板可保留排名前 80 的檔案 ID，點選「檢視全部」時直接載入更多結果。縮小大小或日期範圍時，Lumen 可重用最多 1,024 筆相符記錄的完整排名，並重新統計各檔案類型的數量。兩者均計入原有的頁面快取記憶體上限。
+  **EN** The quick panel can keep the first 80 ranked file IDs so “See all” loads the larger page without repeating the search. When a size or date filter narrows, Lumen can reuse a complete ranking of up to 1,024 matches and recount each file type. Both use the existing page memory budget. When a new page overlaps cached results, Lumen reuses the matching records and snippets, checks drive availability again and loads only the missing rows.
+  **简** 快捷面板可保留排名前 80 的文件 ID，点击“查看全部”时直接加载更多结果。收窄大小或日期范围时，Lumen 可复用最多 1,024 条匹配记录的完整排名，并重新统计各文件类型的数量。两者均计入原有的页面缓存内存上限。当新页面与缓存结果有重叠时，Lumen 会复用对应的文件记录与片段，重新检查磁盘是否在线，只补读缺少的记录。
+  **繁** 快捷面板可保留排名前 80 的檔案 ID，點選「檢視全部」時直接載入更多結果。縮小大小或日期範圍時，Lumen 可重用最多 1,024 筆相符記錄的完整排名，並重新統計各檔案類型的數量。兩者均計入原有的頁面快取記憶體上限。當新頁面與快取結果重疊時，Lumen 會重用對應的檔案記錄與片段，重新檢查磁碟是否在線，僅補讀缺少的記錄。
 
 - **Repeated searches / 重复查询 / 重複查詢**
   **EN** Lumen keeps up to 16 recent result pages in memory per index. The quick panel can reuse a matching page from the main window. Searches refresh after index changes, changes to content search or expiration of a file's 30-day ranking boost. Each lookup rechecks external drive availability.

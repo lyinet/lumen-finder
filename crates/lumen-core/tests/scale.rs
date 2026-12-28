@@ -563,7 +563,7 @@ fn search_cache_latency() {
         ("zzzq", 80),
     ];
     let traces = [
-        ("repeat", vec![request("report", 80); 24], 23, false),
+        ("repeat", vec![request("report", 80); 24], 23, None),
         (
             "mixed",
             mixed
@@ -573,7 +573,7 @@ fn search_cache_latency() {
                 .map(|&(q, n)| request(q, n))
                 .collect(),
             40,
-            false,
+            None,
         ),
         (
             "tighten",
@@ -581,28 +581,40 @@ fn search_cache_latency() {
                 .map(|n| request(&format!("report >{n}mb"), 80))
                 .collect(),
             0,
-            false,
+            None,
         ),
         (
             "panel",
             WORDS[..24].iter().map(|q| request(q, 8)).collect(),
             0,
-            false,
+            None,
         ),
         (
             "panel_to_main",
             WORDS[..24].iter().map(|q| request(q, 80)).collect(),
             0,
-            true,
+            Some(8),
+        ),
+        (
+            "overlap",
+            WORDS[..24]
+                .iter()
+                .map(|q| SearchRequest {
+                    offset: 8,
+                    ..request(q, 80)
+                })
+                .collect(),
+            0,
+            Some(80),
         ),
         (
             "distinct",
             WORDS[..24].iter().map(|q| request(q, 80)).collect(),
             0,
-            false,
+            None,
         ),
     ];
-    for (label, requests, expected_hits, warm_panel) in traces {
+    for (label, requests, expected_hits, warm_limit) in traces {
         let index = Index::open(&path).unwrap();
         let measure = |req, enabled| {
             let start = Instant::now();
@@ -613,13 +625,13 @@ fn search_cache_latency() {
         let mut cached = Vec::new();
         let mut hits = 0;
         for (i, req) in requests.iter().enumerate() {
-            // Time only "See all". The smaller panel page cannot count
-            // as a full hit even when it supplies the complete ordering.
-            if warm_panel {
-                let (panel, hit) = index
-                    .search_measured(&request(&req.query, 8), true)
+            // Time only the expanded or shifted page. The warm page
+            // supplies a ranking but cannot cover the whole request.
+            if let Some(limit) = warm_limit {
+                let (warm, hit) = index
+                    .search_measured(&request(&req.query, limit), true)
                     .unwrap();
-                assert!(!hit && panel.total > 8);
+                assert!(!hit && warm.total > limit as i64);
             }
             // Alternate order on the same connection. Compare full pages
             // outside the timer, including snippets, facets and row order.

@@ -172,6 +172,53 @@ fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
 }
 
 #[test]
+fn filtered_snippets_keep_their_ids_and_retry_a_failed_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 20);
+    index.set_ocr_enabled(true).unwrap();
+    index.conn().execute_batch(
+        "INSERT INTO content(id,mtime,size,body,ocr) SELECT id,mtime,size,'needle ' || id,id%2 FROM files;
+         INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;
+         UPDATE content SET body=x'80' WHERE id=11;",
+    ).unwrap();
+    let panel = SearchRequest {
+        limit: 8,
+        ..request("needle >=1")
+    };
+    assert_eq!(check(&index, &panel, false).hits[7].id, 13);
+    let narrowed = SearchRequest {
+        offset: 1,
+        limit: 5,
+        ..request("needle >=3 kind:pdf")
+    };
+    // The panel supplies 15 and 13. Only 11, 9 and 7 need a lookup.
+    let page = check(&index, &narrowed, false);
+    assert_eq!(page.hits[0].snippet.as_deref(), Some("needle 15"));
+    assert!(page.hits[1].ocr);
+    assert!(page.hits[2].snippet.is_none());
+    assert!(!page.hits[2].ocr);
+    assert_eq!(page.hits[3].snippet.as_deref(), Some("needle 9"));
+    assert_eq!(page.kind_counts["document"], 9);
+    check(&index, &narrowed, false);
+    check(&index, &panel, true);
+
+    let writer = Index::open(index.path()).unwrap();
+    writer
+        .conn()
+        .execute(
+            "UPDATE content SET body='needle new',ocr=0 WHERE id IN (11,15)",
+            [],
+        )
+        .unwrap();
+    let refreshed = check(&index, &narrowed, false);
+    for i in [0, 2] {
+        assert_eq!(refreshed.hits[i].snippet.as_deref(), Some("needle new"));
+        assert!(!refreshed.hits[i].ocr);
+    }
+    check(&index, &narrowed, true);
+}
+
+#[test]
 fn cached_pages_follow_local_writes_remote_commits_and_reset() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 2);

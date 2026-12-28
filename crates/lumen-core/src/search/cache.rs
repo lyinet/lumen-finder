@@ -1,7 +1,7 @@
 //! Per-index LRU for keyword and browse pages. The connection mutex
 //! serializes lookup, search and insertion, including same-handle writes.
 
-use super::{CollectionSummary, Index, Parsed, SearchRequest, SearchResponse, Sort};
+use super::{CollectionSummary, FileRecord, Index, Parsed, SearchRequest, SearchResponse, Sort};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, VecDeque};
@@ -87,7 +87,10 @@ pub(super) struct RankedRow {
 }
 
 pub(super) struct Selection {
-    pub ids: Vec<i64>,
+    // Filtering preserves order, so the records already loaded from the
+    // start of a ranking always precede any records still needed.
+    pub prefix: Vec<FileRecord>,
+    pub missing: Vec<i64>,
     pub total: i64,
     pub kind_counts: BTreeMap<String, i64>,
     pub window: OpenWindow,
@@ -299,8 +302,16 @@ impl Page {
                 let count = rows_needed(self.response.total, offset, limit);
                 let start = offset.checked_sub(self.offset)?;
                 let end = start.checked_add(count)?;
+                let ids = ids.get(start..end)?;
+                let loaded = self.response.hits.len().saturating_sub(start).min(count);
+                let mut prefix = Vec::new();
+                if loaded > 0 {
+                    prefix.reserve(count);
+                    prefix.extend_from_slice(&self.response.hits[start..start + loaded]);
+                }
                 return Some(Selection {
-                    ids: ids.get(start..end)?.to_vec(),
+                    prefix,
+                    missing: ids[loaded..].to_vec(),
                     total: self.response.total,
                     kind_counts: self.response.kind_counts.clone(),
                     window: self.window,
@@ -312,8 +323,11 @@ impl Page {
         let p = &key.parsed;
         let mut counts = BTreeMap::new();
         let mut total = 0usize;
-        let mut ids = Vec::new();
-        for row in rows.iter() {
+        let mut prefix = Vec::new();
+        let mut missing = Vec::new();
+        // Complete rankings start at zero. Use the *original* position
+        // for the record lookup, even after skipping filtered rows.
+        for (i, row) in rows.iter().enumerate() {
             if p.min_size.is_some_and(|n| row.size < n)
                 || p.max_size.is_some_and(|n| row.size > n)
                 || p.after.is_some_and(|t| row.mtime < t)
@@ -325,13 +339,19 @@ impl Page {
             if !p.kinds.is_empty() && !p.kinds.iter().any(|k| k.as_i64() == row.kind) {
                 continue;
             }
-            if total >= offset && ids.len() < limit {
-                ids.push(row.id);
+            if total >= offset && total - offset < limit {
+                if let Some(hit) = self.response.hits.get(i) {
+                    debug_assert_eq!(hit.id, row.id);
+                    prefix.push(hit.clone());
+                } else {
+                    missing.push(row.id);
+                }
             }
             total += 1;
         }
         Some(Selection {
-            ids,
+            prefix,
+            missing,
             total: total as i64,
             kind_counts: super::kind_map(counts),
             window: self.window,
@@ -464,8 +484,12 @@ mod tests {
             content: index.content_search_enabled(),
         };
         let query = key("report");
+        let overlap = cache.select(version, &query, 152, 16, 109).unwrap();
+        assert_eq!(overlap.prefix, cache.pages[0].response.hits[72..]);
+        assert_eq!(overlap.missing, (857..=864).rev().collect::<Vec<_>>());
         let last = cache.select(version, &query, 640, 80, 109).unwrap();
-        assert_eq!(last.ids, (305..=384).rev().collect::<Vec<_>>());
+        assert!(last.prefix.is_empty());
+        assert_eq!(last.missing, (305..=384).rev().collect::<Vec<_>>());
         assert_eq!(last.window.until, 110);
         assert!(cache.select(version, &query, 79, 80, 105).is_none());
         assert!(cache.select(version, &query, 641, 80, 105).is_none());
@@ -477,6 +501,36 @@ mod tests {
         assert!(cache
             .select(version, &key("report kind:pdf"), 640, 80, 105)
             .is_none());
+    }
+
+    #[test]
+    fn derived_pages_recheck_mounts_even_when_all_records_are_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index(dir.path());
+        for (query, next) in [("report", "report"), ("report >=1", "report <=1022 >=1")] {
+            let mut req = SearchRequest {
+                query: query.into(),
+                limit: 8,
+                ..Default::default()
+            };
+            let first = index.search(&req).unwrap();
+            for hit in &mut index.lock_search_cache().pages[0].response.hits {
+                hit.offline = !hit.offline;
+            }
+            req.query = next.into();
+            req.offset = 1;
+            req.limit = if query == next { 10 } else { 4 };
+            let (derived, hit) = index.search_measured(&req, true).unwrap();
+            assert!(!hit);
+            assert_eq!(
+                derived.hits,
+                index.search_measured(&req, false).unwrap().0.hits
+            );
+            if query != next {
+                assert_eq!(derived.hits, first.hits[3..7]);
+            }
+            assert!(index.search_measured(&req, true).unwrap().1);
+        }
     }
 
     #[test]
@@ -498,10 +552,9 @@ mod tests {
                 content: index.content_search_enabled(),
             };
             let now = crate::index::now();
-            assert_eq!(
-                cache.select(version, &key, 0, 80, now).unwrap().ids.len(),
-                80
-            );
+            let expanded = cache.select(version, &key, 0, 80, now).unwrap();
+            assert_eq!(expanded.prefix, cache.pages[0].response.hits);
+            assert_eq!(expanded.missing, (945..=1016).rev().collect::<Vec<_>>());
             assert!(cache.select(version, &key, 1, 80, now).is_none());
         }
         req.query = "report >=1".into();
@@ -522,7 +575,8 @@ mod tests {
             };
             let narrow = key("report >=1000 kind:document");
             let matched = cache.select(version, &narrow, 1, 8, 109).unwrap();
-            assert_eq!(matched.ids, (1016..=1023).rev().collect::<Vec<_>>());
+            assert_eq!(matched.prefix, cache.pages[0].response.hits[1..]);
+            assert_eq!(matched.missing, [1016]);
             assert_eq!(matched.total, 25);
             assert_eq!(matched.window.until, 110);
             assert!(cache.select(version, &narrow, 0, 8, 110).is_none());
