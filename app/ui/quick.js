@@ -5,7 +5,7 @@ import { keywordRequest } from './search.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
-import { ICON, esc, bytes, ageFormatter, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
+import { ICON, esc, bytes, ageFormatter, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
 import { searchKeyAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -13,6 +13,7 @@ const $ = s => document.querySelector(s)
 const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
 const ROWS = 8
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
+let selectedRow = null
 function clearPreviewError(resize = false) {
   previewError = null
   if (qerror.hidden) return
@@ -77,11 +78,14 @@ function draw() {
       $('#quick-empty-action').onclick = showAll
     } else list.innerHTML = hasQuery ? `<div class="qp-empty"><b>${T.quick_none}</b><span>${T.no_results_sub}</span><button id="quick-empty-action">${T.state_action_clear_search}</button></div>` : ''
     if (!stateInfo && hasQuery) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
+    selectedRow = null
     q.removeAttribute('aria-activedescendant')
   } else {
     const mark = highlighterForQuery(query), age = ageFormatter()
     list.innerHTML = (hasQuery ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i, age)).join('')
-    q.setAttribute('aria-activedescendant', `quick-result-${sel}`)
+    const activeId = `quick-result-${sel}`
+    selectedRow = document.getElementById(activeId)
+    q.setAttribute('aria-activedescendant', activeId)
     if (previewError) showPreviewError()
   }
   const allLabel = hits.length && hasQuery ? T.quick_all(total.toLocaleString(LANG)) : ''
@@ -115,7 +119,7 @@ async function run() {
     }
   } catch {
     if (my !== seq) return
-    hits = []; total = 0; sel = 0
+    hits = []; total = 0; sel = 0; selectedRow = null
     clearPreviewError()
     q.removeAttribute('aria-activedescendant')
     list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
@@ -154,10 +158,11 @@ function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 function setSelection(next, keyboard = true) {
   next = moveSelection(sel, hits.length, next - sel)
   if (next === sel) return
-  const target = document.getElementById('quick-result-' + next)
+  const target = optionAt(q, selectedRow, 'quick-result-', sel, next)
   if (!target) return
   const active = keyboard && document.activeElement
-  selectOption(q, target, next - sel)
+  selectOption(q, target, selectedRow)
+  selectedRow = target
   sel = next
   if (active && active !== q && active.closest('.qr')) target.focus({ preventScroll: true })
   if (previewError) clearPreviewError(true)
@@ -230,6 +235,7 @@ function summon() {
   if (hash.startsWith('q=')) q.value = hash.slice(2)
   summon()
 })().catch(() => {
+  selectedRow = null
   list.innerHTML = `<div class="qp-empty" role="alert">${esc(T.status_error)} <button id="quick-retry">${T.retry}</button></div>`
   $('#quick-retry').onclick = () => location.reload()
   fit()

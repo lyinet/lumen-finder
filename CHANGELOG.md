@@ -128,9 +128,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在整段複製無需調整的正文，包括漢字、日文假名、韓文音節和許多表情符號。單字間的單一空格會保留，常見的拉丁字母與重音符號直接合成。仍在完成 Unicode 正規化及合併空白後以 12 萬個字元為上限。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
-  **EN** Arrow keys and Ctrl+N/P now update just the two adjacent results without reading the query or caret position. At the first or last row, the main window skips redundant marker updates and still loads more results when needed. Background indexing leaves Quick Search results and focus in place. Recent files, collections, timeline pages and duplicate groups share one date formatter per batch.
-  **简** 使用上下方向键或 Ctrl+N/P 移动时，只更新相邻两行，无需读取查询文本或光标位置。在首行或末行继续按键时，主窗口跳过重复的指示条更新，仍会按需加载下一页。后台索引时，快捷面板保留已有结果和焦点。最近文件、合集、时间线和重复文件列表每批共用一个日期格式化器。
-  **繁** 使用上下方向鍵或 Ctrl+N/P 移動時，只更新相鄰兩列，無須讀取查詢文字或游標位置。在首列或末列繼續按鍵時，主視窗略過重複的指示條更新，仍會視需要載入下一頁。背景索引時，快捷面板保留現有結果和焦點。最近檔案、合集、時間軸和重複檔案清單每批共用一個日期格式化器。
+  **EN** In both windows, the arrow keys and Ctrl+N/P now move directly between neighboring results. The main window keeps the focused row selected when more results load. Holding an arrow key at the edge still brings the row into view without moving the selection marker again.
+  **简** 在主窗口和快捷面板中，方向键和 Ctrl+N/P 现在可直接切换到相邻结果。主窗口追加结果时会保留当前行的焦点和选中状态。在首尾行长按方向键，仍会将该行滚入视野，同时省去重复移动指示条的开销。
+  **繁** 在主視窗和快捷面板中，方向鍵和 Ctrl+N/P 現在可直接切換到相鄰結果。主視窗載入更多結果時會保留目前列的焦點和選取狀態。在首尾列長按方向鍵，仍會將該列捲入可見範圍，同時省去重複移動指示條的開銷。
 
 - **Settings and preferences / 设置与偏好 / 設定與偏好**
   **EN** Lumen now saves compact JSON and skips rewriting an identical settings file. Reading existing settings avoids rebuilding the default folder list and exclusion rules when the file already contains them. Older settings remain readable. Changes still use a synced temporary file and atomic replacement.

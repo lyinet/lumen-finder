@@ -47,10 +47,19 @@ export function ago(ts) {
   return ageFormatter()(ts)
 }
 
-// Both lists render contiguous options. A one-step move already identifies
-// the old row by adjacency. For jumps, resolve it from the input.
-export function selectOption(input, row, delta = 0) {
-  let previous = delta === 1 ? row.previousElementSibling : delta === -1 ? row.nextElementSibling : null
+// Both lists render contiguous options. Use the current row until a redraw.
+// Resolve jumps or missing siblings by ID.
+export function optionAt(input, current, prefix, from, to) {
+  if (current) {
+    const delta = to - from
+    if (delta === 0) return current
+    const sibling = delta === 1 ? current.nextElementSibling : delta === -1 ? current.previousElementSibling : null
+    if (sibling) return sibling
+  }
+  return input.ownerDocument.getElementById(prefix + to)
+}
+
+export function selectOption(input, row, previous = null) {
   if (!previous) {
     const previousId = input.getAttribute('aria-activedescendant')
     if (previousId === row.id) return

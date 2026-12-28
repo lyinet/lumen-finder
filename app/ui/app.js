@@ -6,7 +6,7 @@ import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
-import { ICON, esc, bytes, ago, ageFormatter, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
+import { ICON, esc, bytes, ago, ageFormatter, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { searchKeyAction, moveSelection } from './keyboard.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
@@ -128,7 +128,10 @@ function go(view) {
 
 // ------------------------------------------------------------ views ------
 const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: () => viewList('recent'), large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
+// Page appends keep the current option. Replacing the view or rows releases it.
+let searchSelection = null
 function render() {
+  searchSelection = null
   const v = $('#view'); v.dataset.r = Number(v.dataset.r || 0) + 1; v.innerHTML = ''; v.classList.remove('view-enter', 'semantic'); void v.offsetWidth; v.classList.add('view-enter')
   const result = VIEWS[state.view](v)
   return result?.catch(() => {
@@ -183,6 +186,7 @@ function provBadge(f) {
 function bindRows(container, getList) {
   container.addEventListener('dblclick', e => { const r = e.target.closest('.row'); if (r) act('open', r.dataset.path, r.classList.contains('offline')) })
   container.addEventListener('focusin', e => {
+    if (e.target === searchSelection?.row) return
     const r = e.target.closest('.row'); if (!r || !container.contains(r)) return
     if (!container.classList.contains('results')) return
     const index = Number(r.dataset.i)
@@ -197,11 +201,16 @@ function bindRows(container, getList) {
     e.preventDefault(); menu(e.clientX, e.clientY, r.dataset.path, r.classList.contains('offline'))
   })
   container.addEventListener('keydown', e => {
+    // Movement bubbles to the window. Only row commands need a DOM lookup.
+    const { key } = e
+    if (key !== 'Enter' && key !== ' ' && key !== 'ContextMenu' && !(key === 'F10' && e.shiftKey)) return
     const r = e.target.closest('.row'); if (!r || e.target.closest('button')) return
-    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); act(e.metaKey ? 'reveal' : 'open', r.dataset.path, r.classList.contains('offline')) }
-    else if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); act('ql', r.dataset.path, r.classList.contains('offline')) }
-    else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      e.preventDefault(); e.stopPropagation(); const box = r.getBoundingClientRect(); menu(box.left + 12, box.top + 12, r.dataset.path, r.classList.contains('offline'))
+    e.preventDefault(); e.stopPropagation()
+    if (key === 'Enter') act(e.metaKey ? 'reveal' : 'open', r.dataset.path, r.classList.contains('offline'))
+    else if (key === ' ') act('ql', r.dataset.path, r.classList.contains('offline'))
+    else {
+      const box = r.getBoundingClientRect()
+      menu(box.left + 12, box.top + 12, r.dataset.path, r.classList.contains('offline'))
     }
   })
 }
@@ -403,6 +412,7 @@ async function runSearch(reset) {
   catch {
     if (seq !== state.seq || state.view !== 'search') return
     if (reset) {
+      searchSelection = null
       state.hits = []; state.sel = 0; state.total = 0; state.counts = {}; state.more = false
       renderChips()
       const emptyState = { id: 'search-error', actions: ['retry'] }
@@ -444,7 +454,7 @@ function renderRows(from) {
     : state.query || state.kinds.size ? T.matches(total, (state.took / 1000).toFixed(1)) : ''
   $('#count').textContent = T.files(total)
   // Keep the old selection valid while a replacement search is in flight.
-  if (from === 0) state.sel = 0
+  if (from === 0) { state.sel = 0; searchSelection = null }
   if (!state.hits.length) {
     $('#q')?.removeAttribute('aria-activedescendant')
     const stateInfo = deriveEmptyState({ snapshot: state.snapshot, tasks: state.tasks, query: state.query, hasFilter: state.kinds.size > 0, semantic: state.semantic })
@@ -467,8 +477,9 @@ function renderRows(from) {
   else {
     rows.innerHTML = html
     // The replacement markup already sets tabIndex and aria-selected.
-    $('#q').setAttribute('aria-activedescendant', 'result-0')
-    const marker = $('#sel')
+    const input = $('#q'), marker = $('#sel')
+    input.setAttribute('aria-activedescendant', 'result-0')
+    searchSelection = { input, marker, row: document.getElementById('result-0') }
     marker.style.opacity = 1
     marker.style.transform = 'translateY(0%)'
   }
@@ -519,18 +530,21 @@ function emptyHTML() {
   return `<div class="empty"><div><div class="orb"></div><div class="big">${T.empty_title}</div><div>${T.empty_sub}</div>
     <div class="tips">${tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`
 }
-function moveSel(next, scroll = true, input = document.getElementById('q')) {
-  const row = document.getElementById(`result-${next}`)
+function moveSel(next, scroll = true) {
+  if (!searchSelection) return
+  const { input, marker, row: previous } = searchSelection
+  const row = optionAt(input, previous, 'result-', state.sel, next)
   if (!row) return
   // Reveal even a clamped selection after manual scrolling. Scroll before
   // changing styles, and leave the marker alone on repeated boundary keys.
   if (scroll) row.scrollIntoView({ block: 'nearest' })
   if (next === state.sel) return
   const active = document.activeElement
-  selectOption(input, row, next - state.sel)
+  selectOption(input, row, previous)
+  searchSelection.row = row
   state.sel = next
   // The marker and each row share a height. Percentages avoid reading layout.
-  document.getElementById('sel').style.transform = `translateY(${state.sel * 100}%)`
+  marker.style.transform = `translateY(${state.sel * 100}%)`
   if (active !== input && active !== row && active?.closest('.row')) row.focus({ preventScroll: true })
 }
 const selected = () => state.hits[state.sel]
@@ -1391,19 +1405,19 @@ addEventListener('keydown', e => {
   if (e.metaKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(e.key) - 1][0]); return }
   if (e.metaKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search') return
-  const q = document.getElementById('q')
+  const q = searchSelection?.input ?? document.getElementById('q')
   if (!q) return
   const f = selected()
   const action = searchKeyAction(e, q, !!f)
   if (action === 'next' || action === 'previous') {
     e.preventDefault()
     const delta = action === 'next' ? 1 : -1
-    moveSel(moveSelection(state.sel, state.hits.length, delta), true, q)
+    moveSel(moveSelection(state.sel, state.hits.length, delta))
     // Down at the last loaded row must still request the next page.
     if (delta > 0 && state.more && state.sel > state.hits.length - 10) loadMore()
   } else if (action === 'first' || action === 'last') {
     e.preventDefault()
-    moveSel(action === 'first' ? 0 : state.hits.length - 1, true, q)
+    moveSel(action === 'first' ? 0 : state.hits.length - 1)
   } else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, f.path) }
   else if (action === 'preview') { e.preventDefault(); act('ql', f.path) }
   else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', f.path) }

@@ -29,13 +29,20 @@ class Element {
     this.attrs = new Map([['role', 'option']])
     this.classList = new Set()
     this.classList.remove = this.classList.delete
+    this.classList.contains = this.classList.has
+    this.handlers = {}
     this.style = {}
     this.hidden = true
     this.writes = 0
     this.replacements = 0
   }
-  addEventListener() {}
-  closest() { return null }
+  addEventListener(type, fn) { this.handlers[type] = fn }
+  closest(selector) { return selector === this.rowSelector ? this : null }
+  contains(row) { return row.container === this }
+  focus() {
+    document.activeElement = this
+    this.container?.handlers.focusin?.({ target: this })
+  }
   setAttribute(key, value) { this.attrs.set(key, String(value)); this.writes++ }
   removeAttribute(key) { this.attrs.delete(key) }
   getAttribute(key) { return this.attrs.get(key) ?? null }
@@ -65,7 +72,7 @@ async function loadUI(dir, quick) {
              hits = rows; sel = 0; total = rows.length; home = "/Home"
              snapshot = { status: { files: 0, content_files: 0 } }
            }`
-        : `export { api, renderRows as draw }
+        : `export { api, renderRows as draw, bindRows }
            export function seed(rows) {
              Object.assign(state, { view: "search", sel: 0, hits: rows, total: rows.length, home: "/Home", query: document.activeElement.value })
            }
@@ -100,16 +107,30 @@ async function fixture(dir, quick) {
   let keydown, resizes = 0
   globalThis.addEventListener = (type, fn) => { if (type === 'keydown') keydown = fn }
   const ui = await loadUI(dir, quick)
+  const results = quick ? list : new Element('results')
+  if (!quick) {
+    results.classList.add('results')
+    ui.bindRows(results)
+  }
   ui.api.quickResize = async () => { resizes++ }
   const draw = () => ui.draw(0)
   const press = i => keydown({ key: i % 2 ? 'ArrowUp' : 'ArrowDown', target: input, preventDefault() {} })
   const ctrl = i => keydown({ key: i % 2 ? 'p' : 'n', ctrlKey: true, target: input, preventDefault() {} })
   const edge = () => keydown({ key: 'ArrowUp', repeat: true, target: input, preventDefault() {} })
+  function focused(key) {
+    const event = { key, target: doc.activeElement, preventDefault() { this.defaultPrevented = true } }
+    results.handlers.keydown?.(event)
+    keydown(event)
+    return event.defaultPrevented
+  }
   function seed(rows) {
     globalThis.document = doc
+    doc.activeElement = input
     for (const row of doc.rows) ids.delete(row.id)
     doc.rows = rows.map((_, i) => {
       const row = new Element((quick ? 'quick-result-' : 'result-') + i)
+      row.container = results
+      row.rowSelector = quick ? '.qr' : '.row'
       row.tabIndex = i ? -1 : 0
       row.attrs.set('aria-selected', String(!i))
       row.dataset = { i: String(i) }; row.offsetTop = i * 56
@@ -162,12 +183,12 @@ async function fixture(dir, quick) {
     ids.get('quick-empty-action').onclick()
     assert.equal(opened, 'invoice 資料')
   }
-  return { doc, input, seed, press, ctrl, edge, draw, progress, checkEmpty, recent: ui.recent }
+  return { doc, input, seed, press, ctrl, edge, focused, draw, progress, checkEmpty, recent: ui.recent }
 }
 
 function measure(label, fixtures, iterations, run) {
   const samples = fixtures.map(() => [])
-  for (let round = -2; round < 9; round++) {
+  for (let round = -6; round < 9; round++) {
     const order = [...fixtures.keys()]
     for (const index of round % 2 ? order.reverse() : order) {
       const f = fixtures[index]
@@ -209,7 +230,21 @@ for (const quick of [false, true]) {
       measure(label + ' Ctrl+N/P', fixtures, 4096, (f, i) => f.ctrl(i))
       measure(label + ' edge / 首行长按 / 首列長按', fixtures, 4096, f => f.edge())
     }
-    for (const { doc } of fixtures) {
+    for (const { doc, focused } of fixtures) {
+      globalThis.document = doc
+      doc.rows[0].focus()
+      for (const [key, index] of [['ArrowDown', 1], ['ArrowUp', 0], ['End', n - 1], ['Home', 0]]) {
+        assert.ok(focused(key))
+        assert.equal(doc.activeElement, doc.rows[index])
+        assert.equal(doc.rows[index].tabIndex, 0)
+        assert.equal(doc.rows[index].getAttribute('aria-selected'), 'true')
+      }
+    }
+    measure(label + ' focused / 行焦点 / 列焦點', fixtures, 4096, (f, i) => f.focused(i % 2 ? 'ArrowUp' : 'ArrowDown'))
+    measure(label + ' Home/End', fixtures, 4096, (f, i) => f.focused(i % 2 ? 'Home' : 'End'))
+    for (const { doc, input } of fixtures) {
+      assert.equal(doc.activeElement, doc.rows[0])
+      doc.activeElement = input
       assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0).map(r => r.id), [doc.rows[0].id])
       assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true').map(r => r.id), [doc.rows[0].id])
     }

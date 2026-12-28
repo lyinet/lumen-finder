@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { keyboardAction, moveSelection, rovingTabIndex, searchKeyAction } from '../app/ui/keyboard.js'
-import { selectOption } from '../app/ui/common.js'
+import { optionAt, selectOption } from '../app/ui/common.js'
 import { translations } from '../app/ui/i18n.js'
 
 const main = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
@@ -93,6 +93,15 @@ for (const quick of [false, true]) {
       assert.equal(searchKeyAction({ key, target, ctrlKey }, input, true, quick), target === button ? null : action)
     }
   }
+  for (const [key, ctrlKey] of [['ArrowDown', false], ['N', true]]) {
+    const move = {
+      target: input, key, ctrlKey,
+      get metaKey() { assert.fail('movement checked a command modifier') },
+      get shiftKey() { assert.fail('movement checked the preview modifier') },
+    }
+    assert.equal(searchKeyAction(move, input, false, quick), 'next')
+    assert.equal(keyboardAction(move, { targetIsControl: true, quick }), null)
+  }
   const field = { value: '  ', selectionStart: 1, ownerDocument: {} }
   field.ownerDocument.activeElement = field
   const press = (key, opts) => searchKeyAction({ key, target: field, ...opts }, field, true, quick)
@@ -134,7 +143,7 @@ for (const quick of [false, true]) {
   }
   assert.deepEqual(writes, ['a', 'a', 'c', 'c', 'b'])
   rows.delete('b')
-  selectOption(input, rows.get('a'), -1)
+  selectOption(input, rows.get('a'))
   assert.equal(input['aria-activedescendant'], 'a')
 
   // The optional Quick Search heading precedes the first option. Adjacent
@@ -144,14 +153,24 @@ for (const quick of [false, true]) {
   first.previousElementSibling = { setAttribute() { assert.fail('heading changed') } }
   first.nextElementSibling = second
   second.previousElementSibling = first
-  const read = input.getAttribute
   input.getAttribute = () => assert.fail('unexpected active descendant read')
-  selectOption(input, second, 1)
+  input.ownerDocument.getElementById = () => assert.fail('unexpected ID lookup')
+  assert.equal(optionAt(input, first, 'result-', 0, 0), first)
+  assert.equal(optionAt(input, first, 'result-', 0, 1), second)
+  selectOption(input, second, first)
   assert.deepEqual([first.tabIndex, second.tabIndex, input['aria-activedescendant']], [-1, 0, 'b'])
-  selectOption(input, first, -1)
+  assert.equal(optionAt(input, second, 'result-', 1, 0), first)
+  selectOption(input, first, second)
   assert.deepEqual([first.selected, second.selected, input['aria-activedescendant']], ['true', 'false', 'a'])
-  input.getAttribute = read
-  selectOption(input, last, 2)
+
+  // Jumps and a missing adjacent node both resolve the destination, not the old ID.
+  input.ownerDocument.getElementById = id => {
+    assert.equal(id, 'result-2')
+    return last
+  }
+  assert.equal(optionAt(input, first, 'result-', 0, 2), last)
+  assert.equal(optionAt(input, second, 'result-', 1, 2), last)
+  selectOption(input, last, first)
   assert.deepEqual([first.selected, last.selected, input['aria-activedescendant']], ['false', 'true', 'c'])
 }
 
