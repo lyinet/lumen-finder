@@ -7,6 +7,10 @@ use rusqlite::Connection;
 use std::collections::{BTreeMap, VecDeque};
 
 pub(super) const PAGES: usize = 16;
+// Keep more IDs in one exact-key window than the LRU page count. The page
+// records still use the smaller queue, while the IDs share the same 64 KiB
+// budget and can cover longer forward scrolls.
+pub(super) const RANK_PAGES: usize = 32;
 const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RANKED: usize = 1024;
@@ -504,10 +508,10 @@ mod tests {
         let mut cache = index.lock_search_cache();
         let version = cache.version.unwrap();
         let page = &mut cache.pages[0];
-        assert_eq!(
-            page.ranked.bytes(),
-            PAGES * req.limit * std::mem::size_of::<i64>()
-        );
+        let expected = (page.response.total as usize)
+            .saturating_sub(req.offset)
+            .min(RANK_PAGES * req.limit);
+        assert_eq!(page.ranked.bytes(), expected * std::mem::size_of::<i64>());
         page.window = OpenWindow {
             since: 100,
             until: 110,
@@ -526,7 +530,7 @@ mod tests {
         assert_eq!(last.missing, (305..=384).rev().collect::<Vec<_>>());
         assert_eq!(last.window.until, 110);
         assert!(cache.select(version, &query, 79, 80, 105).is_none());
-        assert!(cache.select(version, &query, 641, 80, 105).is_none());
+        assert!(cache.select(version, &query, 1025, 80, 105).is_none());
         assert!(cache.select(version, &query, 640, 80, 110).is_none());
         assert!(cache.select(version, &query, 640, 80, 99).is_none());
         assert!(cache

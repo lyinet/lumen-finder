@@ -458,7 +458,7 @@ fn ranked_paging_latency() {
         .unwrap();
 
     for (label, sort, start, pages) in [
-        ("scroll", Sort::Relevance, 0, 10),
+        ("scroll", Sort::Relevance, 0, 24),
         ("deep", Sort::Relevance, 4000, 5),
         ("size", Sort::Largest, 0, 5),
         ("long_path", Sort::Relevance, 0, 5),

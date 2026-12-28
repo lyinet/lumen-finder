@@ -1309,8 +1309,8 @@ fn ranked(
     } else if sort == Sort::Relevance && offset == 0 && limit <= 8 {
         cache::MAIN_PAGE
     } else {
-        // Cover one run of the page cache without materializing later rows.
-        limit * cache::PAGES
+        // Keep a longer exact-key run while it fits the page budget.
+        limit * cache::RANK_PAGES
     };
     let size = if collect { ", f.size" } else { "" };
     let sql = format!(
