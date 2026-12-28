@@ -12,11 +12,14 @@ const cases = [
   ['English / 英文 / 英文', 'invoice', 'Invoice & receipts', 'The attached invoice covers the quarterly consulting services.'],
   ['Chinese / 简繁 / 簡繁', '合同 条款 條款 kind:pdf', '房屋租赁合同', '…合同条款及合約條款，承租方应在签字后支付首期租金。'],
   ['Accents / 重音 / 重音', 'resume strasse cafe', 'Résumé — Straße', '…Cafe\u0301 & résumé 💡 <notes>'],
+  ['Latin / 拉丁字母 / 拉丁字母', 'resume cafe', 'Résumé final', 'Notes du Café de Montréal, édition révisée.'],
+  ['Latin miss / 拉丁字母未命中 / 拉丁字母未命中', 'invoice', 'Plan de rénovation', 'Coût estimé & durée des travaux à Montréal.'],
   ['No match / 未命中 / 未命中', 'in:Work budget', 'Project plan', 'Quarterly figures and forecasts for the finance department.'],
   ['Mixed / 混排 / 混排', 'report 資料', '📁 資料 Report', '…資料整理 🗂️ report № 3 — 2026年12月の更新分。'],
   ['Mixed miss / 混排未命中 / 混排未命中', 'report 資料', '📁 合同 <draft>', '…本季度支出 & 收入 🗂️ 2026年12月の更新分。'],
   ['Emoji / 表情 / 表情', '📄', '📄 合同 & invoice', '…see 📄 appendix <1> and 📄 appendix <2>.'],
   ['Repeated / 重复 / 重複', 'ab bc', 'abc & abc', 'abc abbc ab abc bc abc abcabc'],
+  ['Spaced / 间隔命中 / 間隔命中', 'invoice', 'Invoice — invoice', 'Invoice ' + 'order details & dates '.repeat(4) + 'invoice.'],
 ]
 
 function render(api, query, rows) {

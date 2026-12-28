@@ -44,6 +44,7 @@ assert.equal(textSnippet('e\u0301', ['é'], 0, 0), 'e\u0301')
 assert.equal(esc(`&💡<"'> &&`), '&amp;💡&lt;&quot;&#39;&gt; &amp;&amp;')
 assert.equal(esc('&amp;'), '&amp;amp;')
 assert.equal(esc(0), '0')
+assert.equal(highlighterForQuery('')('Holiday photos & <notes>'), 'Holiday photos &amp; &lt;notes&gt;')
 assert.equal(highlighterForQuery('&')('<&&> &'), '&lt;<mark>&amp;&amp;</mark>&gt; <mark>&amp;</mark>')
 const contracts = highlighterForQuery('檔名：合同 name:"條款" 条款 kind:pdf')
 assert.equal(contracts('合同条款與條款.pdf'), '<mark>合同条款</mark>與<mark>條款</mark>.pdf')
@@ -57,6 +58,15 @@ assert.equal(highlighterForQuery('cd ab bc')('abcd & cd'), '<mark>abcd</mark> &a
 assert.equal(highlighterForQuery('xy xy')('xy-xyxy'), '<mark>xy</mark>-<mark>xyxy</mark>')
 assert.equal(highlighterForQuery('e 💡')('e\u0301\u0300💡!💡'), '<mark>e\u0301\u0300💡</mark>!<mark>💡</mark>')
 assert.equal(highlighterForQuery('aa')('aaa'), '<mark>aa</mark>a')
+// The second range may sort before the first, grow, or merge back into it.
+assert.equal(highlighterForQuery('ef a b de')('<abcdef&>'), '&lt;<mark>ab</mark>c<mark>def</mark>&amp;&gt;')
+assert.equal(highlighterForQuery('ef ab cd xy')('abcdef <&> xy'), '<mark>abcdef</mark> &lt;&amp;&gt; <mark>xy</mark>')
+assert.equal(highlighterForQuery('b e abcdef')('abcdef'), '<mark>abcdef</mark>')
+assert.equal(highlighterForQuery('ss cafe')('Café & ß'), '<mark>Café</mark> &amp; <mark>ß</mark>')
+assert.equal(highlighterForQuery('條款 合同')('合同📄條款'), '<mark>合同</mark>📄<mark>條款</mark>')
+// A third disjoint range and subsequent bridges use the bitmap.
+assert.equal(highlighterForQuery('g a d bc ef')('abcdefg'), '<mark>abcdefg</mark>')
+assert.equal(highlighterForQuery('a')('a<a&a>a'), '<mark>a</mark>&lt;<mark>a</mark>&amp;<mark>a</mark>&gt;<mark>a</mark>')
 assert.equal(highlighterForQuery('s cafe 💡')('ß Cafe\u0301💡'), '<mark>ß</mark> <mark>Cafe\u0301💡</mark>')
 const latin = highlighterForQuery('ss ae cafe')
 assert.equal(latin('ßÆẞæ'), '<mark>ßÆẞæ</mark>')
@@ -70,6 +80,17 @@ assert.equal(textSnippet('前言…合同條款。後記', ['條款', '合同'],
 assert.equal(textSnippet('aß💡bc', ['ss💡'], 0, 0), '…ß💡…')
 assert.equal(textSnippet('not examined', []), undefined)
 
+// One-to-one folds can precede a change in width anywhere in the string.
+const accents = highlighterForQuery('resume cafe strasse')
+assert.equal(accents('Résumé & CAFÉ'), '<mark>Résumé</mark> &amp; <mark>CAFÉ</mark>')
+assert.equal(accents('Résumé <édition>'), '<mark>Résumé</mark> &lt;édition&gt;')
+assert.equal(accents('À réviser & archiver'), 'À réviser &amp; archiver')
+assert.equal(accents('Résumé Straße CAFE\u0301!'), '<mark>Résumé</mark> <mark>Straße</mark> <mark>CAFE\u0301</mark>!')
+assert.equal(textSnippet('À côté de Straße-ABC-Été', 'abc', 1, 1), '…-ABC-…')
+assert.equal(textSnippet('ÉCOLE Cafe\u0301/été', 'cafe', 0, 0), '…Cafe\u0301…')
+assert.equal(highlight('CaféΣ & Σ', ['σ']), 'Café<mark>Σ</mark> &amp; <mark>Σ</mark>')
+assert.equal(highlight('É\udca1&', ['e']), '<mark>É\udca1</mark>&amp;')
+
 // Supplementary characters keep their UTF-16 width when lowercased. Both
 // the match and the context window must start and end on whole characters.
 const mixed = highlighterForQuery('𐐨 資料 report')
@@ -81,6 +102,9 @@ assert.equal(highlighterForQuery('σ i')('📁ΟΣ İ'), '📁Ο<mark>Σ</mark> 
 assert.equal(highlight('💡e\u0301 & ẞ𐐀', ['e', 'ss𐐨']), '💡<mark>e\u0301</mark> &amp; <mark>ẞ𐐀</mark>')
 for (const half of ['\ud83d', '\udca1']) {
   assert.equal(highlighterForQuery(half)('a💡b'), 'a<mark>💡</mark>b')
+  const combined = highlighterForQuery('cafe ' + half)
+  assert.equal(combined('Café 💡'), '<mark>Café</mark> <mark>💡</mark>')
+  assert.equal(combined('CAFE & 💡'), '<mark>CAFE</mark> &amp; <mark>💡</mark>')
   assert.equal(textSnippet('a💡b', [half], 0, 0), '…💡…')
   assert.equal(highlight(half + ' &', [half]), '<mark>' + half + '</mark> &amp;')
 }

@@ -81,35 +81,43 @@ export function fold(c) {
 }
 // Use whole-string lowercasing for common BMP text. With other scripts
 // check for Latin folding, combining marks and context-sensitive Greek Σ.
-// A Unicode regex matches lone surrogate halves here, never intact pairs.
-const needsIndividualFold = /[\u00c0-\u024f\u0300-\u036f\u03a3\u1e00-\u1eff\ud800-\udfff]/u
-const hasLoneSurrogate = word => /[\ud800-\udfff]/u.test(word)
-function foldMap(s, words) {
+const needsIndividualFold = /[\u00c0-\u024f\u0300-\u036f\u03a3\u1e00-\u1eff]/
+// Older WebViews need a Unicode regex to distinguish lone halves from pairs.
+const hasLoneSurrogate = String.prototype.isWellFormed
+  ? s => !s.isWellFormed()
+  : s => /[\ud800-\udfff]/u.test(s)
+function foldMap(s, partialQuery) {
   if (!/[^\x00-\x7f\u2000-\u206f\u3000-\u30ff\u3400-\u9fff\uac00-\ud7a3\uff01-\uff5e]/.test(s)) {
     return { text: s.toLowerCase() }
   }
   // A lone half in the query can match inside a pair. In that case both
   // halves need the same source offset to highlight the whole character.
-  if (!needsIndividualFold.test(s) && !words?.some(hasLoneSurrogate)) {
+  if (!partialQuery && !needsIndividualFold.test(s) && !hasLoneSurrogate(s)) {
     return { text: s.toLowerCase() }
   }
-  // Reserve one slot per source unit. Expansions like ß → ss can grow
-  // the map, and both halves of a surrogate pair point to its start.
-  let text = ''
-  const from = new Array(s.length)
+  let text = '', from
   for (let i = 0; i < s.length;) {
+    const start = i
     const n = s.codePointAt(i)
+    let part
     if (n < 0x80) {
-      from[text.length] = i
-      text += n >= 0x41 && n <= 0x5a ? String.fromCharCode(n + 0x20) : s[i]
-      i++
+      do { i++ } while (i < s.length && s.charCodeAt(i) < 0x80)
+      part = s.slice(start, i).toLowerCase()
     } else {
       const c = n > 0xffff ? String.fromCodePoint(n) : s[i]
-      const f = fold(c)
-      for (let k = 0; k < f.length; k++) from[text.length + k] = i
-      text += f
+      part = fold(c)
       i += c.length
+      // Café keeps its offsets. Start mapping at the first expansion,
+      // dropped mark or surrogate, where a hit may need extending.
+      if (!from && (part.length !== 1 || (n >= 0xd800 && n <= 0xdfff))) {
+        from = new Array(s.length)
+        for (let j = 0; j < start; j++) from[j] = j
+      }
     }
+    if (from) {
+      for (let k = 0; k < part.length; k++) from[text.length + k] = n < 0x80 ? start + k : start
+    }
+    text += part
   }
   return { text, from }
 }
@@ -142,18 +150,22 @@ function foldedWords(terms) {
 
 // Compile once per result list. Never retain a query or file across renders.
 export function highlighterForQuery(query) {
+  if (query === '') return esc
   const words = foldedWords(termsForHighlight(query))
-  return words.length ? name => markWords(String(name), words) : esc
+  if (!words.length) return esc
+  const partialQuery = words.some(hasLoneSurrogate)
+  return name => markWords(String(name), words, partialQuery)
 }
 export function highlight(name, terms) {
-  return markWords(String(name), foldedWords(normalizedTerms(terms)))
+  const words = foldedWords(normalizedTerms(terms))
+  return markWords(String(name), words, words.some(hasLoneSurrogate))
 }
-function markWords(name, words) {
+function markWords(name, words, partialQuery) {
   if (!words.length) return esc(name)
-  const { text, from } = foldMap(name, words)
-  // Keep one continuous hit as two offsets. Switch to a bitmap at the
-  // first gap, since a later word can still bridge it in either direction.
-  let start = -1, end = 0, on
+  const { text, from } = foldMap(name, partialQuery)
+  // Keep up to two disjoint ranges in source order, even if the query
+  // lists the later word first. A third range switches to a bitmap.
+  let start = -1, end = 0, nextStart = -1, nextEnd = 0, on
   for (const word of words) {
     for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length)) {
       const lo = from ? from[at] : at
@@ -161,11 +173,31 @@ function markWords(name, words) {
       if (start === -1) {
         start = lo
         end = hi
-      } else if (!on && lo <= end && hi >= start) {
+      } else if (on) {
+        on.fill(1, lo, hi)
+      } else if (lo <= end && hi >= start) {
         start = Math.min(start, lo)
         end = Math.max(end, hi)
+        // This word can bridge both ranges.
+        if (nextStart >= 0 && end >= nextStart) {
+          end = Math.max(end, nextEnd)
+          nextStart = -1
+        }
+      } else if (nextStart < 0) {
+        if (lo < start) {
+          nextStart = start
+          nextEnd = end
+          start = lo
+          end = hi
+        } else {
+          nextStart = lo
+          nextEnd = hi
+        }
+      } else if (lo <= nextEnd && hi >= nextStart) {
+        nextStart = Math.min(nextStart, lo)
+        nextEnd = Math.max(nextEnd, hi)
       } else {
-        on ??= new Uint8Array(name.length).fill(1, start, end)
+        on = new Uint8Array(name.length).fill(1, start, end).fill(1, nextStart, nextEnd)
         on.fill(1, lo, hi)
       }
     }
@@ -174,8 +206,10 @@ function markWords(name, words) {
   // Escape only after matching so a query cannot mark part of an HTML entity.
   const encode = needsEscape.test(name) ? escapeSpecial : String
   if (!on) {
-    const hit = encode(name.slice(start, end))
-    return encode(name.slice(0, start)) + '<mark>' + hit + '</mark>' + encode(name.slice(end))
+    const first = encode(name.slice(0, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
+    if (nextStart < 0) return first + encode(name.slice(end))
+    return first + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd))
+      + '</mark>' + encode(name.slice(nextEnd))
   }
   let out = '', i = 0
   while (i < name.length) {
@@ -218,7 +252,7 @@ export function textSnippet(body, terms, before = 18, after = 36) {
   body = String(body ?? '')
   const words = foldedWords(normalizedTerms(terms))
   if (!words.length) return undefined
-  const { text, from } = foldMap(body, words)
+  const { text, from } = foldMap(body, words.some(hasLoneSurrogate))
   let match = null
   for (const needle of words) {
     const at = text.indexOf(needle)

@@ -33,10 +33,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 读取富文本单元格后，Lumen 会继续跳过成片的共享字符串引用，无需逐一解码。后面的内联文字仍可搜到，富文本的阅读顺序也保持不变。
   **繁** 讀取富文字儲存格後，Lumen 會繼續略過連續的共用字串參照，無需逐一解碼。後面的內嵌文字仍可搜尋，富文字的閱讀順序也保持不變。
 
-- **Preview highlighting**
-  **EN** The main window and quick panel can highlight mixed Chinese and English text with emoji directly when lowercasing preserves character positions. Both windows use just two offsets for a single match, reuse accent folding for Latin letters and skip unnecessary HTML escaping.
-  **简** 主窗口和快捷面板高亮含表情符号的中英混排文本时，若转换小写后字符位置不变，就能省去位置表。单处命中只需记录起止位置。两处都会复用拉丁字母的去重音结果，并跳过不必要的 HTML 转义。
-  **繁** 主視窗和快速搜尋面板醒目標示含表情符號的中英混排文字時，若轉成小寫後字元位置不變，就能省去位置表。單處相符只需記錄起訖位置。兩處都會重用拉丁字母的去重音結果，並略過不必要的 HTML 跳脫處理。
+- **Preview highlighting / 预览高亮 / 預覽醒目標示**
+  **EN** The main window and quick panel now check the query for unpaired UTF-16 surrogates once per result list. Words like “Café” need no position map when removing accents preserves character positions. The highlighter tracks up to two separate matches by their start and end positions alone.
+  **简** 主窗口和快捷面板每次生成结果列表时，只检查一次查询词中是否有未配对的 UTF-16 代理项。像“Café”这样的词，去掉重音后字符位置不变，就能省去位置表。高亮区域不超过两处时，只记录每处的起止位置。
+  **繁** 主視窗和快速搜尋面板每次產生結果清單時，只檢查一次查詢詞中是否有未配對的 UTF-16 代理碼元。像「Café」這樣的詞，去掉重音後字元位置不變，就能省去位置表。醒目標示區域不超過兩處時，只記錄每處的起訖位置。
 
 - **Semantic ranking**
   **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It scores up to 16 cached vectors per model at a time on one thread, preserving the order of additions for each score. Consecutive identical vectors within a model share storage and a dot product.
