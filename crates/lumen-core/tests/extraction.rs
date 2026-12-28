@@ -83,6 +83,30 @@ fn normalization_caps_composed_characters_and_trims_a_final_separator() {
 }
 
 #[test]
+fn normalization_preserves_ascii_and_unicode_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    for (input, expected) in [
+        ("\0\tA\x7f\x1f B\r\n", "A B"),
+        ("\0会议　「預算」\x7f— café…　", "会议 「預算」 — café…"),
+        ("中\u{a0}\u{85}文\u{2028}A\u{fffd}B", "中 文 A B"),
+        ("A\u{30a} \u{212b} \u{1100}\u{1161} 📝", "Å Å 가 📝"),
+    ] {
+        fs::write(&path, input).unwrap();
+        assert_eq!(extract(&path, "txt").unwrap().as_deref(), Some(expected));
+    }
+
+    let prefix = "a".repeat(MAX_TEXT_CHARS - 1);
+    for (tail, last) in [("\x7fextra", ""), ("bc", "b"), ("e\u{301}x", "é")] {
+        fs::write(&path, format!("{prefix}{tail}")).unwrap();
+        assert_eq!(
+            extract(&path, "txt").unwrap().unwrap(),
+            format!("{prefix}{last}")
+        );
+    }
+}
+
+#[test]
 fn text_reads_require_a_local_file_and_still_stop_at_the_byte_limit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("file.txt");
@@ -140,6 +164,14 @@ fn extraction_throughput() {
             2400,
             "会议记录　年度預算\t已通过。\n",
             "会议记录 年度預算 已通过。 ",
+        ),
+        (
+            "bilingual",
+            "txt",
+            16,
+            1800,
+            "Meeting 纪要　「年度預算」— café…\r\n",
+            "Meeting 纪要 「年度預算」— café… ",
         ),
         (
             "nfc",

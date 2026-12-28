@@ -82,6 +82,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Document text extraction / 正文抽取 / 正文擷取**
+  **EN** Lumen now cleans ASCII text byte by byte. For documents made up of common Latin letters, Han characters and punctuation, it skips Unicode normalization after checking the entire text. The 120,000-character limit still applies after composition and whitespace cleanup.
+  **简** 纯 ASCII 正文改为按字节清理。全文检查确认只含常用拉丁字母、汉字和标点等字符时，跳过 Unicode 规范化。仍在合成字符、合并空白后按 12 万个字符截断。
+  **繁** 純 ASCII 正文改為逐位元組清理。全文檢查確認只含常用拉丁字母、漢字和標點等字元時，略過 Unicode 正規化。仍在合成字元、合併空白後以 12 萬個字元為上限。
+
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
   **EN** Moving through results updates only the previous and next selections. The quick panel keeps its rows and footer in place and resizes when a preview error closes. Both windows reuse a date formatter per batch of results.
   **简** 移动选中项时只更新新旧两行。快捷面板保留现有列表和页脚，收起预览错误提示时才重新调整高度。两个窗口均在每批结果内复用日期格式化器。

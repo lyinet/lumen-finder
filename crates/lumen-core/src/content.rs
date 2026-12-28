@@ -1171,55 +1171,21 @@ fn rtf_ansi_encoding(head: &str) -> Option<&'static encoding_rs::Encoding> {
     })
 }
 
-/// Collapse runs of whitespace, drop control characters, cap the length.
+/// Collapse whitespace and controls, then cap the length in NFC characters.
 pub(crate) fn normalize(s: &str) -> String {
-    use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
-    if s.is_ascii() {
-        // ASCII controls and whitespace are 0x00..=0x20 and DEL.
-        let chars = s.bytes().map(|b| match b {
-            0..=b' ' | 0x7f => ' ',
-            _ => char::from(b),
+    let mut out = if s.is_ascii() {
+        // Count and copy ASCII bytes directly. Controls and DEL are separators.
+        let mut bytes = Vec::with_capacity(s.len().min(MAX_TEXT_CHARS));
+        let clean = s.bytes().map(|b| match b {
+            0..=b' ' | 0x7f => b' ',
+            _ => b,
         });
-        collapse(chars, s.len().min(MAX_TEXT_CHARS))
+        bytes.extend(collapse(clean, b' '));
+        String::from_utf8(bytes).expect("cleaned ASCII")
     } else {
-        let capacity = s.len().min(MAX_TEXT_CHARS * 3);
-        let clean = |c: char| {
-            if c.is_whitespace() || c.is_control() || c == '\u{fffd}' {
-                ' '
-            } else {
-                c
-            }
-        };
-        // Quick-check scans past combining marks. On long decomposed text,
-        // a short sample can send us straight to the NFC iterator. Only a
-        // check of the *entire* string can let us skip composition.
-        let needs_nfc = s.len() > 4096 && is_nfc_quick(s.chars().take(128)) != IsNormalized::Yes;
-        if needs_nfc || is_nfc_quick(s.chars()) != IsNormalized::Yes {
-            // Precompose before counting, without an uncapped intermediate string.
-            collapse(s.nfc().map(clean), capacity)
-        } else {
-            collapse(s.chars().map(clean), capacity)
-        }
-    }
-}
-
-fn collapse(chars: impl Iterator<Item = char>, capacity: usize) -> String {
-    let mut out = String::with_capacity(capacity);
-    let mut count = 0;
-    let mut last_space = true;
-    for c in chars {
-        let space = c == ' ';
-        if space && last_space {
-            continue;
-        }
-        out.push(c);
-        last_space = space;
-        count += 1;
-        if count == MAX_TEXT_CHARS {
-            break;
-        }
-    }
-    if last_space {
+        normalize_unicode(s)
+    };
+    if out.ends_with(' ') {
         out.pop();
     }
     // Batches are budgeted by text length. Don't retain a large allocation
@@ -1228,6 +1194,69 @@ fn collapse(chars: impl Iterator<Item = char>, capacity: usize) -> String {
         out.shrink_to_fit();
     }
     out
+}
+
+fn normalize_unicode(s: &str) -> String {
+    use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
+    let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS * 3));
+    let Some((first, _)) = s.char_indices().find(|&(_, c)| !plain_char(c)) else {
+        out.extend(collapse(s.chars().map(clean_plain), ' '));
+        return out;
+    };
+    let clean = |c: char| {
+        if c.is_ascii() {
+            clean_plain(c)
+        } else if c.is_whitespace() || c.is_control() || c == '\u{fffd}' {
+            ' '
+        } else {
+            c
+        }
+    };
+    // The prefix is already NFC. Include its last starter in the check in
+    // case the next character combines with it (e.g. e + acute accent).
+    let start = s[..first].char_indices().next_back().map_or(0, |(i, _)| i);
+    let rest = &s[start..];
+    // A short sample can request composition, but only the full check can skip it.
+    let needs_nfc = rest.len() > 4096 && is_nfc_quick(rest.chars().take(128)) != IsNormalized::Yes;
+    if needs_nfc || is_nfc_quick(rest.chars()) != IsNormalized::Yes {
+        // Precompose before counting, without an uncapped intermediate string.
+        out.extend(collapse(s.nfc().map(clean), ' '));
+    } else {
+        out.extend(collapse(s.chars().map(clean), ' '));
+    }
+    out
+}
+
+// Each scalar in these ranges is NFC_Quick_Check=Yes with combining class 0.
+// Check the whole input, including any combining mark just beyond the cap.
+fn plain_char(c: char) -> bool {
+    matches!(
+        c,
+        '\0'..='\x7f' | '\u{00a1}'..='\u{00ff}' // ASCII and Latin-1 letters and symbols
+        | '\u{2010}'..='\u{2027}' // Dashes, quotes and ellipses
+        | '\u{3000}'..='\u{301f}' // Ideographic space and punctuation
+        | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' // Han
+        | '\u{ff01}'..='\u{ff5e}' // Fullwidth ASCII
+    )
+}
+
+fn clean_plain(c: char) -> char {
+    match c {
+        '\0'..=' ' | '\x7f' | '\u{3000}' => ' ',
+        _ => c,
+    }
+}
+
+// Count a separator against the cap even if it is later trimmed.
+fn collapse<T: Copy + Eq>(chars: impl Iterator<Item = T>, space: T) -> impl Iterator<Item = T> {
+    let mut last_space = true;
+    chars
+        .filter(move |&c| {
+            let repeated = last_space && c == space;
+            last_space = c == space;
+            !repeated
+        })
+        .take(MAX_TEXT_CHARS)
 }
 
 /// A short excerpt of `body` around the first of `terms` it contains, for the
@@ -1265,6 +1294,21 @@ pub fn snippet(body: &str, terms: &[String], radius: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_character_ranges_preserve_nfc_and_separator_rules() {
+        use unicode_normalization::{char::canonical_combining_class, is_nfc_quick, IsNormalized};
+        let plain: String = ('\0'..=char::MAX).filter(|&c| plain_char(c)).collect();
+        assert_eq!(is_nfc_quick(plain.chars()), IsNormalized::Yes);
+        for c in plain.chars() {
+            assert_eq!(canonical_combining_class(c), 0, "{c:?}");
+            assert_eq!(
+                clean_plain(c) == ' ',
+                c.is_whitespace() || c.is_control() || c == '\u{fffd}',
+                "{c:?}"
+            );
+        }
+    }
 
     #[test]
     fn failed_extraction_remains_pending_but_empty_text_is_cached() {
