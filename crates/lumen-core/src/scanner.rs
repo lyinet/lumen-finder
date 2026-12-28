@@ -542,51 +542,70 @@ fn write_rows(
         conn.execute_batch(TOUCHED)?;
     }
     let tx = conn.transaction_with_behavior(Immediate)?;
-    let counts = write_files(&tx, batch, filter, source)?;
+    let mut writer = match source {
+        WriteSource::Scan(gen) => {
+            if get_meta_i64(&tx, "scan_generation")? != Some(gen) {
+                return Ok((0, 0)); // another scan or a reset owns the index now
+            }
+            FileWriter {
+                gen,
+                files: FileBatch::new(&tx, Some(batch.len()))?,
+                live: None,
+            }
+        }
+        WriteSource::Live(root) if root_offline(root) => return Ok((0, 0)),
+        WriteSource::Live(_) => FileWriter::live(&tx)?,
+    };
+    let counts = writer.write(&tx, batch, filter, source)?;
+    writer.finish()?;
     tx.commit()?;
     Ok(counts)
 }
 
-fn write_files(
-    tx: &rusqlite::Transaction<'_>,
-    batch: &mut [NewFile],
-    filter: &PathFilter,
-    source: WriteSource<'_>,
-) -> Result<(usize, usize)> {
-    let scan_gen = match source {
-        WriteSource::Scan(gen) => Some(gen),
-        WriteSource::Live(root) if root_offline(root) => return Ok((0, 0)),
-        WriteSource::Live(_) => None,
-    };
-    let reserved = get_meta_i64(tx, "scan_generation")?;
-    let gen = if let Some(gen) = scan_gen {
-        if reserved != Some(gen) {
-            return Ok((0, 0)); // another scan or a reset owns the index now
-        }
-        gen
-    } else {
-        match reserved {
+struct LiveStatements<'a> {
+    mark: rusqlite::CachedStatement<'a>,
+    descendants: rusqlite::CachedStatement<'a>,
+}
+
+// A burst of atomic saves alternates missing temporary names and live files.
+// Keep one writer per transaction, without grouping files across deletions.
+struct FileWriter<'a> {
+    gen: i64,
+    files: FileBatch<'a>,
+    live: Option<LiveStatements<'a>>,
+}
+
+impl<'a> FileWriter<'a> {
+    fn live(tx: &'a rusqlite::Transaction<'_>) -> Result<Self> {
+        // Watchers start before the first scan. Only a reservation can
+        // authorize stamping rows with generation one.
+        let gen = match get_meta_i64(tx, "scan_generation")? {
             Some(gen) => gen,
-            // Watchers start before the first scan. Only a reservation
-            // can authorize stamping rows with generation one.
             None => get_meta_i64(tx, "generation")?.unwrap_or(0),
-        }
-    };
-    let (mut count, mut removed) = (0, 0);
-    let mut files = FileBatch::new(tx, scan_gen.map(|_| batch.len()))?;
-    {
-        let mut live = if scan_gen.is_none() {
-            Some((
-                tx.prepare_cached(
+        };
+        Ok(Self {
+            gen,
+            files: FileBatch::new(tx, None)?,
+            live: Some(LiveStatements {
+                mark: tx.prepare_cached(
                     "INSERT OR IGNORE INTO temp.lumen_touched(id) SELECT id FROM files WHERE path = ?1",
                 )?,
-                tx.prepare_cached(
+                descendants: tx.prepare_cached(
                     "SELECT 1 FROM files WHERE path >= ?1 || '/' AND path < ?1 || '0' LIMIT 1",
                 )?,
-            ))
-        } else {
-            None
-        };
+            }),
+        })
+    }
+
+    fn write(
+        &mut self,
+        tx: &rusqlite::Transaction<'_>,
+        batch: &mut [NewFile],
+        filter: &PathFilter,
+        source: WriteSource<'_>,
+    ) -> Result<(usize, usize)> {
+        let gen = self.gen;
+        let (mut count, mut removed) = (0, 0);
         // A walk usually yields many siblings. Recheck their ancestor chain
         // on a parent change and at least once per live chunk, even within
         // a larger directory transaction. Never reuse it across transactions.
@@ -611,13 +630,14 @@ fn write_files(
                 Ok(_) => {
                     // Changed type or shrank while a watcher batch waited.
                     // Only the exact file row is known to be obsolete.
-                    if scan_gen.is_none() {
+                    if self.live.is_some() {
                         removed += tx.execute("DELETE FROM files WHERE path = ?1", [&f.path])?;
                     }
                     continue;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if scan_gen.is_none() && path.parent().is_some_and(Path::is_dir)
+                    if self.live.is_some()
+                        && path.parent().is_some_and(Path::is_dir)
                         && !crate::config::volume_offline(path)
                     {
                         removed += tx.execute("DELETE FROM files WHERE path = ?1", [&f.path])?;
@@ -631,13 +651,15 @@ fn write_files(
                 }
             };
             f.refresh(&meta);
-            let written = files.upsert(f, gen, Some(&crate::version::stamp(&meta)))?;
-            if let Some((mark, descendants)) = &mut live {
+            let written = self
+                .files
+                .upsert(f, gen, Some(&crate::version::stamp(&meta)))?;
+            if let Some(live) = &mut self.live {
                 // Even an unchanged file may still need content extraction.
                 count += 1;
-                mark.execute([&f.path])?;
+                live.mark.execute([&f.path])?;
                 // Only run the delete and its triggers for a former folder.
-                if descendants.exists([&f.path])? {
+                if live.descendants.exists([&f.path])? {
                     removed += tx
                         .prepare_cached(
                             "DELETE FROM files WHERE path >= ?1 || '/' AND path < ?1 || '0'",
@@ -648,9 +670,12 @@ fn write_files(
                 count += written;
             }
         }
+        Ok((count, removed))
     }
-    files.finish()?;
-    Ok((count, removed))
+
+    fn finish(self) -> Result<()> {
+        self.files.finish()
+    }
 }
 
 fn walk_parallel(
@@ -962,13 +987,16 @@ fn spell_as_listed(p: &Path, roots: &[PathBuf], listings: &mut Listings) -> Spel
     Spelled { path: out, missing, stale }
 }
 
-/// Every spelling of a path whose last `missing` names are gone: the walk
+/// Other spellings of a path whose last `missing` names are gone: the walk
 /// may have stored them either way.
-fn gone_spellings(p: &Path, missing: usize) -> Vec<PathBuf> {
+fn alternate_spellings(p: &Path, missing: usize) -> Vec<PathBuf> {
     use unicode_normalization::UnicodeNormalization;
-    let mut out = vec![p.to_path_buf()];
+    let mut out = Vec::new();
+    if missing == 0 {
+        return out;
+    }
     let comps: Vec<&std::ffi::OsStr> = p.iter().collect();
-    if missing == 0 || missing > comps.len() {
+    if missing > comps.len() {
         return out;
     }
     let (head, tail) = comps.split_at(comps.len() - missing);
@@ -976,7 +1004,7 @@ fn gone_spellings(p: &Path, missing: usize) -> Vec<PathBuf> {
     let base: PathBuf = head.iter().collect();
     for form in [tail.join("/").nfc().collect::<String>(), tail.join("/").nfd().collect::<String>()] {
         let q = base.join(form);
-        if !out.contains(&q) {
+        if q != p && !out.contains(&q) {
             out.push(q);
         }
     }
@@ -985,13 +1013,22 @@ fn gone_spellings(p: &Path, missing: usize) -> Vec<PathBuf> {
 
 /// `p` under the root it belongs to, when it was reported under the real
 /// location of a root that is a link.
-fn as_under_root(p: &Path, roots: &[PathBuf], targets: &[(PathBuf, &PathBuf)]) -> PathBuf {
-    if roots.iter().any(|r| p.starts_with(r)) {
-        return p.to_path_buf();
+fn as_under_root<'a>(
+    p: &'a Path,
+    roots: &[PathBuf],
+    targets: &[(PathBuf, &PathBuf)],
+) -> std::borrow::Cow<'a, Path> {
+    use std::borrow::Cow;
+    if targets.is_empty() || roots.iter().any(|r| p.starts_with(r)) {
+        return Cow::Borrowed(p);
     }
-    match targets.iter().filter(|(c, _)| p.starts_with(c)).max_by_key(|(c, _)| c.as_os_str().len()) {
-        Some((c, r)) => r.join(p.strip_prefix(c).unwrap_or(p)),
-        None => p.to_path_buf(),
+    match targets
+        .iter()
+        .filter(|(c, _)| p.starts_with(c))
+        .max_by_key(|(c, _)| c.as_os_str().len())
+    {
+        Some((c, r)) => Cow::Owned(r.join(p.strip_prefix(c).unwrap_or(p))),
+        None => Cow::Borrowed(p),
     }
 }
 
@@ -1070,10 +1107,20 @@ fn flush_live(
     }
     let tx = conn.transaction_with_behavior(Immediate)?;
     let (mut upserted, mut removed) = *counts;
+    let mut indexed = None;
+    let mut writer = None;
     for change in changes.drain(..) {
         match change {
             LiveChange::Files { root, mut files } => {
-                let (added, gone) = write_files(&tx, &mut files, filter, WriteSource::Live(root))?;
+                if root_offline(root) {
+                    continue;
+                }
+                let batch = match &mut writer {
+                    Some(batch) => batch,
+                    None => writer.insert(FileWriter::live(&tx)?),
+                };
+                let (added, gone) =
+                    batch.write(&tx, &mut files, filter, WriteSource::Live(root))?;
                 upserted += added;
                 removed += gone;
             }
@@ -1082,14 +1129,26 @@ fn flush_live(
                 root,
                 missing,
             } => {
-                if !root_offline(root) && !nested_link(&path, root) {
-                    for q in gone_spellings(&path, missing) {
-                        // A queued delete may now refer to a replacement.
-                        if std::fs::symlink_metadata(&q)
+                // Editors often rename a temporary file before we see it.
+                // Under the writer lock an empty range needs no disk recheck
+                // or DELETE. A missing directory may have only child rows.
+                let probe = match &mut indexed {
+                    Some(stmt) => stmt,
+                    None => indexed.insert(tx.prepare_cached(
+                        "SELECT 1 FROM files WHERE path = ?1 UNION ALL
+                         SELECT 1 FROM files WHERE path >= ?1 || '/' AND path < ?1 || '0' LIMIT 1",
+                    )?),
+                };
+                let aliases = alternate_spellings(&path, missing);
+                for q in std::iter::once(&path).chain(&aliases) {
+                    let key = q.to_string_lossy();
+                    if probe.exists([key.trim_end_matches('/')])?
+                        && !root_offline(root)
+                        && !nested_link(&path, root)
+                        && std::fs::symlink_metadata(q)
                             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                        {
-                            removed += remove_tree(&tx, &q.to_string_lossy())?;
-                        }
+                    {
+                        removed += remove_tree(&tx, &key)?;
                     }
                 }
             }
@@ -1120,6 +1179,10 @@ fn flush_live(
             }
         }
     }
+    drop(indexed);
+    // Deleted rows lose their pending CJK entry even if another file
+    // reuses the id. Index only the surviving names before commit.
+    writer.map_or(Ok(()), FileWriter::finish)?;
     tx.commit()?;
     *counts = (upserted, removed);
     Ok(())

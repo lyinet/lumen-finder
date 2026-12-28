@@ -413,3 +413,101 @@ fn live_replacement_with_same_size_and_time_invalidates_cached_content() {
         assert_eq!(cached, (!changed, !changed));
     }
 }
+
+#[test]
+fn repeated_missing_directory_removes_only_its_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    let folder = root.join("report");
+    fs::create_dir(&folder).unwrap();
+    let child = folder.join("child.txt");
+    let before = root.join("report.txt");
+    let after = root.join("report0.txt");
+    for path in [&child, &before, &after] {
+        fs::write(path, b"keep").unwrap();
+    }
+    let paths = [child.clone(), before.clone(), after.clone()];
+    assert_eq!(
+        apply_paths(&mut conn, &paths, &filter, &cfg.roots).unwrap(),
+        (3, 0)
+    );
+    fs::remove_file(child).unwrap();
+    fs::remove_dir(&folder).unwrap();
+    // No exact row exists for a directory. The range starts between two
+    // sibling files and must be checked again after the first deletion.
+    let events = [folder.join(""), folder];
+    assert_eq!(
+        apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
+        (0, 1)
+    );
+    let names = conn
+        .prepare("SELECT path FROM files ORDER BY path")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(names, [before.to_str().unwrap(), after.to_str().unwrap()]);
+}
+
+#[test]
+fn interleaved_save_and_rename_index_only_the_surviving_cjk_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    let first = root.join("清單.txt");
+    let old = root.join("旧名.txt");
+    let new = root.join("新名.txt");
+    fs::write(&first, b"keep").unwrap();
+    fs::write(&old, b"move").unwrap();
+    let initial = [first.clone(), old.clone()];
+    apply_paths(&mut conn, &initial, &filter, &cfg.roots).unwrap();
+    let id_for = |conn: &rusqlite::Connection, path: &Path| {
+        conn.query_row(
+            "SELECT id FROM files WHERE path = ?1",
+            [path.to_str().unwrap()],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let reused = id_for(&conn, &old);
+    conn.execute_batch(
+        "DELETE FROM temp.lumen_touched;
+        INSERT INTO cjk_pending SELECT id FROM files;",
+    )
+    .unwrap();
+    fs::rename(&old, &new).unwrap();
+    let events = [first, old, new.clone()];
+    assert_eq!(
+        apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
+        (2, 1)
+    );
+    assert_eq!(id_for(&conn, &new), reused);
+    let hits = |term: &str| {
+        index
+            .search(&SearchRequest {
+                query: term.into(),
+                names_only: true,
+                ..Default::default()
+            })
+            .unwrap()
+            .total
+    };
+    assert_eq!((hits("清單"), hits("旧名"), hits("新名")), (1, 0, 1));
+    let state: (i64, i64, i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM cjk_pending),
+                (SELECT count(*) FROM files JOIN temp.lumen_touched USING(id)),
+                (SELECT count(*) FROM files_cjk WHERE files_cjk MATCH '旧名'),
+                (SELECT count(*) FROM files_cjk WHERE files_cjk MATCH '新名' AND rowid = ?1)",
+            [reused],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(state, (0, 2, 0, 1));
+}

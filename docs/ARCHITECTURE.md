@@ -84,6 +84,10 @@ remain in the document count because they are identified during extraction.
 - **简** 监听器持有写锁时重新核对文件元数据和版本指纹。同一扫描代次内完全匹配的记录会跳过更新，整批索引没有变化时可保留搜索结果缓存。监听器仍会登记待抽取正文的文件、检查残留的子路径并处理待索引的中日韩名称。
 - **繁** 監聽器持有寫入鎖時重新核對檔案中繼資料和版本指紋。同一掃描代次內完全符合的記錄會略過更新，整批索引沒有變化時可保留搜尋結果快取。監聽器仍會登記待擷取內文的檔案、檢查殘留的子路徑並處理待索引的中日韓名稱。
 
+- **EN** For a missing path, the watcher checks the exact name and the range of descendants in the index for each possible spelling. An empty range with no exact match needs no further disk check. Before deleting any matching rows, it rechecks the root, symlinks and file absence. Interleaved saves and deletions share one scan generation and prepared statements per transaction. Changes stay in event order. A deletion clears the pending CJK entry, so the final pass before commit indexes only surviving names even when SQLite reuses an ID.
+- **简** 路径缺失时，监听器逐一检查每种可能的拼写在索引中的精确记录和子路径范围。两者都为空时无需再访问磁盘。删除匹配记录前，仍会复查根目录、符号链接以及文件是否确实不存在。保存与删除交替发生时，同一事务复用扫描代次和预编译语句，按事件顺序处理。删除会清除对应的中日韩短词待处理项，即使 SQLite 复用 ID，提交前也只为保留的名称建立短词索引。
+- **繁** 路徑缺失時，監聽器逐一檢查每種可能的拼寫在索引中的精確記錄與子路徑範圍。兩者皆空時無需再次存取磁碟。刪除符合的記錄前，仍會複查根目錄、符號連結以及檔案是否確實不存在。儲存與刪除交替發生時，同一交易重用掃描代次與預編譯陳述式，依事件順序處理。刪除會清除對應的中日韓短詞待處理項目，即使 SQLite 重用 ID，提交前也只為保留的名稱建立短詞索引。
+
 **One filter for scanner and watcher.** `PathFilter` decides directories
 (system paths, `~/Library`, packages like `.app` / `.photoslibrary`, dev
 junk, hidden) and files (known personal extensions, no Office lock files).

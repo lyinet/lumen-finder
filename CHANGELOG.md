@@ -153,9 +153,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 語意檢索在比較向量時只保留所要求數量的最佳結果。索引未變時重用向量計數，大型索引透過獨立的小型 SQLite 頁面快取讀取。同分時仍依標題、拼音及資料夾的符合程度排序，再比較修改時間與檔案 ID。
 
 - **Live indexing / 增量索引 / 即時索引**
-  **EN** Lumen waits for 25 ms of quiet when events concern a single path and 100 ms for multiple paths. A batch still spans at most 700 ms. Repeated notifications for unchanged files skip redundant index writes and still schedule any pending text extraction.
-  **简** 只有一条路径发生变化时，Lumen 在连续 25 毫秒没有新事件后开始更新索引。涉及多条路径时仍等待 100 毫秒，每批最多收集 700 毫秒。文件未变化时，重复通知会跳过多余的索引写入，仍会安排待处理的正文抽取。
-  **繁** 只有一條路徑發生變化時，Lumen 在連續 25 毫秒沒有新事件後開始更新索引。涉及多條路徑時仍等待 100 毫秒，每批最多收集 700 毫秒。檔案未變更時，重複通知會略過多餘的索引寫入，仍會安排待處理的內文擷取。
+  **EN** Lumen waits for 25 ms of quiet when events concern a single path and 100 ms for multiple paths. A batch still spans at most 700 ms. Repeated notifications for unchanged files skip redundant index writes and still schedule any pending text extraction. When an editor saves by renaming a temporary file, Lumen skips the delete if the index has no entry for that temporary path or its children.
+  **简** 只有一条路径发生变化时，Lumen 在连续 25 毫秒没有新事件后开始更新索引。涉及多条路径时仍等待 100 毫秒，每批最多收集 700 毫秒。文件未变化时，重复通知会跳过多余的索引写入，仍会安排待处理的正文抽取。编辑器通过重命名临时文件保存时，若索引中没有临时路径及其子路径的记录，Lumen 会跳过这次删除。
+  **繁** 只有一條路徑發生變化時，Lumen 在連續 25 毫秒沒有新事件後開始更新索引。涉及多條路徑時仍等待 100 毫秒，每批最多收集 700 毫秒。檔案未變更時，重複通知會略過多餘的索引寫入，仍會安排待處理的內文擷取。編輯器透過重新命名暫存檔來儲存時，若索引中沒有暫存路徑及其子路徑的記錄，Lumen 會略過這次刪除。
 
 - **Document text extraction / 正文抽取 / 內文擷取**
   **EN** Lumen reuses the read buffer for UTF-8 text and normalizes decomposed characters without making a full copy. HTML and Office documents no longer require temporary strings for every tag. The 120,000-character limit and checks for cloud-only files remain in place.

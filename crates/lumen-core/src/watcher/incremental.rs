@@ -80,7 +80,9 @@ fn report(label: &str, times: &mut [Duration]) {
 /// Short, single-thread replay. The first measurement starts at the native
 /// callback's queue, after the disk write. The other measurements start at
 /// apply_paths, excluding the quiet period. All include a search on another
-/// handle. Replay measures a second notification for unchanged files.
+/// handle. Replay measures a second notification for unchanged files. Missing
+/// repeats a delete. Atomic alternates a vanished temporary path and the file
+/// replaced by a rename, with disk writes outside the measured interval.
 /// cargo test --release -p lumen-core --lib incremental_latency -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore]
@@ -101,12 +103,12 @@ fn incremental_latency() {
     let paths: Vec<_> = (0..64)
         .map(|i| root.join(format!("incrementalnote-{i:03}.txt")))
         .collect();
-    let mut measure = |paths: &[PathBuf], start: Instant, size: i64| {
+    let mut measure = |paths: &[PathBuf], start: Instant, size: i64, expected: (usize, usize)| {
         let counts = apply_paths(&mut conn, paths, &filter, &cfg.roots).unwrap();
         let page = index.search(&request).unwrap();
         let elapsed = start.elapsed();
-        let n = if size == 0 { 0 } else { paths.len() };
-        assert_eq!(counts, (n, paths.len() - n));
+        let n = expected.0;
+        assert_eq!(counts, expected);
         assert_eq!(page.total, n as i64);
         assert_eq!(page.hits.len(), n);
         assert!(page.hits.iter().all(|f| f.size == size));
@@ -138,11 +140,12 @@ fn incremental_latency() {
             &pending.drain().collect::<Vec<_>>(),
             start,
             size as i64,
+            (1, 0),
         ));
     }
     report("queued_save", &mut saves);
     fs::remove_file(&paths[0]).unwrap();
-    measure(&paths[..1], Instant::now(), 0);
+    measure(&paths[..1], Instant::now(), 0, (0, 1));
 
     let mut samples = [Vec::new(), Vec::new(), Vec::new()];
     for round in 0..=21 {
@@ -154,7 +157,12 @@ fn incremental_latency() {
                     fs::write(path, vec![b'x'; size]).unwrap();
                 }
             }
-            let elapsed = measure(&paths, Instant::now(), size as i64);
+            let expected = if size == 0 {
+                (0, paths.len())
+            } else {
+                (paths.len(), 0)
+            };
+            let elapsed = measure(&paths, Instant::now(), size as i64, expected);
             if round != 0 {
                 samples[phase].push(elapsed);
             }
@@ -164,13 +172,37 @@ fn incremental_latency() {
         report(label, &mut times);
     }
 
+    let mut missing = Vec::new();
+    for _ in 0..21 {
+        missing.push(measure(&paths, Instant::now(), 0, (0, 0)));
+    }
+    report("missing64", &mut missing);
+
     for path in &paths {
         fs::write(path, b"same").unwrap();
     }
-    measure(&paths, Instant::now(), 4);
+    measure(&paths, Instant::now(), 4, (paths.len(), 0));
     let mut replay = Vec::new();
     for _ in 0..21 {
-        replay.push(measure(&paths, Instant::now(), 4));
+        replay.push(measure(&paths, Instant::now(), 4, (paths.len(), 0)));
     }
     report("replay64", &mut replay);
+
+    let events: Vec<_> = paths
+        .iter()
+        .flat_map(|p| [p.with_extension("tmp"), p.clone()])
+        .collect();
+    let mut atomic = Vec::new();
+    for round in 0..=21 {
+        let size = 5 + round % 2;
+        for pair in events.chunks_exact(2) {
+            fs::write(&pair[0], vec![b'x'; size]).unwrap();
+            fs::rename(&pair[0], &pair[1]).unwrap();
+        }
+        let elapsed = measure(&events, Instant::now(), size as i64, (paths.len(), 0));
+        if round != 0 {
+            atomic.push(elapsed);
+        }
+    }
+    report("atomic64", &mut atomic);
 }
