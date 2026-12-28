@@ -82,6 +82,20 @@ fn missing_keeper_or_last_target_rejects_the_entire_group() {
 }
 
 #[test]
+fn missing_members_take_precedence_over_a_stale_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    for (count, missing) in [(2, 1), (2, 0), (4, 3)] {
+        let mut group = copies(dir.path(), count, b"original");
+        // Reading any member before finishing preflight would report Changed.
+        group.digest.clear();
+        let mut review = DuplicateReview::default();
+        let rev = review.replace(std::slice::from_ref(&group));
+        move_aside(&group.files[missing].path).unwrap();
+        rejected(&mut review, rev, 1, Some(missing), Reason::Missing);
+    }
+}
+
+#[test]
 fn changed_keeper_or_last_target_rejects_the_entire_group() {
     let dir = tempfile::tempdir().unwrap();
     for i in [0, 2] {
@@ -309,6 +323,29 @@ fn rejects_symlinked_parents_even_when_the_file_identity_is_unchanged() {
     rejected(&mut review, rev, 0, Some(0), Reason::Symlink);
 }
 
+#[cfg(unix)]
+#[test]
+fn rechecks_parent_directories_after_each_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let before = root.join("before");
+    let after = root.join("after");
+    let group = copies(&before, 3, b"original");
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(std::slice::from_ref(&group));
+    let results = review.cleanup(rev, &[choice(0)], |path| {
+        move_aside(path)?;
+        // Both remaining paths still resolve to the original inodes.
+        fs::rename(&before, &after)?;
+        std::os::unix::fs::symlink(&after, &before)
+    });
+    assert_eq!(results[0].moved, [1]);
+    let issue = results[0].issue.as_ref().unwrap();
+    assert_eq!((issue.file, issue.reason), (Some(2), Reason::Symlink));
+    assert!(after.join("file-0").is_file());
+    assert!(after.join("file-2").is_file());
+}
+
 #[test]
 fn repeated_paths_are_rejected_within_and_across_groups() {
     let dir = tempfile::tempdir().unwrap();
@@ -379,29 +416,45 @@ fn stale_offline_row_cannot_let_another_group_move_its_keeper() {
 fn cleanup_latency() {
     use std::time::Instant;
 
-    for (count, mib) in [(2, 1), (5, 1), (2, 8)] {
+    for (groups, count, mib) in [(1, 2, 1), (1, 5, 1), (4, 2, 1), (1, 2, 8)] {
         let dir = tempfile::tempdir().unwrap();
-        let group = copies(dir.path(), count, &vec![7; mib * 1024 * 1024]);
+        let fixtures: Vec<_> = (0..groups)
+            .map(|i| {
+                let data = vec![i as u8 + 7; mib * 1024 * 1024];
+                copies(&dir.path().join(i.to_string()), count, &data)
+            })
+            .collect();
         let mut review = DuplicateReview::default();
-        let choices = [choice(1)];
+        let choices: Vec<_> = (0..groups)
+            .map(|group| DuplicateChoice { group, keep: 1 })
+            .collect();
         let expected: Vec<_> = (0..count).filter(|&i| i != 1).collect();
         let mut samples = Vec::new();
         for round in 0..=9 {
-            let rev = review.replace(std::slice::from_ref(&group));
+            let rev = review.replace(&fixtures);
             let start = Instant::now();
             let results = review.cleanup(rev, &choices, move_aside);
             let elapsed = start.elapsed();
-            assert!(results[0].issue.is_none());
-            assert_eq!(results[0].moved, expected);
-            for &i in &expected {
-                let path = &group.files[i].path;
-                fs::rename(format!("{path}.trashed"), path).unwrap();
+            assert_eq!(results.len(), groups);
+            for (index, result) in results.iter().enumerate() {
+                assert_eq!(result.group, index);
+                assert!(result.issue.is_none());
+                assert_eq!(result.moved, expected);
+                let files = &fixtures[index].files;
+                assert!(Path::new(&files[1].path).is_file());
+                for &i in &expected {
+                    let path = &files[i].path;
+                    fs::rename(format!("{path}.trashed"), path).unwrap();
+                }
             }
             if round > 0 {
                 samples.push(elapsed);
             }
         }
         samples.sort_unstable();
-        eprintln!("{count} × {mib} MiB  P50={:?}", samples[samples.len() / 2]);
+        eprintln!(
+            "{groups} × {count} × {mib} MiB  P50={:?}",
+            samples[samples.len() / 2]
+        );
     }
 }

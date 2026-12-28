@@ -176,29 +176,31 @@ impl Group {
     ) -> Result<(), CleanupIssue> {
         let at = |i, reason| CleanupIssue { file: Some(i), reason };
         let others = || (0..self.files.len()).filter(|&i| i != keep);
-        // Fail fast on offline or missing members before reading large files.
         let check = |i: usize| self.files[i].check(self.size).map_err(|e| at(i, e));
-        for i in std::iter::once(keep).chain(others()) {
-            check(i)?;
-        }
         let mut verify = |i: usize| {
             self.files[i]
-                .verify(self.size, &self.digest, buffer)
+                .verify_contents(self.size, &self.digest, buffer)
                 .map_err(|e| at(i, e))
         };
-        // Preflight the later targets. The first pair is verified in the
-        // loop below, so even a two-copy group reads each file only once.
-        for i in others().skip(1) {
-            verify(i)?;
+        // Reject missing or offline members before reading any content. With
+        // two copies, the first verify below checks the only target on entry.
+        check(keep)?;
+        if self.files.len() > 2 {
+            for i in others() {
+                check(i)?;
+            }
+            for i in others().skip(1) {
+                verify(i)?;
+            }
         }
         for (step, i) in others().enumerate() {
             // A prior move can take time. On a coarse-timestamp filesystem
             // both files can change in place without a distinguishable stamp.
             verify(i)?;
             verify(keep)?;
+            // Recheck paths after both reads, including all preflighted
+            // members before the first move. Check the keeper last.
             if step == 0 {
-                // No moves until the whole group has passed. Recheck earlier
-                // paths in case one disappeared while the last pair was read.
                 for later in others().skip(1) {
                     check(later)?;
                 }
@@ -221,7 +223,14 @@ impl Member {
         Ok(())
     }
 
-    fn verify(&self, size: u64, digest: &str, buffer: &mut DuplicateBuffer) -> Result<(), Reason> {
+    // Check the path before opening and the handle on both sides of the read.
+    // The caller must still check the paths again immediately before moving.
+    fn verify_contents(
+        &self,
+        size: u64,
+        digest: &str,
+        buffer: &mut DuplicateBuffer,
+    ) -> Result<(), Reason> {
         self.check(size)?;
         let path = Path::new(&self.path);
         let mut options = OpenOptions::new();
@@ -232,17 +241,27 @@ impl Member {
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         let mut file = options.open(path).map_err(io_reason)?;
-        let opened = file_stamp(path, size, file.metadata().map_err(io_reason)?)?;
-        if self.snapshot.as_ref() != Ok(&opened) {
-            return Err(Reason::Changed);
-        }
+        let check_handle = |file: &fs::File| {
+            let opened = file_stamp(path, size, file.metadata().map_err(io_reason)?)?;
+            if self.snapshot.as_ref() != Ok(&opened) {
+                return Err(Reason::Changed);
+            }
+            Ok(())
+        };
+        check_handle(&file)?;
         let actual = buffer
             .duplicate_digest(&mut file, size)
             .map_err(io_reason)?;
         if actual != digest {
             return Err(Reason::Changed);
         }
-        self.check(size)
+        if let Err(reason) = check_handle(&file) {
+            // Unlinking or replacing the path can also change the inode's
+            // ctime. Preserve a more specific path error, e.g. Missing.
+            self.check(size)?;
+            return Err(reason);
+        }
+        Ok(())
     }
 }
 

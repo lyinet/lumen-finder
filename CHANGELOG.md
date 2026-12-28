@@ -34,9 +34,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每次最多計算同一模型的 16 筆快取向量，維持每個分數的累加順序。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。
 
 - **Duplicate cleanup**
-  **EN** Each cleanup batch now reuses one 256 KiB read buffer across groups. Before each move to the Trash, Lumen still checks the metadata and reads the full contents of both the selected keeper and the copy to be moved.
-  **简** 每批重复文件清理会在各组间复用一个 256 KiB 读取缓冲区。每次移入废纸篓前，Lumen 仍会检查保留文件和待移副本的元数据，并完整读取两份文件核对内容。
-  **繁** 每批重複檔案清理會在各組間重複使用一個 256 KiB 讀取緩衝區。每次移到廢紙簍前，Lumen 仍會檢查保留檔案和待移副本的中繼資料，並完整讀取兩份檔案核對內容。
+  **EN** Each cleanup batch reuses one 256 KiB read buffer across groups and checks parent folders fewer times. Before each move to the Trash, Lumen reads both files in full, checks each open file’s metadata before and after reading, then rechecks both paths.
+  **简** 每批重复文件清理会在各组间复用一个 256 KiB 读取缓冲区，并减少对父目录的重复检查。每次移入废纸篓前，Lumen 都会完整读取保留文件和待移副本，在读取前后核对已打开文件的元数据，最后复查两条路径。
+  **繁** 每批重複檔案清理會在各組間重複使用一個 256 KiB 讀取緩衝區，並減少對上層資料夾的重複檢查。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。
 
 - **Faster recovery from a damaged index**
   **EN** Lumen stops the integrity check at the first fault and creates the replacement index in one transaction. It keeps the damaged database and its WAL and SHM files together for inspection.
