@@ -163,6 +163,35 @@ fn waiting_changes_recheck_replaced_files_and_nested_links() {
 }
 
 #[test]
+fn overlapping_roots_cache_ancestor_rules_per_selected_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let outer = dir.path().join("docs");
+    let inner = outer.join("chosen");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("inside.txt"), b"inside").unwrap();
+    let outside = outer.join("outside.txt");
+    fs::write(&outside, b"outside").unwrap();
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    let cfg = Config {
+        roots: vec![PathBuf::from("/"), inner.clone()],
+        excluded_paths: vec![outer.clone()],
+        ..Default::default()
+    };
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+
+    assert_eq!(
+        apply_paths(&mut conn, &[inner, outside], &filter, &cfg.roots).unwrap(),
+        (1, 0)
+    );
+    assert_eq!(index.file_count().unwrap(), 1);
+    let name: String = conn
+        .query_row("SELECT name FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(name, "inside.txt");
+}
+
+#[test]
 fn waiting_stale_spelling_preserves_a_restored_directory() {
     let dir = tempfile::tempdir().unwrap();
     let (index, cfg) = setup(dir.path());

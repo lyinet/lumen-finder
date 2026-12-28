@@ -833,9 +833,15 @@ impl PathFilter {
             Some(r) => r,
             None => return false,
         };
+        self.allow_path_chain_from_root(path, root)
+    }
+
+    /// Check the configured ancestors after the caller has already selected
+    /// the innermost root. Live batches use this to avoid selecting it twice.
+    pub(crate) fn allow_path_chain_from_root(&self, path: &Path, root: &Path) -> bool {
         let mut cur = path.parent();
         while let Some(dir) = cur {
-            if dir == root.as_path() || !dir.starts_with(root) {
+            if dir == root || !dir.starts_with(root) {
                 break;
             }
             if !self.allow_dir(dir) {

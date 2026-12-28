@@ -1198,29 +1198,58 @@ pub(crate) fn apply_paths(
     let mut counts = (0, 0);
     let mut changes = Vec::new();
     let mut listings = std::collections::HashMap::new();
+    let mut allowed_parents = std::collections::HashMap::new();
+    let mut offline_roots = vec![None; roots.len()];
     // A root that is a link (to a drive, or another folder): FSEvents reports
     // its files under the link's target, which lies under no root, so every
     // live change in it was dropped until the next scan.
-    let targets: Vec<(PathBuf, &PathBuf)> = roots
-        .iter()
-        .filter_map(|r| std::fs::canonicalize(r).ok().filter(|c| c != r).map(|c| (c, r)))
-        .collect();
+    let mut targets: Option<Vec<(PathBuf, &PathBuf)>> = None;
     for (i, p) in paths.iter().enumerate() {
         if i != 0 && i % LIVE_BATCH == 0 {
             flush_live(conn, &mut changes, filter, &mut counts)?;
         }
-        let p = &as_under_root(p, roots, &targets);
+        let p: std::borrow::Cow<'_, Path> = if roots.iter().any(|r| p.starts_with(r)) {
+            std::borrow::Cow::Borrowed(p)
+        } else {
+            let targets = targets.get_or_insert_with(|| {
+                roots
+                    .iter()
+                    .filter_map(|r| {
+                        std::fs::canonicalize(r)
+                            .ok()
+                            .filter(|c| c != r)
+                            .map(|c| (c, r))
+                    })
+                    .collect()
+            });
+            as_under_root(p, roots, targets)
+        };
+        let p = p.as_ref();
         let spelled = spell_as_listed(p, roots, &mut listings);
         let p = &spelled.path;
-        if !filter.allow_path_chain(p, roots) {
-            continue;
-        }
-        let Some(root) = roots.iter().filter(|r| p.starts_with(r)).max_by_key(|r| r.as_os_str().len()) else {
+        let Some((root_index, root)) = roots
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| p.starts_with(r))
+            .max_by_key(|(_, r)| r.as_os_str().len())
+        else {
             continue;
         };
+        let allowed = p.parent().map_or_else(
+            || filter.allow_path_chain_from_root(p, root),
+            |parent| {
+                *allowed_parents
+                    .entry((root_index, parent.to_path_buf()))
+                    .or_insert_with(|| filter.allow_path_chain_from_root(p, root))
+            },
+        );
+        if !allowed {
+            continue;
+        }
         // Check before removing stale Unicode spellings too. A batch may
         // contain both a mount notification and events from the old drive.
-        if root_offline(root) || crate::config::volume_offline(p) {
+        let root_is_offline = *offline_roots[root_index].get_or_insert_with(|| root_offline(root));
+        if root_is_offline || crate::config::volume_offline(p) {
             continue;
         }
         if nested_link(p, root) {

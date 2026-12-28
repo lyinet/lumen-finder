@@ -112,6 +112,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 连续翻页时，Lumen 现在最多可复用 16 页已排序的文件 ID。即使文件路径过长，整页无法缓存，也能保留排名，按需读取详情和正文片段。索引更新后排名失效。
   **繁** 連續翻頁時，Lumen 現在最多可沿用 16 頁已排序的檔案 ID。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
 
+- **Incremental watcher path checks / 增量监听路径检查 / 增量監聽路徑檢查**
+  **EN** Live indexing reuses the configured ancestor decision for files sharing a parent and selected root within one batch. It delays canonicalizing linked roots until an event falls outside the configured roots and reuses the root availability check during prefiltering. The writer still rechecks metadata, symlinks and offline state before changing rows.
+  **简** 增量索引在同一批次中复用共享父目录和所选根目录的祖先规则判断。只有事件路径不在配置根目录下时才解析链接根，并在预筛选时复用根目录可用性检查。写入前仍会重新核对元数据、符号链接和离线状态。
+  **繁** 增量索引在同一批次中重用共用上層資料夾和所選根目錄的祖先規則判斷。只有事件路徑不在設定根目錄下時才解析連結根，並在預篩選時重用根目錄可用性檢查。寫入前仍會重新核對中繼資料、符號連結和離線狀態。
+
 - **Document text extraction / 正文抽取 / 正文擷取**
   **EN** Lumen now copies whole stretches of unchanged text, including Chinese characters, Japanese kana, Korean syllables and many emoji. It preserves single spaces between words and combines common Latin accents directly. The 120,000-character limit still applies after Unicode normalization and whitespace cleanup.
   **简** Lumen 现在整段复制无需调整的正文，包括汉字、日文假名、韩文音节和许多表情符号。单词间的单个空格会保留，常见的拉丁字母与重音符号直接合成。仍在完成 Unicode 规范化和合并空白后按 12 万个字符截断。
