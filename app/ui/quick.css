@@ -34,7 +34,7 @@ body.quick-body:not(.browser) .qp { width: 100%; border-radius: 16px; box-shadow
 .qp-preview-error button { justify-self: center; margin-top: 3px; padding: 5px 10px; border-radius: 7px; color: var(--text-2); border: 1px solid var(--line-2); background: var(--panel); font-size: 11.5px; }
 .qp-preview-error button:hover { color: var(--text); border-color: var(--accent); }
 .qr { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 12px; padding: 7px 12px; border-radius: 10px; }
-.qr.on { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.qr[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .qr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; background: var(--panel-2); }
 .qr .tile { --c: var(--accent); width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--c); background: color-mix(in srgb, var(--c) 15%, transparent); border: 1px solid color-mix(in srgb, var(--c) 28%, transparent); position: relative; }
 .qr .tile svg { font-size: 16px; }

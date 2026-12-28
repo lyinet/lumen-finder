@@ -98,9 +98,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 純 ASCII 正文改為逐位元組清理。全文檢查確認只含常用拉丁字母、漢字和標點等字元時，略過 Unicode 正規化。仍在合成字元、合併空白後以 12 萬個字元為上限。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
-  **EN** Moving through results updates only the previous and next selections. The quick panel keeps its rows and footer in place and resizes when a preview error closes. Both windows reuse a date formatter per batch of results.
-  **简** 移动选中项时只更新新旧两行。快捷面板保留现有列表和页脚，收起预览错误提示时才重新调整高度。两个窗口均在每批结果内复用日期格式化器。
-  **繁** 移動選取項目時只更新新舊兩列。快捷面板保留現有清單和頁尾，收起預覽錯誤提示時才重新調整高度。兩個視窗均在每批結果內重用日期格式化器。
+  **EN** Holding an arrow key moves the selection without rereading the query or caret position. Only the previous and next rows change. Background indexing progress now leaves Quick Search results and keyboard focus in place. Recent files, collections, timeline pages and duplicate groups now share one date formatter per batch, just like search results.
+  **简** 长按上下方向键时只更新新旧两行，跳过重复读取查询文本和光标位置。后台索引进度更新时，快捷面板保留已有结果和键盘焦点。最近文件、合集、时间线和重复文件列表也像搜索结果一样，每批共用一个日期格式化器。
+  **繁** 長按上下方向鍵時只更新新舊兩列，略過重複讀取查詢文字和游標位置。背景索引進度更新時，快捷面板保留現有結果和鍵盤焦點。最近檔案、合集、時間軸和重複檔案清單也和搜尋結果一樣，每批共用一個日期格式化器。
 
 - **Settings and preferences / 设置与偏好 / 設定與偏好**
   **EN** Lumen now saves compact JSON and skips rewriting an identical settings file. Reading existing settings avoids rebuilding the default folder list and exclusion rules when the file already contains them. Older settings remain readable. Changes still use a synced temporary file and atomic replacement.

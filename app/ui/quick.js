@@ -6,7 +6,7 @@ import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ageFormatter, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
-import { keyboardAction, moveSelection } from './keyboard.js'
+import { searchKeyAction, moveSelection } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
@@ -40,7 +40,9 @@ function mergeTaskSnapshot(tasks) {
   if (typeof contentFiles === 'number') snapshot.status.content_files = Math.max(snapshot.status.content_files || 0, contentFiles)
   const meaningFiles = tasks.semantic?.progress?.done ?? tasks.semantic?.report?.embedded
   if (typeof meaningFiles === 'number') snapshot.semanticFiles = Math.max(snapshot.semanticFiles || 0, meaningFiles)
-  draw()
+  // Only empty-state copy depends on task progress. Keep focused rows and
+  // preview controls mounted until a search or language change redraws them.
+  if (!hits.length) draw()
 }
 
 const shortPath = p => !home || !p.startsWith(home) ? p
@@ -53,7 +55,7 @@ function row(f, mark, i, age) {
     ? `<span class="qs"><b>${f.kind === 'image' || f.ocr ? T.in_image : T.in_text}</b>${mark(f.snippet)}</span>`
     : `<span>${esc(parent)}</span>`
   const offlineLabel = f.offline ? ` · ${T.offline_tip((f.path.match(/^\/Volumes\/([^/]+)/) || [])[1] || f.parent)}` : ''
-  return `<div class="qr ${i === sel ? 'on' : ''} ${f.offline ? 'off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, parent) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
+  return `<div class="qr${f.offline ? ' off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, parent) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="qt"><div class="qn">${mark(f.name)}</div><div class="qsub">${sub}</div></div>
     <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${age(f.mtime)}` : `${bytes(f.size)} · ${age(f.mtime)}`}</div></div>`
@@ -61,8 +63,9 @@ function row(f, mark, i, age) {
 
 function draw() {
   if (previewError && previewError.path !== hits[sel]?.path) clearPreviewError()
+  const query = q.value, hasQuery = !!query.trim()
   if (!hits.length) {
-    const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query: q.value })
+    const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query })
     if (stateInfo) {
       const copy = {
         'index-empty': ['index_empty_title', 'index_empty_sub'], scanning: ['scanning_empty_title', 'scanning_empty_sub'],
@@ -71,19 +74,20 @@ function draw() {
         'content-error': ['content_error_title', 'content_error_sub'], 'no-results': ['no_results', 'no_results_sub'],
       }[stateInfo.id] || ['quick_none', 'no_results_sub']
       list.innerHTML = `<div class="qp-empty"><b>${T[copy[0]]}</b><span>${T[copy[1]]}</span><button id="quick-empty-action">${T.quick_open_main}</button></div>`
-      $('#quick-empty-action').onclick = () => api.showInMain(q.value.trim()).catch(actionFailed)
-    } else list.innerHTML = q.value.trim() ? `<div class="qp-empty"><b>${T.quick_none}</b><span>${T.no_results_sub}</span><button id="quick-empty-action">${T.state_action_clear_search}</button></div>` : ''
-    if (!stateInfo && q.value.trim()) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
+      $('#quick-empty-action').onclick = showAll
+    } else list.innerHTML = hasQuery ? `<div class="qp-empty"><b>${T.quick_none}</b><span>${T.no_results_sub}</span><button id="quick-empty-action">${T.state_action_clear_search}</button></div>` : ''
+    if (!stateInfo && hasQuery) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
     q.removeAttribute('aria-activedescendant')
   } else {
-    const mark = highlighterForQuery(q.value), age = ageFormatter()
-    list.innerHTML = (q.value.trim() ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i, age)).join('')
+    const mark = highlighterForQuery(query), age = ageFormatter()
+    list.innerHTML = (hasQuery ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i, age)).join('')
     q.setAttribute('aria-activedescendant', `quick-result-${sel}`)
     if (previewError) showPreviewError()
   }
+  const allLabel = hits.length && hasQuery ? T.quick_all(total.toLocaleString(LANG)) : ''
   foot.innerHTML = hits.length
     ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
-      (q.value.trim() ? `<button id="qall" aria-label="${esc(T.quick_all(total.toLocaleString(LANG)))}"><kbd>⌘O</kbd>${T.quick_all(total.toLocaleString(LANG))}</button>` : '')
+      (hasQuery ? `<button id="qall" aria-label="${esc(allLabel)}"><kbd>⌘O</kbd>${allLabel}</button>` : '')
     : ''
   $('#qall')?.addEventListener('click', showAll)
   foot.hidden = !hits.length
@@ -152,17 +156,17 @@ function setSelection(next, keyboard = true) {
   if (next === sel) return
   const target = document.getElementById('quick-result-' + next)
   if (!target) return
-  const keepFocus = keyboard && document.activeElement?.closest?.('.qr')
+  const active = keyboard && document.activeElement
   sel = next
-  selectOption(q, target, 'on')
-  if (keepFocus) target.focus({ preventScroll: true })
+  selectOption(q, target)
+  if (active && active !== q && active.closest('.qr')) target.focus({ preventScroll: true })
   if (previewError) clearPreviewError(true)
 }
 
 q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(timer); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
-  const action = keyboardAction(e, { hasSelection: !!hits[sel], hasQuery: !!q.value.trim(), targetIsSearch: document.activeElement === q, targetIsControl: !!e.target?.closest?.('button, a, select, textarea, [contenteditable="true"]'), cursorAtStart: q.selectionStart === 0, quick: true })
+  const action = searchKeyAction(e, q, !!hits[sel], true)
   if (action === 'close') { e.preventDefault(); hide() }
   else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
   else if (action === 'next') { e.preventDefault(); setSelection(sel + 1) }

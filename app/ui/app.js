@@ -7,7 +7,7 @@ import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
-import { keyboardAction, moveSelection } from './keyboard.js'
+import { searchKeyAction, moveSelection } from './keyboard.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -138,20 +138,27 @@ function render() {
 }
 
 const volName = p => (p.match(/^\/Volumes\/([^/]+)/) || [])[1]
-function rowHTML(f, i, { mark = esc, age = ago, extra = '' } = {}) {
+
+// Share one clock and one lazy date formatter across the visible page.
+function listHTML(items) {
+  const format = { age: ageFormatter() }
+  return items.map((f, i) => rowHTML(f, i, format)).join('')
+}
+
+function rowHTML(f, i, { mark = esc, age, extra = '' }) {
   const vol = f.offline ? volName(f.path) : null
   const searchRow = state.view === 'search'
   const evidence = state.semantic ? semanticExplanation(f) : ''
   const parent = shortPath(f.parent)
   const label = T.aria_file_result(f.name, parent) + (evidence ? ` · ${T.sem_why} ${evidence}` : '')
-  const offlineLabel = vol ? ` · ${T.offline_tip(vol)}` : ''
+  const title = vol ? T.offline_tip(vol) : evidence
+  const offlineLabel = vol ? ` · ${title}` : ''
   const id = searchRow ? `id="result-${i}"` : ''
   const sub = f.snippet
     ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${mark(f.snippet)}</span></div>`
     : evidence
       ? `<div class="sem-explain"><b>${T.sem_why}</b><span>${esc(evidence)}</span></div>`
     : `<div class="path"><span>${esc(parent)}</span></div>`
-  const title = vol ? T.offline_tip(vol) : evidence
   return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${mark(f.name)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
@@ -431,11 +438,11 @@ async function fetchResults(reset, seq) {
 async function loadMore() { if (state.loading) return; state.loading = true; state.offset = state.hits.length; await runSearch(false); state.loading = false }
 
 function renderRows(from) {
-  const rows = $('#rows')
+  const rows = $('#rows'), total = fmt(state.total)
   $('#meta').textContent = state.semantic
-    ? (state.learning ? T.sem_learning(fmt(state.learning.done), fmt(state.learning.total)) : state.query ? T.sem_matches(fmt(state.total), (state.took / 1000).toFixed(1)) : '')
-    : state.query || state.kinds.size ? T.matches(fmt(state.total), (state.took / 1000).toFixed(1)) : ''
-  $('#count').textContent = T.files(fmt(state.total))
+    ? (state.learning ? T.sem_learning(fmt(state.learning.done), fmt(state.learning.total)) : state.query ? T.sem_matches(total, (state.took / 1000).toFixed(1)) : '')
+    : state.query || state.kinds.size ? T.matches(total, (state.took / 1000).toFixed(1)) : ''
+  $('#count').textContent = T.files(total)
   // Keep the old selection valid while a replacement search is in flight.
   if (from === 0) state.sel = 0
   if (!state.hits.length) {
@@ -459,6 +466,7 @@ function renderRows(from) {
   if (from) rows.insertAdjacentHTML('beforeend', html)
   else {
     rows.innerHTML = html
+    $('#sel').style.opacity = 1
     moveSel(false)
   }
 }
@@ -508,16 +516,15 @@ function emptyHTML() {
   return `<div class="empty"><div><div class="orb"></div><div class="big">${T.empty_title}</div><div>${T.empty_sub}</div>
     <div class="tips">${tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`
 }
-function moveSel(scroll = true) {
+function moveSel(scroll = true, input = document.getElementById('q')) {
   const row = document.getElementById(`result-${state.sel}`)
   if (!row) return
-  const activeRow = document.activeElement?.closest?.('.row')
-  selectOption($('#q'), row)
+  const active = document.activeElement
+  selectOption(input, row)
   // The marker and each row share a height. Percentages avoid reading layout.
-  const sel = $('#sel')
-  sel.style.opacity = 1; sel.style.transform = `translateY(${state.sel * 100}%)`
+  document.getElementById('sel').style.transform = `translateY(${state.sel * 100}%)`
   if (scroll) row.scrollIntoView({ block: 'nearest' })
-  if (activeRow && activeRow !== row) row.focus({ preventScroll: true })
+  if (active !== input && active !== row && active?.closest('.row')) row.focus({ preventScroll: true })
 }
 const selected = () => state.hits[state.sel]
 
@@ -529,7 +536,7 @@ async function viewList(kind) {
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
   bindRows(sc)
   const items = await fn(60)
-  $('#list', sc).innerHTML = items.map((f, i) => rowHTML(f, i)).join('') || `<div class="empty" style="padding:40px">—</div>`
+  $('#list', sc).innerHTML = listHTML(items) || `<div class="empty" style="padding:40px">—</div>`
 }
 
 // ---- smart collections
@@ -584,7 +591,7 @@ async function viewUserCollection(v, id) {
     $('#list', sc).innerHTML = `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div><div class="empty-actions"><button class="btn small primary" id="empty-edit">${T.collection_empty_edit}</button></div></div></div>`
     $('#empty-edit', sc).onclick = () => presetDialog('collection', c)
   } else {
-    $('#list', sc).innerHTML = result.hits.map((f, i) => rowHTML(f, i)).join('')
+    $('#list', sc).innerHTML = listHTML(result.hits)
   }
 }
 async function viewCollection(v, id) {
@@ -599,7 +606,7 @@ async function viewCollection(v, id) {
   // The list is the newest 300; the count is the whole collection (it said "300 files").
   const total = stats.find(s => s.id === id)?.files ?? 0
   $('#col-count', head).textContent = T.files(fmt(Math.max(total, items.length)))
-  $('#list', sc).innerHTML = items.map((f, i) => rowHTML(f, i)).join('') || `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div></div></div>`
+  $('#list', sc).innerHTML = listHTML(items) || `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div></div></div>`
 }
 
 // ---- timeline and insights
@@ -700,7 +707,7 @@ async function viewMonth(v, month) {
       b.classList.toggle('on', k === selected); b.setAttribute('aria-pressed', k === selected)
       b.onclick = () => draw(selected, 0)
     })
-    sc.innerHTML = `<div class="list" id="list">${items.map((f, i) => rowHTML(f, i)).join('')}</div>`
+    sc.innerHTML = `<div class="list" id="list">${listHTML(items)}</div>`
     sc.scrollTop = 0
   }
   return draw(state.monthKind, state.monthOffset || 0)
@@ -854,10 +861,11 @@ async function viewDupes(v) {
       $('button', notice).onclick = () => render()
     }
   }
+  const age = ageFormatter()
   sc.innerHTML = groups.map((g, gi) => `<div class="list dupe" data-g="${gi}" style="animation:rowIn .5s var(--ease) ${gi * 60}ms both">
     <div class="dupe-head"><span>${esc(g.files[0].name)} · ${T.dupes_copies(g.files.length)}</span>
       <span class="dupe-acts"><b>${T.dupes_wasted(bytes(g.wasted))}</b><button class="btn small danger" data-trash="${gi}">${ICON.trash}${T.dupes_trash(g.files.length - 1)}</button></span></div>
-    ${g.files.map((f, i) => rowHTML(f, i, { extra: `<button class="keep ${i === 0 ? 'on' : ''}" data-keep="${i}" title="${T.dupes_kept}" aria-label="${esc(T.dupes_kept)}" aria-pressed="${i === 0}">${ICON.check}<span>${T.dupes_keep}</span></button>` })).join('')}</div>`).join('')
+    ${g.files.map((f, i) => rowHTML(f, i, { age, extra: `<button class="keep ${i === 0 ? 'on' : ''}" data-keep="${i}" title="${T.dupes_kept}" aria-label="${esc(T.dupes_kept)}" aria-pressed="${i === 0}">${ICON.check}<span>${T.dupes_keep}</span></button>` })).join('')}</div>`).join('')
   sc.querySelectorAll('.dupe').forEach(el => {
     const gi = Number(el.dataset.g)
     el.addEventListener('click', e => {
@@ -1371,17 +1379,19 @@ function toast(text, action) {
 // ------------------------------------------------------------ keyboard ---
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
-  if ($('#menu') && e.key === 'Escape') return closeMenu()
-  if (!$('#stage').hidden) return
+  if (e.key === 'Escape' && $('#menu')) return closeMenu()
+  if (!document.getElementById('stage').hidden) return
   if (e.metaKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(e.key) - 1][0]); return }
   if (e.metaKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
-  if (state.view !== 'search' || !$('#q')) return
-  const q = $('#q'), f = selected()
-  const action = keyboardAction(e, { hasSelection: !!f, hasQuery: !!q.value, targetIsSearch: document.activeElement === q, targetIsControl: !!e.target?.closest?.('button, a, select, textarea, [contenteditable="true"]'), cursorAtStart: q.selectionStart === 0 })
-  if (action === 'next') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, 1); moveSel(); if (state.sel > state.hits.length - 10 && state.more) loadMore() }
-  else if (action === 'previous') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, -1); moveSel() }
-  else if (action === 'first') { e.preventDefault(); state.sel = 0; moveSel() }
-  else if (action === 'last') { e.preventDefault(); state.sel = Math.max(0, state.hits.length - 1); moveSel() }
+  if (state.view !== 'search') return
+  const q = document.getElementById('q')
+  if (!q) return
+  const f = selected()
+  const action = searchKeyAction(e, q, !!f)
+  if (action === 'next') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, 1); moveSel(true, q); if (state.sel > state.hits.length - 10 && state.more) loadMore() }
+  else if (action === 'previous') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, -1); moveSel(true, q) }
+  else if (action === 'first') { e.preventDefault(); state.sel = 0; moveSel(true, q) }
+  else if (action === 'last') { e.preventDefault(); state.sel = Math.max(0, state.hits.length - 1); moveSel(true, q) }
   else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, f.path) }
   else if (action === 'preview') { e.preventDefault(); act('ql', f.path) }
   else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', f.path) }

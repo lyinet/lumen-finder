@@ -35,6 +35,7 @@ class Element {
   addEventListener() {}
   closest() { return null }
   setAttribute(key, value) { this.attrs.set(key, String(value)); this.writes++ }
+  removeAttribute(key) { this.attrs.delete(key) }
   getAttribute(key) { return this.attrs.get(key) ?? null }
   querySelectorAll() { return document.rows }
   getBoundingClientRect() { return { height: 400 } }
@@ -57,8 +58,20 @@ async function loadUI(dir, quick) {
       const end = source.indexOf(quick ? '\n;(async () => {' : '\nstartupFrame()')
       assert.ok(end > 0, entry.href)
       const setup = quick
-        ? 'export { api, draw }; export function seed(rows) { hits = rows; sel = 0; total = rows.length; home = "/Home" }'
-        : 'export { api, renderRows as draw }; export function seed(rows) { Object.assign(state, { sel: 0, hits: rows, total: rows.length, home: "/Home", query: document.activeElement.value }) }'
+        ? `export { api, draw, mergeTaskSnapshot, snapshot }
+           export function seed(rows) {
+             hits = rows; sel = 0; total = rows.length; home = "/Home"
+             snapshot = { status: { files: 0, content_files: 0 } }
+           }`
+        : `export { api, renderRows as draw }
+           export function seed(rows) {
+             Object.assign(state, { view: "search", sel: 0, hits: rows, total: rows.length, home: "/Home", query: document.activeElement.value })
+           }
+           export function recent(rows) {
+             state.view = "recent"
+             // Older versions inlined this map in viewList.
+             return typeof listHTML === "function" ? listHTML(rows) : rows.map((f, i) => rowHTML(f, i)).join("")
+           }`
       return module(source.slice(0, end) + '\n' + setup)
     },
   })
@@ -67,7 +80,7 @@ async function loadUI(dir, quick) {
 
 async function fixture(dir, quick) {
   const ids = new Map()
-  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qfoot', 'qall', 'qerror']) {
+  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qfoot', 'qall', 'qerror', 'quick-empty-action']) {
     ids.set(id, new Element(id))
   }
   const input = ids.get(quick ? 'qq' : 'q'), list = ids.get(quick ? 'ql' : 'rows')
@@ -109,7 +122,31 @@ async function fixture(dir, quick) {
     press(1)
     return list.html
   }
-  return { doc, input, seed, press, draw }
+  function progress() {
+    globalThis.document = doc
+    const foot = ids.get('qfoot')
+    const before = [list.replacements, foot.replacements, resizes]
+    ui.mergeTaskSnapshot({ scan: { status: 'running', progress: { files_indexed: 42 } } })
+    assert.equal(ui.snapshot.status.files, 42)
+    const writes = [list.replacements, foot.replacements, resizes].map((n, i) => n - before[i])
+    if (dir === dirs.at(-1)) assert.deepEqual(writes, [0, 0, 0])
+    return writes.join('/')
+  }
+  function checkEmpty() {
+    globalThis.document = doc
+    ui.seed([])
+    draw()
+    const html = list.html
+    ui.mergeTaskSnapshot({ scan: { status: 'running' } })
+    assert.notEqual(list.html, html)
+    assert.equal(input.getAttribute('aria-activedescendant'), null)
+    let opened
+    ui.api.showInMain = async query => { opened = query }
+    input.value = '  invoice 資料  '
+    ids.get('quick-empty-action').onclick()
+    assert.equal(opened, 'invoice 資料')
+  }
+  return { doc, input, seed, press, draw, progress, checkEmpty, recent: ui.recent }
 }
 
 function measure(label, fixtures, iterations, run) {
@@ -140,13 +177,26 @@ for (const quick of [false, true]) {
     const label = (quick ? 'Quick / 快捷 / 快捷 ' : 'Main / 主窗口 / 主視窗 ') + n
     const seed = rows => {
       const html = fixtures.map(f => f.seed(rows))
+      // The previous quick panel duplicated aria-selected with an "on" class.
+      if (quick && html.length === 2) {
+        html[0] = html[0].replace(/class="qr (?:on)? (off)?"/g, (_, off) => off ? 'class="qr off"' : 'class="qr"')
+      }
       assert.ok(html[0].length && html[0] === html.at(-1), label)
     }
     seed(files.slice(0, n))
-    measure(label + ' key / 按键 / 按鍵', fixtures, quick ? 64 : 512, (f, i) => f.press(i))
+    measure(label + ' key / 按键 / 按鍵', fixtures, 4096, (f, i) => f.press(i))
     if (n === 800) continue
+    if (quick) console.log('Progress list/footer/resize · 进度 列表/页脚/调高 · 進度 清單/頁尾/調高', fixtures.map(f => f.progress()).join(' → '))
     measure(label + ' HTML mixed / 混合 / 混合', fixtures, quick ? 32 : 6, f => f.draw())
     seed(files.slice(0, n).map(f => ({ ...f, mtime: Date.now() / 1000 - 600 })))
     measure(label + ' HTML recent / 近期 / 近期', fixtures, quick ? 48 : 10, f => f.draw())
+  }
+  if (quick) {
+    for (const f of fixtures) f.checkEmpty()
+  } else {
+    const rows = files.slice(0, 60).map(f => ({ ...f, snippet: undefined }))
+    const html = fixtures.map(f => f.recent(rows))
+    assert.ok(html[0].length && html[0] === html.at(-1))
+    measure('List 60 HTML mixed / 列表混合 / 清單混合', fixtures, 3, f => f.recent(rows))
   }
 }

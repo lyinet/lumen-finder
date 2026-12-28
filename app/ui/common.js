@@ -18,11 +18,12 @@ function escapeSpecial(s) {
   return last ? out + s.slice(last) : s
 }
 
+const sizeUnits = ['KB', 'MB', 'GB', 'TB']
 export function bytes(n) {
   if (n < 1024) return `${n} B`
-  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1
-  do { n /= 1024; i++ } while (n >= 1024 && i < u.length - 1)
-  return `${n >= 100 ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`
+  let i = -1
+  do { n /= 1024; i++ } while (n >= 1024 && i < sizeUnits.length - 1)
+  return `${n >= 100 ? n.toFixed(0) : n.toFixed(1)} ${sizeUnits[i]}`
 }
 // Scope the clock and lazy formatter to one render so the next page picks up
 // language and time zone changes. Recent files never need an Intl formatter.
@@ -48,18 +49,16 @@ export function ago(ts) {
 
 // The combobox already identifies the old option. Keep no references to
 // nodes across list replacements, and leave all other tab stops untouched.
-export function selectOption(input, row, activeClass) {
+export function selectOption(input, row) {
   const previousId = input.getAttribute('aria-activedescendant')
   if (previousId === row.id) return
   const previous = previousId && input.ownerDocument.getElementById(previousId)
   if (previous) {
     previous.tabIndex = -1
     previous.setAttribute('aria-selected', 'false')
-    if (activeClass) previous.classList.remove(activeClass)
   }
   row.tabIndex = 0
   row.setAttribute('aria-selected', 'true')
-  if (activeClass) row.classList.add(activeClass)
   input.setAttribute('aria-activedescendant', row.id)
 }
 // Latin letters without accents, lower-cased, as the engine folds names
@@ -235,6 +234,8 @@ export const kc = k => `var(--k-${k})`
 /** A provider's name in the UI's language (v0.9): known services by id,
  * any other File Provider app by its own name. */
 export const provName = p => (T.prov && T.prov[p.id]) || p.name
+const cloudFolders = { dropbox: 'dropbox', onedrive: 'onedrive', googledrive: 'gdrive', box: 'box', baidunetdisk: 'baidu', baidu: 'baidu', nutstore: 'nutstore', '坚果云': 'nutstore' }
+const cloudFolderNames = Object.keys(cloudFolders)
 /** "/Library/CloudStorage/OneDrive-Personal/Work" (under home) →
  * "OneDrive › Work"; null for other paths. Known services by the same
  * folder names the engine knows (config::PROVIDERS), so 坚果云's folder reads
@@ -243,9 +244,8 @@ export function cloudPath(rest) {
   const m = rest.match(/^\/Library\/CloudStorage\/([^/]+)(.*)$/)
   if (!m) return null
   const id = m[1].toLowerCase(), base = m[1].split('-')[0]
-  const known = { dropbox: 'dropbox', onedrive: 'onedrive', googledrive: 'gdrive', box: 'box', baidunetdisk: 'baidu', baidu: 'baidu', nutstore: 'nutstore', '坚果云': 'nutstore' }
-  const key = Object.keys(known).find(k => id === k || id.startsWith(k + '-') || id.startsWith(k + ' '))
-  return provName({ id: key ? known[key] : '', name: base }) + (m[2] ? ' › ' + m[2].slice(1).replaceAll('/', ' › ') : '')
+  const key = cloudFolderNames.find(k => id === k || id.startsWith(k + '-') || id.startsWith(k + ' '))
+  return provName({ id: key ? cloudFolders[key] : '', name: base }) + (m[2] ? ' › ' + m[2].slice(1).replaceAll('/', ' › ') : '')
 }
 
 function decorativeIcons(value) {

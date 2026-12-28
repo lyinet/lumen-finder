@@ -1,4 +1,4 @@
-// Pure keyboard rules shared by the main window and the quick panel.
+// Keyboard rules shared by the main window and the quick panel.
 // Keeping the decision table free of DOM calls makes keyboard regressions
 // testable in Node without a browser or a native Tauri window.
 export function moveSelection(index, count, delta) {
@@ -8,6 +8,18 @@ export function moveSelection(index, count, delta) {
 
 export function rovingTabIndex(count, selected) {
   return Array.from({ length: count }, (_, index) => index === selected ? 0 : -1)
+}
+
+// DOM adapter for both search boxes. Arrow repeats need no query text,
+// caret position or focus lookup, even when focus has moved into the list.
+export function searchKeyAction(event, input, hasSelection, quick = false) {
+  const targetIsControl = event.target !== input && !!event.target?.closest?.('button, a, select, textarea, [contenteditable="true"]')
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') return keyboardAction(event, { targetIsControl })
+  return keyboardAction(event, {
+    hasSelection, quick, targetIsControl, targetIsSearch: input.ownerDocument.activeElement === input,
+    hasQuery: quick ? !!input.value.trim() : !!input.value,
+    cursorAtStart: event.key === ' ' && input.selectionStart === 0,
+  })
 }
 
 export function keyboardAction({ key, metaKey = false, ctrlKey = false, shiftKey = false }, {

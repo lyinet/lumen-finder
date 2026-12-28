@@ -3,7 +3,7 @@
 // no DOM dependency, so it remains useful in CI without a WebKit window.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { keyboardAction, moveSelection, rovingTabIndex } from '../app/ui/keyboard.js'
+import { keyboardAction, moveSelection, rovingTabIndex, searchKeyAction } from '../app/ui/keyboard.js'
 import { selectOption } from '../app/ui/common.js'
 import { translations } from '../app/ui/i18n.js'
 
@@ -75,20 +75,44 @@ assert.notEqual(translations.en.aria_nav, translations.zh.aria_nav)
 assert.notEqual(translations.en.aria_nav, translations['zh-TW'].aria_nav)
 assert.equal(translations.en.aria_file_result('Report.pdf', '~/Documents'), 'Report.pdf, ~/Documents')
 
+// Holding an arrow should not inspect the input's text, caret or focus.
+// A control in the list keeps its own arrow behavior in either window.
+for (const quick of [false, true]) {
+  const input = {
+    get value() { assert.fail('unexpected query read') },
+    get selectionStart() { assert.fail('unexpected caret read') },
+    get ownerDocument() { assert.fail('unexpected focus lookup') },
+    closest() { assert.fail('unexpected ancestor lookup') },
+  }
+  const row = { closest: () => null }, button = { closest: () => button }
+  for (const [key, action] of [['ArrowDown', 'next'], ['ArrowUp', 'previous']]) {
+    for (const target of [input, row, button]) {
+      assert.equal(searchKeyAction({ key, target }, input, true, quick), target === button ? null : action)
+    }
+  }
+  const field = { value: '  ', selectionStart: 1, ownerDocument: {} }
+  field.ownerDocument.activeElement = field
+  const press = (key, opts) => searchKeyAction({ key, target: field, ...opts }, field, true, quick)
+  assert.equal(press('Escape'), quick ? 'close' : 'clear-query')
+  assert.equal(press(' '), quick ? 'preview' : null)
+  assert.equal(press('Home'), null)
+  assert.equal(press('n', { ctrlKey: true }), 'next')
+  field.value = 'invoice'
+  assert.equal(press('o', { metaKey: true }), quick ? 'show-all' : null)
+  field.selectionStart = 0
+  assert.equal(press(' '), 'preview')
+}
+
 // A move only updates the two options. A list replacement may remove the
 // old option entirely, even while the input keeps its active descendant.
-for (const activeClass of [undefined, 'on']) {
+{
   const writes = []
   const option = id => ({
-    id, tabIndex: -1, selected: 'false', highlighted: false,
+    id, tabIndex: -1, selected: 'false',
     setAttribute(key, value) {
       assert.equal(key, 'aria-selected')
       this.selected = value
       writes.push(id)
-    },
-    classList: {
-      add(key) { assert.equal(key, 'on'); rows.get(id).highlighted = true },
-      remove(key) { assert.equal(key, 'on'); rows.get(id).highlighted = false },
     },
   })
   const rows = new Map(['a', 'b', 'c'].map(id => [id, option(id)]))
@@ -98,17 +122,16 @@ for (const activeClass of [undefined, 'on']) {
     setAttribute(key, value) { this[key] = value },
   }
   for (const id of ['a', 'c', 'c', 'b']) {
-    selectOption(input, rows.get(id), activeClass)
+    selectOption(input, rows.get(id))
     assert.equal(input['aria-activedescendant'], id)
     for (const row of rows.values()) {
       assert.equal(row.tabIndex, row.id === id ? 0 : -1)
       assert.equal(row.selected, String(row.id === id))
-      assert.equal(row.highlighted, !!activeClass && row.id === id)
     }
   }
   assert.deepEqual(writes, ['a', 'a', 'c', 'c', 'b'])
   rows.delete('b')
-  selectOption(input, rows.get('a'), activeClass)
+  selectOption(input, rows.get('a'))
   assert.equal(input['aria-activedescendant'], 'a')
 }
 
@@ -136,6 +159,7 @@ assert.match(common, /aria-hidden="true" focusable="false"/u)
 assert.match(styles, /:focus-visible/u)
 assert.match(styles, /prefers-reduced-motion: reduce/u)
 assert.match(styles, /prefers-contrast: more/u)
+assert.match(quickStyles, /\.qr\[aria-selected="true"\]/u)
 assert.match(quickStyles, /\.qr:focus-visible/u)
 assert.match(main, /if \(!reducedMotion\(\)\) requestAnimationFrame/u)
 
