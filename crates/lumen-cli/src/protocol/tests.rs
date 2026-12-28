@@ -65,19 +65,28 @@ fn document(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap()
 }
 
+fn compact_line(value: &impl Serialize) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(value).unwrap();
+    bytes.push(b'\n');
+    bytes
+}
+
 #[test]
 fn query_json_preserves_both_response_shapes() {
-    fn check(response: &impl Serialize) {
+    fn check(response: &impl Serialize, hits: usize) {
         let pretty = serde_json::to_vec_pretty(response).unwrap();
-        let bytes = json_line(response).unwrap();
+        let bytes = json_line(response, hits).unwrap();
+        assert_eq!(bytes, compact_line(response));
         assert_eq!(
             document(&bytes),
             serde_json::from_slice::<Value>(&pretty).unwrap()
         );
         assert!(bytes.len() < pretty.len());
     }
-    check(&keyword());
-    check(&meaning());
+    let search = keyword();
+    check(&search, search.hits.len());
+    let ask = meaning();
+    check(&ask, ask.hits.len());
 }
 
 #[test]
@@ -93,17 +102,16 @@ fn alfred_preserves_actions_order_and_escaped_subtitles() {
         ])
         .map(|(f, subtitle)| {
             json!({
-                "type": "file", "title": f.name, "subtitle": subtitle,
-                "arg": f.path, "quicklookurl": f.path,
-                "icon": { "type": "fileicon", "path": f.path },
+                "arg": f.path,
+                "icon": { "path": f.path, "type": "fileicon" },
                 "mods": { "cmd": { "arg": f.path, "subtitle": "Reveal in Finder" } },
+                "quicklookurl": f.path, "subtitle": subtitle, "title": f.name, "type": "file",
             })
         })
         .collect();
-    assert_eq!(
-        document(&bytes),
-        json!({ "items": items, "skipknowledge": true })
-    );
+    let expected = json!({ "items": items, "skipknowledge": true });
+    assert_eq!(bytes, compact_line(&expected));
+    assert_eq!(document(&bytes), expected);
 
     // Meaning search never forwards a snippet, even if a record carries one.
     let bytes = alfred_line(std::iter::once((&files[0], None)), "").unwrap();
@@ -114,8 +122,46 @@ fn alfred_preserves_actions_order_and_escaped_subtitles() {
 }
 
 #[test]
+fn alfred_escaped_paths_survive_growth_and_subtitles_reset() {
+    let controls: String = ('\0'..='\u{1f}').collect();
+    let name = format!("{controls}\"\\🔎").repeat(32);
+    let mut first = file(0);
+    first.name = name.clone();
+    first.parent = format!("{HOME}/報告\n");
+    first.path = format!("{}/{name}", first.parent);
+    first.provider.as_mut().unwrap().name = "A\\B\"".into();
+    first.snippet = Some(name.clone());
+    let second = file(1);
+    let hits = [(&first, first.snippet.as_deref()), (&second, None)];
+    let bytes = alfred_line(hits.into_iter(), HOME).unwrap();
+    let response = document(&bytes);
+    let items = &response["items"];
+    let item = &items[0];
+    for path in [
+        &item["arg"],
+        &item["icon"]["path"],
+        &item["mods"]["cmd"]["arg"],
+        &item["quicklookurl"],
+    ] {
+        assert_eq!(path, &first.path);
+    }
+    assert_eq!(item["title"], name);
+    assert_eq!(item["subtitle"], format!("☁ A\\B\" · {name} · ~/報告\n"));
+    assert_eq!(items[1]["arg"], second.path);
+    assert_eq!(items[1]["subtitle"], "~/Work papers/簡報");
+}
+
+#[test]
 fn home_becomes_tilde_only_as_a_prefix() {
-    let tilde = |path: &str, home: &str| subtitle(path, home, None, None);
+    let tilde = |path: &str, home: &str| {
+        let mut local = file(1);
+        local.parent = path.to_owned();
+        let bytes = alfred_line(std::iter::once((&local, None)), home).unwrap();
+        document(&bytes)["items"][0]["subtitle"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
     assert_eq!(tilde("/Users/a/Documents", "/Users/a"), "~/Documents");
     assert_eq!(tilde("/Users/a", "/Users/a/"), "~");
     assert_eq!(tilde("/Users/ab/x", "/Users/a"), "/Users/ab/x");
@@ -124,6 +170,7 @@ fn home_becomes_tilde_only_as_a_prefix() {
         "/Volumes/Users/a/x"
     );
     assert_eq!(tilde("/Users/a/x", ""), "/Users/a/x");
+    assert_eq!(tilde("/Users/a/x", "/"), "/Users/a/x");
 }
 
 /// Measure fixed responses only. Exclude database, model, environment and pipe I/O.
@@ -151,8 +198,10 @@ fn protocol_throughput() {
     }
     let search = keyword();
     let ask = meaning();
-    measure("search-json", || json_line(&search).unwrap());
-    measure("ask-json", || json_line(&ask).unwrap());
+    measure("search-json", || {
+        json_line(&search, search.hits.len()).unwrap()
+    });
+    measure("ask-json", || json_line(&ask, ask.hits.len()).unwrap());
     measure("search-alfred", || {
         alfred_line(search.hits.iter().map(|f| (f, f.snippet.as_deref())), HOME).unwrap()
     });
