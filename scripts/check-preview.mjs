@@ -70,6 +70,21 @@ assert.equal(textSnippet('前言…合同條款。後記', ['條款', '合同'],
 assert.equal(textSnippet('aß💡bc', ['ss💡'], 0, 0), '…ß💡…')
 assert.equal(textSnippet('not examined', []), undefined)
 
+// Supplementary characters keep their UTF-16 width when lowercased. Both
+// the match and the context window must start and end on whole characters.
+const mixed = highlighterForQuery('𐐨 資料 report')
+assert.equal(mixed('📁𐐀資料 & REPORT🗂️'), '📁<mark>𐐀資料</mark> &amp; <mark>REPORT</mark>🗂️')
+assert.equal(mixed('📁<書類> & 報告'), '📁&lt;書類&gt; &amp; 報告')
+assert.equal(textSnippet('前📁𐐀資料💡後', ['𐐨資料'], 1, 1), '…📁𐐀資料💡…')
+assert.equal(textSnippet('前𠮷💡後', ['💡'], 0, 0), '…💡…')
+assert.equal(highlighterForQuery('σ i')('📁ΟΣ İ'), '📁Ο<mark>Σ</mark> <mark>İ</mark>')
+assert.equal(highlight('💡e\u0301 & ẞ𐐀', ['e', 'ss𐐨']), '💡<mark>e\u0301</mark> &amp; <mark>ẞ𐐀</mark>')
+for (const half of ['\ud83d', '\udca1']) {
+  assert.equal(highlighterForQuery(half)('a💡b'), 'a<mark>💡</mark>b')
+  assert.equal(textSnippet('a💡b', [half], 0, 0), '…💡…')
+  assert.equal(highlight(half + ' &', [half]), '<mark>' + half + '</mark> &amp;')
+}
+
 const body = '前置说明😀'.repeat(12) + '房屋租赁合同，承租方签字。' + '后置说明'.repeat(12)
 const snippet = textSnippet(body, ['承租方'], 4, 4)
 assert.match(snippet, /承租方/)

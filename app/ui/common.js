@@ -76,11 +76,18 @@ export function fold(c) {
   if (c.length === 1) latinFolds.set(n, f)
   return f
 }
-// ASCII, punctuation, kana, common Han and Hangul keep their UTF-16
-// offsets when folded. Fall back to per-character folding for other scripts
-// (e.g. Greek sigma is context-sensitive when lowercasing a whole string).
-function foldMap(s) {
+// Use whole-string lowercasing for common BMP text. With other scripts
+// check for Latin folding, combining marks and context-sensitive Greek Σ.
+// A Unicode regex matches lone surrogate halves here, never intact pairs.
+const needsIndividualFold = /[\u00c0-\u024f\u0300-\u036f\u03a3\u1e00-\u1eff\ud800-\udfff]/u
+const hasLoneSurrogate = word => /[\ud800-\udfff]/u.test(word)
+function foldMap(s, words) {
   if (!/[^\x00-\x7f\u2000-\u206f\u3000-\u30ff\u3400-\u9fff\uac00-\ud7a3\uff01-\uff5e]/.test(s)) {
+    return { text: s.toLowerCase() }
+  }
+  // A lone half in the query can match inside a pair. In that case both
+  // halves need the same source offset to highlight the whole character.
+  if (!needsIndividualFold.test(s) && !words?.some(hasLoneSurrogate)) {
     return { text: s.toLowerCase() }
   }
   // Reserve one slot per source unit. Expansions like ß → ss can grow
@@ -140,7 +147,7 @@ export function highlight(name, terms) {
 }
 function markWords(name, words) {
   if (!words.length) return esc(name)
-  const { text, from } = foldMap(name)
+  const { text, from } = foldMap(name, words)
   // Keep one continuous hit as two offsets. Switch to a bitmap at the
   // first gap, since a later word can still bridge it in either direction.
   let start = -1, end = 0, on
@@ -208,7 +215,7 @@ export function textSnippet(body, terms, before = 18, after = 36) {
   body = String(body ?? '')
   const words = foldedWords(normalizedTerms(terms))
   if (!words.length) return undefined
-  const { text, from } = foldMap(body)
+  const { text, from } = foldMap(body, words)
   let match = null
   for (const needle of words) {
     const at = text.indexOf(needle)

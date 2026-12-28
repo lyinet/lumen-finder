@@ -24,9 +24,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 工作表沒有內嵌文字標記時，Lumen 會略過文字解碼。即使前面有大量連續的共用字串參照，後面的內嵌文字仍可搜尋，富文字的閱讀順序也保持不變。
 
 - **Preview highlighting**
-  **EN** The main window and quick panel now use only the start and end positions to highlight a single match. Both reuse accent folding for individual Latin letters and skip HTML escaping when the text needs none.
-  **简** 主窗口和快捷面板只需记录起止位置就能高亮单处命中。两处都会复用单个拉丁字母的去重音结果，并跳过不必要的 HTML 转义。
-  **繁** 主視窗和快速搜尋面板只需記錄起訖位置就能醒目標示單處相符的文字。兩處都會重用單一拉丁字母的去重音結果，並略過不必要的 HTML 跳脫處理。
+  **EN** The main window and quick panel can highlight mixed Chinese and English text with emoji directly when lowercasing preserves character positions. Both windows use just two offsets for a single match, reuse accent folding for Latin letters and skip unnecessary HTML escaping.
+  **简** 主窗口和快捷面板高亮含表情符号的中英混排文本时，若转换小写后字符位置不变，就能省去位置表。单处命中只需记录起止位置。两处都会复用拉丁字母的去重音结果，并跳过不必要的 HTML 转义。
+  **繁** 主視窗和快速搜尋面板醒目標示含表情符號的中英混排文字時，若轉成小寫後字元位置不變，就能省去位置表。單處相符只需記錄起訖位置。兩處都會重用拉丁字母的去重音結果，並略過不必要的 HTML 跳脫處理。
 
 - **Semantic ranking**
   **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It scores up to 16 cached vectors per model at a time on one thread, preserving the order of additions for each score. Consecutive identical vectors within a model share storage and a dot product.

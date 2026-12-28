@@ -1,5 +1,6 @@
 // Run with node scripts/bench-preview.mjs [path/to/baseline/app/ui/common.js].
 // Measures query preparation and HTML for names/snippets, excluding DOM layout.
+// A comparison reports baseline/current time and how often current was faster.
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import { pathToFileURL } from 'node:url'
@@ -13,6 +14,8 @@ const cases = [
   ['Accents / 重音 / 重音', 'resume strasse cafe', 'Résumé — Straße', '…Cafe\u0301 & résumé 💡 <notes>'],
   ['No match / 未命中 / 未命中', 'in:Work budget', 'Project plan', 'Quarterly figures and forecasts for the finance department.'],
   ['Mixed / 混排 / 混排', 'report 資料', '📁 資料 Report', '…資料整理 🗂️ report № 3 — 2026年12月の更新分。'],
+  ['Mixed miss / 混排未命中 / 混排未命中', 'report 資料', '📁 合同 <draft>', '…本季度支出 & 收入 🗂️ 2026年12月の更新分。'],
+  ['Emoji / 表情 / 表情', '📄', '📄 合同 & invoice', '…see 📄 appendix <1> and 📄 appendix <2>.'],
   ['Repeated / 重复 / 重複', 'ab bc', 'abc & abc', 'abc abbc ab abc bc abc abcabc'],
 ]
 
@@ -42,16 +45,17 @@ for (const [label, query, stem, snippet] of cases) {
   const expected = run(baseline || current)()
   const versions = baseline ? [run(baseline), run(current)] : [run(current)]
   const samples = versions.map(() => [])
-  for (const renderPage of versions) {
-    assert.equal(renderPage(), expected)
-    measure(renderPage, expected)
-  }
-  for (let round = 0; round < 9; round++) {
+  for (const renderPage of versions) assert.equal(renderPage(), expected)
+  for (let round = -2; round < 9; round++) {
     const order = versions.map((_, i) => i)
     if (round % 2) order.reverse()
-    for (const i of order) samples[i].push(measure(versions[i], expected))
+    for (const i of order) {
+      const elapsed = measure(versions[i], expected)
+      if (round >= 0) samples[i].push(elapsed)
+    }
   }
-  const times = samples.map(list => list.sort((a, b) => a - b)[4])
-  const ratio = baseline ? ` (${(times[0] / times[1]).toFixed(2)}×)` : ''
+  const times = samples.map(list => list.slice().sort((a, b) => a - b)[4])
+  const wins = baseline && samples[1].filter((t, i) => t < samples[0][i]).length
+  const ratio = baseline ? ` (${(times[0] / times[1]).toFixed(2)}× · ${wins}/9)` : ''
   console.log(`${label}  ${times.map(t => t.toFixed(1)).join(' → ')}${ratio}`)
 }
