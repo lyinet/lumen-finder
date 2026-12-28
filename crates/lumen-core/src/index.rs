@@ -1387,22 +1387,82 @@ fn check_integrity_conn(conn: &Connection) -> Result<bool> {
     }
 }
 
+/// Publish the closed header without replacing a competing opener's file.
+/// An exclusive rename also works on volumes that do not allow hard links.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both NUL-terminated paths outlive the call. The kernel checks
+    // the destination and moves the source in one operation.
+    #[cfg(target_os = "linux")]
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Retry with another publication method only if the operation is not
+/// available. A collision or a disk error must reach the caller.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn publication_unavailable(error: &std::io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| {
+        // ENOTSUP and EOPNOTSUPP differ on macOS.
+        [
+            libc::ENOSYS,
+            libc::EINVAL,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::EPERM,
+            libc::EXDEV,
+            libc::EMLINK,
+        ]
+        .contains(&code)
+    })
+}
+
 /// Let SQLite write just the empty WAL-mode header in a private directory.
-/// There is no old page to roll back there. Only link the closed, synced
-/// database into place, never replacing a file another opener created.
+/// There is no old page to roll back there. Never publish a live connection.
 fn seed_replacement(path: &Path) -> Result<()> {
-    let dir = path.with_extension(format!("building-{}", std::process::id()));
+    use std::io::ErrorKind;
+
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    if builder.create(&dir).is_err() {
-        return Ok(()); // Fall back to ordinary creation on e.g. a name collision.
+    let pid = std::process::id();
+    let mut dir = path.with_extension(format!("building-{pid}"));
+    if let Err(e) = builder.create(&dir) {
+        // An interrupted build may have left this name occupied. Try one
+        // more private directory, never reuse or clean up someone else's.
+        if e.kind() != ErrorKind::AlreadyExists {
+            return Ok(());
+        }
+        dir = path.with_extension(format!("building-{pid}-1"));
+        if builder.create(&dir).is_err() {
+            return Ok(());
+        }
     }
     let seed = dir.join("empty.db");
-    let result = (|| -> Result<()> {
+    let moved = (|| -> Result<bool> {
         let conn = Connection::open(&seed)?;
         conn.execute_batch(
             "PRAGMA synchronous=NORMAL;
@@ -1410,16 +1470,26 @@ fn seed_replacement(path: &Path) -> Result<()> {
              PRAGMA journal_mode=WAL;",
         )?;
         conn.close().map_err(|(_, e)| e)?;
-        // Some volumes do not support hard links. Index::open can still
-        // initialize the database there, just as on a normal first launch.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        match rename_exclusive(&seed, path) {
+            Ok(()) => return Ok(true),
+            Err(e) if publication_unavailable(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
+        // Where neither primitive is available, use ordinary creation.
         match std::fs::hard_link(&seed, path) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e.into()),
-            _ => Ok(()),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Err(e) if !publication_unavailable(&e) => Err(e.into()),
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(e.into()),
+            _ => Ok(false),
         }
     })();
-    let _ = std::fs::remove_file(seed);
+    if !matches!(moved, Ok(true)) {
+        let _ = std::fs::remove_file(seed);
+    }
     let _ = std::fs::remove_dir(dir);
-    result
+    moved.map(|_| ())
 }
 
 fn sqlite_sidecars(path: &Path) -> [PathBuf; 2] {
@@ -1892,6 +1962,33 @@ mod startup_tests {
         assert!(index.ocr_enabled());
         assert_eq!(index.meta("cjk_v1").unwrap().as_deref(), Some("1"));
         assert!(index.check_integrity().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_never_follows_a_dangling_destination() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let target = dir.path().join("unrelated.db");
+        symlink(&target, &path).unwrap();
+        assert!(seed_replacement(&path).is_err());
+        assert_eq!(std::fs::read_link(&path).unwrap(), target);
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replacement_retries_an_occupied_staging_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let occupied = path.with_extension(format!("building-{}", std::process::id()));
+        std::fs::write(&occupied, b"unrelated").unwrap();
+        seed_replacement(&path).unwrap();
+        assert!(path.is_file());
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"unrelated");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

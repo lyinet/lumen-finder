@@ -59,9 +59,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 預覽和清理重複檔案時，Lumen 會優先讓系統一次檢查整條上層資料夾路徑中是否有符號連結，否則逐層檢查。每批清理共用一個 256 KiB 讀取緩衝區。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。
 
 - **Faster recovery from a damaged index**
-  **EN** Lumen keeps the damaged database, WAL and SHM files together. Where hard links are available, it prepares the empty replacement header in a private directory to reduce disk syncs. It skips migration checks only after confirming the new schema is empty.
-  **简** Lumen 将损坏的数据库与 WAL、SHM 文件一同备份。在支持硬链接的卷上，Lumen 在独立目录中准备空库页头，减少磁盘同步次数。仅在确认库中没有任何表结构后才跳过迁移检查。
-  **繁** Lumen 將損壞的資料庫與 WAL、SHM 檔案一併備份。在支援硬連結的卷宗上，Lumen 於獨立目錄中準備空資料庫的頁首，減少磁碟同步次數。僅在確認資料庫沒有任何資料表結構後才略過移轉檢查。
+  **EN** Lumen keeps the damaged database together with its WAL and SHM files. On macOS and Linux, it can now reuse a prepared database header even on volumes without hard links. If the temporary directory name is taken, Lumen tries a second name and leaves the existing files untouched.
+  **简** Lumen 将损坏的数据库和 WAL、SHM 文件一同备份。在 macOS 和 Linux 上，即使卷不支持硬链接，也可以通过排他改名复用已准备好的空库页头。临时目录重名时，Lumen 会再试一个名称，保留原有文件。
+  **繁** Lumen 將損壞的資料庫與 WAL、SHM 檔案一併備份。在 macOS 和 Linux 上，即使卷宗不支援硬連結，也可以透過排他式重新命名沿用預先建立的空資料庫頁首。暫存目錄同名時，Lumen 會再試一個名稱，保留原有檔案。
 
 - **Collections and saved searches**
   **EN** Custom collections with the same search terms can share one scan for counts and latest modification times. Adding, editing or deleting a saved search updates only the affected row and keeps the current results and selection in place.

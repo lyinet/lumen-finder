@@ -1,7 +1,10 @@
 //! Short, warm, on-disk recovery benchmark. Run with
 //! cargo test --locked --release -j 1 -p lumen-core --test recovery -- --include-ignored --nocapture --test-threads=1
 
-use lumen_core::{index::SCHEMA_VERSION, Index, RecoveryReason};
+use lumen_core::{
+    index::{NewFile, SCHEMA_VERSION},
+    Index, Kind, RecoveryReason,
+};
 use rusqlite::{config::DbConfig, Connection};
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -68,7 +71,7 @@ fn damage(path: &Path, case: Damage) {
     }
 }
 
-fn recover(path: &Path, case: Damage) -> Duration {
+fn recover(path: &Path, case: Damage) -> (Duration, Duration) {
     let original = fs::read(path).unwrap();
     let wal = matches!(case, Damage::Wal | Damage::FutureWal)
         .then(|| fs::read(path.with_extension("db-wal")).unwrap());
@@ -126,13 +129,41 @@ fn recover(path: &Path, case: Damage) -> Duration {
             .unwrap();
         assert_eq!(mode, "wal");
     }
+    // Account for the first real WAL write separately. The schema may
+    // already be present in the main file after recovery.
+    let file = NewFile {
+        path: "/synthetic/recovered.txt".into(),
+        name: "recovered.txt".into(),
+        parent: "/synthetic".into(),
+        name_py: String::new(),
+        ext: "txt".into(),
+        kind: Kind::Document,
+        size: 42,
+        mtime: 1,
+        ctime: 1,
+        cloud: false,
+    };
+    let write_start = Instant::now();
+    index.insert_files(&[file]).unwrap();
+    let first_write = write_start.elapsed();
     drop(index);
     assert!(
         !path.with_extension("db-wal").exists(),
         "last close must checkpoint"
     );
-    assert!(Index::open_or_recover(path).unwrap().1.is_none());
-    elapsed
+    let (reopened, recovery) = Index::open_or_recover(path).unwrap();
+    assert!(recovery.is_none());
+    assert_eq!(reopened.file_count().unwrap(), 1);
+    let hits: i64 = reopened
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM files_fts WHERE files_fts MATCH 'recovered'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hits, 1);
+    (elapsed, first_write)
 }
 
 #[test]
@@ -146,16 +177,20 @@ fn recovery_preserves_damaged_pages_and_uncheckpointed_changes() {
 }
 
 #[test]
-fn occupied_staging_path_falls_back_without_touching_the_occupant() {
+fn occupied_staging_paths_fall_back_without_touching_either_occupant() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("index.db");
-    let occupied = path.with_extension(format!("building-{}", std::process::id()));
+    let pid = std::process::id();
+    let occupied = path.with_extension(format!("building-{pid}"));
     fs::create_dir(&occupied).unwrap();
     let marker = occupied.join("empty.db");
     fs::write(&marker, b"unrelated file").unwrap();
+    let other = path.with_extension(format!("building-{pid}-1"));
+    fs::write(&other, b"also unrelated").unwrap();
     damage(&path, Damage::Header);
     recover(&path, Damage::Header);
     assert_eq!(fs::read(marker).unwrap(), b"unrelated file");
+    assert_eq!(fs::read(other).unwrap(), b"also unrelated");
 }
 
 #[test]
@@ -202,9 +237,15 @@ fn failed_unversioned_initialization_rolls_back_and_can_retry() {
 #[test]
 #[ignore = "short on-disk recovery benchmark"]
 fn recovery_latency() {
-    for case in [Damage::Header, Damage::Tree, Damage::Wal, Damage::FutureWal] {
+    for (case, occupied) in [
+        (Damage::Header, false),
+        (Damage::Tree, false),
+        (Damage::Wal, false),
+        (Damage::FutureWal, false),
+        (Damage::Header, true),
+    ] {
         // Build the large trees once. Each trial gets a pristine copy and
-        // only open_or_recover is timed, including isolation and recreation.
+        // times open_or_recover and the first insert independently.
         let fixture = tempfile::tempdir().unwrap();
         let source = fixture.path().join("index.db");
         damage(&source, case);
@@ -214,14 +255,27 @@ fn recovery_latency() {
                 let entry = entry.unwrap();
                 fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
             }
-            recover(&dir.path().join("index.db"), case)
+            let path = dir.path().join("index.db");
+            if occupied {
+                fs::create_dir(path.with_extension(format!("building-{}", std::process::id())))
+                    .unwrap();
+            }
+            recover(&path, case)
         };
         trial();
         let mut samples = [Duration::ZERO; 9];
-        for elapsed in &mut samples {
-            *elapsed = trial();
+        let mut with_write = [Duration::ZERO; 9];
+        for (elapsed, total) in samples.iter_mut().zip(&mut with_write) {
+            let (open, write) = trial();
+            *elapsed = open;
+            *total = open + write;
         }
         samples.sort_unstable();
-        println!("recovery {case:?} n=9 p50_us={}", samples[4].as_micros());
+        with_write.sort_unstable();
+        println!(
+            "recovery {case:?} occupied={occupied} n=9 p50_us={} with_first_insert_p50_us={}",
+            samples[4].as_micros(),
+            with_write[4].as_micros()
+        );
     }
 }
