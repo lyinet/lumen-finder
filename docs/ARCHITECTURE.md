@@ -154,6 +154,14 @@ watcher.
   images and scanned PDFs when OCR is enabled. The helper and its real-macOS
   behavior are separate from the cross-platform engine tests.
 
+### Text normalization · 正文规范化 · 內文正規化
+
+**EN** The reader copies runs of characters that are already in NFC and cannot combine with a preceding character. When it encounters a combining mark, it keeps the previous starter available, even in the last slot of the 120,000-character budget. It can compose a pair directly or normalize a short sequence and resume copying at a known starter. If no suitable run follows, it normalizes the remaining text in one streaming pass. The limit counts characters after composition and separator folding, before trimming a final space.
+
+**简** 读取器成段复制已符合 NFC 且不会与前一个字符组合的文本。遇到组合标记时，即使前一个起始字符已经占用 12 万字符额度的最后一位，也会保留它参与组合。读取器可以直接合并一对字符，或规范化短片段后从确定的起始字符继续复制。若紧接着没有适合复制的连续文本，就流式处理剩余部分。字符数在组合字符、折叠分隔符之后计算，最后才去掉末尾空格。
+
+**繁** 讀取器成段複製已符合 NFC 且不會與前一個字元組合的文字。遇到組合標記時，即使前一個起始字元已經占用 12 萬字元額度的最後一位，也會保留它參與組合。讀取器可以直接合併一對字元，或正規化短片段後從確定的起始字元繼續複製。若緊接著沒有適合複製的連續文字，就以串流方式處理剩餘部分。字元數在組合字元、合併分隔符號之後計算，最後才去掉末尾空格。
+
 ### Office text extraction · Office 正文抽取 · Office 內文擷取
 
 | Format / 格式 | Extensions / 扩展名 / 副檔名 |

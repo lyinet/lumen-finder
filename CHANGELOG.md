@@ -186,9 +186,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 只有一條路徑發生變化時，Lumen 在連續 25 毫秒沒有新事件後開始更新索引。涉及多條路徑時仍等待 100 毫秒，每批最多收集 700 毫秒。檔案未變更時，重複通知會略過多餘的索引寫入，仍會安排待處理的內文擷取。編輯器透過重新命名暫存檔來儲存時，若索引中沒有暫存路徑及其子路徑的記錄，Lumen 會略過這次刪除。
 
 - **Document text extraction / 正文抽取 / 內文擷取**
-  **EN** Lumen reuses the read buffer for UTF-8 text and normalizes decomposed characters without making a full copy. HTML and Office documents no longer require temporary strings for every tag. The 120,000-character limit and checks for cloud-only files remain in place.
-  **简** Lumen 复用 UTF-8 文本的读取缓冲区，在合并分解形式的字符时省去整篇文本的临时副本。解析 HTML 和 Office 文档时，无需再为每个标签创建临时字符串。保留每份文档 12 万字符的上限和仅在线文件检查。
-  **繁** Lumen 重複使用 UTF-8 文字的讀取緩衝區，在合併分解形式的字元時省去整篇文字的暫存副本。解析 HTML 和 Office 文件時，無須再為每個標籤建立暫存字串。保留每份文件 12 萬字元的上限和僅在線上檔案的檢查。
+  **EN** Text extraction is faster for documents with isolated stacks of accents or Japanese kana stored separately from their voicing marks. Lumen can normalize a short sequence and resume copying the surrounding text. It still reuses the UTF-8 read buffer, avoids temporary strings for each HTML or Office tag, skips cloud-only files and limits each document to 120,000 characters.
+  **简** 文档中偶尔出现叠加重音，或日文假名与浊音、半浊音符号分开存储时，正文抽取更快。Lumen 可以只对短片段做规范化，再继续成段复制后文。仍复用 UTF-8 读取缓冲区，避免为每个 HTML 或 Office 标签创建临时字符串，跳过仅在线文件，并保留每份文档 12 万字符的上限。
+  **繁** 文件中偶爾出現疊加重音，或日文假名與濁音、半濁音符號分開儲存時，內文擷取更快。Lumen 可以只對短片段做正規化，再繼續成段複製後文。仍重複使用 UTF-8 讀取緩衝區，避免為每個 HTML 或 Office 標籤建立暫存字串，略過僅在線上的檔案，並保留每份文件 12 萬字元的上限。
 
 - **Expanding and refining searches / 展开与细化查询 / 展開與細化查詢**
   **EN** The quick panel can keep the first 80 ranked file IDs so “See all” loads the larger page without repeating the search. When a size or date filter narrows, Lumen can reuse a complete ranking of up to 1,024 matches and recount each file type. Both use the existing page memory budget. As you scroll, Lumen can reuse records and snippets from earlier pages even after the first page has scrolled out of view. It rechecks drive availability and loads only the missing rows.

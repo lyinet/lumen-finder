@@ -107,6 +107,14 @@ fn normalization_preserves_ascii_and_unicode_boundaries() {
         ("a\u{301}\u{323}  \t\u{2028}B", "ạ\u{301} B"),
         ("e\u{301}  \t\u{1100}\u{1161}\u{11a8} ", "é 각"),
         ("e\u{301}📝\u{fffd}B", "é📝 B"),
+        (
+            "a\u{301}\u{323}  会议紀要\u{2028}\t  会議メモ か\u{3099}いよう",
+            "ạ\u{301} 会议紀要 会議メモ がいよう",
+        ),
+        (
+            "\u{212b} 🧑\u{200d}💻  팀 회의록 \u{1100}\u{1161}\u{11a8}  test",
+            "Å 🧑\u{200d}💻 팀 회의록 각 test",
+        ),
     ] {
         fs::write(&path, input).unwrap();
         assert_eq!(extract(&path, "txt").unwrap().as_deref(), Some(expected));
@@ -118,6 +126,9 @@ fn normalization_preserves_ascii_and_unicode_boundaries() {
         ("bc", "b"),
         ("e\u{301}x", "é"),
         ("A\u{30a}\u{301}x", "Ǻ"),
+        ("a\u{301}\u{323}more", "ạ"),
+        ("\u{fb1d}more", "\u{5d9}"),
+        ("\u{2028}more", ""),
         ("か\u{3099}x", "が"),
         ("가\u{11a8}x", "각"),
         ("📝x", "📝"),
@@ -221,12 +232,28 @@ fn extraction_throughput() {
             "会議メモ 本日は晴れです。 ",
         ),
         (
+            "kana_nfd",
+            "txt",
+            16,
+            2100,
+            "か\u{3099}いよう 本日もハ\u{309a}ンを食へ\u{3099}た。\n",
+            "がいよう 本日もパンを食べた。 ",
+        ),
+        (
             "hangul",
             "txt",
             16,
             2400,
             "한국어 한글 테스트\t회의록\r\n",
             "한국어 한글 테스트 회의록 ",
+        ),
+        (
+            "jamo",
+            "txt",
+            12,
+            1200,
+            "한글 테스트\t회의록\r\n",
+            "한글 테스트 회의록 ",
         ),
         (
             "emoji",
@@ -251,6 +278,14 @@ fn extraction_throughput() {
             1200,
             "年度預算　Cafe\u{301}\t已通过。\r\n",
             "年度預算 Café 已通过。 ",
+        ),
+        (
+            "reordered",
+            "md",
+            12,
+            1200,
+            "a\u{301}\u{323}  Meeting 纪要　「年度預算」— café…\r\n",
+            "ạ\u{301} Meeting 纪要 「年度預算」— café… ",
         ),
         (
             "html",
@@ -284,6 +319,14 @@ fn extraction_throughput() {
     // A late combining sequence must still compose with the preceding starter.
     let prefix = "Meeting 会议記錄   ".repeat(3000);
     let clean = "Meeting 会议記錄 ".repeat(3000);
+    measure(
+        dir.path(),
+        "early_nfc",
+        "txt",
+        16,
+        format!("A\u{30a}\u{301}{prefix}").as_bytes(),
+        &format!("Ǻ{}", clean.trim_end()),
+    );
     measure(
         dir.path(),
         "late_nfc",

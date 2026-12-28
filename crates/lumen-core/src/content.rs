@@ -1314,21 +1314,56 @@ fn normalize_ascii(s: &str) -> String {
     out
 }
 
-fn normalize_unicode(s: &str) -> String {
+fn normalize_unicode(mut s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS * 3));
     let mut left = MAX_TEXT_CHARS;
+    while let Some((rest, budget)) = copy_plain_prefix(&mut out, s, left) {
+        // Resume only at a plain starter. Look for one near the first
+        // mark and check a few more characters so densely marked text
+        // goes through the streaming normalizer just once.
+        let boundary = rest
+            .char_indices()
+            .skip(1)
+            .take(3)
+            .find(|&(_, c)| plain_char(c))
+            .filter(|&(i, _)| rest[i..].chars().take(4).all(plain_char));
+        let Some((end, _)) = boundary else {
+            append_normalized(&mut out, rest, budget);
+            break;
+        };
+        // Count the emitted scalars, since this slice can expand,
+        // compose or lose repeated separators.
+        let before = out.len();
+        append_normalized(&mut out, &rest[..end], budget);
+        left = budget - out[before..].chars().count();
+        if left == 0 {
+            break;
+        }
+        s = &rest[end..];
+    }
+    out
+}
+
+// Keep the common copy loop separate from handling complex sequences.
+// Return the uncommitted suffix (including its starter) and the number
+// of NFC characters that can still be written, or None when finished.
+#[inline(never)]
+fn copy_plain_prefix<'a>(
+    out: &mut String,
+    s: &'a str,
+    mut left: usize,
+) -> Option<(&'a str, usize)> {
     let mut start = 0;
-    let mut space = true;
+    let mut space = out.is_empty() || out.ends_with(' ');
     for (i, c) in s.char_indices() {
-        if plain_char(c) {
+        if let Some(separator) = plain_separator(c) {
             // A following starter confirms the last slot cannot change.
             if left == 0 {
                 out.push_str(&s[start..i]);
-                return out;
+                return None;
             }
             // Keep single ASCII spaces inside the pending slice. Copy it
             // only when a separator needs replacing or dropping.
-            let separator = clean_plain(c) == ' ';
             if separator && (space || c != ' ') {
                 out.push_str(&s[start..i]);
                 start = i + c.len_utf8();
@@ -1346,10 +1381,7 @@ fn normalize_unicode(s: &str) -> String {
         // compose, including when it occupied the last slot under the cap.
         if space {
             out.push_str(&s[start..i]);
-            if left != 0 {
-                append_normalized_suffix(&mut out, &s[i..], left);
-            }
-            return out;
+            return (left != 0).then_some((&s[i..], left));
         }
         // A directly composed pair is always followed by a plain starter
         // or EOF, so the pending slice here contains at least one scalar.
@@ -1358,28 +1390,24 @@ fn normalize_unicode(s: &str) -> String {
         let end = i + c.len_utf8();
         // A second mark may reorder the first. Only commit a pair at
         // a known starter boundary or the end of the input.
-        if base.is_ascii_alphabetic()
-            && ('\u{300}'..='\u{36f}').contains(&c)
-            && s[end..].chars().next().is_none_or(plain_char)
-        {
+        if s[end..].chars().next().is_none_or(plain_char) {
             if let Some(joined) = unicode_normalization::char::compose(base, c) {
                 out.push(joined);
                 start = end;
                 continue;
             }
         }
-        append_normalized_suffix(&mut out, &s[base_start..], left + 1);
-        return out;
+        return Some((&s[base_start..], left + 1));
     }
     out.push_str(&s[start..]);
-    out
+    None
 }
 
-fn append_normalized_suffix(out: &mut String, rest: &str, left: usize) {
+fn append_normalized(out: &mut String, rest: &str, left: usize) {
     use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
     let clean = |c: char| {
         if c.is_ascii() {
-            clean_plain(c)
+            clean_latin1(c)
         } else if c.is_whitespace() || c.is_control() || c == '\u{fffd}' {
             ' '
         } else {
@@ -1405,7 +1433,7 @@ fn plain_char(c: char) -> bool {
     }
     matches!(
         c,
-        '\u{2010}'..='\u{2027}' // Dashes, quotes and ellipses
+        '\u{200c}'..='\u{2027}' // Join controls, direction marks, dashes and quotes
         | '\u{3000}'..='\u{301f}' // Ideographic space and punctuation
         | '\u{3041}'..='\u{3096}' | '\u{309b}'..='\u{30ff}' // Kana, except combining marks
         | '\u{3400}'..='\u{4dbf}' // Han extension A
@@ -1415,9 +1443,21 @@ fn plain_char(c: char) -> bool {
     )
 }
 
-fn clean_plain(c: char) -> char {
+// None requires normalization. Above Latin-1 the only separator in
+// the plain ranges is the ideographic space.
+fn plain_separator(c: char) -> Option<bool> {
+    if c <= '\u{ff}' {
+        Some(clean_latin1(c) == ' ')
+    } else if plain_char(c) {
+        Some(c == '\u{3000}')
+    } else {
+        None
+    }
+}
+
+fn clean_latin1(c: char) -> char {
     match c {
-        '\0'..=' ' | '\x7f'..='\u{a0}' | '\u{3000}' => ' ',
+        '\0'..=' ' | '\x7f'..='\u{a0}' => ' ',
         _ => c,
     }
 }
@@ -1474,8 +1514,8 @@ mod tests {
         for c in plain.chars() {
             assert_eq!(canonical_combining_class(c), 0, "{c:?}");
             assert_eq!(
-                clean_plain(c) == ' ',
-                c.is_whitespace() || c.is_control() || c == '\u{fffd}',
+                plain_separator(c),
+                Some(c.is_whitespace() || c.is_control() || c == '\u{fffd}'),
                 "{c:?}"
             );
         }
@@ -1486,8 +1526,32 @@ mod tests {
         use unicode_normalization::UnicodeNormalization;
 
         let parts = [
-            "", "a", " ", "\0\t", " A ", "\x7f", "　", "中", "e\u{301}", "\u{323}", "か",
-            "\u{3099}", "가", "\u{11a8}", "📝", "\u{fffd}",
+            "",
+            "a",
+            " ",
+            "\0\t",
+            " A ",
+            "\x7f",
+            "　",
+            "中",
+            "e\u{301}",
+            "\u{323}",
+            "か",
+            "\u{3099}",
+            "가",
+            "\u{11a8}",
+            "📝",
+            "\u{fffd}",
+            "text",
+            "　 文 字 ",
+            "a\u{301}\u{323}",
+            "A\u{30a}\u{301}",
+            "\u{212b}",
+            "\u{fb1d}",
+            "\u{2028}",
+            "\u{1100}\u{1161}\u{11a8}",
+            "🧑\u{200d}💻",
+            "  \t  ",
         ];
         for a in parts {
             for b in parts {
