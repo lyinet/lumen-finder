@@ -436,6 +436,45 @@ fn stale_offline_row_cannot_let_another_group_move_its_keeper() {
     assert_eq!(results[1].issue.as_ref().unwrap().reason, Reason::Alias);
 }
 
+#[cfg(unix)]
+#[test]
+fn path_and_identity_collisions_reject_only_the_affected_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = |name: &str| copies(&dir.path().join(name), 2, b"original");
+    let mut offline = pair("offline");
+    let target = pair("target");
+    let left = pair("left");
+    let right = pair("right");
+    let independent = pair("independent");
+
+    // The offline row has no identity. Its path still compares equal after
+    // normalization, independently of the hard link in the other two groups.
+    let path = Path::new(&target.files[1].path);
+    offline.files[0].path = format!("{}//./file-1", path.parent().unwrap().display());
+    offline.files[0].offline = true;
+    fs::remove_file(&right.files[0].path).unwrap();
+    fs::hard_link(&left.files[1].path, &right.files[0].path).unwrap();
+
+    let mut review = DuplicateReview::default();
+    let rev = review.replace(&[offline, target, left, right, independent]);
+    let choices: Vec<_> = (0..5)
+        .map(|group| DuplicateChoice { group, keep: 0 })
+        .collect();
+    let results = review.cleanup(rev, &choices, move_aside);
+    for (result, (file, reason)) in results.iter().zip([
+        (0, Reason::Offline),
+        (1, Reason::Alias),
+        (1, Reason::Alias),
+        (0, Reason::Alias),
+    ]) {
+        assert!(result.moved.is_empty());
+        let issue = result.issue.as_ref().unwrap();
+        assert_eq!((issue.file, issue.reason), (Some(file), reason));
+    }
+    assert!(results[4].issue.is_none());
+    assert_eq!(results[4].moved, [1]);
+}
+
 // Time verification and same-directory renames. Keep setup and restoration
 // outside the timed section and never send benchmark fixtures to the OS Trash.
 #[test]

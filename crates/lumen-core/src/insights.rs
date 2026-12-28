@@ -432,9 +432,20 @@ impl DuplicateBuffer {
         file: &mut std::fs::File,
         size: u64,
     ) -> std::io::Result<String> {
-        self.0.resize(SAMPLE as usize, 0);
+        // Reserve once so the 4 KiB alignment survives growth. Only initialize
+        // the window needed so far. The size hint never limits total bytes read.
+        const ALIGN: usize = 4096;
+        if self.0.is_empty() {
+            self.0 = Vec::with_capacity(SAMPLE as usize + ALIGN - 1);
+        }
+        let offset = self.0.as_ptr().align_offset(ALIGN);
+        let end = offset + size.clamp(ALIGN as u64, SAMPLE) as usize;
+        if self.0.len() < end {
+            self.0.resize(end, 0);
+        }
+        let buf = &mut self.0[offset..end];
         let prefix = (size <= SAMPLE * 3).then_some(size);
-        hash_contents(file, prefix, &AtomicBool::new(false), &mut self.0)
+        hash_contents(file, prefix, &AtomicBool::new(false), buf)
     }
 }
 
@@ -531,5 +542,29 @@ mod tests {
         // Read in pieces, the hash is the whole file's, as before.
         let want = blake3::hash(&data).to_hex()[..32].to_string();
         assert_eq!(full_hash(p, &AtomicBool::new(false)).unwrap(), want);
+    }
+
+    #[test]
+    fn duplicate_buffer_reuses_storage_and_reads_past_the_size_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy");
+        let data = vec![7; SAMPLE as usize + 1];
+        std::fs::write(&path, &data).unwrap();
+        let mut buffer = DuplicateBuffer::default();
+        let mut storage = None;
+        for size in [1, SAMPLE + 1, 4096] {
+            let mut file = std::fs::File::open(&path).unwrap();
+            let digest = buffer.duplicate_digest(&mut file, size).unwrap();
+            let mut expected = blake3::Hasher::new();
+            expected.update(&size.to_le_bytes());
+            expected.update(&data);
+            assert_eq!(digest, &expected.finalize().to_hex()[..32]);
+            if let Some(ptr) = storage {
+                assert_eq!(buffer.0.as_ptr(), ptr);
+            } else {
+                assert!(buffer.0.len() < SAMPLE as usize);
+                storage = Some(buffer.0.as_ptr());
+            }
+        }
     }
 }

@@ -79,8 +79,10 @@ impl DuplicateReview {
     pub fn replace(&mut self, groups: &[DuplicateGroup]) -> u64 {
         // Count paths even for stale or offline rows without a usable identity.
         // Another group must never be allowed to move their chosen keeper.
-        let mut paths = HashMap::new();
-        let mut identities = HashMap::new();
+        let count = groups.iter().map(|g| g.files.len()).sum();
+        let mut paths = HashMap::with_capacity(count);
+        let mut identities = HashMap::with_capacity(count);
+        let mut stamped = 0;
         self.groups = groups
             .iter()
             .map(|g| {
@@ -100,6 +102,7 @@ impl DuplicateReview {
                             stamp(Path::new(&f.path), size)
                         };
                         if let Ok(s) = &snapshot {
+                            stamped += 1;
                             *identities.entry(s.id.clone()).or_insert(0usize) += 1;
                         }
                         Member {
@@ -115,9 +118,16 @@ impl DuplicateReview {
                 })
             })
             .collect();
-        for file in self.groups.iter_mut().flatten().flat_map(|g| &mut g.files) {
-            if let Ok(s) = &file.snapshot {
-                if paths[Path::new(&file.path)] > 1 || identities[&s.id] > 1 {
+        // A table with one distinct key per insertion cannot contain aliases.
+        // Failed snapshots only contributed a path, never an identity.
+        let repeated_paths = paths.len() < count;
+        let repeated_ids = identities.len() < stamped;
+        if repeated_paths || repeated_ids {
+            for file in self.groups.iter_mut().flatten().flat_map(|g| &mut g.files) {
+                let Ok(s) = &file.snapshot else { continue };
+                if (repeated_paths && paths[Path::new(&file.path)] > 1)
+                    || (repeated_ids && identities[&s.id] > 1)
+                {
                     file.snapshot = Err(Reason::Alias);
                 }
             }
