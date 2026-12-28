@@ -354,35 +354,60 @@ fn dot_batch<const N: usize>(blobs: [&[u8]; N], queries: [&[f32]; N]) -> [f32; N
     sums
 }
 
-// A full block shares one query. Load four adjacent signed bytes per row
-// so the compiler can vectorize across rows without reassociating a dot
-// product. The blob layout and the order of the f32 additions stay intact.
+// Score independent rows in parallel lanes, never reassociating the
+// additions for one file. Keep the on-disk and cached blob layout intact.
 const DOT_ROWS: usize = 16;
 
 fn cached_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
     debug_assert!(blobs.len() <= DOT_ROWS);
     debug_assert!(blobs.iter().all(|blob| blob.len() == query.len() + 4));
+    #[cfg(target_arch = "x86_64")]
+    if blobs.len() == DOT_ROWS && std::is_x86_feature_detected!("avx2") {
+        #[target_feature(enable = "avx2")]
+        fn avx2(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
+            block_dots(blobs, query)
+        }
+        // SAFETY: the runtime check above guarantees AVX2 support.
+        return unsafe { avx2(blobs, query) };
+    }
+    portable_dots(blobs, query)
+}
+
+fn portable_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
     let mut sums = [0.0; DOT_ROWS];
-    if blobs.len() < DOT_ROWS {
-        // A partial block ends at a repeated vector or the last file.
-        for (src, dst) in blobs.chunks(2).zip(sums.chunks_exact_mut(2)) {
+    // Eight rows also cover partial blocks before a repeat or end of input.
+    for (group, out) in blobs.chunks(8).zip(sums.chunks_exact_mut(8)) {
+        if group.len() == 8 {
+            out.copy_from_slice(&block_dots::<8>(group, query));
+            continue;
+        }
+        for (src, dst) in group.chunks(2).zip(out.chunks_exact_mut(2)) {
             if src.len() == 2 {
                 dst.copy_from_slice(&dot_batch([src[0], src[1]], [query; 2]));
             } else {
                 dst[0] = dequant_dot(src[0], query);
             }
         }
-        return sums;
     }
+    sums
+}
+
+// Expose the same independent sums to the compiler on both paths. Split
+// the unaligned payload into words once per row, outside the hot loop.
+#[inline(always)]
+fn block_dots<const N: usize>(blobs: &[&[u8]], query: &[f32]) -> [f32; N] {
+    debug_assert_eq!(blobs.len(), N);
+    let mut sums = [0.0; N];
+    let words: [_; N] = std::array::from_fn(|row| blobs[row][4..].as_chunks::<4>().0);
     let mut chunks = query.chunks_exact(4);
     for (i, xs) in chunks.by_ref().enumerate() {
-        let start = 4 + i * 4;
-        let words: [i32; DOT_ROWS] = std::array::from_fn(|row| {
-            i32::from_le_bytes(blobs[row][start..start + 4].try_into().unwrap())
-        });
+        let mut packed = [0; N];
+        for row in 0..N {
+            packed[row] = i32::from_le_bytes(words[row][i]);
+        }
         for (byte, &x) in xs.iter().enumerate() {
-            for row in 0..DOT_ROWS {
-                sums[row] += (words[row] >> (8 * byte)) as i8 as f32 * x;
+            for row in 0..N {
+                sums[row] += (packed[row] >> (8 * byte)) as i8 as f32 * x;
             }
         }
     }
@@ -1207,7 +1232,7 @@ mod tests {
 
     #[test]
     fn cached_dots_preserve_every_scalar_bit_in_full_and_partial_blocks() {
-        for dims in [1, 3, 4, 17, 510, 1024, 1027] {
+        for dims in [0, 1, 2, 3, 4, 5, 8, 17, 510, 512, 1024, 1027] {
             let q: Vec<_> = (0..dims).map(|i| (i % 29) as f32 / 17.0 - 0.8).collect();
             let bytes: [_; DOT_ROWS] = std::array::from_fn(|row| {
                 let mut blob = ((row + 1) as f32 / 127.0).to_le_bytes().to_vec();
@@ -1215,14 +1240,23 @@ mod tests {
                 blob
             });
             let blobs = bytes.each_ref().map(Vec::as_slice);
-            for n in 1..=DOT_ROWS {
+            for n in 0..=DOT_ROWS {
                 let dots = cached_dots(&blobs[..n], &q);
-                for row in 0..n {
-                    assert_eq!(
-                        dots[row].to_bits(),
-                        dequant_dot(blobs[row], &q).to_bits(),
-                        "dims={dims} n={n} row={row}"
-                    );
+                // Exercise the fallback even when this host selects AVX2.
+                let portable = portable_dots(&blobs[..n], &q);
+                for row in 0..DOT_ROWS {
+                    let expected = if row < n {
+                        dequant_dot(blobs[row], &q)
+                    } else {
+                        0.0
+                    };
+                    for value in [dots[row], portable[row]] {
+                        assert_eq!(
+                            value.to_bits(),
+                            expected.to_bits(),
+                            "dims={dims} n={n} row={row}"
+                        );
+                    }
                 }
             }
         }
