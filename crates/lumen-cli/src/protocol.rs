@@ -6,27 +6,74 @@ use serde::Serialize;
 use std::io::Write;
 use std::ops::Range;
 
+const BLOCK_BYTES: usize = 16;
+
+#[inline]
+fn needs_escape(b: u8) -> bool {
+    (b < 0x20) | (b == b'"') | (b == b'\\')
+}
+
+#[inline]
+fn block_needs_escape(block: &[u8; BLOCK_BYTES]) -> bool {
+    // Use a non-short-circuit reduction so the compiler can check all lanes together.
+    block.iter().fold(false, |any, &b| any | needs_escape(b))
+}
+
 /// Write the contents of a JSON string. The caller supplies the surrounding
 /// quotes so several escaped fragments can form one subtitle or path.
 #[inline]
 fn write_fragment(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
-    // JSON escapes only these ASCII bytes. Check whole blocks without
-    // branching per byte, then check the tail (including short strings).
-    let needs_escape = |&b: &u8| (b < 0x20) | (b == b'"') | (b == b'\\');
-    let mut blocks = text.as_bytes().chunks_exact(16);
-    if blocks.any(|chunk| chunk.iter().fold(false, |any, b| any | needs_escape(b)))
-        || blocks.remainder().iter().any(needs_escape)
-    {
-        escape_fragment(out, text)
-    } else {
-        out.extend_from_slice(text.as_bytes());
-        Ok(())
+    let bytes = text.as_bytes();
+    let (blocks, tail) = bytes.as_chunks::<BLOCK_BYTES>();
+    if let Some(i) = blocks.iter().position(block_needs_escape) {
+        return write_escaped_region(out, text, i * BLOCK_BYTES);
     }
+    // A final overlapping block covers the tail. Only shorter strings
+    // need a byte-at-a-time check.
+    if !tail.is_empty() {
+        let escaped = match bytes.last_chunk::<BLOCK_BYTES>() {
+            Some(last) => block_needs_escape(last),
+            None => tail.iter().copied().any(needs_escape),
+        };
+        if escaped {
+            return write_escaped_region(out, text, bytes.len() - tail.len());
+        }
+    }
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+// Serde only needs the region between the first and last dirty blocks.
+// Widen it to whole characters when a block cuts through a UTF-8 sequence.
+#[inline(never)]
+fn write_escaped_region(
+    out: &mut Vec<u8>,
+    text: &str,
+    clean_prefix: usize,
+) -> serde_json::Result<()> {
+    if text.len() <= 2 * BLOCK_BYTES {
+        return serde_escape(out, text);
+    }
+    let (prefix, text) = text.split_at(text.floor_char_boundary(clean_prefix));
+    out.extend_from_slice(prefix.as_bytes());
+
+    let (_, blocks) = text.as_bytes().as_rchunks::<BLOCK_BYTES>();
+    let clean_tail = blocks
+        .iter()
+        .rev()
+        .take_while(|b| !block_needs_escape(b))
+        .count()
+        * BLOCK_BYTES;
+    let (text, suffix) = text.split_at(text.ceil_char_boundary(text.len() - clean_tail));
+
+    serde_escape(out, text)?;
+    out.extend_from_slice(suffix.as_bytes());
+    Ok(())
 }
 
 // Keep Serde's exact escaping, suppressing only the outer quotes.
 #[inline(never)]
-fn escape_fragment(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
+fn serde_escape(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
     struct Fragment;
     impl serde_json::ser::Formatter for Fragment {
         fn begin_string<W: ?Sized + Write>(&mut self, _: &mut W) -> std::io::Result<()> {
@@ -39,24 +86,21 @@ fn escape_fragment(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
     text.serialize(&mut serde_json::Serializer::with_formatter(out, Fragment))
 }
 
-// A file's displayed name may be normalized or differ from its on-disk
-// spelling. Reuse its escaped bytes only when it really is the path suffix.
+// The caller supplies the quotes. Only reuse the encoded name if its
+// spelling exactly matches the suffix of the path on disk.
 fn write_path(
     out: &mut Vec<u8>,
     path: &str,
     name: &str,
 ) -> serde_json::Result<Option<Range<usize>>> {
     let Some(prefix) = path.strip_suffix(name) else {
-        serde_json::to_writer(out, path)?;
+        write_fragment(out, path)?;
         return Ok(None);
     };
-    out.push(b'"');
     write_fragment(out, prefix)?;
     let start = out.len();
     write_fragment(out, name)?;
-    let title = start..out.len();
-    out.push(b'"');
-    Ok(Some(title))
+    Ok(Some(start..out.len()))
 }
 
 fn write_name(
@@ -65,12 +109,10 @@ fn write_name(
     title: Option<Range<usize>>,
 ) -> serde_json::Result<()> {
     if let Some(range) = title {
-        out.push(b'"');
         out.extend_from_within(range);
-        out.push(b'"');
         Ok(())
     } else {
-        serde_json::to_writer(out, name)
+        write_fragment(out, name)
     }
 }
 
@@ -101,11 +143,11 @@ fn file_fields(out: &mut Vec<u8>, file: &FileRecord) -> serde_json::Result<()> {
         ocr,
     } = file;
     field(out, br#""id":"#, id)?;
-    out.extend_from_slice(br#","path":"#);
+    out.extend_from_slice(br#","path":""#);
     let title = write_path(out, path, name)?;
-    out.extend_from_slice(br#","name":"#);
+    out.extend_from_slice(br#"","name":""#);
     write_name(out, name, title)?;
-    out.extend_from_slice(br#","parent":""#);
+    out.extend_from_slice(br#"","parent":""#);
     write_fragment(out, parent)?;
     out.extend_from_slice(br#"","ext":""#);
     write_fragment(out, ext)?;
@@ -118,7 +160,9 @@ fn file_fields(out: &mut Vec<u8>, file: &FileRecord) -> serde_json::Result<()> {
         field(out, br#","provider":"#, p)?;
     }
     if let Some(text) = snippet {
-        field(out, br#","snippet":"#, text)?;
+        out.extend_from_slice(br#","snippet":""#);
+        write_fragment(out, text)?;
+        out.push(b'"');
     }
     if *ocr {
         out.extend_from_slice(br#","ocr":true"#);
@@ -256,23 +300,23 @@ fn alfred_line<'a>(
             if i != 0 {
                 out.push(b',');
             }
-            // The ranges for the path and title survive buffer growth.
-            out.extend_from_slice(br#"{"arg":"#);
+            // Ranges exclude the quotes and survive buffer growth.
+            out.extend_from_slice(br#"{"arg":""#);
             let start = out.len();
             let title = write_path(&mut out, &file.path, &file.name)?;
             let path = start..out.len();
-            out.extend_from_slice(br#","icon":{"path":"#);
+            out.extend_from_slice(br#"","icon":{"path":""#);
             out.extend_from_within(path.clone());
-            out.extend_from_slice(br#","type":"fileicon"},"mods":{"cmd":{"arg":"#);
+            out.extend_from_slice(br#"","type":"fileicon"},"mods":{"cmd":{"arg":""#);
             out.extend_from_within(path.clone());
-            out.extend_from_slice(br#","subtitle":"Reveal in Finder"}},"quicklookurl":"#);
+            out.extend_from_slice(br#"","subtitle":"Reveal in Finder"}},"quicklookurl":""#);
             out.extend_from_within(path);
 
-            out.extend_from_slice(br#","subtitle":""#);
+            out.extend_from_slice(br#"","subtitle":""#);
             write_subtitle(&mut out, file, home, snippet)?;
-            out.extend_from_slice(br#"","title":"#);
+            out.extend_from_slice(br#"","title":""#);
             write_name(&mut out, &file.name, title)?;
-            out.extend_from_slice(br#","type":"file"}"#);
+            out.extend_from_slice(br#"","type":"file"}"#);
         }
     }
     // Keep the engine's order even if Alfred has learned a past selection.

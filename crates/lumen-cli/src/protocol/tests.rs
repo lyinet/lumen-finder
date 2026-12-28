@@ -87,6 +87,32 @@ fn string_fragments_match_serde_across_block_boundaries() {
 }
 
 #[test]
+fn sparse_escapes_preserve_multibyte_text_on_both_sides() {
+    // Shift two-, three- and four-byte characters through both cut points.
+    // A fragment can begin in a buffer already containing part of a subtitle.
+    for left in 0..16 {
+        for right in 0..16 {
+            let prefix = format!("{}{}", "a".repeat(left), "é简🔎".repeat(5));
+            let suffix = format!("{}{}", "🔎繁é".repeat(5), "z".repeat(right));
+            for middle in ["", "\"", "\\", "\0", "\n中\t", "\r文件摘要與正文🗂️\u{1f}"]
+            {
+                let text = format!("{prefix}{middle}{suffix}");
+                let start = b"prefix: ";
+                let mut actual = start.to_vec();
+                write_fragment(&mut actual, &text).unwrap();
+                let expected = serde_json::to_vec(&text).unwrap();
+                assert_eq!(&actual[..start.len()], start);
+                assert_eq!(
+                    &actual[start.len()..],
+                    &expected[1..expected.len() - 1],
+                    "{text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn query_json_preserves_both_response_shapes() {
     fn check(response: &impl Serialize, bytes: Vec<u8>) {
         let pretty = serde_json::to_vec_pretty(response).unwrap();
@@ -286,5 +312,24 @@ fn protocol_throughput() {
     });
     measure("ask-alfred", || {
         alfred_line(ask.hits.iter().map(|h| (&h.file, None)), HOME).unwrap()
+    });
+
+    let mut excerpts = keyword();
+    for f in &mut excerpts.hits {
+        let text = "正文 🗂️ 片段".repeat(24);
+        f.snippet = Some(if f.id % 2 == 0 {
+            format!("first word\n{text}")
+        } else {
+            format!("{text}\nlast word")
+        });
+    }
+    assert_eq!(search_line(&excerpts).unwrap(), compact_line(&excerpts));
+    measure("excerpts-json", || search_line(&excerpts).unwrap());
+    measure("excerpts-alfred", || {
+        alfred_line(
+            excerpts.hits.iter().map(|f| (f, f.snippet.as_deref())),
+            HOME,
+        )
+        .unwrap()
     });
 }
