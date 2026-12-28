@@ -1228,24 +1228,7 @@ fn rtf_ansi_encoding(head: &str) -> Option<&'static encoding_rs::Encoding> {
 /// Collapse whitespace and controls, then cap the length in NFC characters.
 pub(crate) fn normalize(s: &str) -> String {
     let mut out = if s.is_ascii() {
-        // Count and copy ASCII bytes directly. Controls and DEL are separators.
-        let mut bytes = Vec::with_capacity(s.len().min(MAX_TEXT_CHARS));
-        let mut space = true;
-        for b in s.bytes() {
-            if (b'!'..=b'~').contains(&b) {
-                space = false;
-                bytes.push(b);
-            } else if !space {
-                space = true;
-                bytes.push(b' ');
-            } else {
-                continue;
-            }
-            if bytes.len() == MAX_TEXT_CHARS {
-                break;
-            }
-        }
-        String::from_utf8(bytes).expect("cleaned ASCII")
+        normalize_ascii(s)
     } else {
         normalize_unicode(s)
     };
@@ -1261,48 +1244,101 @@ pub(crate) fn normalize(s: &str) -> String {
     out
 }
 
-fn normalize_unicode(mut rest: &str) -> String {
-    let mut out = String::with_capacity(rest.len().min(MAX_TEXT_CHARS * 3));
-    let mut left = MAX_TEXT_CHARS;
-    loop {
-        // Each completed run ends with a composed letter.
-        let last_space = out.is_empty();
-        let Some((i, mark)) = rest.char_indices().find(|&(_, c)| !plain_char(c)) else {
-            out.extend(collapse(rest.chars().map(clean_plain), last_space).take(left));
-            return out;
-        };
-        let Some((start, base)) = rest[..i].char_indices().next_back() else {
+// Each discarded ASCII separator extends the input budget by one byte.
+// Copy ordinary spaces along with the text on either side of them.
+fn normalize_ascii(s: &str) -> String {
+    let s = s.trim_ascii_start();
+    let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS));
+    let mut start = 0;
+    let mut end = MAX_TEXT_CHARS;
+    let mut space = true;
+    for (i, b) in s.bytes().enumerate() {
+        if i == end {
             break;
-        };
-        // The final starter may still combine with a following mark.
-        for c in collapse(rest[..start].chars().map(clean_plain), last_space) {
-            out.push(c);
-            left -= 1;
-            if left == 0 {
-                return out;
+        }
+        if b.is_ascii_graphic() {
+            space = false;
+            continue;
+        }
+        // Consecutive separators have no pending text to copy.
+        if i == start {
+            start += 1;
+            end += 1;
+            continue;
+        }
+        if space || b != b' ' {
+            out.push_str(&s[start..i]);
+            start = i + 1;
+            if space {
+                end += 1;
+            } else {
+                out.push(' ');
             }
         }
-        let tail = &rest[i + mark.len_utf8()..];
-        rest = &rest[start..];
-        // A second mark may reorder the first. Only commit a pair at
-        // a known starter boundary or the end of the input.
-        if !base.is_ascii_alphabetic()
-            || !('\u{300}'..='\u{36f}').contains(&mark)
-            || tail.chars().next().is_some_and(|c| !plain_char(c))
-        {
-            break;
+        space = true;
+    }
+    out.push_str(&s[start..s.len().min(end)]);
+    out
+}
+
+fn normalize_unicode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS * 3));
+    let mut left = MAX_TEXT_CHARS;
+    let mut start = 0;
+    let mut space = true;
+    for (i, c) in s.char_indices() {
+        if plain_char(c) {
+            // A following starter confirms the last slot cannot change.
+            if left == 0 {
+                out.push_str(&s[start..i]);
+                return out;
+            }
+            // Keep single ASCII spaces inside the pending slice. Copy it
+            // only when a separator needs replacing or dropping.
+            let separator = clean_plain(c) == ' ';
+            if separator && (space || c != ' ') {
+                out.push_str(&s[start..i]);
+                start = i + c.len_utf8();
+                if space {
+                    continue;
+                }
+                out.push(' ');
+            }
+            space = separator;
+            left -= 1;
+            continue;
         }
-        let Some(joined) = unicode_normalization::char::compose(base, mark) else {
-            break;
-        };
-        out.push(joined);
-        left -= 1;
-        if left == 0 {
+
+        // A separator ends a run. Otherwise its last starter may still
+        // compose, including when it occupied the last slot under the cap.
+        if space {
+            out.push_str(&s[start..i]);
+            if left != 0 {
+                append_normalized_suffix(&mut out, &s[i..], left);
+            }
             return out;
         }
-        rest = tail;
+        // A directly composed pair is always followed by a plain starter
+        // or EOF, so the pending slice here contains at least one scalar.
+        let (base_start, base) = s[..i].char_indices().next_back().unwrap();
+        out.push_str(&s[start..base_start]);
+        let end = i + c.len_utf8();
+        // A second mark may reorder the first. Only commit a pair at
+        // a known starter boundary or the end of the input.
+        if base.is_ascii_alphabetic()
+            && ('\u{300}'..='\u{36f}').contains(&c)
+            && s[end..].chars().next().is_none_or(plain_char)
+        {
+            if let Some(joined) = unicode_normalization::char::compose(base, c) {
+                out.push(joined);
+                start = end;
+                continue;
+            }
+        }
+        append_normalized_suffix(&mut out, &s[base_start..], left + 1);
+        return out;
     }
-    append_normalized_suffix(&mut out, rest, left);
+    out.push_str(&s[start..]);
     out
 }
 
@@ -1330,13 +1366,19 @@ fn append_normalized_suffix(out: &mut String, rest: &str, left: usize) {
 
 // Every scalar in these ranges is NFC_Quick_Check=Yes with combining class 0.
 fn plain_char(c: char) -> bool {
+    // Check the most frequent ranges before the remaining punctuation and scripts.
+    if c <= '\u{ff}' || ('\u{4e00}'..='\u{9fff}').contains(&c) {
+        return true;
+    }
     matches!(
         c,
-        '\0'..='\u{ff}' // ASCII and Latin-1
-        | '\u{2010}'..='\u{2027}' // Dashes, quotes and ellipses
+        '\u{2010}'..='\u{2027}' // Dashes, quotes and ellipses
         | '\u{3000}'..='\u{301f}' // Ideographic space and punctuation
-        | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' // Han
+        | '\u{3041}'..='\u{3096}' | '\u{309b}'..='\u{30ff}' // Kana, except combining marks
+        | '\u{3400}'..='\u{4dbf}' // Han extension A
+        | '\u{ac00}'..='\u{d7a3}' // Hangul syllables, excluding Jamo
         | '\u{ff01}'..='\u{ff5e}' // Fullwidth ASCII
+        | '\u{1f300}'..='\u{1faff}' // Pictographs
     )
 }
 
@@ -1403,6 +1445,35 @@ mod tests {
                 c.is_whitespace() || c.is_control() || c == '\u{fffd}',
                 "{c:?}"
             );
+        }
+    }
+
+    #[test]
+    fn copied_runs_match_full_nfc_and_whitespace_cleanup() {
+        use unicode_normalization::UnicodeNormalization;
+
+        let parts = [
+            "", "a", " ", "\0\t", " A ", "\x7f", "　", "中", "e\u{301}", "\u{323}", "か",
+            "\u{3099}", "가", "\u{11a8}", "📝", "\u{fffd}",
+        ];
+        for a in parts {
+            for b in parts {
+                for c in parts {
+                    let input = [a, b, c].concat();
+                    let clean: String = input
+                        .nfc()
+                        .map(|c| {
+                            if c.is_control() || c == '\u{fffd}' {
+                                ' '
+                            } else {
+                                c
+                            }
+                        })
+                        .collect();
+                    let expected = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert_eq!(normalize(&input), expected, "{input:?}");
+                }
+            }
         }
     }
 

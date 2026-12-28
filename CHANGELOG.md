@@ -108,9 +108,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 連續翻頁時，Lumen 現在最多可沿用 16 頁已排序的檔案 ID。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
 
 - **Document text extraction / 正文抽取 / 正文擷取**
-  **EN** Lumen collapses whitespace as it copies ASCII text and combines common accents with Latin letters directly. For more complex sequences, it resumes Unicode normalization at the last letter or symbol that could still change. The 120,000-character limit still applies after composition and whitespace cleanup.
-  **简** Lumen 在复制 ASCII 正文时合并空白，直接将常见重音符号与拉丁字母合成。遇到复杂序列时，从最后一个仍可能变化的字符开始做 Unicode 规范化。仍在合成字符、合并空白后按 12 万个字符截断。
-  **繁** Lumen 在複製 ASCII 正文時合併空白，直接將常見重音符號與拉丁字母合成。遇到複雜序列時，從最後一個仍可能變化的字元開始做 Unicode 正規化。仍在合成字元、合併空白後以 12 萬個字元為上限。
+  **EN** Lumen now copies whole stretches of unchanged text, including Chinese characters, Japanese kana, Korean syllables and many emoji. It preserves single spaces between words and combines common Latin accents directly. The 120,000-character limit still applies after Unicode normalization and whitespace cleanup.
+  **简** Lumen 现在整段复制无需调整的正文，包括汉字、日文假名、韩文音节和许多表情符号。单词间的单个空格会保留，常见的拉丁字母与重音符号直接合成。仍在完成 Unicode 规范化和合并空白后按 12 万个字符截断。
+  **繁** Lumen 現在整段複製無需調整的正文，包括漢字、日文假名、韓文音節和許多表情符號。單字間的單一空格會保留，常見的拉丁字母與重音符號直接合成。仍在完成 Unicode 正規化及合併空白後以 12 萬個字元為上限。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
   **EN** Arrow keys and Ctrl+N/P now update just the two adjacent results without reading the query or caret position. At the first or last row, the main window skips redundant marker updates and still loads more results when needed. Background indexing leaves Quick Search results and focus in place. Recent files, collections, timeline pages and duplicate groups share one date formatter per batch.

@@ -88,6 +88,17 @@ fn normalization_preserves_ascii_and_unicode_boundaries() {
     let path = dir.path().join("notes.txt");
     for (input, expected) in [
         ("\0\tA\x7f\x1f B\r\n", "A B"),
+        ("\x7f \t A B  C \tD\x1f E  F\x7f\0", "A B C D E F"),
+        (" A  中 B \tC　 D  字 \n E", "A 中 B C D 字 E"),
+        ("📝  か\u{3099} ハ\u{309a} 가\u{11a8} 끝", "📝 が パ 각 끝"),
+        (
+            "e\u{301} 會議 📝 ガ 한글\tA\u{30a}\u{301}",
+            "é 會議 📝 ガ 한글 Ǻ",
+        ),
+        (
+            "会議 📝 \u{1100}\u{1161} 🍵\u{fe0f}",
+            "会議 📝 가 🍵\u{fe0f}",
+        ),
         ("\0会议　「預算」\x7f— café…　", "会议 「預算」 — café…"),
         ("中\u{a0}\u{85}文\u{2028}A\u{fffd}B", "中 文 A B"),
         ("A\u{30a} \u{212b} \u{1100}\u{1161} 📝", "Å Å 가 📝"),
@@ -107,6 +118,10 @@ fn normalization_preserves_ascii_and_unicode_boundaries() {
         ("bc", "b"),
         ("e\u{301}x", "é"),
         ("A\u{30a}\u{301}x", "Ǻ"),
+        ("か\u{3099}x", "が"),
+        ("가\u{11a8}x", "각"),
+        ("📝x", "📝"),
+        (" \u{1100}\u{1161}", ""),
         (" \u{a0}e\u{301}", ""),
     ] {
         fs::write(&path, format!("{prefix}{tail}")).unwrap();
@@ -114,6 +129,19 @@ fn normalization_preserves_ascii_and_unicode_boundaries() {
             extract(&path, "txt").unwrap().unwrap(),
             format!("{prefix}{last}")
         );
+    }
+
+    // Discarded bytes extend the read window. A separator that occupies
+    // the last slot still counts, even when the final trim removes it.
+    for tail in ["\t  Z", " \x7fZ", "\r\n📝", "  \u{301}"] {
+        fs::write(
+            &path,
+            format!("\x7f A  B\t\t{}{tail}", "x".repeat(MAX_TEXT_CHARS - 5)),
+        )
+        .unwrap();
+        let text = extract(&path, "txt").unwrap().unwrap();
+        assert_eq!(text.len(), MAX_TEXT_CHARS - 1);
+        assert!(text.starts_with("A B ") && text[4..].bytes().all(|b| b == b'x'));
     }
 }
 
@@ -183,6 +211,30 @@ fn extraction_throughput() {
             1800,
             "Meeting 纪要　「年度預算」— café…\r\n",
             "Meeting 纪要 「年度預算」— café… ",
+        ),
+        (
+            "kana",
+            "txt",
+            16,
+            2400,
+            "会議メモ 本日は晴れです。\n",
+            "会議メモ 本日は晴れです。 ",
+        ),
+        (
+            "hangul",
+            "txt",
+            16,
+            2400,
+            "한국어 한글 테스트\t회의록\r\n",
+            "한국어 한글 테스트 회의록 ",
+        ),
+        (
+            "emoji",
+            "md",
+            16,
+            1800,
+            "📝 Meeting 纪要　「年度預算」— café…\r\n",
+            "📝 Meeting 纪要 「年度預算」— café… ",
         ),
         (
             "nfc",
