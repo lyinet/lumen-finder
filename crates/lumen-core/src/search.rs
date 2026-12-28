@@ -912,13 +912,20 @@ fn title_match(title: &str, word: &str) -> Option<(u8, bool)> {
         title.find(word)?
     };
     let tier = if start == 0 { 1 } else { 2 };
+    // Once a match is known, ASCII titles need only two byte checks.
+    // Keep the same separator rules, including vertical tabs.
+    let bytes = title.as_bytes();
+    let ascii = title.is_ascii();
     loop {
-        if title[..start].chars().next_back().is_none_or(separator)
-            && title[start + word.len()..]
-                .chars()
-                .next()
-                .is_none_or(separator)
-        {
+        let end = start + word.len();
+        let complete = if ascii {
+            (start == 0 || separator(char::from(bytes[start - 1])))
+                && (end == bytes.len() || separator(char::from(bytes[end])))
+        } else {
+            title[..start].chars().next_back().is_none_or(separator)
+                && title[end..].chars().next().is_none_or(separator)
+        };
+        if complete {
             return Some((tier, true));
         }
         // Advance one scalar so overlapping matches in quoted text count.
@@ -928,6 +935,29 @@ fn title_match(title: &str, word: &str) -> Option<(u8, bool)> {
         };
         start += next;
     }
+}
+
+// Bound repeated scans for multi-word queries. Longer paths and Unicode
+// parents use a single lowercase copy shared by all terms of this candidate.
+const SHORT_ASCII_PARENT: usize = 32;
+
+fn folder_contains(parent: &str, word: &str, folded: &mut Option<String>) -> bool {
+    if parent.len() > SHORT_ASCII_PARENT || !parent.is_ascii() {
+        return folded
+            .get_or_insert_with(|| parent.to_lowercase())
+            .contains(word);
+    }
+    let Some((&first, rest)) = word.as_bytes().split_first() else {
+        return true;
+    };
+    let Some(last) = parent.len().checked_sub(word.len()) else {
+        return false;
+    };
+    // The query is already folded. Only consider starts that leave room
+    // for the entire word, then compare the remaining bytes.
+    let bytes = parent.as_bytes();
+    memchr::memchr2_iter(first, first.to_ascii_uppercase(), &bytes[..=last])
+        .any(|i| bytes[i + 1..i + word.len()].eq_ignore_ascii_case(rest))
 }
 
 /// Score the weakest term first, then the rest of the evidence. A word
@@ -964,7 +994,12 @@ fn pinyin_tier(py: &str, word: &str) -> Option<u8> {
 
 impl Relevance {
     pub(crate) fn new(p: &Parsed) -> Self {
-        let terms: Vec<_> = p.terms.iter().chain(&p.name_terms).map(|word| crate::fold(word)).collect();
+        let terms: Vec<_> = p
+            .terms
+            .iter()
+            .chain(&p.name_terms)
+            .map(|word| crate::fold(word))
+            .collect();
         let phrase = terms.join(" ");
         let cjk_only = terms
             .iter()
@@ -977,17 +1012,24 @@ impl Relevance {
         }
     }
 
-    // Plain ranking needs no extra strings or overlapping bigrams.
+    // An empty list means semantic ranking can borrow the original terms.
+    // Plain ranking never needs to check for or build overlapping pairs.
     fn keyword_terms(&self) -> &[KeywordTerm] {
         self.keyword_terms.get_or_init(|| {
+            let expands = |term: &String| {
+                term.chars().all(crate::cjk::is_cjk) && term.chars().nth(2).is_some()
+            };
+            if !self.terms.iter().any(expands) {
+                return Vec::new();
+            }
             let mut keyword_terms = Vec::new();
             for term in &self.terms {
                 keyword_terms.push(KeywordTerm {
                     text: term.clone(),
                     bigram: false,
                 });
-                let chars: Vec<char> = term.chars().collect();
-                if chars.len() > 2 && chars.iter().all(|c| crate::cjk::is_cjk(*c)) {
+                if expands(term) {
+                    let chars: Vec<char> = term.chars().collect();
                     for pair in chars.windows(2) {
                         keyword_terms.push(KeywordTerm {
                             text: pair.iter().collect(),
@@ -1013,10 +1055,16 @@ impl Relevance {
     /// The semantic heap needs both signals, even when only the title rank
     /// will break a tie. Match each original word once for both purposes.
     pub(crate) fn semantic_rank(&self, name: &str, key: &str, parent: &str) -> (TitleRank, f32) {
-        let terms = self
-            .keyword_terms()
-            .iter()
-            .map(|t| (t.text.as_str(), t.bigram));
+        let keywords = self.keyword_terms();
+        if keywords.is_empty() {
+            return self.rank_terms::<true>(
+                name,
+                key,
+                parent,
+                self.terms.iter().map(|term| (term.as_str(), false)),
+            );
+        }
+        let terms = keywords.iter().map(|t| (t.text.as_str(), t.bigram));
         self.rank_terms::<true>(name, key, parent, terms)
     }
 
@@ -1042,8 +1090,12 @@ impl Relevance {
             lower = name.to_lowercase();
             lower.as_str()
         };
-        let stem = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
-        if title == self.phrase || stem == self.phrase {
+        // Defer splitting the extension until a possible stem match
+        // (a dot after the phrase) or a prefix needs it for scoring.
+        let stem = std::cell::LazyCell::new(|| title.rsplit_once('.').map_or(title, |(s, _)| s));
+        if title == self.phrase
+            || (title.as_bytes().get(self.phrase.len()) == Some(&b'.') && *stem == self.phrase)
+        {
             let keyword = if self.terms.is_empty() { 0.0 } else { 1.0 };
             return ((0, 0, Reverse(0)), keyword);
         }
@@ -1076,10 +1128,7 @@ impl Relevance {
                 }
             } else if let Some(tier) = pinyin_tier(py, word) {
                 tier
-            } else if folder
-                .get_or_insert_with(|| parent.to_lowercase())
-                .contains(word)
-            {
+            } else if folder_contains(parent, word, &mut folder) {
                 6
             } else {
                 7
@@ -1472,6 +1521,8 @@ mod tests {
             ("resume", "Résumé.pdf", "resume.pdf\t", "", 1.0),
             ("plan", "Planet-Q3.pdf", "", "", 0.92),
             ("plan.p", "Plan.pdf", "", "", 0.82),
+            ("plan", "Plan.v2.pdf", "", "", 0.92),
+            ("plan.v2", "Plan.v2.pdf", "", "", 1.0),
             ("art", "cart-art.pdf", "", "", 0.82),
             ("ht", "合同.pdf", "htdraft ht", "", 0.72),
             ("he", "合同.pdf", "hetong ht", "", 0.60),
@@ -1495,6 +1546,92 @@ mod tests {
         assert_eq!(rank, (7, 7, Reverse(0)));
         let coverage = (0.92f32 * 0.55) / (1.0 + 0.55 + 0.55);
         assert_eq!(keyword, 0.92 * 0.65 + coverage * 0.35);
+    }
+
+    #[test]
+    fn title_boundaries_include_overlaps_whitespace_and_folded_empty_terms() {
+        for (title, word, expected) in [
+            ("cart-art.pdf", "art", Some((2, true))),
+            ("za-a-a.pdf", "a-a", Some((2, true))),
+            ("roadmap.pdf", "road", Some((1, false))),
+            ("road\u{b}map.pdf", "map", Some((2, true))),
+            ("road【map】.pdf", "map", Some((2, true))),
+            ("前缀-报告.pdf", "报告", Some((2, true))),
+            ("", "road", None),
+            (".snow", "", Some((1, true))),
+            ("snow", "", None),
+        ] {
+            assert_eq!(title_match(title, word), expected, "{title:?} {word:?}");
+        }
+        let words = Relevance::new(&parse("snow \u{301}"));
+        let expected = (2, 3, Reverse(2));
+        assert_eq!(words.rank(".snow", "", ""), expected);
+        assert_eq!(words.semantic_rank(".snow", "", "").0, expected);
+    }
+
+    #[test]
+    fn folder_matching_preserves_lowercase_semantics_on_both_paths() {
+        for parent in [
+            "/Documents/Records",
+            "/ABC/Ababa",
+            "",
+            "/İ/K",
+            "/会议/ΣΟΣ",
+            "/Documents/Reports/Originals/2026/Records",
+            "/12345678901234567890123/Records",
+            "/123456789012345678901234/Records",
+        ] {
+            let mut folded = None;
+            for word in [
+                "records",
+                "aba",
+                "/",
+                "",
+                "missing",
+                "/abc/ababa",
+                "s",
+                "a路",
+                "会议",
+                "i\u{307}",
+                "k",
+                "σος",
+            ] {
+                assert_eq!(
+                    folder_contains(parent, word, &mut folded),
+                    parent.to_lowercase().contains(word),
+                    "{parent:?} {word:?}"
+                );
+            }
+            assert_eq!(
+                folded.is_some(),
+                parent.len() > SHORT_ASCII_PARENT || !parent.is_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn semantic_keywords_expand_only_long_cjk_terms_in_query_order() {
+        for query in ["target notes", "报告", "a合同", "name:合同"] {
+            let words = Relevance::new(&parse(query));
+            assert!(words.keyword_terms().is_empty(), "{query}");
+        }
+        let words = Relevance::new(&parse("target 报告单 name:合同书"));
+        assert_eq!(
+            words
+                .keyword_terms()
+                .iter()
+                .map(|t| (t.text.as_str(), t.bigram))
+                .collect::<Vec<_>>(),
+            [
+                ("target", false),
+                ("报告单", false),
+                ("报告", true),
+                ("告单", true),
+                ("合同书", false),
+                ("合同", true),
+                ("同书", true)
+            ]
+        );
     }
 
     #[test]
