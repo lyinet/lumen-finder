@@ -1248,13 +1248,19 @@ fn prefetch_for_check(conn: &mut Connection, open_time: Duration) {
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let advise = |_, _: &mut [bool]| {};
-    prefetch_cold_pages(len, open_time, advise, |offset, buf| {
-        let start = std::time::Instant::now();
+    let read_block = |offset, buf: &mut [u8]| {
         // SAFETY: same exclusive connection and VFS file. xRead receives a
         // live writable slice of exactly the requested length (<= 128 KiB).
         let rc = unsafe { read(file, buf.as_mut_ptr().cast(), buf.len() as i32, offset) };
-        (rc == ffi::SQLITE_OK).then(|| start.elapsed())
-    });
+        rc == ffi::SQLITE_OK
+    };
+    // Only the random probes need a duration. Once the file is cold,
+    // sequential reads need just the VFS success flag.
+    let sample = |offset, buf: &mut [u8]| {
+        let start = std::time::Instant::now();
+        read_block(offset, buf).then(|| start.elapsed())
+    };
+    prefetch_cold_pages(len, open_time, advise, sample, read_block);
 }
 
 const PREFETCH_BLOCK: usize = 128 * 1024;
@@ -1373,7 +1379,8 @@ fn prefetch_cold_pages(
     len: i64,
     open_time: Duration,
     advise: impl FnOnce(usize, &mut [bool]),
-    mut read: impl FnMut(i64, &mut [u8]) -> Option<Duration>,
+    mut probe: impl FnMut(i64, &mut [u8]) -> Option<Duration>,
+    mut read_block: impl FnMut(i64, &mut [u8]) -> bool,
 ) {
     const MIB: usize = 1024 * 1024;
     const FIRST_PROBE: usize = MIB / 4;
@@ -1390,7 +1397,7 @@ fn prefetch_cold_pages(
         if cold {
             break;
         }
-        let Some(elapsed) = read(offset as i64, &mut sample) else {
+        let Some(elapsed) = probe(offset as i64, &mut sample) else {
             return;
         };
         cold = elapsed >= Duration::from_micros(100);
@@ -1406,7 +1413,7 @@ fn prefetch_cold_pages(
                 continue;
             }
             let n = buf.len().min(end - pos);
-            if read(pos as i64, &mut buf[..n]).is_none() {
+            if !read_block(pos as i64, &mut buf[..n]) {
                 return;
             }
         }
@@ -2261,6 +2268,7 @@ mod startup_tests {
                     len,
                     open,
                     |_, _| panic!("unexpected hint"),
+                    |_, _| panic!("unexpected probe"),
                     |_, _| panic!("unexpected read"),
                 );
             }
@@ -2276,6 +2284,7 @@ mod startup_tests {
                 probes += 1;
                 Some(Duration::from_micros(1))
             },
+            |_, _| panic!("unexpected sweep"),
         );
         assert_eq!(probes, 32);
     }
@@ -2290,31 +2299,40 @@ mod startup_tests {
                 Duration::ZERO,
                 |end, _| assert_eq!(end as i64, len.min(32 * 1024 * 1024)),
                 |offset, buf| {
-                    if sampled {
-                        assert_eq!(offset, next);
-                        assert!((1..=128 * 1024).contains(&buf.len()));
-                        next += buf.len() as i64;
-                    } else {
-                        sampled = true;
-                    }
+                    assert!(!sampled);
+                    assert_eq!((offset, buf.len()), (256 * 1024, 4096));
+                    sampled = true;
                     Some(Duration::from_millis(1))
                 },
-            );
-            assert_eq!(next, len.min(32 * 1024 * 1024));
-        }
-        for fail_at in [1, 3] {
-            let mut calls = 0;
-            prefetch_cold_pages(
-                i64::MAX,
-                Duration::ZERO,
-                |_, _| assert_ne!(fail_at, 1),
-                |_, _| {
-                    calls += 1;
-                    (calls != fail_at).then_some(Duration::from_millis(1))
+                |offset, buf| {
+                    assert_eq!(offset, next);
+                    assert!((1..=128 * 1024).contains(&buf.len()));
+                    next += buf.len() as i64;
+                    true
                 },
             );
-            assert_eq!(calls, fail_at);
+            assert!(sampled);
+            assert_eq!(next, len.min(32 * 1024 * 1024));
         }
+        prefetch_cold_pages(
+            i64::MAX,
+            Duration::ZERO,
+            |_, _| panic!("unexpected hint after probe error"),
+            |_, _| None,
+            |_, _| panic!("unexpected sweep after probe error"),
+        );
+        let mut reads = 0;
+        prefetch_cold_pages(
+            i64::MAX,
+            Duration::ZERO,
+            |_, _| {},
+            |_, _| Some(Duration::from_millis(1)),
+            |_, _| {
+                reads += 1;
+                reads != 2
+            },
+        );
+        assert_eq!(reads, 2);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2330,9 +2348,10 @@ mod startup_tests {
                 end as i64,
                 Duration::from_millis(2),
                 |_, resident| mark_resident_blocks(resident, &flags, pages),
+                |_, _| panic!("unexpected probe on slow open"),
                 |offset, buf| {
                     reads.push((offset as usize, buf.len()));
-                    Some(Duration::ZERO)
+                    true
                 },
             );
             assert_eq!(
@@ -2349,9 +2368,10 @@ mod startup_tests {
             i64::MAX,
             Duration::from_millis(2),
             |end, resident| resident[..(end - 4096) / PREFETCH_BLOCK].fill(true),
+            |_, _| panic!("unexpected probe on slow open"),
             |offset, buf| {
                 reads.push((offset as usize, buf.len()));
-                Some(Duration::ZERO)
+                true
             },
         );
         assert_eq!(reads, [(PREFETCH_LIMIT - PREFETCH_BLOCK, PREFETCH_BLOCK)]);
@@ -2367,11 +2387,12 @@ mod startup_tests {
                 len,
                 Duration::from_millis(2),
                 |bytes, _| hinted = Some(bytes as i64),
+                |_, _| panic!("unexpected probe on slow open"),
                 |offset, buf| {
                     assert_eq!(offset, next);
                     assert_eq!(buf.len() as i64, (end - next).min(128 * 1024));
                     next += buf.len() as i64;
-                    Some(Duration::ZERO)
+                    true
                 },
             );
             assert_eq!(hinted, Some(end));
@@ -2382,10 +2403,11 @@ mod startup_tests {
             i64::MAX,
             Duration::from_secs(1),
             |_, _| {},
+            |_, _| panic!("unexpected probe on slow open"),
             |offset, _| {
                 assert_eq!(offset, 0);
                 calls += 1;
-                None
+                false
             },
         );
         assert_eq!(calls, 1);
@@ -2394,6 +2416,7 @@ mod startup_tests {
     #[test]
     fn fast_open_still_detects_a_partially_cached_file() {
         let mut offsets = Vec::new();
+        let mut swept = false;
         let mut hinted = None;
         prefetch_cold_pages(
             3 * 1024 * 1024,
@@ -2404,12 +2427,18 @@ mod startup_tests {
                 match offsets.len() {
                     1 => Some(Duration::from_micros(99)),
                     2 => Some(Duration::from_micros(100)),
-                    _ => None,
+                    _ => panic!("unexpected probe after cold sample"),
                 }
+            },
+            |offset, _| {
+                assert_eq!(offset, 0);
+                swept = true;
+                false
             },
         );
         assert_eq!(hinted, Some(3 * 1024 * 1024));
-        assert_eq!(offsets, [256 * 1024, 1280 * 1024, 0]);
+        assert!(swept);
+        assert_eq!(offsets, [256 * 1024, 1280 * 1024]);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
