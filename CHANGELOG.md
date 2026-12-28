@@ -28,6 +28,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 快捷面板只请求所需的偏好设置。主窗口启动时仍会加载已保存搜索和自定义合集，之后刷新状态或保存设置时不再重复传输这两份列表。
   **繁** 快速搜尋面板只要求所需的偏好設定。主視窗啟動時仍會載入已儲存的搜尋和自訂合集，之後重新整理狀態或儲存設定時不再重複傳輸這兩份清單。
 
+- **Smart collection pages / 智能合集详情页 / 智慧型合集詳細頁面**
+  **EN** The first page of a built-in collection opens faster on large indexes with a mix of file types or many matching names. Files with the same modification time now appear in a consistent order by type and file ID across pages.
+  **简** 在文件类型混合或大量文件名命中的大型索引上，内置智能合集的首屏打开更快。修改时间相同的文件按类型和文件 ID 排列，翻页时顺序一致。
+  **繁** 在檔案類型混合或大量檔名符合條件的大型索引上，內建智慧型合集的第一頁開啟得更快。修改時間相同的檔案依類型和檔案 ID 排列，翻頁時順序一致。
+
 - **Smart collection refresh**
   **EN** Lumen uses less temporary memory when refreshing built-in smart collections on large indexes. Files that match both by name and by text still count once.
   **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。

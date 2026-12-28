@@ -1,9 +1,12 @@
-//! Run smart_collection_latency with --ignored --nocapture --test-threads=1.
+//! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
 //! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse or pending.
 use lumen_core::{index::NewFile, Index, Kind};
 use std::time::Instant;
 
-fn seed(index: &Index, count: usize, case: &str) {
+const COLLECTIONS: [&str; 5] = ["invoices", "contracts", "ids", "screenshots", "resumes"];
+const PAGE_SIZE: usize = 300;
+
+fn seed(index: &Index, count: usize, case: &str, tied: bool) {
     let rows: Vec<_> = (0..count)
         .map(|i| {
             let (prefix, kind) = match (case, i % 100) {
@@ -34,7 +37,7 @@ fn seed(index: &Index, count: usize, case: &str) {
                 kind,
                 ext: ext.into(),
                 size: i as i64 + 1,
-                mtime: i as i64 - count as i64,
+                mtime: if tied { 1 } else { i as i64 - count as i64 },
                 ctime: 1,
                 cloud: false,
             }
@@ -56,7 +59,7 @@ fn seed(index: &Index, count: usize, case: &str) {
 type Stats = Vec<(&'static str, i64, i64, i64)>;
 
 fn pages(index: &Index) -> Stats {
-    ["invoices", "contracts", "ids", "screenshots", "resumes"]
+    COLLECTIONS
         .into_iter()
         .map(|id| {
             let files = index.collection(id, usize::MAX, 0).unwrap();
@@ -66,6 +69,21 @@ fn pages(index: &Index) -> Stats {
                 files.iter().map(|f| f.size).sum(),
                 files.first().map_or(0, |f| f.mtime),
             )
+        })
+        .collect()
+}
+
+fn detail_pages(index: &Index, limit: usize) -> Vec<Vec<i64>> {
+    COLLECTIONS
+        .into_iter()
+        .map(|id| {
+            index
+                .collection(id, limit, 0)
+                .unwrap()
+                .into_iter()
+                .take(PAGE_SIZE)
+                .map(|file| file.id)
+                .collect()
         })
         .collect()
 }
@@ -149,6 +167,15 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
             );
             assert_eq!(stats(&index), expected);
             assert_eq!(stats(&index), expected, "cached summaries");
+            for id in COLLECTIONS {
+                let all = index.collection(id, usize::MAX, 0).unwrap();
+                let page = index.collection(id, 3, 1).unwrap();
+                assert_eq!(
+                    page,
+                    &all[1..all.len().min(4)],
+                    "detail pagination for {id}"
+                );
+            }
         }
     };
     check(2);
@@ -169,6 +196,46 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
 }
 
 #[test]
+fn detail_pages_preserve_order_for_tied_name_and_text_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    for case in ["mixed", "dense"] {
+        let index = Index::open(dir.path().join(format!("{case}.db"))).unwrap();
+        seed(&index, 2048, case, true);
+        for enabled in [true, false] {
+            index.set_content_search(enabled);
+            let all = index.collection("invoices", usize::MAX, 0).unwrap();
+            // In mixed, all invoice names are also text hits. In dense, half
+            // of the 82 text hits are screenshots with no matching name.
+            let count = match (case, enabled) {
+                ("mixed", true) => 82,
+                ("mixed", false) => 21,
+                (_, true) => 1065,
+                (_, false) => 1024,
+            };
+            assert_eq!(all.len(), count);
+            assert!(all
+                .windows(2)
+                .all(|w| (w[0].kind.as_i64(), w[0].id) < (w[1].kind.as_i64(), w[1].id)));
+            let step = if case == "mixed" { 7 } else { PAGE_SIZE };
+            for offset in (0..count).step_by(step) {
+                let page = index.collection("invoices", step, offset).unwrap();
+                assert_eq!(
+                    page,
+                    &all[offset..(offset + step).min(count)],
+                    "{case} {enabled} {offset}"
+                );
+            }
+            for (limit, offset) in [(0, 0), (1, count), (1, usize::MAX)] {
+                assert!(index
+                    .collection("invoices", limit, offset)
+                    .unwrap()
+                    .is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "short smart collection benchmark on a synthetic index"]
 fn smart_collection_latency() {
     let dir = tempfile::tempdir().unwrap();
@@ -178,7 +245,7 @@ fn smart_collection_latency() {
         case.as_str(),
         "mixed" | "dense" | "sparse" | "pending"
     ));
-    seed(&index, 10_000, &case);
+    seed(&index, 10_000, &case, false);
     for enabled in [true, false] {
         index.set_content_search(enabled);
         let expected = pages(&index);
@@ -203,6 +270,36 @@ fn smart_collection_latency() {
         eprintln!(
             "case={case} rows=10000 content={enabled} refresh_ns={} cached_ns={}",
             refresh[4], cached[4]
+        );
+    }
+}
+
+#[test]
+#[ignore = "short detail page benchmark on a synthetic index"]
+fn collection_page_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("smart-pages.db")).unwrap();
+    let case = std::env::var("LUMEN_COLLECTION_CASE").unwrap_or_else(|_| "mixed".into());
+    assert!(matches!(
+        case.as_str(),
+        "mixed" | "dense" | "sparse" | "pending"
+    ));
+    seed(&index, 10_000, &case, false);
+    for enabled in [true, false] {
+        index.set_content_search(enabled);
+        let expected = detail_pages(&index, usize::MAX);
+        assert_eq!(detail_pages(&index, PAGE_SIZE), expected);
+        let mut timings = [0; 5];
+        for t in &mut timings {
+            let start = Instant::now();
+            let actual = detail_pages(&index, PAGE_SIZE);
+            *t = start.elapsed().as_micros();
+            assert_eq!(actual, expected);
+        }
+        timings.sort_unstable();
+        eprintln!(
+            "page case={case} rows=10000 content={enabled} p50_us={} max_us={}",
+            timings[2], timings[4]
         );
     }
 }

@@ -5,7 +5,7 @@
 use crate::index::{FileRecord, Index};
 use crate::kind::Kind;
 use anyhow::Result;
-use rusqlite::types::Value;
+use rusqlite::{types::Value, Connection};
 use serde::Serialize;
 
 pub struct Rule {
@@ -63,7 +63,7 @@ pub struct CollectionStat {
 impl Rule {
     // A LIKE match must contain each literal run. Use one run per pattern
     // as a candidate, then let LIKE check prefixes, wildcards and case.
-    fn candidate_files(&self, args: &mut Vec<Value>) -> String {
+    fn name_sources(&self, args: &mut Vec<Value>) -> Vec<String> {
         let mut long = Vec::new();
         let mut short = Vec::new();
         let mut sources = Vec::new();
@@ -102,6 +102,10 @@ impl Rule {
                 args.push(Value::Text(format!("name : ({})", terms.join(" OR "))));
             }
         }
+        sources
+    }
+
+    fn candidate_files(sources: &[String]) -> String {
         // A name may match both indexes. Merge sorted rowids once. LIMIT -1
         // keeps SQLite from discarding the ordering inside the join.
         format!(
@@ -134,7 +138,7 @@ impl Rule {
     }
 
     fn name_filter(&self, args: &mut Vec<Value>) -> String {
-        // Number the parameters so both summary branches can reuse them.
+        // Number the parameters so both branches can reuse them.
         self.names
             .iter()
             .map(|pattern| {
@@ -155,21 +159,70 @@ impl Rule {
         format!("{} AND ({matches})", self.kind_filter())
     }
 
-    // Stream disjoint sets into the aggregate. An IN subquery would build
-    // a second copy of every matching body rowid in the summary reader.
-    fn summary_rows(&self, from: &str, body: Option<String>, args: &mut Vec<Value>) -> String {
+    // Stream disjoint name and text matches into a summary or a page.
+    // An IN subquery would materialize every matching body rowid.
+    fn matching_rows(
+        &self,
+        columns: &str,
+        from: &str,
+        body: Option<String>,
+        args: &mut Vec<Value>,
+    ) -> String {
         let kinds = self.kind_filter();
         let names = self.name_filter(args);
-        let mut sql = format!("SELECT f.size, f.mtime FROM {from} WHERE {kinds} AND ({names})");
+        let mut sql = format!("SELECT {columns} FROM {from} WHERE {kinds} AND ({names})");
         if let Some(expr) = body {
             args.push(Value::Text(expr));
             sql.push_str(&format!(
-                " UNION ALL SELECT f.size, f.mtime FROM content_fts
+                " UNION ALL SELECT {columns} FROM content_fts
                   CROSS JOIN files f ON f.id = content_fts.rowid
                   WHERE content_fts MATCH ? AND {kinds} AND NOT ({names})"
             ));
         }
         sql
+    }
+
+    // Test the same size and kind thresholds as the summary, stopping
+    // as soon as the covering kind index has enough rows.
+    fn page_candidates(
+        &self,
+        conn: &Connection,
+        body: Option<&str>,
+        args: &mut Vec<Value>,
+    ) -> Result<Option<String>> {
+        if !crate::index::cjk_ready(conn)? {
+            return Ok(None);
+        }
+        let total: i64 = conn
+            .prepare_cached("SELECT count(*) FROM files")?
+            .query_row([], |row| row.get(0))?;
+        let threshold = total / 10;
+        let kinds = self.kind_filter();
+        let sql = format!("SELECT 1 FROM files f WHERE {kinds} LIMIT 1 OFFSET ?");
+        if total < 1024 || !conn.prepare_cached(&sql)?.exists([threshold])? {
+            return Ok(None);
+        }
+
+        // For dense hits the kind index can stop when the page fills. Probe
+        // raw hits without sorting or joining. Overlaps affect only the plan.
+        let sources = self.name_sources(args);
+        let mut probe = sources.join(" UNION ALL ");
+        let name_params = args.len();
+        if let Some(expr) = body {
+            probe.push_str(" UNION ALL SELECT rowid FROM content_fts WHERE content_fts MATCH ?");
+            args.push(Value::Text(expr.to_owned()));
+        }
+        probe.push_str(" LIMIT 1 OFFSET ?");
+        args.push(Value::Integer(threshold));
+        let dense = conn
+            .prepare_cached(&probe)?
+            .exists(rusqlite::params_from_iter(args.iter()))?;
+        if dense {
+            args.clear();
+            return Ok(None);
+        }
+        args.truncate(name_params);
+        Ok(Some(Self::candidate_files(&sources)))
     }
 }
 
@@ -212,11 +265,11 @@ impl Index {
                 let from = if candidates <= total / 10 {
                     "files f".to_owned()
                 } else if indexed {
-                    r.candidate_files(&mut args)
+                    Rule::candidate_files(&r.name_sources(&mut args))
                 } else {
                     "files f NOT INDEXED".to_owned()
                 };
-                let rows = r.summary_rows(&from, body, &mut args);
+                let rows = r.matching_rows("f.size, f.mtime", &from, body, &mut args);
                 let (files, bytes, latest) = conn.query_row(
                     &format!(
                         "SELECT count(*), coalesce(sum(size),0), coalesce(max(mtime),0)
@@ -231,21 +284,41 @@ impl Index {
         })
     }
 
-    /// One collection's files, newest first.
+    /// One collection's files, newest first, then by kind and file ID.
     pub fn collection(&self, id: &str, limit: usize, offset: usize) -> Result<Vec<FileRecord>> {
         let Some(r) = rule(id) else { return Ok(Vec::new()) };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let body = r.content_match(self.content_search_enabled());
         let mut args = Vec::new();
-        let w = r.filter(r.content_match(self.content_search_enabled()), &mut args);
+        // Keep the readiness check and both name indexes in the same snapshot.
+        let mut guard = self.conn();
+        let conn = guard.transaction()?;
+        // An unbounded request already needs every match.
+        let candidates = if limit == usize::MAX {
+            None
+        } else {
+            r.page_candidates(&conn, body.as_deref(), &mut args)?
+        };
+        let rows = if let Some(from) = candidates {
+            r.matching_rows(FileRecord::COLS, &from, body, &mut args)
+        } else {
+            let w = r.filter(body, &mut args);
+            format!("SELECT {} FROM files f WHERE {w}", FileRecord::COLS)
+        };
+        // Break ties the same way as the kind index, even across name and body hits.
+        let sql = format!(
+            "SELECT {} FROM ({rows}) f ORDER BY f.mtime DESC, f.kind, f.id LIMIT ? OFFSET ?",
+            FileRecord::COLS
+        );
         args.push(Value::Integer(crate::index::sql_int(limit)));
         args.push(Value::Integer(crate::index::sql_int(offset)));
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {} FROM files f WHERE {w} ORDER BY f.mtime DESC LIMIT ? OFFSET ?",
-            FileRecord::COLS
-        ))?;
-        let v = stmt
+        let files = conn
+            .prepare_cached(&sql)?
             .query_map(rusqlite::params_from_iter(args), FileRecord::from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(v)
+        conn.commit()?;
+        Ok(files)
     }
 }
