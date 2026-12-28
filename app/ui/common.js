@@ -102,20 +102,17 @@ export function fold(c) {
   if (c.length === 1) latinFolds.set(n, f)
   return f
 }
-// Use whole-string lowercasing for common BMP text. With other scripts
-// check for Latin folding, combining marks and context-sensitive Greek Σ.
+// Latin folding, combining marks and context-sensitive Greek Σ need
+// per-character handling even when the text is well-formed.
 const needsIndividualFold = /[\u00c0-\u024f\u0300-\u036f\u03a3\u1e00-\u1eff]/
 // Older WebViews need a Unicode regex to distinguish lone halves from pairs.
 const hasLoneSurrogate = String.prototype.isWellFormed
   ? s => !s.isWellFormed()
   : s => /[\ud800-\udfff]/u.test(s)
 function foldMap(s, partialQuery) {
-  if (!/[^\x00-\x7f\u2000-\u206f\u3000-\u30ff\u3400-\u9fff\uac00-\ud7a3\uff01-\uff5e]/.test(s)) {
-    return { text: s.toLowerCase() }
-  }
-  // A lone half in the query can match inside a pair. In that case both
-  // halves need the same source offset to highlight the whole character.
-  if (!partialQuery && !needsIndividualFold.test(s) && !hasLoneSurrogate(s)) {
+  // A query containing a lone half can match inside a valid pair.
+  // Otherwise well-formed pairs keep their width when lowercased.
+  if (!needsIndividualFold.test(s) && (partialQuery ? !/[\ud800-\udfff]/.test(s) : !hasLoneSurrogate(s))) {
     return { text: s.toLowerCase() }
   }
   let text = '', from
@@ -173,21 +170,20 @@ function foldedWords(terms) {
 
 // Compile once per result list. Never retain a query or file across renders.
 export function highlighterForQuery(query) {
-  if (query === '') return esc
-  const words = foldedWords(termsForHighlight(query))
-  if (!words.length) return esc
-  const partialQuery = words.some(hasLoneSurrogate)
-  return words.length === 1
-    ? name => markSingleWord(String(name), words[0], partialQuery)
-    : name => markWords(String(name), words, partialQuery)
+  return query === '' ? esc : highlighter(termsForHighlight(query))
 }
 export function highlight(name, terms) {
-  const words = foldedWords(normalizedTerms(terms))
-  const value = String(name), partialQuery = words.some(hasLoneSurrogate)
-  return words.length === 1 ? markSingleWord(value, words[0], partialQuery) : markWords(value, words, partialQuery)
+  return highlighter(normalizedTerms(terms))(name)
+}
+function highlighter(terms) {
+  const words = foldedWords(terms)
+  if (!words.length) return esc
+  const partialQuery = words.some(hasLoneSurrogate)
+  if (words.length === 1) return name => markSingleWord(String(name), words[0], partialQuery)
+  if (words.length === 2) return name => markPair(String(name), words[0], words[1], partialQuery)
+  return name => markWords(String(name), words, partialQuery)
 }
 function markWords(name, words, partialQuery) {
-  if (!words.length) return esc(name)
   const { text, from } = foldMap(name, partialQuery)
   // Keep up to two disjoint ranges in source order, even if the query
   // lists the later word first. A third range switches to a bitmap.
@@ -247,80 +243,67 @@ function markWords(name, words, partialQuery) {
   }
   return out
 }
+// Test for special characters once, but escape only after matching.
+function encodePiece(s, escape) {
+  return escape && s ? escapeSpecial(s) : s
+}
+function markedRun(name, escape, last, start, end) {
+  return encodePiece(name.slice(last, start), escape)
+    + '<mark>' + encodePiece(name.slice(start, end), escape) + '</mark>'
+}
 function markSingleWord(name, word, partialQuery) {
   const { text, from } = foldMap(name, partialQuery)
-  let start = -1, end = 0, nextStart = -1, nextEnd = 0, thirdStart = -1, thirdEnd = 0, on
-  for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length)) {
-    const lo = from ? from[at] : at
-    const hi = from ? extendMark(name, from[at + word.length - 1] + 1) : at + word.length
-    if (start === -1) {
-      start = lo
-      end = hi
-    } else if (on) {
-      on.fill(1, lo, hi)
-    } else if (thirdStart >= 0) {
-      on = new Uint8Array(name.length).fill(1, start, end).fill(1, nextStart, nextEnd)
-        .fill(1, thirdStart, thirdEnd).fill(1, lo, hi)
-    } else if (lo <= end && hi >= start) {
-      start = Math.min(start, lo)
-      end = Math.max(end, hi)
-      if (nextStart >= 0 && end >= nextStart) {
-        end = Math.max(end, nextEnd)
-        nextStart = -1
-      }
-    } else if (nextStart < 0) {
-      if (lo < start) {
-        nextStart = start
-        nextEnd = end
-        start = lo
-        end = hi
-      } else {
-        nextStart = lo
-        nextEnd = hi
-      }
-    } else if (lo <= nextEnd && hi >= nextStart) {
-      nextStart = Math.min(nextStart, lo)
-      nextEnd = Math.max(nextEnd, hi)
+  let at = text.indexOf(word)
+  const escape = needsEscape.test(name)
+  if (at === -1) return encodePiece(name, escape)
+  // For one word, hits and their source offsets are already in order.
+  // Two hits can map to the same letter (both s's in ß) or touch after
+  // a combining mark. Finish each run before writing its HTML.
+  let out = '', last = 0
+  while (at !== -1) {
+    const start = from ? from[at] : at
+    let end
+    do {
+      const after = at + word.length
+      end = from ? extendMark(name, from[after - 1] + 1) : after
+      at = text.indexOf(word, after)
+    } while (at !== -1 && (from ? from[at] : at) <= end)
+    out += markedRun(name, escape, last, start, end)
+    last = end
+  }
+  return out + encodePiece(name.slice(last), escape)
+}
+// Advance only the earlier hit. The other word may overlap it or start
+// at the same offset and extend it. A gap closes the current run.
+function markPair(name, first, second, partialQuery) {
+  const { text, from } = foldMap(name, partialQuery)
+  let a = text.indexOf(first), b = text.indexOf(second)
+  const escape = needsEscape.test(name)
+  if (a === -1 && b === -1) return encodePiece(name, escape)
+  let out = '', last = 0, start = -1, end = 0
+  while (a !== -1 || b !== -1) {
+    let at, after
+    if (b === -1 || (a !== -1 && a <= b)) {
+      at = a
+      after = a + first.length
+      a = text.indexOf(first, after)
     } else {
-      thirdStart = lo
-      thirdEnd = hi
+      at = b
+      after = b + second.length
+      b = text.indexOf(second, after)
     }
+    const lo = from ? from[at] : at
+    const hi = from ? extendMark(name, from[after - 1] + 1) : after
+    if (start < 0) start = lo
+    else if (lo > end) {
+      out += markedRun(name, escape, last, start, end)
+      last = end
+      start = lo
+    }
+    end = Math.max(end, hi)
   }
-  if (start === -1) return esc(name)
-  const encode = needsEscape.test(name) ? escapeSpecial : String
-  if (!on) {
-    if (thirdStart < 0) {
-      const first = encode(name.slice(0, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
-      if (nextStart < 0) return first + encode(name.slice(end))
-      return first + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd))
-        + '</mark>' + encode(name.slice(nextEnd))
-    }
-    if (thirdStart < start) {
-      return encode(name.slice(0, thirdStart)) + '<mark>' + encode(name.slice(thirdStart, thirdEnd)) + '</mark>'
-        + encode(name.slice(thirdEnd, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
-        + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd)) + '</mark>'
-        + encode(name.slice(nextEnd))
-    }
-    if (thirdStart < nextStart) {
-      return encode(name.slice(0, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
-        + encode(name.slice(end, thirdStart)) + '<mark>' + encode(name.slice(thirdStart, thirdEnd)) + '</mark>'
-        + encode(name.slice(thirdEnd, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd)) + '</mark>'
-        + encode(name.slice(nextEnd))
-    }
-    return encode(name.slice(0, start)) + '<mark>' + encode(name.slice(start, end)) + '</mark>'
-      + encode(name.slice(end, nextStart)) + '<mark>' + encode(name.slice(nextStart, nextEnd)) + '</mark>'
-      + encode(name.slice(nextEnd, thirdStart)) + '<mark>' + encode(name.slice(thirdStart, thirdEnd)) + '</mark>'
-      + encode(name.slice(thirdEnd))
-  }
-  let out = '', i = 0
-  while (i < name.length) {
-    let j = i + 1
-    while (j < name.length && on[j] === on[i]) j++
-    const piece = encode(name.slice(i, j))
-    out += on[i] ? `<mark>${piece}</mark>` : piece
-    i = j
-  }
-  return out
+  out += markedRun(name, escape, last, start, end)
+  return out + encodePiece(name.slice(end), escape)
 }
 // Keep surrogate pairs and decomposed accents with their marked base.
 function extendMark(name, end) {

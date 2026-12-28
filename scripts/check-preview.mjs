@@ -58,15 +58,32 @@ assert.equal(highlighterForQuery('cd ab bc')('abcd & cd'), '<mark>abcd</mark> &a
 assert.equal(highlighterForQuery('xy xy')('xy-xyxy'), '<mark>xy</mark>-<mark>xyxy</mark>')
 assert.equal(highlighterForQuery('e 💡')('e\u0301\u0300💡!💡'), '<mark>e\u0301\u0300💡</mark>!<mark>💡</mark>')
 assert.equal(highlighterForQuery('aa')('aaa'), '<mark>aa</mark>a')
+// Ordered hits can touch or share a source character even after several gaps.
+assert.equal(highlighterForQuery('a')('a<a&a>a'), '<mark>a</mark>&lt;<mark>a</mark>&amp;<mark>a</mark>&gt;<mark>a</mark>')
+const markS = highlighterForQuery('s')
+assert.equal(markS('<ß&s\u0301s/ẞ/s/ßß>'),
+  '&lt;<mark>ß</mark>&amp;<mark>s\u0301s</mark>/<mark>ẞ</mark>/<mark>s</mark>/<mark>ßß</mark>&gt;')
+assert.equal(markS('a & b'), 'a &amp; b')
+assert.equal(markS('ss'), '<mark>ss</mark>')
+// Advance each word independently. A shorter hit inside a longer one
+// must not shrink it. Merge overlapping and touching hits in either order.
+for (const words of [['ab', 'bcd'], ['bcd', 'ab']]) {
+  const name = 'bcd <ab> abcd & abbcdbcd ab'
+  const expected = '<mark>bcd</mark> &lt;<mark>ab</mark>&gt; <mark>abcd</mark> &amp; <mark>abbcdbcd</mark> <mark>ab</mark>'
+  assert.equal(highlight(name, words), expected)
+  assert.equal(highlighterForQuery(words.join(' '))(name), expected)
+}
+assert.equal(highlighterForQuery('abcd b')('abcd!b'), '<mark>abcd</mark>!<mark>b</mark>')
+assert.equal(highlighterForQuery('s &')('ß&ẞ <s&>'), '<mark>ß&amp;ẞ</mark> &lt;<mark>s&amp;</mark>&gt;')
+assert.equal(highlighterForQuery('a b')(`<"&'>`), '&lt;&quot;&amp;&#39;&gt;')
 // The second range may sort before the first, grow, or merge back into it.
 assert.equal(highlighterForQuery('ef a b de')('<abcdef&>'), '&lt;<mark>ab</mark>c<mark>def</mark>&amp;&gt;')
 assert.equal(highlighterForQuery('ef ab cd xy')('abcdef <&> xy'), '<mark>abcdef</mark> &lt;&amp;&gt; <mark>xy</mark>')
 assert.equal(highlighterForQuery('b e abcdef')('abcdef'), '<mark>abcdef</mark>')
 assert.equal(highlighterForQuery('ss cafe')('Café & ß'), '<mark>Café</mark> &amp; <mark>ß</mark>')
 assert.equal(highlighterForQuery('條款 合同')('合同📄條款'), '<mark>合同</mark>📄<mark>條款</mark>')
-// A third disjoint range and subsequent bridges use the bitmap.
+// With three or more words, a third disjoint range still uses the bitmap.
 assert.equal(highlighterForQuery('g a d bc ef')('abcdefg'), '<mark>abcdefg</mark>')
-assert.equal(highlighterForQuery('a')('a<a&a>a'), '<mark>a</mark>&lt;<mark>a</mark>&amp;<mark>a</mark>&gt;<mark>a</mark>')
 assert.equal(highlighterForQuery('dd aa cc bb')('aa -- bb -- cc -- dd'), '<mark>aa</mark> -- <mark>bb</mark> -- <mark>cc</mark> -- <mark>dd</mark>')
 assert.equal(highlighterForQuery('s cafe 💡')('ß Cafe\u0301💡'), '<mark>ß</mark> <mark>Cafe\u0301💡</mark>')
 const latin = highlighterForQuery('ss ae cafe')
@@ -103,6 +120,7 @@ assert.equal(highlighterForQuery('σ i')('📁ΟΣ İ'), '📁Ο<mark>Σ</mark> 
 assert.equal(highlight('💡e\u0301 & ẞ𐐀', ['e', 'ss𐐨']), '💡<mark>e\u0301</mark> &amp; <mark>ẞ𐐀</mark>')
 for (const half of ['\ud83d', '\udca1']) {
   assert.equal(highlighterForQuery(half)('a💡b'), 'a<mark>💡</mark>b')
+  assert.equal(highlighterForQuery(half + ' s')('💡ß&💡s/💡'), '<mark>💡ß</mark>&amp;<mark>💡s</mark>/<mark>💡</mark>')
   const combined = highlighterForQuery('cafe ' + half)
   assert.equal(combined('Café 💡'), '<mark>Café</mark> <mark>💡</mark>')
   assert.equal(combined('CAFE & 💡'), '<mark>CAFE</mark> &amp; <mark>💡</mark>')
