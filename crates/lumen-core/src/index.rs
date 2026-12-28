@@ -1222,13 +1222,13 @@ fn prefetch_for_check(conn: &mut Connection, open_time: Duration) {
         (len, read)
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let advise = |end| {
+    let advise = |end, resident: &mut [bool]| {
         // SAFETY: main's file is still borrowed from the private probe.
         // No SQLite calls or reads run concurrently with the hint.
-        unsafe { advise_cold_pages(conn.handle(), file, end) }
+        unsafe { advise_cold_pages(conn.handle(), file, end, resident) }
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let advise = |_| {};
+    let advise = |_, _: &mut [bool]| {};
     prefetch_cold_pages(len, open_time, advise, |offset, buf| {
         let start = std::time::Instant::now();
         // SAFETY: same exclusive connection and VFS file. xRead receives a
@@ -1238,9 +1238,11 @@ fn prefetch_for_check(conn: &mut Connection, open_time: Duration) {
     });
 }
 
-/// Queue bounded read-ahead before the synchronous sweep. A single large
-/// hint may only bring in the first part of the range. Keep the sweep even
-/// on success because the OS is free to ignore any or all of the hints.
+const PREFETCH_BLOCK: usize = 128 * 1024;
+const PREFETCH_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Queue bounded read-ahead before the synchronous sweep. The OS can
+/// ignore hints, so only skip copies of blocks it reports fully resident.
 ///
 /// # Safety
 /// `file` must be main's live VFS file with a valid methods table on the
@@ -1250,6 +1252,7 @@ unsafe fn advise_cold_pages(
     db: *mut rusqlite::ffi::sqlite3,
     file: *mut rusqlite::ffi::sqlite3_file,
     end: usize,
+    resident: &mut [bool],
 ) {
     use rusqlite::ffi;
     use std::ptr::{addr_of_mut, null_mut};
@@ -1297,7 +1300,7 @@ unsafe fn advise_cold_pages(
 
     // The sweep covers 260 KiB..=32 MiB. Leave room at the end for the
     // Unix VFS's fetch padding. The sweep still reads the entire tail.
-    debug_assert!((260 * 1024..=32 * 1024 * 1024).contains(&end));
+    debug_assert!((260 * 1024..=PREFETCH_LIMIT).contains(&end));
     let len = end - 4096;
     let mut base = null_mut();
     if limit(end as i64).is_some()
@@ -1306,17 +1309,41 @@ unsafe fn advise_cold_pages(
     {
         // Never dereference the mapping, even if the file is truncated.
         const CHUNK: usize = 256 * 1024;
-        for offset in (0..len).step_by(CHUNK) {
+        let hinted = (0..len).step_by(CHUNK).all(|offset| {
             let addr = base.wrapping_add(offset);
             let size = CHUNK.min(len - offset);
-            if unsafe { libc::madvise(addr, size, libc::MADV_WILLNEED) } != 0 {
-                break;
+            unsafe { libc::madvise(addr, size, libc::MADV_WILLNEED) == 0 }
+        });
+        // Small cold files often have only the header block resident
+        // when the hints finish. Keep their sweep uninterrupted.
+        const MIN_RESIDENCY_CHECK: usize = 4 * 1024 * 1024;
+        if hinted && end >= MIN_RESIDENCY_CHECK {
+            // Exclude the VFS padding and any incomplete block. mincore
+            // reports one byte per OS page, without touching the data.
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+            if (4096..=PREFETCH_BLOCK).contains(&page) && page.is_power_of_two() {
+                let covered = len / PREFETCH_BLOCK * PREFETCH_BLOCK;
+                let mut pages = vec![0u8; covered / page];
+                // SAFETY: covered is page-aligned and within the live fetch.
+                // The output buffer has exactly one byte per page (<= 8192).
+                if unsafe { libc::mincore(base, covered, pages.as_mut_ptr().cast()) } == 0 {
+                    mark_resident_blocks(resident, &pages, PREFETCH_BLOCK / page);
+                }
             }
         }
         unsafe { unfetch(file, 0, base) };
     }
     // Release the mapping before xRead or quick_check touches any pages.
     let _ = limit(0);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn mark_resident_blocks(resident: &mut [bool], pages: &[u8], pages_per_block: usize) {
+    // Bit zero is the residency flag on both platforms. Additional flags
+    // alone do not make a page resident. Leave uncovered blocks untouched.
+    for (block, flags) in resident.iter_mut().zip(pages.chunks_exact(pages_per_block)) {
+        *block = flags.iter().all(|flag| flag & 1 != 0);
+    }
 }
 
 // A slow open already suggests a cold header. Avoid a second random
@@ -1326,13 +1353,13 @@ unsafe fn advise_cold_pages(
 fn prefetch_cold_pages(
     len: i64,
     open_time: Duration,
-    advise: impl FnOnce(usize),
+    advise: impl FnOnce(usize, &mut [bool]),
     mut read: impl FnMut(i64, &mut [u8]) -> Option<Duration>,
 ) {
     const MIB: usize = 1024 * 1024;
     const FIRST_PROBE: usize = MIB / 4;
     const SAMPLE: usize = 4096;
-    let end = len.clamp(0, 32 * MIB as i64) as usize;
+    let end = len.clamp(0, PREFETCH_LIMIT as i64) as usize;
     if end < FIRST_PROBE + SAMPLE {
         return;
     }
@@ -1350,9 +1377,15 @@ fn prefetch_cold_pages(
         cold = elapsed >= Duration::from_micros(100);
     }
     if cold {
-        advise(end);
-        let mut buf = vec![0u8; 128 * 1024];
-        for pos in (0..end).step_by(buf.len()) {
+        let mut resident = [false; PREFETCH_LIMIT / PREFETCH_BLOCK];
+        advise(end, &mut resident);
+        let mut buf = vec![0u8; PREFETCH_BLOCK];
+        for pos in (0..end).step_by(PREFETCH_BLOCK) {
+            // Eviction after the snapshot can only cost another read.
+            // SQLite still validates every page with quick_check.
+            if resident[pos / PREFETCH_BLOCK] {
+                continue;
+            }
             let n = buf.len().min(end - pos);
             if read(pos as i64, &mut buf[..n]).is_none() {
                 return;
@@ -2040,7 +2073,7 @@ mod startup_tests {
                 prefetch_cold_pages(
                     len,
                     open,
-                    |_| panic!("unexpected hint"),
+                    |_, _| panic!("unexpected hint"),
                     |_, _| panic!("unexpected read"),
                 );
             }
@@ -2049,7 +2082,7 @@ mod startup_tests {
         prefetch_cold_pages(
             i64::MAX,
             Duration::from_micros(1999),
-            |_| panic!("unexpected hint"),
+            |_, _| panic!("unexpected hint"),
             |offset, buf| {
                 assert_eq!(buf.len(), 4096);
                 assert_eq!(offset, 256 * 1024 + probes * 1024 * 1024);
@@ -2068,7 +2101,7 @@ mod startup_tests {
             prefetch_cold_pages(
                 len,
                 Duration::ZERO,
-                |end| assert_eq!(end as i64, len.min(32 * 1024 * 1024)),
+                |end, _| assert_eq!(end as i64, len.min(32 * 1024 * 1024)),
                 |offset, buf| {
                     if sampled {
                         assert_eq!(offset, next);
@@ -2087,7 +2120,7 @@ mod startup_tests {
             prefetch_cold_pages(
                 i64::MAX,
                 Duration::ZERO,
-                |_| assert_ne!(fail_at, 1),
+                |_, _| assert_ne!(fail_at, 1),
                 |_, _| {
                     calls += 1;
                     (calls != fail_at).then_some(Duration::from_millis(1))
@@ -2095,6 +2128,46 @@ mod startup_tests {
             );
             assert_eq!(calls, fail_at);
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn prefetch_skips_only_fully_resident_blocks_and_reads_the_tail() {
+        for page_size in [4096, 16384] {
+            let pages = PREFETCH_BLOCK / page_size;
+            let mut flags = vec![0x03; pages * 3];
+            flags[2 * pages - 1] = 0x02; // Last page of block two is missing.
+            let end = 3 * PREFETCH_BLOCK + 4096;
+            let mut reads = Vec::new();
+            prefetch_cold_pages(
+                end as i64,
+                Duration::from_millis(2),
+                |_, resident| mark_resident_blocks(resident, &flags, pages),
+                |offset, buf| {
+                    reads.push((offset as usize, buf.len()));
+                    Some(Duration::ZERO)
+                },
+            );
+            assert_eq!(
+                reads,
+                [(PREFETCH_BLOCK, PREFETCH_BLOCK), (3 * PREFETCH_BLOCK, 4096)]
+            );
+        }
+    }
+
+    #[test]
+    fn prefetch_reads_the_last_uncovered_block_at_the_limit() {
+        let mut reads = Vec::new();
+        prefetch_cold_pages(
+            i64::MAX,
+            Duration::from_millis(2),
+            |end, resident| resident[..(end - 4096) / PREFETCH_BLOCK].fill(true),
+            |offset, buf| {
+                reads.push((offset as usize, buf.len()));
+                Some(Duration::ZERO)
+            },
+        );
+        assert_eq!(reads, [(PREFETCH_LIMIT - PREFETCH_BLOCK, PREFETCH_BLOCK)]);
     }
 
     #[test]
@@ -2106,7 +2179,7 @@ mod startup_tests {
             prefetch_cold_pages(
                 len,
                 Duration::from_millis(2),
-                |bytes| hinted = Some(bytes as i64),
+                |bytes, _| hinted = Some(bytes as i64),
                 |offset, buf| {
                     assert_eq!(offset, next);
                     assert_eq!(buf.len() as i64, (end - next).min(128 * 1024));
@@ -2121,7 +2194,7 @@ mod startup_tests {
         prefetch_cold_pages(
             i64::MAX,
             Duration::from_secs(1),
-            |_| {},
+            |_, _| {},
             |offset, _| {
                 assert_eq!(offset, 0);
                 calls += 1;
@@ -2138,7 +2211,7 @@ mod startup_tests {
         prefetch_cold_pages(
             3 * 1024 * 1024,
             Duration::ZERO,
-            |bytes| hinted = Some(bytes),
+            |bytes, _| hinted = Some(bytes),
             |offset, _| {
                 offsets.push(offset);
                 match offsets.len() {
@@ -2163,7 +2236,7 @@ mod startup_tests {
                 .conn()
                 .execute_batch(
                     "CREATE TABLE payload(data BLOB);
-                 INSERT INTO payload VALUES(zeroblob(1048576));",
+                 INSERT INTO payload VALUES(zeroblob(4194304));",
                 )
                 .unwrap();
         }
@@ -2183,7 +2256,7 @@ mod startup_tests {
             let len: i64 = conn
                 .query_row("SELECT length(data) FROM payload", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(len, 1048576);
+            assert_eq!(len, 4194304);
         }
     }
 

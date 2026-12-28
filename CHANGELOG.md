@@ -22,6 +22,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** After the synchronous SQLite integrity gate succeeds, Lumen reuses that validated connection for schema setup instead of reopening the index. Startup also skips the OCR preference query when the persisted index value already matches the settings file, while still applying a changed preference before background workers start.
   **简** SQLite 完整性同步检查通过后，Lumen 会复用已经验证的连接完成架构初始化，不再重复打开索引。若索引中保存的 OCR 偏好已与设置文件一致，启动时也会跳过重复查询，但在后台任务启动前仍会应用发生变化的偏好。
   **繁** SQLite 完整性同步檢查通過後，Lumen 會重用已驗證的連線完成結構初始化，不再重複開啟索引。若索引中儲存的 OCR 偏好已與設定檔一致，啟動時也會略過重複查詢，但在背景工作開始前仍會套用已變更的偏好。
+  **EN** On macOS and Linux, cold startup can skip redundant read-ahead for fully cached blocks in indexes of 4 MiB or more. SQLite still runs the full integrity check.
+  **简** 在 macOS 和 Linux 上，冷启动时若索引至少为 4 MiB，已全部驻留内存的块可跳过重复预读。SQLite 仍执行完整性检查。
+  **繁** 在 macOS 和 Linux 上，冷啟動時若索引至少為 4 MiB，已全部駐留記憶體的區塊可略過重複預讀。SQLite 仍執行完整性檢查。
 
 - **Settings sync / 设置同步 / 設定同步**
   **EN** The main window loads saved searches and custom collections at startup, then reuses unchanged settings during status updates. Saving a preference no longer copies either list. The quick panel still requests only the settings it uses.
