@@ -98,6 +98,66 @@ fn stats(index: &Index) -> Stats {
 }
 
 #[test]
+fn summary_prefixes_follow_the_current_text_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("prefixes.db")).unwrap();
+    index.conn().execute_batch(&format!(
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1024)
+         INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+         SELECT i,'/'||i,'other.pdf','/','pdf',{},i,i,1,1,1,1 FROM ids",
+        Kind::Pdf.as_i64()
+    )).unwrap();
+    let check = |invoices, contracts| {
+        index.set_content_search(true);
+        let expected = pages(&index);
+        assert_eq!((expected[0].1, expected[1].1), (invoices, contracts));
+        assert_eq!(stats(&index), expected);
+        assert_eq!(stats(&index), expected, "cached summaries");
+        index.set_content_search(false);
+        assert_eq!(stats(&index), pages(&index));
+        assert!(stats(&index).iter().all(|stat| stat.1 == 0));
+    };
+    check(0, 0);
+    // The unbounded details query always uses the original prefix expression.
+    // Exercise missing, single, overlapping and broad prefixes across writes.
+    for (i, (body, invoices, contracts)) in [
+        ("invoice missing number", 0, 0),
+        ("invoice number this agreements", 1, 1),
+        ("invoice numbers this agreement", 2, 2),
+        ("INVOICE NUMBER2 invoice numbers", 3, 2),
+        ("invoice numbered", 4, 2),
+        ("invoice numbering", 5, 2),
+        ("invoice notice this agreement東京", 6, 3),
+        ("invoice nomatch3 this separated agreement", 7, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i as i64 + 1;
+        let conn = index.conn();
+        conn.execute(
+            "INSERT INTO content(id,mtime,size,body) VALUES (?1,?1,?1,?2)",
+            (id, body),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO content_fts(rowid,toks) VALUES (?1,?2)",
+            (id, body),
+        )
+        .unwrap();
+        drop(conn);
+        check(invoices, contracts);
+    }
+    index
+        .conn()
+        .execute("DELETE FROM content WHERE id > 2", [])
+        .unwrap();
+    check(1, 1);
+    index.conn().execute("DELETE FROM content", []).unwrap();
+    check(0, 0);
+}
+
+#[test]
 fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("smart.db")).unwrap();

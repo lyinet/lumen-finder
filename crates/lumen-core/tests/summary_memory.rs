@@ -1,6 +1,7 @@
 //! Post-scan warm-up in a fresh process, excluding fixture construction.
 //! cargo test --locked --release -j 1 -p lumen-core --test summary_memory -- --ignored --nocapture --test-threads=1
 //! Set LUMEN_SUMMARY_BODY=1 for text matches on every file, including name overlaps.
+//! Use LUMEN_SUMMARY_BODY=mixed to vary the final words of matching phrases.
 
 mod common;
 use common::peak_kib;
@@ -174,7 +175,10 @@ fn timeline_rejects_invalid_totals_and_kinds_without_caching_partial_results() {
 }
 
 fn dense_text() -> bool {
-    std::env::var("LUMEN_SUMMARY_BODY").as_deref() == Ok("1")
+    matches!(
+        std::env::var("LUMEN_SUMMARY_BODY").as_deref(),
+        Ok("1" | "mixed")
+    )
 }
 
 fn seed(path: &Path, n: i64) {
@@ -209,14 +213,22 @@ fn seed(path: &Path, n: i64) {
         .collect();
     index.insert_files(&files).unwrap();
     if dense_text() {
-        index
-            .conn()
-            .execute_batch(
-                "INSERT INTO content(id,mtime,size,body)
-             SELECT id,mtime,size,'invoice number this agreement' FROM files;
-             INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;",
-            )
-            .unwrap();
+        let mixed = std::env::var("LUMEN_SUMMARY_BODY").as_deref() == Ok("mixed");
+        let conn = index.conn();
+        conn.execute(
+            "INSERT INTO content(id,mtime,size,body)
+             SELECT id,mtime,size,CASE
+                 WHEN ?1 AND id%3=1 THEN 'invoice numbers this agreements'
+                 WHEN ?1 AND id%3=2 THEN 'invoice note this agreement'
+                 ELSE 'invoice number this agreement' END FROM files",
+            [mixed],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content",
+            [],
+        )
+        .unwrap();
     }
 }
 
@@ -238,6 +250,9 @@ fn measure(n: i64) {
     // SAFETY: Read the same process-wide counter without resetting it.
     let collections_sqlite_bytes =
         unsafe { rusqlite::ffi::sqlite3_memory_highwater(0) } - sqlite_start;
+    // SAFETY: Same isolated process. Include any retained schema and page caches.
+    let collections_sqlite_retained =
+        unsafe { rusqlite::ffi::sqlite3_memory_used() } - sqlite_start;
     // Sample the process high-water mark on either side of the timeline.
     // Exclude the sampling itself from the warm-up time.
     let before_kib = peak_kib();
@@ -280,7 +295,7 @@ fn measure(n: i64) {
     println!(
         "rows={n} body={body} overview_us={overview_us} collections_us={collections_us} timeline_us={timeline_us} \
          warmup_us={elapsed_us} collections_sqlite_bytes={collections_sqlite_bytes} \
-         before_kib={before_kib} peak_kib={peak}"
+         collections_sqlite_retained={collections_sqlite_retained} before_kib={before_kib} peak_kib={peak}"
     );
 }
 

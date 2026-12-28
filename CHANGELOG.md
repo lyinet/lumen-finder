@@ -107,6 +107,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Smart collection memory / 智能合集内存 / 智慧型合集記憶體**
+  **EN** Smart collections reuse identical filename searches. On large indexes, counts use exact matches for short lists of English word endings to reduce peak memory while still finding words such as “numbers” for “number”.
+  **简** 智能合集会复用相同的文件名候选查询。在大型索引中，如果英文词尾变化较少，统计时会逐个匹配这些词形，降低内存峰值。搜索“number”仍能找到“numbers”。
+  **繁** 智慧型合集會重用相同的檔名候選查詢。在大型索引中，如果英文詞尾變化較少，統計時會逐一比對這些詞形，降低記憶體峰值。搜尋「number」仍能找到「numbers」。
+
 - **Ranked search pages / 排名分页 / 排名分頁**
   **EN** Lumen can now reuse up to 32 pages of ranked file IDs during a scroll while retaining up to 16 recent result pages. Even when long paths make a page too large to cache, Lumen can keep its ranking and load file details and snippets as you browse. Index updates invalidate the ranking.
   **简** 连续翻页时，Lumen 现在最多可复用 32 页已排序的文件 ID，同时保留最近 16 个结果页。即使文件路径过长，整页无法缓存，也能保留排名，按需读取详情和正文片段。索引更新后排名失效。

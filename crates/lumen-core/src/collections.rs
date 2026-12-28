@@ -5,7 +5,7 @@
 use crate::index::{FileRecord, Index};
 use crate::kind::Kind;
 use anyhow::Result;
-use rusqlite::{types::Value, Connection};
+use rusqlite::{types::Value, Connection, Statement};
 use serde::Serialize;
 
 pub struct Rule {
@@ -60,11 +60,57 @@ pub struct CollectionStat {
     pub latest: i64,
 }
 
+// FTS5 builds a combined posting list for prefix matches. Look up a
+// bounded number of completions on the same snapshot as the summary.
+// The instance view can seek to one occurrence without counting them all.
+fn summary_vocab(conn: &Connection) -> rusqlite::Result<Statement<'_>> {
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS temp.collection_terms
+         USING fts5vocab(main, content_fts, 'instance')",
+    )?;
+    conn.prepare("SELECT term FROM temp.collection_terms WHERE term >= ?1 ORDER BY term LIMIT 1")
+}
+
+// Only expand simple English phrases. Keep the original MATCH expression
+// for broad prefixes, tokens we cannot quote verbatim, or lookup failures.
+fn exact_phrases(stmt: &mut Statement<'_>, phrase: &str) -> Option<Vec<String>> {
+    // Bound both the number of new FTS cursors and the generated query size.
+    const MAX_TERMS: usize = 4;
+    const MAX_BYTES: usize = 64;
+    let (head, prefix) = phrase.rsplit_once(' ')?;
+    if !phrase.bytes().all(|b| b.is_ascii_lowercase() || b == b' ') || prefix.is_empty() {
+        return None;
+    }
+    let mut lower = prefix.to_owned();
+    let mut terms = Vec::new();
+    loop {
+        let mut rows = stmt.query([&lower]).ok()?;
+        let Some(row) = rows.next().ok()? else { break };
+        let token = row.get_ref(0).ok()?.as_str().ok()?;
+        if !token.starts_with(prefix) {
+            break;
+        }
+        if terms.len() == MAX_TERMS
+            || token.len() > MAX_BYTES
+            || !token.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        terms.push(format!("\"{head} {token}\""));
+        // unicode61 never emits NUL. Seek past every occurrence of this
+        // token while still visiting longer words with the same prefix.
+        lower.clear();
+        lower.push_str(token);
+        lower.push('\u{1}');
+    }
+    Some(terms)
+}
+
 impl Rule {
     // A LIKE match must contain each literal run. Use one run per pattern
     // as a candidate, then let LIKE check prefixes, wildcards and case.
     fn name_sources(&self, args: &mut Vec<Value>) -> Vec<String> {
-        let mut long = Vec::new();
+        let mut long: Vec<String> = Vec::new();
         let mut short = Vec::new();
         let mut sources = Vec::new();
         for pattern in self.names {
@@ -92,7 +138,11 @@ impl Rule {
             } else {
                 quote(literal)
             };
-            terms.push(term);
+            // Both name indexes fold ASCII case. Screenshot% and Screen Shot%
+            // probe the same trigrams but still need separate LIKE checks.
+            if !terms.iter().any(|other| other.eq_ignore_ascii_case(&term)) {
+                terms.push(term);
+            }
         }
         for (table, terms) in [("files_fts", long), ("files_cjk", short)] {
             if !terms.is_empty() {
@@ -114,17 +164,23 @@ impl Rule {
         )
     }
 
-    fn content_match(&self, enabled: bool) -> Option<String> {
+    fn content_match(
+        &self,
+        enabled: bool,
+        mut vocab: Option<&mut Statement<'_>>,
+    ) -> Option<String> {
         if !enabled {
             return None;
         }
-        let expr = self
-            .phrases
-            .iter()
-            .filter_map(|p| crate::cjk::match_expr(p))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        (!expr.is_empty()).then_some(expr)
+        let mut terms = Vec::new();
+        for phrase in self.phrases {
+            if let Some(exact) = vocab.as_deref_mut().and_then(|s| exact_phrases(s, phrase)) {
+                terms.extend(exact);
+            } else if let Some(expr) = crate::cjk::match_expr(phrase) {
+                terms.push(expr);
+            }
+        }
+        (!terms.is_empty()).then(|| terms.join(" OR "))
     }
 
     fn kind_filter(&self) -> String {
@@ -252,15 +308,25 @@ impl Index {
             }
             // Avoid FTS setup on small indexes. A pending or legacy CJK
             // index can miss short names, so keep the literal scan there.
-            let indexed = total >= 1024 && crate::index::cjk_ready(conn)?;
+            let large = total >= 1024;
+            let indexed = large && crate::index::cjk_ready(conn)?;
             let mut out = Vec::with_capacity(RULES.len());
+            // A contentless FTS table still exposes rowids. Avoid opening
+            // matching cursors and a vocabulary on an empty text index.
+            let content = content
+                && (!large || conn.prepare("SELECT 1 FROM content_fts LIMIT 1")?.exists([])?);
+            let mut vocab = if content && large {
+                summary_vocab(conn).ok()
+            } else {
+                None
+            };
             for r in RULES {
                 let candidates: i64 = r.kinds.iter().map(|&k| counts[k as usize]).sum();
                 if candidates == 0 {
                     out.push(CollectionStat { id: r.id, files: 0, bytes: 0, latest: 0 });
                     continue;
                 }
-                let body = r.content_match(content);
+                let body = r.content_match(content, vocab.as_mut());
                 let mut args = Vec::new();
                 let from = if candidates <= total / 10 {
                     "files f".to_owned()
@@ -290,7 +356,7 @@ impl Index {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let body = r.content_match(self.content_search_enabled());
+        let body = r.content_match(self.content_search_enabled(), None);
         let mut args = Vec::new();
         // Keep the readiness check and both name indexes in the same snapshot.
         let mut guard = self.conn();
