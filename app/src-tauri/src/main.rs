@@ -8,7 +8,7 @@
 
 mod settings;
 mod tasks;
-use settings::{Settings, SnapshotConfig, SnapshotView};
+use settings::{RunningConfig, Settings, SettingsEdit, SnapshotConfig, SnapshotView};
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
@@ -37,7 +37,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 struct AppState {
     index: Arc<Index>,
-    config: Mutex<Config>,
+    config: Mutex<RunningConfig>,
     system_language: UiLanguage,
     config_path: PathBuf,
     tasks: Mutex<Tasks>,
@@ -71,7 +71,9 @@ fn err(e: impl std::fmt::Display) -> String {
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     status: IndexStatus,
-    config: SnapshotConfig,
+    config: Option<SnapshotConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings_revision: Option<u64>,
     system_language: UiLanguage,
     tasks: Tasks,
     scanning: bool,
@@ -154,14 +156,17 @@ fn snapshot(
     window: tauri::Window,
     state: State<AppState>,
     view: Option<SnapshotView>,
+    known_settings: Option<u64>,
 ) -> Res<Snapshot> {
     // A newer event can supersede this copy while the database is queried.
     let tasks = state.tasks.lock().unwrap().clone();
     let (status, semantic_files) = state.index.snapshot_status().map_err(err)?;
+    let (config, settings_revision) = state.config.lock().unwrap().snapshot(view, known_settings);
     Ok(Snapshot {
         first_run: status.generation == 0,
         status,
-        config: SnapshotConfig::new(&state.config.lock().unwrap(), view),
+        config,
+        settings_revision,
         system_language: state.system_language,
         scanning: tasks.scan.active(),
         home: lumen_home(),
@@ -438,22 +443,10 @@ fn restart_watcher(app: &AppHandle) {
     change_tasks(app, |tasks| tasks.watch_failed = slot.is_none());
 }
 
-// Each edit returns only the fields its caller needs. Publish the full
-// candidate and release the reply only after the save succeeds.
-fn save_config<R>(state: &AppState, edit: impl FnOnce(&mut Config) -> R) -> Res<R> {
+fn save_settings(state: &AppState, edit: SettingsEdit) -> Res<Settings> {
     let mut running = state.config.lock().unwrap();
-    let mut cfg = running.clone();
-    let reply = edit(&mut cfg);
-    cfg.save(&state.config_path).map_err(err)?;
-    *running = cfg;
-    Ok(reply)
-}
-
-fn save_settings(state: &AppState, edit: impl FnOnce(&mut Config)) -> Res<Settings> {
-    save_config(state, |cfg| {
-        edit(cfg);
-        Settings::from(&*cfg)
-    })
+    running.apply(&state.config_path, edit)?;
+    Ok(running.settings())
 }
 
 #[tauri::command(async)]
@@ -467,16 +460,14 @@ fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: O
     }
     roots.sort();
     roots.dedup();
-    let cfg = save_settings(&state, |cfg| {
-        cfg.roots = roots;
-        if !cfg.roots.is_empty() {
-            cfg.scope_needs_review = false;
-        }
-        if only == Some(true) {
-            cfg.include_icloud = false;
-            cfg.include_cloud_storage = false;
-            cfg.include_external = false;
-        }
+    let disable_others = (only == Some(true)).then_some(false);
+    let cfg = save_settings(&state, SettingsEdit {
+        roots: Some(roots),
+        scope_needs_review: Some(false),
+        include_icloud: disable_others,
+        include_cloud_storage: disable_others,
+        include_external: disable_others,
+        ..Default::default()
     })?;
     schedule(&app, Job::Scan, true, true);
     Ok(cfg)
@@ -490,25 +481,32 @@ fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> R
     }
     paths.sort();
     paths.dedup();
-    let cfg = save_settings(&state, |cfg| cfg.excluded_paths = paths)?;
+    let cfg = save_settings(&state, SettingsEdit {
+        excluded_paths: Some(paths),
+        ..Default::default()
+    })?;
     schedule(&app, Job::Scan, true, true);
     Ok(cfg)
 }
 
 #[tauri::command(async)]
 fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<Settings> {
+    // Keep the first occurrence and its spelling, including dot-prefixed folders.
+    let mut seen = std::collections::HashSet::with_capacity(names.len());
     let mut normalized = Vec::with_capacity(names.len());
-    for name in names {
-        let name = name.trim().to_string();
-        if normalize_excluded_name(&name).is_none() {
+    for name in &names {
+        let name = name.trim();
+        if !seen.insert(name) {
+            continue;
+        }
+        if normalize_excluded_name(name).is_none() {
             return Err("invalid_exclusion".into());
         }
-        if !normalized.contains(&name) {
-            normalized.push(name);
-        }
+        normalized.push(name.to_owned());
     }
-    let cfg = save_settings(&state, |cfg| {
-        cfg.excluded_names = normalized;
+    let cfg = save_settings(&state, SettingsEdit {
+        excluded_names: Some(normalized),
+        ..Default::default()
     })?;
     schedule(&app, Job::Scan, true, true);
     Ok(cfg)
@@ -520,8 +518,7 @@ fn set_paused(app: AppHandle, state: State<AppState>, on: bool) -> Res<Option<Ho
         .config
         .lock()
         .unwrap()
-        .save_background_paused(&state.config_path, on)
-        .map_err(err)?;
+        .save_paused(&state.config_path, on)?;
     pace::set_paused(on);
     let h = pace::hold();
     let _ = app.emit("pace://hold", h);
@@ -650,14 +647,17 @@ fn save_saved_search(
     search.query = query;
     search.kinds = kinds;
     search.sort = sort;
-    let searches = save_config(&state, |cfg| {
-        if let Some(old) = cfg.saved_searches.iter_mut().find(|old| old.id == search.id) {
-            *old = search;
-        } else {
-            cfg.saved_searches.push(search);
-        }
-        cfg.saved_searches.clone()
-    })?;
+    let searches = state.config.lock().unwrap().save_presets(
+        &state.config_path,
+        |cfg| &mut cfg.saved_searches,
+        |items| {
+            if let Some(old) = items.iter_mut().find(|old| old.id == search.id) {
+                *old = search;
+            } else {
+                items.push(search);
+            }
+        },
+    )?;
     changed_presets(&app, &window, "saved_searches");
     Ok(searches)
 }
@@ -670,10 +670,11 @@ fn delete_saved_search(
     id: String,
 ) -> Res<Vec<SavedSearch>> {
     let id = id.trim().to_string();
-    let searches = save_config(&state, |cfg| {
-        cfg.saved_searches.retain(|search| search.id != id);
-        cfg.saved_searches.clone()
-    })?;
+    let searches = state.config.lock().unwrap().save_presets(
+        &state.config_path,
+        |cfg| &mut cfg.saved_searches,
+        |items| items.retain(|search| search.id != id),
+    )?;
     changed_presets(&app, &window, "saved_searches");
     Ok(searches)
 }
@@ -700,14 +701,17 @@ fn save_user_collection(
     // presets remain supported as saved searches, while a collection must
     // stay countable and browsable across every index refresh.
     collection.semantic = false;
-    let collections = save_config(&state, |cfg| {
-        if let Some(old) = cfg.user_collections.iter_mut().find(|old| old.id == collection.id) {
-            *old = collection;
-        } else {
-            cfg.user_collections.push(collection);
-        }
-        cfg.user_collections.clone()
-    })?;
+    let collections = state.config.lock().unwrap().save_presets(
+        &state.config_path,
+        |cfg| &mut cfg.user_collections,
+        |items| {
+            if let Some(old) = items.iter_mut().find(|old| old.id == collection.id) {
+                *old = collection;
+            } else {
+                items.push(collection);
+            }
+        },
+    )?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }
@@ -720,10 +724,11 @@ fn delete_user_collection(
     id: String,
 ) -> Res<Vec<UserCollection>> {
     let id = id.trim().to_string();
-    let collections = save_config(&state, |cfg| {
-        cfg.user_collections.retain(|collection| collection.id != id);
-        cfg.user_collections.clone()
-    })?;
+    let collections = state.config.lock().unwrap().save_presets(
+        &state.config_path,
+        |cfg| &mut cfg.user_collections,
+        |items| items.retain(|collection| collection.id != id),
+    )?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }
@@ -913,58 +918,33 @@ fn set_options(
     include_cloud_storage: Option<bool>,
     pause_on_battery: Option<bool>,
 ) -> Res<Settings> {
-    // The changes go to a copy, which becomes the running settings only once
-    // it is saved (v0.9). Before, a failed save turned the switch back in the
-    // UI while the running settings kept the new value, and the next
-    // successful save wrote it to disk anyway. The lock is held throughout,
-    // so two changes at once cannot save over each other.
     let (settings, previous) = {
         let mut running = state.config.lock().unwrap();
-        let mut cfg = running.clone();
-        if cfg.scope_needs_review
+        if running.scope_needs_review
             && [content_search, ocr, semantic, include_external, include_icloud, include_cloud_storage].contains(&Some(true))
         {
             return Err("scope_needs_review".into());
         }
-        if let Some(v) = content_search {
-            cfg.content_search = v;
-        }
-        if let Some(v) = include_external {
-            cfg.include_external = v;
-        }
-        if let Some(v) = ocr {
-            cfg.ocr = v;
-        }
-        if let Some(v) = quick_panel {
-            cfg.quick_panel = v;
-        }
-        if let Some(v) = launch_at_login {
-            cfg.launch_at_login = v;
-        }
-        if let Some(v) = &theme {
-            if !matches!(v.as_str(), "auto" | "light" | "dark") {
+        if let Some(value) = &theme {
+            if !matches!(value.as_str(), "auto" | "light" | "dark") {
                 return Err("invalid_theme".into());
             }
-            cfg.theme = v.clone();
         }
-        if let Some(v) = language {
-            cfg.language = v;
-        }
-        if let Some(v) = auto_update {
-            cfg.auto_update = v;
-        }
-        if let Some(v) = include_icloud {
-            cfg.include_icloud = v;
-        }
-        if let Some(v) = include_cloud_storage {
-            cfg.include_cloud_storage = v;
-        }
-        if let Some(v) = pause_on_battery {
-            cfg.pause_on_battery = v;
-        }
-        if let Some(v) = semantic {
-            cfg.semantic = v;
-        }
+        let edit = SettingsEdit {
+            content_search,
+            include_external,
+            ocr,
+            quick_panel,
+            launch_at_login,
+            theme: theme.clone(),
+            language,
+            auto_update,
+            semantic,
+            include_icloud,
+            include_cloud_storage,
+            pause_on_battery,
+            ..Default::default()
+        };
         // Launch at login is set before saving, so a refusal from macOS saves
         // nothing; it is set back if the save then fails.
         let login_before = match launch_at_login {
@@ -976,30 +956,25 @@ fn set_options(
             }
             None => None,
         };
-        if let Err(e) = cfg.save(&state.config_path) {
+        let previous = running.apply(&state.config_path, edit).inspect_err(|_| {
             if let Some(before) = login_before {
                 let al = app.autolaunch();
                 if let Err(e) = if before { al.enable() } else { al.disable() } {
                     log::warn!("could not set launch at login back: {e}");
                 }
             }
-            return Err(err(e));
-        }
-        if cfg.content_search != running.content_search {
-            state.index.set_content_search(cfg.content_search);
+        })?;
+        if previous.content_search.is_some_and(|old| old != running.content_search) {
+            state.index.set_content_search(running.content_search);
             change_tasks(&app, |tasks| {
-                if !cfg.content_search {
+                if !running.content_search {
                     tasks.content.stop();
                 }
                 tasks.semantic.stop();
             });
-            let _ = app.emit("app://content-search", cfg.content_search);
+            let _ = app.emit("app://content-search", running.content_search);
         }
-        // Keep the exact settings we replaced for rollback, without taking a
-        // second lock or copying both preset lists into another snapshot.
-        let settings = Settings::from(&cfg);
-        let previous = std::mem::replace(&mut *running, cfg);
-        (settings, previous)
+        (running.settings(), previous)
     };
     // Saved: now the changes take effect.
     if let Some(v) = ocr {
@@ -1008,7 +983,7 @@ fn set_options(
             tasks.semantic.stop();
         });
         if let Err(e) = state.index.set_ocr_enabled(v) {
-            if let Err(rollback) = save_config(&state, |cfg| *cfg = previous) {
+            if let Err(rollback) = state.config.lock().unwrap().apply(&state.config_path, previous) {
                 log::error!("could not roll back OCR preference after index failure: {rollback}");
             }
             return Err(err(e));
@@ -1024,8 +999,10 @@ fn set_options(
         if !v {
             change_tasks(&app, |tasks| tasks.semantic.stop());
             if let Err(e) = lumen_core::semantic::clear_vectors(&state.index) {
-                use_semantic(previous.semantic);
-                if let Err(rollback) = save_config(&state, |cfg| *cfg = previous) {
+                if let Some(enabled) = previous.semantic {
+                    use_semantic(enabled);
+                }
+                if let Err(rollback) = state.config.lock().unwrap().apply(&state.config_path, previous) {
                     log::error!("could not roll back semantic preference after vector cleanup failure: {rollback}");
                 }
                 return Err(err(e));
@@ -1198,8 +1175,9 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Set
     let new: Shortcut = hotkey.parse().map_err(|_| "invalid".to_string())?;
     let mut running = state.config.lock().unwrap();
     let gs = app.global_shortcut();
+    let previous = running.hotkey.parse::<Shortcut>();
     let restore = || {
-        if let Ok(o) = running.hotkey.parse::<Shortcut>() {
+        if let Ok(o) = previous {
             let _ = gs.register(o);
         }
     };
@@ -1208,15 +1186,13 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Set
         restore();
         return Err("taken".into());
     }
-    let mut cfg = running.clone();
-    cfg.hotkey = hotkey;
-    if let Err(e) = cfg.save(&state.config_path) {
+    let edit = SettingsEdit { hotkey: Some(hotkey), ..Default::default() };
+    if let Err(e) = running.apply(&state.config_path, edit) {
         let _ = gs.unregister_all();
         restore();
-        return Err(err(e));
+        return Err(e);
     }
-    *running = cfg;
-    Ok(Settings::from(&*running))
+    Ok(running.settings())
 }
 
 /// Serialize verification and Trash moves across all windows. The webview
@@ -1626,7 +1602,7 @@ fn main() {
                 .unwrap_or_default();
             app.manage(AppState {
                 index,
-                config: Mutex::new(config),
+                config: Mutex::new(RunningConfig::new(config)),
                 system_language: UiLanguage::from_locale(&locale),
                 config_path,
                 tasks: Mutex::new(Tasks::default()),

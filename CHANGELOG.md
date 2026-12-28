@@ -23,10 +23,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** SQLite 完整性同步检查通过后，Lumen 会复用已经验证的连接完成架构初始化，不再重复打开索引。若索引中保存的 OCR 偏好已与设置文件一致，启动时也会跳过重复查询，但在后台任务启动前仍会应用发生变化的偏好。
   **繁** SQLite 完整性同步檢查通過後，Lumen 會重用已驗證的連線完成結構初始化，不再重複開啟索引。若索引中儲存的 OCR 偏好已與設定檔一致，啟動時也會略過重複查詢，但在背景工作開始前仍會套用已變更的偏好。
 
-- **Settings sync**
-  **EN** The quick panel requests only the preferences it uses. The main window still loads saved searches and custom collections at startup, then skips both lists when refreshing status or saving settings.
-  **简** 快捷面板只请求所需的偏好设置。主窗口启动时仍会加载已保存搜索和自定义合集，之后刷新状态或保存设置时不再重复传输这两份列表。
-  **繁** 快速搜尋面板只要求所需的偏好設定。主視窗啟動時仍會載入已儲存的搜尋和自訂合集，之後重新整理狀態或儲存設定時不再重複傳輸這兩份清單。
+- **Settings sync / 设置同步 / 設定同步**
+  **EN** The main window loads saved searches and custom collections at startup, then reuses unchanged settings during status updates. Saving a preference no longer copies either list. The quick panel still requests only the settings it uses.
+  **简** 主窗口启动时加载已保存搜索和自定义合集，刷新状态时复用未变的设置。保存偏好设置时不再复制这两份列表。快捷面板仍只请求所需的设置。
+  **繁** 主視窗啟動時載入已儲存的搜尋和自訂合集，重新整理狀態時沿用未變更的設定。儲存偏好設定時不再複製這兩份清單。快速搜尋面板仍只要求所需的設定。
 
 - **Smart collection pages / 智能合集详情页 / 智慧型合集詳細頁面**
   **EN** The first page of a built-in collection opens faster on large indexes with a mix of file types or many matching names. Files with the same modification time now appear in a consistent order by type and file ID across pages.
