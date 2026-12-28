@@ -103,9 +103,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 在複製 ASCII 正文時合併空白，直接將常見重音符號與拉丁字母合成。遇到複雜序列時，從最後一個仍可能變化的字元開始做 Unicode 正規化。仍在合成字元、合併空白後以 12 萬個字元為上限。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
-  **EN** Holding an arrow key moves the selection without rereading the query or caret position. Only the previous and next rows change. Background indexing progress now leaves Quick Search results and keyboard focus in place. Recent files, collections, timeline pages and duplicate groups now share one date formatter per batch, just like search results.
-  **简** 长按上下方向键时只更新新旧两行，跳过重复读取查询文本和光标位置。后台索引进度更新时，快捷面板保留已有结果和键盘焦点。最近文件、合集、时间线和重复文件列表也像搜索结果一样，每批共用一个日期格式化器。
-  **繁** 長按上下方向鍵時只更新新舊兩列，略過重複讀取查詢文字和游標位置。背景索引進度更新時，快捷面板保留現有結果和鍵盤焦點。最近檔案、合集、時間軸和重複檔案清單也和搜尋結果一樣，每批共用一個日期格式化器。
+  **EN** Arrow keys and Ctrl+N/P now update just the two adjacent results without reading the query or caret position. At the first or last row, the main window skips redundant marker updates and still loads more results when needed. Background indexing leaves Quick Search results and focus in place. Recent files, collections, timeline pages and duplicate groups share one date formatter per batch.
+  **简** 使用上下方向键或 Ctrl+N/P 移动时，只更新相邻两行，无需读取查询文本或光标位置。在首行或末行继续按键时，主窗口跳过重复的指示条更新，仍会按需加载下一页。后台索引时，快捷面板保留已有结果和焦点。最近文件、合集、时间线和重复文件列表每批共用一个日期格式化器。
+  **繁** 使用上下方向鍵或 Ctrl+N/P 移動時，只更新相鄰兩列，無須讀取查詢文字或游標位置。在首列或末列繼續按鍵時，主視窗略過重複的指示條更新，仍會視需要載入下一頁。背景索引時，快捷面板保留現有結果和焦點。最近檔案、合集、時間軸和重複檔案清單每批共用一個日期格式化器。
 
 - **Settings and preferences / 设置与偏好 / 設定與偏好**
   **EN** Lumen now saves compact JSON and skips rewriting an identical settings file. Reading existing settings avoids rebuilding the default folder list and exclusion rules when the file already contains them. Older settings remain readable. Changes still use a synced temporary file and atomic replacement.

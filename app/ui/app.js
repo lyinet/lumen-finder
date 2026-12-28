@@ -184,13 +184,13 @@ function bindRows(container, getList) {
   container.addEventListener('dblclick', e => { const r = e.target.closest('.row'); if (r) act('open', r.dataset.path, r.classList.contains('offline')) })
   container.addEventListener('focusin', e => {
     const r = e.target.closest('.row'); if (!r || !container.contains(r)) return
-    if (container.classList.contains('results') && state.sel !== Number(r.dataset.i)) {
-      state.sel = Number(r.dataset.i); moveSel(false)
-    }
+    if (!container.classList.contains('results')) return
+    const index = Number(r.dataset.i)
+    if (state.sel !== index) moveSel(index, false)
   })
   container.addEventListener('click', e => {
     const r = e.target.closest('.row'); if (!r || !container.classList.contains('results')) return
-    state.sel = Number(r.dataset.i); moveSel()
+    moveSel(Number(r.dataset.i))
   })
   container.addEventListener('contextmenu', e => {
     const r = e.target.closest('.row'); if (!r) return
@@ -466,8 +466,11 @@ function renderRows(from) {
   if (from) rows.insertAdjacentHTML('beforeend', html)
   else {
     rows.innerHTML = html
-    $('#sel').style.opacity = 1
-    moveSel(false)
+    // The replacement markup already sets tabIndex and aria-selected.
+    $('#q').setAttribute('aria-activedescendant', 'result-0')
+    const marker = $('#sel')
+    marker.style.opacity = 1
+    marker.style.transform = 'translateY(0%)'
   }
 }
 const EMPTY_COPY = {
@@ -516,14 +519,18 @@ function emptyHTML() {
   return `<div class="empty"><div><div class="orb"></div><div class="big">${T.empty_title}</div><div>${T.empty_sub}</div>
     <div class="tips">${tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`
 }
-function moveSel(scroll = true, input = document.getElementById('q')) {
-  const row = document.getElementById(`result-${state.sel}`)
+function moveSel(next, scroll = true, input = document.getElementById('q')) {
+  const row = document.getElementById(`result-${next}`)
   if (!row) return
+  // Reveal even a clamped selection after manual scrolling. Scroll before
+  // changing styles, and leave the marker alone on repeated boundary keys.
+  if (scroll) row.scrollIntoView({ block: 'nearest' })
+  if (next === state.sel) return
   const active = document.activeElement
-  selectOption(input, row)
+  selectOption(input, row, next - state.sel)
+  state.sel = next
   // The marker and each row share a height. Percentages avoid reading layout.
   document.getElementById('sel').style.transform = `translateY(${state.sel * 100}%)`
-  if (scroll) row.scrollIntoView({ block: 'nearest' })
   if (active !== input && active !== row && active?.closest('.row')) row.focus({ preventScroll: true })
 }
 const selected = () => state.hits[state.sel]
@@ -1388,11 +1395,16 @@ addEventListener('keydown', e => {
   if (!q) return
   const f = selected()
   const action = searchKeyAction(e, q, !!f)
-  if (action === 'next') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, 1); moveSel(true, q); if (state.sel > state.hits.length - 10 && state.more) loadMore() }
-  else if (action === 'previous') { e.preventDefault(); state.sel = moveSelection(state.sel, state.hits.length, -1); moveSel(true, q) }
-  else if (action === 'first') { e.preventDefault(); state.sel = 0; moveSel(true, q) }
-  else if (action === 'last') { e.preventDefault(); state.sel = Math.max(0, state.hits.length - 1); moveSel(true, q) }
-  else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, f.path) }
+  if (action === 'next' || action === 'previous') {
+    e.preventDefault()
+    const delta = action === 'next' ? 1 : -1
+    moveSel(moveSelection(state.sel, state.hits.length, delta), true, q)
+    // Down at the last loaded row must still request the next page.
+    if (delta > 0 && state.more && state.sel > state.hits.length - 10) loadMore()
+  } else if (action === 'first' || action === 'last') {
+    e.preventDefault()
+    moveSel(action === 'first' ? 0 : state.hits.length - 1, true, q)
+  } else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, f.path) }
   else if (action === 'preview') { e.preventDefault(); act('ql', f.path) }
   else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', f.path) }
   else if (action === 'clear-query') { e.preventDefault(); q.value = ''; q.dispatchEvent(new Event('input')) }

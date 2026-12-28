@@ -75,7 +75,7 @@ assert.notEqual(translations.en.aria_nav, translations.zh.aria_nav)
 assert.notEqual(translations.en.aria_nav, translations['zh-TW'].aria_nav)
 assert.equal(translations.en.aria_file_result('Report.pdf', '~/Documents'), 'Report.pdf, ~/Documents')
 
-// Holding an arrow should not inspect the input's text, caret or focus.
+// Movement and activation need no query text, caret or focus lookup.
 // A control in the list keeps its own arrow behavior in either window.
 for (const quick of [false, true]) {
   const input = {
@@ -85,9 +85,12 @@ for (const quick of [false, true]) {
     closest() { assert.fail('unexpected ancestor lookup') },
   }
   const row = { closest: () => null }, button = { closest: () => button }
-  for (const [key, action] of [['ArrowDown', 'next'], ['ArrowUp', 'previous']]) {
+  for (const [key, action, ctrlKey = false] of [
+    ['ArrowDown', 'next'], ['ArrowUp', 'previous'], ['Enter', 'open'], ['Tab', null],
+    ['n', 'next', true], ['N', 'next', true], ['p', 'previous', true], ['P', 'previous', true],
+  ]) {
     for (const target of [input, row, button]) {
-      assert.equal(searchKeyAction({ key, target }, input, true, quick), target === button ? null : action)
+      assert.equal(searchKeyAction({ key, target, ctrlKey }, input, true, quick), target === button ? null : action)
     }
   }
   const field = { value: '  ', selectionStart: 1, ownerDocument: {} }
@@ -131,8 +134,25 @@ for (const quick of [false, true]) {
   }
   assert.deepEqual(writes, ['a', 'a', 'c', 'c', 'b'])
   rows.delete('b')
-  selectOption(input, rows.get('a'))
+  selectOption(input, rows.get('a'), -1)
   assert.equal(input['aria-activedescendant'], 'a')
+
+  // The optional Quick Search heading precedes the first option. Adjacent
+  // movements never select it or look up the old ID. Jumps still use the ID.
+  const first = rows.get('a'), second = option('b'), last = rows.get('c')
+  rows.set('b', second)
+  first.previousElementSibling = { setAttribute() { assert.fail('heading changed') } }
+  first.nextElementSibling = second
+  second.previousElementSibling = first
+  const read = input.getAttribute
+  input.getAttribute = () => assert.fail('unexpected active descendant read')
+  selectOption(input, second, 1)
+  assert.deepEqual([first.tabIndex, second.tabIndex, input['aria-activedescendant']], [-1, 0, 'b'])
+  selectOption(input, first, -1)
+  assert.deepEqual([first.selected, second.selected, input['aria-activedescendant']], ['true', 'false', 'a'])
+  input.getAttribute = read
+  selectOption(input, last, 2)
+  assert.deepEqual([first.selected, last.selected, input['aria-activedescendant']], ['false', 'true', 'c'])
 }
 
 // Static DOM contracts that are important to VoiceOver and keyboard users.

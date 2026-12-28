@@ -47,12 +47,15 @@ export function ago(ts) {
   return ageFormatter()(ts)
 }
 
-// The combobox already identifies the old option. Keep no references to
-// nodes across list replacements, and leave all other tab stops untouched.
-export function selectOption(input, row) {
-  const previousId = input.getAttribute('aria-activedescendant')
-  if (previousId === row.id) return
-  const previous = previousId && input.ownerDocument.getElementById(previousId)
+// Both lists render contiguous options. A one-step move already identifies
+// the old row by adjacency. For jumps, resolve it from the input.
+export function selectOption(input, row, delta = 0) {
+  let previous = delta === 1 ? row.previousElementSibling : delta === -1 ? row.nextElementSibling : null
+  if (!previous) {
+    const previousId = input.getAttribute('aria-activedescendant')
+    if (previousId === row.id) return
+    previous = previousId && input.ownerDocument.getElementById(previousId)
+  }
   if (previous) {
     previous.tabIndex = -1
     previous.setAttribute('aria-selected', 'false')

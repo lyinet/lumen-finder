@@ -157,8 +157,8 @@ function setSelection(next, keyboard = true) {
   const target = document.getElementById('quick-result-' + next)
   if (!target) return
   const active = keyboard && document.activeElement
+  selectOption(q, target, next - sel)
   sel = next
-  selectOption(q, target)
   if (active && active !== q && active.closest('.qr')) target.focus({ preventScroll: true })
   if (previewError) clearPreviewError(true)
 }

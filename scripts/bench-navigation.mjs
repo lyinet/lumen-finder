@@ -1,4 +1,4 @@
-// Node 24: node --single-threaded scripts/bench-navigation.mjs [baseline/app/ui]
+// Node 24: node --single-threaded scripts/bench-navigation.mjs [baseline/app/ui] [--keys-only]
 // Exercise the real keydown handlers and list templates. The DOM stand-in
 // captures HTML and attribute writes, excluding parsing, layout, paint and IPC.
 import assert from 'node:assert/strict'
@@ -8,7 +8,9 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dirs = [new URL('../app/ui/', import.meta.url)]
-if (process.argv[2]) dirs.unshift(pathToFileURL(resolve(process.argv[2]) + '/'))
+const keysOnly = process.argv.includes('--keys-only')
+const baseline = process.argv.slice(2).find(arg => arg !== '--keys-only')
+if (baseline) dirs.unshift(pathToFileURL(resolve(baseline) + '/'))
 Date.now = () => 1800000000000
 const files = Array.from({ length: 800 }, (_, i) => {
   const parent = ['/Home/Documents', '/Volumes/A&B', '/Home/Library/CloudStorage/OneDrive-Personal/合同', '/Home/資料'][i % 4]
@@ -101,14 +103,23 @@ async function fixture(dir, quick) {
   ui.api.quickResize = async () => { resizes++ }
   const draw = () => ui.draw(0)
   const press = i => keydown({ key: i % 2 ? 'ArrowUp' : 'ArrowDown', target: input, preventDefault() {} })
+  const ctrl = i => keydown({ key: i % 2 ? 'p' : 'n', ctrlKey: true, target: input, preventDefault() {} })
+  const edge = () => keydown({ key: 'ArrowUp', repeat: true, target: input, preventDefault() {} })
   function seed(rows) {
     globalThis.document = doc
+    for (const row of doc.rows) ids.delete(row.id)
     doc.rows = rows.map((_, i) => {
       const row = new Element((quick ? 'quick-result-' : 'result-') + i)
+      row.tabIndex = i ? -1 : 0
+      row.attrs.set('aria-selected', String(!i))
       row.dataset = { i: String(i) }; row.offsetTop = i * 56
       ids.set(row.id, row)
       return row
     })
+    for (const [i, row] of doc.rows.entries()) {
+      row.previousElementSibling = doc.rows[i - 1] ?? null
+      row.nextElementSibling = doc.rows[i + 1] ?? null
+    }
     ui.seed(rows)
     draw()
     const writes = doc.rows.map(r => r.writes), replacements = list.replacements, sizes = resizes
@@ -120,6 +131,11 @@ async function fixture(dir, quick) {
       assert.equal(resizes, sizes)
     }
     press(1)
+    ctrl(0)
+    assert.equal(input.getAttribute('aria-activedescendant'), doc.rows[1].id)
+    ctrl(1)
+    edge()
+    assert.equal(input.getAttribute('aria-activedescendant'), doc.rows[0].id)
     return list.html
   }
   function progress() {
@@ -146,7 +162,7 @@ async function fixture(dir, quick) {
     ids.get('quick-empty-action').onclick()
     assert.equal(opened, 'invoice 資料')
   }
-  return { doc, input, seed, press, draw, progress, checkEmpty, recent: ui.recent }
+  return { doc, input, seed, press, ctrl, edge, draw, progress, checkEmpty, recent: ui.recent }
 }
 
 function measure(label, fixtures, iterations, run) {
@@ -166,7 +182,7 @@ function measure(label, fixtures, iterations, run) {
   const times = samples.map(a => a.toSorted((a, b) => a - b)[4])
   const wins = samples.at(-1).filter((x, i) => x < samples[0][i]).length
   const ratio = times.length === 2 ? '  ' + (times[0] / times[1]).toFixed(2) + '×  ' + wins + '/9' : ''
-  console.log(label, times.map(t => t.toFixed(2)).join(' → ') + ratio)
+  console.log(label, times.map(t => t.toFixed(3)).join(' → ') + ratio)
 }
 
 console.log('JS µs · P50 · 9 batches / 微秒 · 9 批中位数 / 微秒 · 9 批中位數')
@@ -185,7 +201,19 @@ for (const quick of [false, true]) {
     }
     seed(files.slice(0, n))
     measure(label + ' key / 按键 / 按鍵', fixtures, 4096, (f, i) => f.press(i))
-    if (n === 800) continue
+    // Finish a whole number of down/up traversals, at least 4096 keys.
+    const span = n - 1
+    measure(label + ' sweep / 往返 / 往返', fixtures, 2 * span * Math.ceil(2048 / span),
+      (f, i) => f.press(i % (2 * span) < span ? 0 : 1))
+    if (n !== 800) {
+      measure(label + ' Ctrl+N/P', fixtures, 4096, (f, i) => f.ctrl(i))
+      measure(label + ' edge / 首行长按 / 首列長按', fixtures, 4096, f => f.edge())
+    }
+    for (const { doc } of fixtures) {
+      assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0).map(r => r.id), [doc.rows[0].id])
+      assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true').map(r => r.id), [doc.rows[0].id])
+    }
+    if (n === 800 || keysOnly) continue
     if (quick) console.log('Progress list/footer/resize · 进度 列表/页脚/调高 · 進度 清單/頁尾/調高', fixtures.map(f => f.progress()).join(' → '))
     measure(label + ' HTML mixed / 混合 / 混合', fixtures, quick ? 32 : 6, f => f.draw())
     seed(files.slice(0, n).map(f => ({ ...f, mtime: Date.now() / 1000 - 600 })))
@@ -193,7 +221,7 @@ for (const quick of [false, true]) {
   }
   if (quick) {
     for (const f of fixtures) f.checkEmpty()
-  } else {
+  } else if (!keysOnly) {
     const rows = files.slice(0, 60).map(f => ({ ...f, snippet: undefined }))
     const html = fixtures.map(f => f.recent(rows))
     assert.ok(html[0].length && html[0] === html.at(-1))

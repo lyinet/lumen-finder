@@ -10,15 +10,17 @@ export function rovingTabIndex(count, selected) {
   return Array.from({ length: count }, (_, index) => index === selected ? 0 : -1)
 }
 
-// DOM adapter for both search boxes. Arrow repeats need no query text,
-// caret position or focus lookup, even when focus has moved into the list.
+// Only text editing and query-dependent commands need the input's DOM state.
 export function searchKeyAction(event, input, hasSelection, quick = false) {
-  const targetIsControl = event.target !== input && !!event.target?.closest?.('button, a, select, textarea, [contenteditable="true"]')
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') return keyboardAction(event, { targetIsControl })
+  const { key, target } = event
+  if (key !== 'Escape' && target !== input && target?.closest?.('button, a, select, textarea, [contenteditable="true"]')) return null
+  const checkFocus = key === 'Home' || key === 'End' || key === ' '
+  const checkQuery = key === 'Escape' || key === ' ' || (quick && event.metaKey && key.toLowerCase() === 'o')
   return keyboardAction(event, {
-    hasSelection, quick, targetIsControl, targetIsSearch: input.ownerDocument.activeElement === input,
-    hasQuery: quick ? !!input.value.trim() : !!input.value,
-    cursorAtStart: event.key === ' ' && input.selectionStart === 0,
+    hasSelection, quick,
+    targetIsSearch: checkFocus && input.ownerDocument.activeElement === input,
+    hasQuery: checkQuery && (quick ? !!input.value.trim() : !!input.value),
+    cursorAtStart: key === ' ' && input.selectionStart === 0,
   })
 }
 
@@ -32,8 +34,8 @@ export function keyboardAction({ key, metaKey = false, ctrlKey = false, shiftKey
   // result without stealing normal text-editing behavior.
   if (key === 'Home' && !targetIsSearch && hasSelection) return 'first'
   if (key === 'End' && !targetIsSearch && hasSelection) return 'last'
-  if (key === 'ArrowDown' || (ctrlKey && key.toLowerCase() === 'n')) return 'next'
-  if (key === 'ArrowUp' || (ctrlKey && key.toLowerCase() === 'p')) return 'previous'
+  if (key === 'ArrowDown' || (ctrlKey && (key === 'n' || key === 'N'))) return 'next'
+  if (key === 'ArrowUp' || (ctrlKey && (key === 'p' || key === 'P'))) return 'previous'
   if (key === ' ' && hasSelection && (!targetIsSearch || !hasQuery || shiftKey || cursorAtStart)) return 'preview'
   if (key === 'Enter') return hasSelection ? (metaKey ? 'reveal' : 'open') : null
   if (quick && metaKey && key.toLowerCase() === 'o') return hasQuery ? 'show-all' : null
