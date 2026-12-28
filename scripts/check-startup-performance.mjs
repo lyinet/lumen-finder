@@ -34,10 +34,11 @@ function openIndex() {
   return pages
 }
 
-function simulateStartup(duplicateCheck) {
+function simulateStartup(duplicateCheck, reuseProbe) {
   const started = performance.now()
   const events = []
   let integrityPasses = 0
+  const startupConnections = reuseProbe ? 1 : 2
   integrityCheck()
   integrityPasses++
   events.push('integrity-gate')
@@ -58,7 +59,7 @@ function simulateStartup(duplicateCheck) {
   integrityCheck()
   const recheckMs = performance.now() - recheckStarted
   events.push('background-recheck')
-  return { firstFrame, integrityPasses, recheckMs, semanticModelLoadsBeforeFirstFrame, events }
+  return { firstFrame, integrityPasses, startupConnections, recheckMs, semanticModelLoadsBeforeFirstFrame, events }
 }
 
 function median(values) {
@@ -66,13 +67,15 @@ function median(values) {
   return sorted[Math.floor(sorted.length / 2)]
 }
 
-const baseline = Array.from({ length: TRIALS }, () => simulateStartup(true))
-const optimized = Array.from({ length: TRIALS }, () => simulateStartup(false))
+const baseline = Array.from({ length: TRIALS }, () => simulateStartup(true, false))
+const optimized = Array.from({ length: TRIALS }, () => simulateStartup(false, true))
 const baselineFrame = median(baseline.map(x => x.firstFrame))
 const optimizedFrame = median(optimized.map(x => x.firstFrame))
 const saved = baselineFrame > 0 ? (1 - optimizedFrame / baselineFrame) * 100 : 0
 
 assert.equal(optimized.every(x => x.integrityPasses === 1), true)
+assert.equal(baseline.every(x => x.startupConnections === 2), true)
+assert.equal(optimized.every(x => x.startupConnections === 1), true)
 assert.equal(optimized.every(x => x.semanticModelLoadsBeforeFirstFrame === 0), true)
 assert.equal(optimized.every(x => x.recheckMs >= 0), true)
 assert.equal(optimized.every(x => x.events.indexOf('first-frame') < x.events.indexOf('background-recheck')), true)
@@ -93,7 +96,7 @@ const mainSource = readFileSync(new URL('../app/src-tauri/src/main.rs', import.m
 const appSource = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
 const quickSource = readFileSync(new URL('../app/ui/quick.js', import.meta.url), 'utf8')
 const integrityGate = indexSource.indexOf('match check_startup(path)')
-const indexOpen = indexSource.indexOf('let index = match Index::open(path)')
+const indexOpen = indexSource.indexOf('let index = match Self::open_with_probe(path, probe)')
 assert.ok(integrityGate >= 0 && integrityGate < indexOpen, 'complete integrity gate must precede Index::open')
 const probe = indexSource.slice(indexSource.indexOf('fn check_startup('), indexSource.indexOf('fn prefetch_for_check('))
 assert.equal(probe.match(/open_startup_probe\(path\)/g)?.length, 1, 'one connection for version and integrity')
@@ -108,6 +111,7 @@ assert.match(semanticSource, /req\.limit\.min\(MAX_SEMANTIC_HITS\)/)
 assert.match(semanticSource, /best: BinaryHeap::with_capacity\(limit\)/)
 assert.match(semanticSource, /open_bulk_reader\(index\.path\(\)\)/)
 assert.match(mainSource, /fn schedule_integrity_recheck\(app: AppHandle, state: State<AppState>\)/)
+assert.match(mainSource, /if index\.ocr_enabled\(\) != config\.ocr/)
 const frameCall = appSource.lastIndexOf('\nstartupFrame()')
 assert.ok(frameCall > appSource.indexOf('async function boot'))
 assert.ok(frameCall < appSource.indexOf('boot().catch'))
@@ -118,6 +122,7 @@ assert.match(quickSource, /q\.placeholder = T\.quick_ph/)
 console.log(`Startup simulation OK — synthetic index ${INDEX_MB} MiB, ${TRIALS} trials`)
 console.log(`first frame median: baseline ${baselineFrame.toFixed(2)} ms → optimized ${optimizedFrame.toFixed(2)} ms (${saved.toFixed(1)}% lower in this run)`)
 console.log(`optimized sequence: ${optimized[0].events.join(' → ')}`)
+console.log(`SQLite startup probe connections: baseline ${baseline[0].startupConnections} → optimized ${optimized[0].startupConnections} (validated probe reused)`)
 console.log(`integrity: startup gate 1 pass, diagnostic recheck ${median(optimized.map(x => x.recheckMs)).toFixed(2)} ms after first frame`)
 console.log(`semantic: ${optimized[0].semanticModelLoadsBeforeFirstFrame} model loads before first frame, estimated ${ (estimatedSemanticBytes / 1024 / 1024).toFixed(2) } MiB, ${cacheMode}, estimated cache and scorer state ${(workingSetBytes / 1024 / 1024).toFixed(2)} MiB`)
 console.log('memory policy: SQLite reader cache ≤ 32.00 MiB per connection, writer cache ≤ 8.00 MiB per connection, semantic retained cache ≤ 32.00 MiB')

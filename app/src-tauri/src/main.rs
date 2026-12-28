@@ -1605,7 +1605,12 @@ fn main() {
             };
             log::info!("index ready in {} ms (recovered: {})", startup_started.elapsed().as_millis(), recovery.is_some());
             index.set_content_search(config.content_search);
-            index.set_ocr_enabled(config.ocr)?;
+            // Index::open already read the persisted OCR preference. Avoid a
+            // second startup query when it agrees with the config file, while
+            // still applying a changed preference before workers can start.
+            if index.ocr_enabled() != config.ocr {
+                index.set_ocr_enabled(config.ocr)?;
+            }
             if !config.semantic {
                 // A crash between saving the preference and the cleanup must
                 // not leave semantic vectors in the local index while the

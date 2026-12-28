@@ -478,18 +478,21 @@ impl Index {
     /// returned unchanged, so they can never trigger a destructive fallback.
     pub fn open_or_recover(path: impl AsRef<Path>) -> Result<(Index, Option<IndexRecovery>)> {
         let path = path.as_ref();
-        if path.is_file() {
+        let probe = if path.is_file() {
             // This is the one synchronous safety gate before migrations can
-            // touch the existing cache. Close the probe before moving files.
+            // touch the existing cache. Keep the validated connection for the
+            // normal open so a cold file is not opened and replayed twice.
             match check_startup(path) {
-                Ok(None) => {}
-                Ok(Some(reason)) => return Self::recover(path, reason),
+                Ok(StartupCheck::Valid(probe)) => Some(probe),
+                Ok(StartupCheck::Recover(reason)) => return Self::recover(path, reason),
                 Err(e) if is_corrupt(&e) => return Self::recover(path, RecoveryReason::Corrupt),
                 Err(e) => return Err(e),
             }
-        }
+        } else {
+            None
+        };
 
-        let index = match Index::open(path) {
+        let index = match Self::open_with_probe(path, probe) {
             Ok(index) => index,
             Err(e) if is_corrupt(&e) && path.is_file() => {
                 return Self::recover(path, RecoveryReason::Corrupt)
@@ -671,14 +674,24 @@ impl Index {
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Index> {
-        let path = path.as_ref().to_path_buf();
+        Self::open_with_probe(path.as_ref(), None)
+    }
+
+    fn open_with_probe(path: &Path, probe: Option<StartupProbe>) -> Result<Index> {
+        let path = path.to_path_buf();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         // Read the version before applying WAL and other connection PRAGMAs.
         // A direct open of a future cache must refuse it without changing the
         // cache or its journal mode.
-        let (mut conn, version, _) = open_startup_probe(&path)?;
+        let (mut conn, version) = match probe {
+            Some(probe) => (probe.conn, probe.version),
+            None => {
+                let (conn, version, _) = open_startup_probe(&path)?;
+                (conn, version)
+            }
+        };
         if !matches!(version, 0..=SCHEMA_VERSION) {
             bail!("unsupported index schema version {version}");
         }
@@ -1150,16 +1163,29 @@ fn open_startup_probe(path: &Path) -> Result<(Connection, i64, Duration)> {
     Ok((conn, version, open_time))
 }
 
-fn check_startup(path: &Path) -> Result<Option<RecoveryReason>> {
+struct StartupProbe {
+    conn: Connection,
+    version: i64,
+}
+
+enum StartupCheck {
+    Valid(StartupProbe),
+    Recover(RecoveryReason),
+}
+
+fn check_startup(path: &Path) -> Result<StartupCheck> {
     // Reopening between these reads can force SQLite to replay a large WAL
     // twice. Check the version first, even if the schema is unreadable.
     let (mut conn, version, open_time) = open_startup_probe(path)?;
     if !matches!(version, 0..=SCHEMA_VERSION) {
-        return Ok(Some(RecoveryReason::VersionMismatch));
+        return Ok(StartupCheck::Recover(RecoveryReason::VersionMismatch));
     }
     conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
     prefetch_for_check(&mut conn, open_time);
-    Ok((!check_integrity_conn(&conn)?).then_some(RecoveryReason::Corrupt))
+    if !check_integrity_conn(&conn)? {
+        return Ok(StartupCheck::Recover(RecoveryReason::Corrupt));
+    }
+    Ok(StartupCheck::Valid(StartupProbe { conn, version }))
 }
 
 /// quick_check traverses B-trees whose pages can be scattered across a
@@ -2049,7 +2075,10 @@ mod startup_tests {
                 .unwrap();
         }
         assert_eq!(open_startup_probe(&path).unwrap().1, SCHEMA_VERSION);
-        assert_eq!(check_startup(&path).unwrap(), Some(RecoveryReason::Corrupt));
+        assert!(matches!(
+            check_startup(&path).unwrap(),
+            StartupCheck::Recover(RecoveryReason::Corrupt)
+        ));
         let (fresh, recovery) = Index::open_or_recover(&path).unwrap();
         let recovery = recovery.unwrap();
         assert_eq!(recovery.reason, RecoveryReason::Corrupt);
@@ -2234,7 +2263,10 @@ mod startup_tests {
         let before = std::fs::read(&wal).unwrap();
         assert!(!before.is_empty());
         assert_eq!(open_startup_probe(&path).unwrap().1, SCHEMA_VERSION);
-        assert_eq!(check_startup(&path).unwrap(), None);
+        assert!(matches!(
+            check_startup(&path).unwrap(),
+            StartupCheck::Valid(_)
+        ));
         assert_eq!(std::fs::read(&wal).unwrap(), before);
         let (index, recovery) = Index::open_or_recover(&path).unwrap();
         assert!(recovery.is_none());
