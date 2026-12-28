@@ -215,6 +215,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 启动时直接读取上次完成的扫描记录，省去重复统计。主窗口和快捷面板共享统计结果，索引或正文搜索设置变更后重新统计。启动统计和后台完整性复检各用独立的小型页面缓存。迁移前仍执行 SQLite 的 `PRAGMA quick_check`。重建索引时保留 OCR 设置。
   **繁** 啟動時直接讀取上次完成的掃描記錄，省去重複統計。主視窗和快捷面板共用統計結果，索引或內文搜尋設定變更後重新統計。啟動統計和背景完整性複查各用獨立的小型頁面快取。移轉前仍執行 SQLite 的 `PRAGMA quick_check`。重建索引時保留 OCR 設定。
 
+- **Mixed index batches / 新旧路径混合写入 / 新舊路徑混合寫入**
+  **EN** Bulk scans try inserting new paths first on an empty index or after two consecutive additions. When a path already exists, the writer checks its version and updates the existing record. The `index_interleaved_rescan` benchmark covers short runs of new files and alternating new and existing files.
+  **简** 索引为空或连续新增两条记录后，批量扫描会优先尝试插入。遇到已有路径时，写入器仍会核对版本并更新原记录。`index_interleaved_rescan` 短基准覆盖连续新增少量文件和新旧文件逐条交替两种情况。
+  **繁** 索引為空或連續新增兩筆記錄後，批次掃描會優先嘗試插入。遇到既有路徑時，寫入器仍會核對版本並更新原記錄。`index_interleaved_rescan` 短基準測試涵蓋連續新增少量檔案與新舊檔案逐筆交替兩種情況。
+
 - **Smaller rescan writes / 减少重扫写入 / 減少重新掃描寫入**
   **EN** When the file type stays the same and only one of size or modification time changes, bulk rescans can leave the other field’s index entries untouched. This also works after new paths appear in the batch. The Unix benchmark `index_partial_refresh` measures both cases on 1,024 files each. `index_append_then_rescan` covers 16 new paths followed by 3,984 unchanged files.
   **简** 批量重扫时，如果文件类型不变，大小和修改时间中仅一项发生变化，就可以保留另一项的索引记录。同批出现新路径后仍可这样更新。Unix 短基准 `index_partial_refresh` 分别用 1,024 个文件测量两种情况。`index_append_then_rescan` 测量同一批中先新增 16 条路径、再重扫 3,984 个未变文件的耗时。

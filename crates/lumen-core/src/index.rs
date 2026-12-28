@@ -138,6 +138,8 @@ END;
 // For tiny batches, changing the schema costs more than running the triggers.
 const BULK_INSERT_MIN: usize = 4;
 const PROBE_MISS_LIMIT: usize = 8;
+// A lone new path is common even in a mostly unchanged folder.
+const APPEND_RUN: u8 = 2;
 
 // Shared by schema creation and bulk writes. Update and delete triggers stay
 // installed throughout the bulk transaction.
@@ -168,11 +170,24 @@ BEGIN
 END;
 "#;
 
-const UPSERT: &str = r#"
+// Bulk writes can resolve a path conflict with the cached updates below.
+// Keep their insert free of the update program and its version triggers.
+macro_rules! insert_file {
+    ($conflict:literal) => {
+        concat!(
+            r#"
 INSERT INTO files (path, name, name_py, parent, ext, kind, size, mtime, ctime,
                    first_gen, seen_gen, changed_gen, cloud, stamp)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10, ?11, ?12)
-ON CONFLICT(path) DO UPDATE SET
+ON CONFLICT(path) "#,
+            $conflict
+        )
+    };
+}
+
+const APPEND: &str = insert_file!("DO NOTHING");
+const UPSERT: &str = insert_file!(
+    r#"DO UPDATE SET
     seen_gen    = excluded.seen_gen,
     changed_gen = CASE WHEN files.size <> excluded.size OR files.mtime <> excluded.mtime
                          OR files.stamp IS NOT excluded.stamp OR files.cloud <> excluded.cloud
@@ -183,7 +198,8 @@ ON CONFLICT(path) DO UPDATE SET
     mtime       = excluded.mtime,
     kind        = excluded.kind,
     cloud       = excluded.cloud
-"#;
+"#
+);
 
 // Replayed watcher events still count as observations, but need not rewrite
 // the row and its secondary indexes. Compare every mutable UPSERT field.
@@ -1649,6 +1665,7 @@ impl<'a> RescanProbe<'a> {
 pub(crate) struct FileBatch<'a> {
     conn: &'a Connection,
     bulk_after: Option<i64>,
+    append_run: u8,
     seen: RescanProbe<'a>,
     revision: RescanProbe<'a>,
     resized: RescanProbe<'a>,
@@ -1672,6 +1689,7 @@ impl<'a> FileBatch<'a> {
         Ok(Self {
             conn: tx,
             bulk_after,
+            append_run: 0,
             // Creation time is neither indexed nor part of the version test.
             seen: RescanProbe::new(
                 "UPDATE files SET seen_gen = ?1, ctime = ?5 WHERE path = ?2
@@ -1715,6 +1733,40 @@ impl<'a> FileBatch<'a> {
         gen: i64,
         stamp: Option<&[u8]>,
     ) -> Result<usize> {
+        let Some(last) = self.bulk_after else {
+            // Live events, small batches and possible rowid reuse require
+            // the original insert triggers and single-statement UPSERT.
+            return self.insert_row(file, gen, stamp);
+        };
+
+        // New paths in a run should neither pay for failed lookups nor
+        // put the rescan probes to sleep. Even the first batch can contain
+        // duplicate paths, so a conflict always goes through the updates.
+        let insert_first = last <= 0 || self.append_run >= APPEND_RUN;
+        if insert_first {
+            let inserted = self.insert_row(file, gen, stamp)?;
+            if inserted != 0 {
+                return Ok(inserted);
+            }
+        }
+
+        let updated = self.update_existing(file, gen, stamp)?;
+        if updated != 0 || insert_first {
+            self.append_run = 0;
+            return Ok(updated);
+        }
+
+        // The immediate transaction excludes other writers between the
+        // failed path update and the insert. Rescans with no new paths
+        // therefore never need to pause the insert triggers.
+        let inserted = self.insert_row(file, gen, stamp)?;
+        if inserted != 0 {
+            self.append_run += 1;
+        }
+        Ok(inserted)
+    }
+
+    fn update_existing(&mut self, file: &NewFile, gen: i64, stamp: Option<&[u8]>) -> Result<usize> {
         let metadata = params![
             gen,
             file.path,
@@ -1725,43 +1777,39 @@ impl<'a> FileBatch<'a> {
             file.cloud as i64,
             stamp
         ];
-        let existing = self.bulk_after.is_some_and(|last| last > 0);
-        // A newly discovered path can precede many existing files. Only
-        // insert triggers are paused, so narrow updates remain valid.
-        if existing
-            && (self.seen.update(self.conn, metadata)?
-                || (stamp.is_some() && self.revision.update(self.conn, metadata)?)
-                || self.resized.update(self.conn, metadata)?
-                || self.retimed.update(self.conn, metadata)?)
+        if self.seen.update(self.conn, metadata)?
+            || (stamp.is_some() && self.revision.update(self.conn, metadata)?)
+            || self.resized.update(self.conn, metadata)?
+            || self.retimed.update(self.conn, metadata)?
         {
             return Ok(1);
         }
-        // Until the first append, refresh other existing paths without
-        // changing the schema.
-        if existing && self.insert.is_none() {
-            let refresh = match &mut self.refresh {
-                Some(stmt) => stmt,
-                None => self.refresh.insert(self.conn.prepare_cached(
-                    "UPDATE files SET seen_gen = ?1,
-                     changed_gen = CASE WHEN size <> ?3 OR mtime <> ?4
-                         OR stamp IS NOT ?8 OR cloud <> ?7 THEN ?1 ELSE changed_gen END,
-                     size = ?3, mtime = ?4, ctime = ?5, kind = ?6, cloud = ?7, stamp = ?8
-                     WHERE path = ?2",
-                )?),
-            };
-            if refresh.execute(metadata)? != 0 {
-                return Ok(1);
-            }
-        }
+        let refresh = match &mut self.refresh {
+            Some(stmt) => stmt,
+            None => self.refresh.insert(self.conn.prepare_cached(
+                "UPDATE files SET seen_gen = ?1,
+                 changed_gen = CASE WHEN size <> ?3 OR mtime <> ?4
+                     OR stamp IS NOT ?8 OR cloud <> ?7 THEN ?1 ELSE changed_gen END,
+                 size = ?3, mtime = ?4, ctime = ?5, kind = ?6, cloud = ?7, stamp = ?8
+                 WHERE path = ?2",
+            )?),
+        };
+        Ok(refresh.execute(metadata)?)
+    }
+
+    fn insert_row(&mut self, file: &NewFile, gen: i64, stamp: Option<&[u8]>) -> Result<usize> {
         let stmt = match &mut self.insert {
             Some(stmt) => stmt,
             None => {
-                if self.bulk_after.is_some() {
+                let sql = if self.bulk_after.is_some() {
                     self.conn.execute_batch(
                         "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
                     )?;
-                }
-                self.insert.insert(self.conn.prepare_cached(UPSERT)?)
+                    APPEND
+                } else {
+                    UPSERT
+                };
+                self.insert.insert(self.conn.prepare_cached(sql)?)
             }
         };
         Ok(file.upsert(stmt, gen, stamp)?)
@@ -2955,6 +3003,114 @@ mod cjk_tests {
         assert_eq!(setting("automerge"), Some(6));
         assert_eq!(matches(&conn, "files_fts", "quote"), 1);
         assert_eq!(matches(&conn, "files_cjk", "报价"), 1);
+    }
+
+    #[test]
+    fn duplicate_in_first_bulk_batch_keeps_last_metadata_and_one_search_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("duplicates.db")).unwrap();
+        let mut files = bulk_files();
+        // The third entry repeats the second path. Changing both indexed
+        // fields requires the general update after the insert conflict.
+        files[2].size = 23;
+        files[2].mtime = 42;
+        files[2].ctime = 7;
+        files[2].kind = Kind::Document;
+        files[2].cloud = true;
+        index.insert_files(&files).unwrap();
+        let conn = index.writer().unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM files WHERE path=?1 AND kind=?2
+                 AND size=23 AND mtime=42 AND ctime=7 AND cloud=1
+                 AND first_gen=1 AND seen_gen=1 AND changed_gen=1",
+                params![files[2].path, Kind::Document.as_i64()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(index.file_count().unwrap(), 3);
+        assert_eq!(matches(&conn, "files_fts", "report"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "报表"), 1);
+        assert!(cjk_ready(&conn).unwrap());
+    }
+
+    #[test]
+    fn append_runs_keep_narrow_updates_ready_and_roll_back_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("runs.db")).unwrap();
+        let old = [pdf("合同 invoice.pdf"), pdf("报表 report.pdf")];
+        index.insert_files(&old).unwrap();
+        let mut conn = index.writer().unwrap();
+        conn.execute_batch(
+            "UPDATE files SET hash='cached';
+             INSERT INTO content(id,mtime,size) SELECT id,mtime,size FROM files;
+             INSERT INTO vectors SELECT id,mtime,size,1,x'01' FROM files;
+             INSERT INTO name_vectors SELECT id,mtime,size,1,x'01' FROM files;
+             CREATE TRIGGER protect_seen BEFORE UPDATE OF size,mtime,kind ON files WHEN old.id=1
+             BEGIN SELECT raise(ABORT, 'rewrote unchanged keys'); END;",
+        )
+        .unwrap();
+        let mut rows = Vec::new();
+        for (i, file) in old.iter().enumerate() {
+            for j in 0..PROBE_MISS_LIMIT {
+                rows.push(pdf(&format!("新增 fresh-{i}-{j}.pdf")));
+            }
+            rows.push(file.clone());
+        }
+        let changed = rows.last_mut().unwrap();
+        changed.size += 1;
+        changed.mtime += 1;
+        changed.cloud = true;
+        for commit in [false, true] {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            let mut batch = FileBatch::new(&tx, Some(rows.len())).unwrap();
+            for file in &rows {
+                let stamp = file.cloud.then_some(&[7u8][..]);
+                assert_eq!(batch.upsert(file, 2, stamp).unwrap(), 1);
+            }
+            batch.finish().unwrap();
+            if commit {
+                tx.commit().unwrap();
+            } else {
+                tx.rollback().unwrap();
+            }
+            let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            let cached = if commit { 1 } else { 2 };
+            assert_eq!(
+                count("SELECT count(*) FROM files WHERE hash='cached' AND changed_gen=1"),
+                cached
+            );
+            for table in ["content", "vectors", "name_vectors"] {
+                assert_eq!(count(&format!("SELECT count(*) FROM {table}")), cached);
+                assert_eq!(
+                    count(&format!("SELECT count(*) FROM {table} WHERE id=1")),
+                    1
+                );
+            }
+            assert_eq!(
+                count(
+                    "SELECT count(*) FROM files WHERE id=2 AND first_gen=1 AND seen_gen=2
+                       AND changed_gen=2 AND stamp=x'07' AND cloud=1 AND hash IS NULL"
+                ),
+                i64::from(commit)
+            );
+            let added = if commit {
+                2 * PROBE_MISS_LIMIT as i64
+            } else {
+                0
+            };
+            assert_eq!(count("SELECT count(*) FROM files WHERE first_gen=2"), added);
+            assert_eq!(
+                count("SELECT count(*) FROM files WHERE seen_gen=2"),
+                if commit { added + 2 } else { 0 }
+            );
+            assert_eq!(matches(&conn, "files_fts", "fresh"), added);
+            assert_eq!(matches(&conn, "files_cjk", "新增"), added);
+            assert!(cjk_ready(&conn).unwrap());
+        }
     }
 
     #[test]

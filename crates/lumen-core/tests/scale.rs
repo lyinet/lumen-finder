@@ -333,11 +333,28 @@ fn benchmark_replacements(label: &str, extra_bytes: u64, extra_seconds: u64) {
 #[test]
 #[ignore]
 fn index_append_then_rescan() {
+    benchmark_mixed_rescan(4_000, 16);
+}
+
+/// Short runs of new files among unchanged siblings, then alternating
+/// new and existing paths. Each timed batch includes the final checkpoint.
+#[test]
+#[ignore]
+fn index_interleaved_rescan() {
+    benchmark_mixed_rescan(64, 8);
+    benchmark_mixed_rescan(2, 1);
+}
+
+fn benchmark_mixed_rescan(group: usize, prefix: usize) {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("mixed.db")).unwrap();
     let files = synth(4_000);
-    let prefix = 16;
-    index.insert_files(&files[prefix..]).unwrap();
+    let existing: Vec<_> = files
+        .chunks(group)
+        .flat_map(|chunk| chunk.iter().skip(prefix))
+        .cloned()
+        .collect();
+    index.insert_files(&existing).unwrap();
     let scalar = |sql: &str| {
         index
             .conn()
@@ -354,22 +371,23 @@ fn index_append_then_rescan() {
     assert_eq!(scalar("PRAGMA wal_checkpoint(TRUNCATE)"), 0);
     let elapsed = start.elapsed().as_secs_f64() * 1e3;
     let n = files.len() as i64;
+    let added = n - existing.len() as i64;
     assert_eq!(index.file_count().unwrap(), n);
     assert_eq!(
         scalar(
             "SELECT count(*) FROM files WHERE first_gen=1 AND seen_gen=2
                 AND changed_gen=1 AND hash='cached'"
         ),
-        n - prefix as i64
+        n - added
     );
     assert_eq!(
         scalar(
             "SELECT count(*) FROM files WHERE first_gen=2 AND seen_gen=2
                 AND changed_gen=2 AND hash IS NULL"
         ),
-        prefix as i64
+        added
     );
-    println!("mixed rows={n} prefix={prefix} refresh_ms={elapsed:.2}");
+    println!("mixed rows={n} prefix={prefix} refresh_ms={elapsed:.2} group={group} added={added}");
 }
 
 fn time<T>(label: &str, budget_ms: u64, f: impl Fn() -> T) -> Duration {

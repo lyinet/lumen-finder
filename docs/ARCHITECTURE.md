@@ -43,6 +43,10 @@ Rows not seen are deleted — except under roots that are configured but not
 mounted (unplugged drive). The FTS trigger only fires on name/parent
 changes, so rescans don't churn the full-text index.
 
+- **EN** A bulk batch with room for new row IDs normally tries updates first. An empty index or two consecutive additions switch the order to `INSERT … ON CONFLICT(path) DO NOTHING` first, so a run of new paths stops consuming rescan retries. Conflicts, including duplicate paths within the same batch, still run the version checks and updates in the same immediate transaction. Watchers, small batches and batches near the row ID limit keep their original UPSERTs and insert triggers.
+- **简** 行号空间充足时，批量写入通常先尝试更新。索引为空或连续新增两条记录后，改为优先执行 `INSERT … ON CONFLICT(path) DO NOTHING`，连续新增路径不再消耗重扫的重试次数。路径冲突时，即使是同一批内的重复路径，也会在同一个立即事务中核对版本并执行更新。监听器、小批次和接近行号上限的批次沿用原有 UPSERT 和插入触发器。
+- **繁** 列識別碼空間充足時，批次寫入通常先嘗試更新。索引為空或連續新增兩筆記錄後，改為優先執行 `INSERT … ON CONFLICT(path) DO NOTHING`，連續新增路徑不再消耗重新掃描的重試次數。路徑衝突時，即使是同一批內的重複路徑，也會在同一個立即交易中核對版本並執行更新。監聽器、小批次與接近列識別碼上限的批次沿用原有 UPSERT 和插入觸發器。
+
 - **EN** Bulk scans can update existing paths even after appending new ones. For a file of the same type, a size change alone leaves both time indexes intact. A modification time change alone leaves the size index intact. A new stamp or cloud state alone leaves all three intact. These updates clear the hash and trigger invalidation of text and both vector caches. Each specialized update backs off independently after eight misses and retries after 64, then 128, then every 256 eligible rows until a hit. The general update and UPSERT still compare versions.
 - **简** 批量扫描在追加新路径后仍可局部更新已有路径。文件类型不变时，仅大小变化可保留两个时间索引，仅修改时间变化可保留大小索引，仅指纹或云端状态变化可保留这三个索引。更新时一并清除哈希，触发器使正文和两种向量缓存失效。各条局部更新语句独立计数，连续未命中八次后，先隔 64 条、再隔 128 条、之后每 256 条符合条件的记录重试一次，命中后恢复逐条尝试。常规更新和 UPSERT 仍会比较版本。
 - **繁** 批次掃描在新增路徑後仍可局部更新既有路徑。檔案類型不變時，僅大小變動可保留兩個時間索引，僅修改時間變動可保留大小索引，僅指紋或雲端狀態變動可保留這三個索引。更新時一併清除雜湊，觸發器使內文和兩種向量快取失效。各條局部更新陳述式獨立計數，連續未命中八次後，先隔 64 筆、再隔 128 筆、之後每 256 筆符合條件的記錄重試一次，命中後恢復逐筆嘗試。一般更新和 UPSERT 仍會比較版本。
