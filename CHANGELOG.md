@@ -54,9 +54,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每次最多計算同一模型的 16 筆快取向量，維持每個分數的累加順序。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。快取將檔名、拼音鍵和資料夾一併儲存。當這些欄位中不可能出現任何查詢詞或中日韓雙字片段時，語意搜尋會略過關鍵字比對，檔案仍依語意參與排序。
 
 - **Duplicate cleanup**
-  **EN** During duplicate review and cleanup, Lumen asks the system to check the entire parent path for symbolic links in one operation when possible. Otherwise, it checks each folder separately. Each batch shares one 256 KiB read buffer. Before each move to the Trash, Lumen reads both files in full, checks each open file’s metadata before and after reading, then rechecks both paths.
-  **简** 预览和清理重复文件时，Lumen 会优先让系统一次检查整条父目录路径中是否有符号链接，否则逐层检查。每批清理共用一个 256 KiB 读取缓冲区。每次移入废纸篓前，Lumen 都会完整读取保留文件和待移副本，在读取前后核对已打开文件的元数据，最后复查两条路径。
-  **繁** 預覽和清理重複檔案時，Lumen 會優先讓系統一次檢查整條上層資料夾路徑中是否有符號連結，否則逐層檢查。每批清理共用一個 256 KiB 讀取緩衝區。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。
+  **EN** During duplicate review and cleanup, Lumen asks the system to check the entire parent path for symbolic links in one operation when possible. Otherwise, it checks each folder separately. Each batch shares one 256 KiB read buffer. Before each move to the Trash, Lumen reads both files in full, checks each open file’s metadata before and after reading, then rechecks both paths. Files with valid snapshots reuse the preview-time validation result without repeating the full path metadata walk before opening.
+  **简** 预览和清理重复文件时，Lumen 会优先让系统一次检查整条父目录路径中是否有符号链接，否则逐层检查。每批清理共用一个 256 KiB 读取缓冲区。每次移入废纸篓前，Lumen 都会完整读取保留文件和待移副本，在读取前后核对已打开文件的元数据，最后复查两条路径。有效快照会复用预览时的校验结果，打开前无需重复遍历完整路径元数据。
+  **繁** 預覽和清理重複檔案時，Lumen 會優先讓系統一次檢查整條上層資料夾路徑中是否有符號連結，否則逐層檢查。每批清理共用一個 256 KiB 讀取緩衝區。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。有效快照會沿用預覽時的驗證結果，開啟前無需重複遍歷完整路徑中繼資料。
 
 - **Faster recovery from a damaged index**
   **EN** Lumen keeps the damaged database together with its WAL and SHM files. On macOS and Linux, it can now reuse a prepared database header even on volumes without hard links. If the temporary directory name is taken, Lumen tries a second name and leaves the existing files untouched.

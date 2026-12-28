@@ -223,15 +223,19 @@ impl Member {
         Ok(())
     }
 
-    // Check the path before opening and the handle on both sides of the read.
-    // The caller must still check the paths again immediately before moving.
+    // The opened handle is checked before and after the read. The caller also
+    // checks the path again immediately before moving, which covers a path
+    // or parent-directory replacement during the read.
     fn verify_contents(
         &self,
         size: u64,
         digest: &str,
         buffer: &mut DuplicateBuffer,
     ) -> Result<(), Reason> {
-        self.check(size)?;
+        // Preserve the preview-time reason without repeating the full path
+        // metadata walk. A valid snapshot is checked by the opened handle,
+        // then the path is checked again immediately before moving.
+        self.snapshot.as_ref().map_err(|&e| e)?;
         let path = Path::new(&self.path);
         let mut options = OpenOptions::new();
         options.read(true);
