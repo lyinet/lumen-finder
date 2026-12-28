@@ -960,6 +960,68 @@ fn folder_contains(parent: &str, word: &str, folded: &mut Option<String>) -> boo
         .any(|i| bytes[i + 1..i + word.len()].eq_ignore_ascii_case(rest))
 }
 
+const UNMATCHED: u8 = 7;
+
+// A bit represents one or more adjacent UTF-8 byte pairs. Collisions
+// can only cause extra work. A set bit never establishes a match.
+fn pair_mask(text: &str) -> u64 {
+    text.as_bytes().windows(2).fold(0, |mask, pair| {
+        let hash = pair[0].to_ascii_lowercase().wrapping_mul(31) ^ pair[1].to_ascii_lowercase();
+        mask | 1u64.wrapping_shl(hash.into())
+    })
+}
+
+pub(crate) struct CachedKeywords {
+    mask: u64,
+    // One allocation per file. The semantic cache checks the 32 MiB
+    // budget before constructing these UTF-8 byte offsets.
+    text: Box<str>,
+    name_end: u32,
+    key_end: u32,
+}
+
+impl CachedKeywords {
+    pub(crate) fn new(name: &str, key: &str, parent: &str) -> Self {
+        // CJK-only queries see the original text. Other queries can
+        // see lowercase text or the folded title stored with the pinyin.
+        let both = |text: &str| {
+            let raw = pair_mask(text);
+            if text.is_ascii() {
+                raw
+            } else {
+                raw | pair_mask(&text.to_lowercase())
+            }
+        };
+        Self {
+            mask: both(name) | pair_mask(key) | both(parent),
+            text: [name, key, parent].concat().into_boxed_str(),
+            name_end: name.len() as u32,
+            key_end: (name.len() + key.len()) as u32,
+        }
+    }
+}
+
+pub(crate) struct CachedRanker<'a> {
+    words: &'a Relevance,
+    masks: Vec<u64>,
+}
+
+impl CachedRanker<'_> {
+    pub(crate) fn rank(&self, file: &CachedKeywords) -> (TitleRank, f32) {
+        // Every full term and every CJK pair must be absent to skip
+        // scoring. Empty and single-byte terms have zero masks and
+        // always reach the normal scorer, as does a query with no terms.
+        if !self.masks.is_empty() && self.masks.iter().all(|&m| file.mask & m != m) {
+            // Only full terms participate in title ties.
+            let sum = usize::from(UNMATCHED) * self.words.terms.len();
+            return ((UNMATCHED, sum, Reverse(0)), 0.0);
+        }
+        let (title_key, parent) = file.text.split_at(file.key_end as usize);
+        let (name, key) = title_key.split_at(file.name_end as usize);
+        self.words.semantic_rank(name, key, parent)
+    }
+}
+
 /// Score the weakest term first, then the rest of the evidence. A word
 /// found only inside the file must not promote a partial title above a
 /// complete title just because the user typed the title word first.
@@ -1052,6 +1114,16 @@ impl Relevance {
         .0
     }
 
+    pub(crate) fn cached_ranker(&self) -> CachedRanker<'_> {
+        let expanded = self.keyword_terms();
+        let masks = if expanded.is_empty() {
+            self.terms.iter().map(|s| pair_mask(s)).collect()
+        } else {
+            expanded.iter().map(|t| pair_mask(&t.text)).collect()
+        };
+        CachedRanker { words: self, masks }
+    }
+
     /// The semantic heap needs both signals, even when only the title rank
     /// will break a tie. Match each original word once for both purposes.
     pub(crate) fn semantic_rank(&self, name: &str, key: &str, parent: &str) -> (TitleRank, f32) {
@@ -1108,12 +1180,10 @@ impl Relevance {
         let mut weighted = 0.0f32;
         let mut weight = 0.0f32;
         for (word, bigram) in terms {
-            // Most semantic candidates have no literal match. The fast
-            // substring check avoids locating boundaries in those names.
-            let matched = if HYBRID && !title.contains(word) {
-                None
-            } else if bigram {
-                Some((if title.starts_with(word) { 1 } else { 2 }, false))
+            let matched = if bigram {
+                title
+                    .contains(word)
+                    .then(|| (if title.starts_with(word) { 1 } else { 2 }, false))
             } else {
                 title_match(title, word)
             };
@@ -1124,14 +1194,14 @@ impl Relevance {
                 if parent.contains(word) {
                     6
                 } else {
-                    7
+                    UNMATCHED
                 }
             } else if let Some(tier) = pinyin_tier(py, word) {
                 tier
             } else if folder_contains(parent, word, &mut folder) {
                 6
             } else {
-                7
+                UNMATCHED
             };
             // Overlapping CJK pairs contribute to coverage only. Keep the
             // full terms in their original order for the title tie-break.
@@ -1546,6 +1616,36 @@ mod tests {
         assert_eq!(rank, (7, 7, Reverse(0)));
         let coverage = (0.92f32 * 0.55) / (1.0 + 0.55 + 0.55);
         assert_eq!(keyword, 0.92 * 0.65 + coverage * 0.35);
+    }
+
+    #[test]
+    fn cached_keywords_preserve_title_ties_and_exact_evidence() {
+        for (query, name, key, parent) in [
+            ("missing words", "a", "", ""),
+            ("成績單", "成績.pdf", "", "/資料"),
+            ("合同记录", "note", "", "/合同"),
+            ("契約 筆記", "資料", "契約", "/筆記"),
+            ("resume", "Résumé.pdf", "resume.pdf\t", "/Études"),
+            ("ht", "合同.pdf", "hetong ht", ""),
+            ("report name:plan", "plan.pdf", "", "/REPORTS"),
+            ("kelvin", "notes", "", "/KELVIN"),
+            ("ος", "ΟΣ", "", "/Ι"),
+            ("a", "A-B", "", ""),
+            ("snow \u{301}", ".snow", "", ""),
+            ("", ".hidden", "", ""),
+        ] {
+            let words = Relevance::new(&parse(query));
+            let ranker = words.cached_ranker();
+            let mut file = CachedKeywords::new(name, key, parent);
+            let (title, score) = words.semantic_rank(name, key, parent);
+            let expected = (title, score.to_bits());
+            // Also force collisions to exercise the full comparison path.
+            for mask in [file.mask, u64::MAX] {
+                file.mask = mask;
+                let (title, score) = ranker.rank(&file);
+                assert_eq!((title, score.to_bits()), expected, "{query:?}");
+            }
+        }
     }
 
     #[test]

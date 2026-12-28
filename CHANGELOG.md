@@ -49,9 +49,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 主視窗和快速搜尋面板每次產生結果清單時，只檢查一次查詢詞中是否有未配對的 UTF-16 代理碼元。像「Café」這樣的詞，去掉重音後字元位置不變，就能省去位置表。醒目標示區域不超過兩處時，只記錄每處的起訖位置。
 
 - **Semantic ranking**
-  **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It scores up to 16 cached vectors per model at a time on one thread, preserving the order of additions for each score. Consecutive identical vectors within a model share storage and a dot product.
-  **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。单线程每次最多计算同一模型的 16 条缓存向量，保持每个分数的累加顺序。同一模型中连续相同的向量共用一份存储和一次点积结果。
-  **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每次最多計算同一模型的 16 筆快取向量，維持每個分數的累加順序。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。
+  **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. It scores up to 16 cached vectors per model at a time on one thread, preserving the order of additions for each score. Consecutive identical vectors within a model share storage and a dot product. Cached files keep the name, pinyin key and folder together. When none of the query terms or CJK pairs can occur in those fields, semantic search skips keyword matching and still ranks the file by meaning.
+  **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。单线程每次最多计算同一模型的 16 条缓存向量，保持每个分数的累加顺序。同一模型中连续相同的向量共用一份存储和一次点积结果。缓存将文件名、拼音键和目录一并存储。当这些字段中不可能出现任何查询词或中日韩双字片段时，语义搜索跳过关键词匹配，文件仍按语义参与排序。
+  **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每次最多計算同一模型的 16 筆快取向量，維持每個分數的累加順序。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。快取將檔名、拼音鍵和資料夾一併儲存。當這些欄位中不可能出現任何查詢詞或中日韓雙字片段時，語意搜尋會略過關鍵字比對，檔案仍依語意參與排序。
 
 - **Duplicate cleanup**
   **EN** During duplicate review and cleanup, Lumen asks the system to check the entire parent path for symbolic links in one operation when possible. Otherwise, it checks each folder separately. Each batch shares one 256 KiB read buffer. Before each move to the Trash, Lumen reads both files in full, checks each open file’s metadata before and after reading, then rechecks both paths.

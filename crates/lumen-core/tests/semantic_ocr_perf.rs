@@ -9,6 +9,7 @@
 //! Equal vectors deliberately stress tie-breaking. This measures retrieval
 //! and queue overhead, not NaturalLanguage or Vision inference.
 //! Set LUMEN_SEMANTIC_MIXED=1 for different signed vectors per file.
+//! Set LUMEN_SEMANTIC_NO_TITLE=1 for a query unrelated to the fixture names.
 
 mod common;
 use lumen_core::{
@@ -146,8 +147,15 @@ fn semantic_latency() {
 }
 
 fn measure_semantic(index: &Index, count: usize, mixed: bool) {
+    // Both queries produce the same mock vector. The second exercises
+    // semantic matches without a literal filename hit.
+    let query = if std::env::var("LUMEN_SEMANTIC_NO_TITLE").as_deref() == Ok("1") {
+        "winter landscape"
+    } else {
+        "semantic files"
+    };
     let request = SemanticRequest {
-        query: "semantic files".into(),
+        query: query.into(),
         limit: 40,
         ..Default::default()
     };
@@ -191,7 +199,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     // Exercise filtering before the top-k cut in both cache and streaming runs.
     let name = format!("semantic-{}.txt", count - 1);
     let filtered = SemanticRequest {
-        query: format!("semantic files name:{name}"),
+        query: format!("{query} name:{name}"),
         limit: 1,
         ..Default::default()
     };
@@ -202,7 +210,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0

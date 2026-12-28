@@ -736,9 +736,7 @@ struct CachedFile {
     // End of the packed buffer after this file. An unchanged offset
     // reuses the last blob of this model.
     end: u32,
-    name: Box<str>,
-    name_py: Box<str>,
-    parent: Box<str>,
+    keywords: crate::search::CachedKeywords,
 }
 
 fn select_vectors(table: &str) -> String {
@@ -786,9 +784,7 @@ fn load_rows(
             mtime: r.get(6)?,
             model,
             end: vectors.len() as u32,
-            name: name.into(),
-            name_py: name_py.into(),
-            parent: parent.into(),
+            keywords: crate::search::CachedKeywords::new(name, name_py, parent),
         });
     }
     Ok(Some(CachedRows { vectors, files }))
@@ -899,20 +895,20 @@ impl<'a> Scorer<'a> {
         Some(semantic)
     }
 
-    fn consider_cached(&mut self, file: &CachedFile, dot: f32) {
+    fn consider_cached(
+        &mut self,
+        ranker: &crate::search::CachedRanker<'_>,
+        file: &CachedFile,
+        dot: f32,
+    ) {
         if let Some(semantic) = self.adjusted(file.model, dot) {
-            self.consider(
-                file.id,
-                semantic,
-                &file.name,
-                &file.name_py,
-                &file.parent,
-                file.mtime,
-            );
+            let (rank, keyword) = ranker.rank(&file.keywords);
+            self.offer(file.id, semantic, rank, keyword, file.mtime);
         }
     }
 
     fn scan_cached(&mut self, rows: &CachedRows) {
+        let ranker = self.words.cached_ranker();
         // The query's own language has no cross-language penalty. Scoring
         // it first can raise the cutoff before we visit the other model.
         let other = match self.own {
@@ -934,7 +930,7 @@ impl<'a> Scorer<'a> {
             let mut last = (&[][..], 0.0);
             while let Some((file, blob)) = candidates.next() {
                 if std::ptr::eq(blob, last.0) {
-                    self.consider_cached(file, last.1);
+                    self.consider_cached(&ranker, file, last.1);
                     continue;
                 }
                 let mut files = [file; DOT_ROWS];
@@ -953,7 +949,7 @@ impl<'a> Scorer<'a> {
                 }
                 let dots = cached_dots(&blobs[..n], query);
                 for i in 0..n {
-                    self.consider_cached(files[i], dots[i]);
+                    self.consider_cached(&ranker, files[i], dots[i]);
                 }
                 last = (blobs[n - 1], dots[n - 1]);
             }
@@ -988,6 +984,17 @@ impl<'a> Scorer<'a> {
         mtime: i64,
     ) {
         let (rank, keyword) = self.words.semantic_rank(name, key, parent);
+        self.offer(id, semantic, rank, keyword, mtime);
+    }
+
+    fn offer(
+        &mut self,
+        id: i64,
+        semantic: f32,
+        rank: crate::search::TitleRank,
+        keyword: f32,
+        mtime: i64,
+    ) {
         let score = (semantic * SEMANTIC_WEIGHT + keyword * KEYWORD_WEIGHT).min(1.0);
         if score < self.cutoff() {
             return;
