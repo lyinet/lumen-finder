@@ -118,9 +118,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 主視窗和快速搜尋面板每批結果只處理一次醒目標示的搜尋詞。README 預覽重用背景和螢幕截圖，重複影格直接送入 FFmpeg。Linux 比對中，產生的 17 個檔案與原版逐位元組一致。
 
 - **OCR queue / OCR 队列 / OCR 佇列**
-  **EN** When the OCR helper finishes sending text, the queue checks its exit status immediately. This cuts the wait between images and scanned PDFs while keeping cancellation and the 60-second timeout per file.
-  **简** OCR 助手输出完文字后，队列立即检查其退出状态，缩短图片和扫描版 PDF 之间的等待时间。仍可随时取消，每个文件的超时上限保持 60 秒。
-  **繁** OCR 輔助程式輸出完文字後，佇列立即檢查其結束狀態，縮短圖片和掃描版 PDF 之間的等待時間。仍可隨時取消，每個檔案的逾時上限維持 60 秒。
+  **EN** When indexing images and scanned PDFs, each worker reuses the bundled Vision helper to reduce startup time between files. Cancellation and the 60-second timeout still apply to each file. Custom single-file helpers keep their existing behavior.
+  **简** 索引图片和扫描版 PDF 时，每个工作线程复用随应用提供的 Vision 助手，减少文件之间的启动等待。每个文件仍可取消，超时上限为 60 秒。自定义单文件助手的调用方式不变。
+  **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
 - **Semantic retrieval / 语义检索 / 語意檢索**
   **EN** Semantic search keeps only the requested top results while comparing vectors. It reuses unchanged vector counts and reads large indexes through a separate small SQLite page cache. Equal scores still use title, pinyin and folder matches, then modification time and file ID.

@@ -2,7 +2,8 @@
 //!
 //! These tests create only temporary fixture files. They are ignored by the
 //! normal test run because the semantic probe writes tens of thousands of
-//! vectors and the OCR probe starts one local helper process per image.
+//! vectors and the OCR probe runs a local helper over an image queue.
+//! Set `LUMEN_OCR_SINGLE=1` to compare one process per image on the same build.
 //! Equal vectors deliberately stress tie-breaking. This measures retrieval
 //! and queue overhead, not NaturalLanguage or Vision inference.
 
@@ -195,14 +196,29 @@ fn ocr_queue_throughput() {
     assert!(count > 0);
     let dir = tempfile::tempdir().unwrap();
     let helper = dir.path().join("ocr-helper");
-    // Give each result an identity without spawning another process.
+    // The same fixture also supports the original single-file invocation.
+    // File names are ASCII, so the shell length equals the UTF-8 byte count.
     std::fs::write(
         &helper,
-        "#!/bin/sh\nprintf 'ocr throughput %s\\n' \"${1##*/}\"\n",
+        r#"#!/bin/sh
+if [ "$1" != "ocr-queue" ]; then
+    printf 'ocr throughput %s\n' "${1##*/}"
+    exit
+fi
+while IFS="	" read -r id file; do
+    text="ocr throughput ${file##*/}"
+    printf '%s\t%s\n%s' "$id" "${#text}" "$text"
+done
+"#,
     )
     .unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    set_ocr_helper(Some(helper));
+    let single = std::env::var("LUMEN_OCR_SINGLE").is_ok_and(|v| v == "1");
+    if single {
+        set_ocr_helper(Some(helper));
+    } else {
+        lumen_core::content::set_ocr_queue_helper(Some(helper));
+    }
 
     let files = fixture_files(&dir.path().join("images"), count, "jpg", 24 * 1024);
     let index = Index::open(dir.path().join("index.db")).unwrap();
@@ -235,7 +251,7 @@ fn ocr_queue_throughput() {
     let retry = index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     assert_eq!(retry.read, 0);
     println!(
-        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={}",
+        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single}",
         elapsed.as_secs_f64() * 1000.0,
         count as f64 / elapsed.as_secs_f64(),
         report.elapsed_ms

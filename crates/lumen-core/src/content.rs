@@ -18,7 +18,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,15 +58,32 @@ pub fn supported(ext: &str) -> bool {
     EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext))
 }
 
-static OCR_HELPER: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
-
-/// Point Lumen at the `lumen-ocr` helper (macOS Vision) to read text in images
-/// and scanned PDFs, or pass None to turn OCR off.
-pub fn set_ocr_helper(path: Option<std::path::PathBuf>) {
-    *OCR_HELPER.write().unwrap() = path.filter(|p| p.exists());
+#[derive(Clone)]
+struct OcrHelper {
+    path: PathBuf,
+    queue: bool,
 }
 
-fn ocr_helper() -> Option<std::path::PathBuf> {
+static OCR_HELPER: std::sync::RwLock<Option<OcrHelper>> = std::sync::RwLock::new(None);
+
+/// Register a single-file OCR helper, or pass None to turn OCR off.
+pub fn set_ocr_helper(path: Option<PathBuf>) {
+    configure_ocr(path, false);
+}
+
+/// Enable the bundled helper's `ocr-queue` protocol for indexing. Direct
+/// extractions still use the single-file command. None disables both modes.
+pub fn set_ocr_queue_helper(path: Option<PathBuf>) {
+    configure_ocr(path, true);
+}
+
+fn configure_ocr(path: Option<PathBuf>, queue: bool) {
+    *OCR_HELPER.write().unwrap() = path
+        .filter(|p| p.exists())
+        .map(|path| OcrHelper { path, queue });
+}
+
+fn ocr_helper() -> Option<OcrHelper> {
     OCR_HELPER.read().unwrap().clone()
 }
 
@@ -489,16 +506,25 @@ pub(crate) fn index_pending(
             if paced {
                 crate::pace::background_thread();
             }
+            let mut ocr = ocr::Queue::default();
             for job in rx {
                 // Hold still on battery, in Low Power Mode or when paused.
-                if cancel.load(Ordering::Relaxed)
-                    || (paced && !crate::pace::wait(&cancel))
-                    || !enabled.load(Ordering::Acquire)
-                {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if paced && crate::pace::hold().is_some() {
+                    // Don't retain a Vision process across a long pause.
+                    ocr = ocr::Queue::default();
+                    if !crate::pace::wait(&cancel) {
+                        break;
+                    }
+                }
+                if !enabled.load(Ordering::Acquire) {
                     break;
                 }
                 let image_job = is_ocr_job(&job);
                 if image_job && !ocr_enabled.load(Ordering::Acquire) {
+                    ocr = ocr::Queue::default();
                     continue;
                 }
                 // A queued document may have grown beyond the size cap,
@@ -520,6 +546,7 @@ pub(crate) fn index_pending(
                     &cancel,
                     ocr_enabled.load(Ordering::Acquire),
                     &mut by_ocr,
+                    Some(&mut ocr),
                 ) {
                     Ok(t) => (t, false),
                     Err(e) => {
@@ -676,7 +703,7 @@ pub fn extract_cancellable(path: &Path, ext: &str, cancel: &AtomicBool) -> Resul
 /// `extract_cancellable`, plus whether the text came from OCR.
 fn extract_marked(path: &Path, ext: &str, cancel: &AtomicBool) -> Result<(Option<String>, bool)> {
     let mut by_ocr = false;
-    let text = extract_marked_with_ocr(path, ext, cancel, true, &mut by_ocr)?;
+    let text = extract_marked_with_ocr(path, ext, cancel, true, &mut by_ocr, None)?;
     Ok((text, by_ocr))
 }
 
@@ -686,6 +713,7 @@ fn extract_marked_with_ocr(
     cancel: &AtomicBool,
     ocr_enabled: bool,
     by_ocr: &mut bool,
+    queue: Option<&mut ocr::Queue>,
 ) -> Result<Option<String>> {
     // A file that is only in the cloud (iCloud, Dropbox, OneDrive …): opening
     // it would make macOS download it. Lumen never does that to read words.
@@ -706,14 +734,14 @@ fn extract_marked_with_ocr(
             let t = pdf_text(path).unwrap_or_default();
             if ocr_enabled && t.trim().chars().count() < SCANNED_PDF_CHARS && ocr_helper().is_some() {
                 *by_ocr = true;
-                ocr::recognize(path, cancel)?
+                ocr::recognize(path, cancel, queue)?
             } else {
                 t
             }
         }
         e if OCR_EXTS.contains(&e) => {
             *by_ocr = true;
-            ocr::recognize(path, cancel)?
+            ocr::recognize(path, cancel, queue)?
         }
         _ => return Ok(None),
     };

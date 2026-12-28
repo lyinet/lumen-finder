@@ -11,10 +11,13 @@ use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::{normalize_excluded_name, volume_offline, Config as CoreConfig, UiLanguage};
+use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
-    index_content, index_semantic, semantic_search, set_embed_helper, set_ocr_helper, CollectionStat, Config, DuplicateGroup, FileRecord, Index, IndexStatus, Kind, MonthStat, Overview, SavedSearch, Suggestion, UserCollection,
-    IndexDiagnostics, IndexRecovery, RecoveryReason, SearchRequest, SearchResponse, SemanticRequest, SemanticResponse, Watcher,
+    index_content, index_semantic, semantic_search, set_embed_helper, CollectionStat, Config,
+    DuplicateGroup, FileRecord, Index, IndexDiagnostics, IndexRecovery, IndexStatus, Kind,
+    MonthStat, Overview, RecoveryReason, SavedSearch, SearchRequest, SearchResponse,
+    SemanticRequest, SemanticResponse, Suggestion, UserCollection, Watcher,
 };
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -793,7 +796,7 @@ async fn install_update(app: AppHandle) -> Res<()> {
 /// The Vision OCR helper ships next to the app binary (Contents/MacOS).
 fn use_ocr(on: bool) {
     let helper = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("lumen-ocr")));
-    set_ocr_helper(if on { helper } else { None });
+    set_ocr_queue_helper(if on { helper } else { None });
 }
 
 /// The same helper embeds sentences (NaturalLanguage) for semantic search.

@@ -21,10 +21,24 @@ printf 'zh\t北海道的雪景视频\nzh\t札幌冬天下雪拍的录像\nzh\t�
 python3 - "$work" <<'PY'
 import math
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 work = Path(sys.argv[1])
+# Exercise the packaged Vision protocol after a failed file, including the
+# byte count of a multiline UTF-8 reply. No stale text may cross requests.
+image = Path("docs/screenshots/quick.jpg").resolve()
+queued = subprocess.run(
+    [work / "lumen-ocr", "ocr-queue"],
+    input=f"1\t{work}/missing.jpg\n2\t{image}\n".encode(),
+    stdout=subprocess.PIPE, check=True, timeout=90,
+).stdout
+failure, header, body = queued.split(b"\n", 2)
+assert failure == b"1\t-"
+assert header == f"2\t{len(body)}".encode()
+assert "合同" in body.decode()
+
 models = dict(row.split("\t") for row in (work / "models.txt").read_text().splitlines())
 rows = (work / "emb.txt").read_text().splitlines()
 if len(rows) != 6:

@@ -2,6 +2,7 @@
 // and (since v0.6) turn sentences into vectors for semantic search.
 //
 //   lumen-ocr <file>          text on stdout, nothing when there is none
+//   lumen-ocr ocr-queue       framed replies, one per request (see ocrLoop)
 //   lumen-ocr embed           stdin: one "zh\t<text>" or "en\t<text>" per line
 //                             stdout: one line each, the sentence vector as
 //                             comma-separated floats, or empty when there is none
@@ -159,6 +160,41 @@ func embedLoop() -> Never {
     exit(0)
 }
 
+func readText(_ url: URL) -> String? {
+    if url.pathExtension.lowercased() == "pdf" {
+        var out = ""
+        let ok = pdfPages(url) { img in
+            out += recognize(img) + "\n"
+            return out.count < MAX_CHARS
+        }
+        return ok ? out : nil
+    }
+    guard let img = imageFile(url) else { return nil }
+    return recognize(img)
+}
+
+// One request at a time. Count UTF-8 bytes so newlines and empty text are
+// unambiguous. A failed file has no body and does not end the session.
+func ocrLoop() -> Never {
+    let output = FileHandle.standardOutput
+    while let line = readLine() {
+        autoreleasepool {
+            guard let tab = line.firstIndex(of: "\t"),
+                  let id = UInt64(line[..<tab]) else { exit(2) }
+            let path = String(line[line.index(after: tab)...])
+            guard let text = readText(URL(fileURLWithPath: path)) else {
+                output.write(Data("\(id)\t-\n".utf8))
+                return
+            }
+            let body = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+            output.write(Data("\(id)\t\(body.count)\n".utf8))
+            output.write(body)
+        }
+    }
+    exit(0)
+}
+
+if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "ocr-queue" { ocrLoop() }
 if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "embed-info" {
     for tag in ["zh", "en"] { print("\(tag)\t\(backend(language(tag))?.0 ?? "none")") }
     exit(0)
@@ -170,15 +206,5 @@ guard CommandLine.arguments.count == 2 else {
     exit(2)
 }
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
-var out = ""
-if url.pathExtension.lowercased() == "pdf" {
-    let ok = pdfPages(url) { img in
-        out += recognize(img) + "\n"
-        return out.count < MAX_CHARS
-    }
-    if !ok { exit(1) }
-} else {
-    guard let img = imageFile(url) else { exit(1) }
-    out = recognize(img)
-}
+guard let out = readText(url) else { exit(1) }
 print(out.trimmingCharacters(in: .whitespacesAndNewlines))

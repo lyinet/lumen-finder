@@ -62,9 +62,9 @@ remain in the document count because they are identified during extraction.
 
 **OCR queue / OCR 队列 / OCR 佇列**
 
-- **EN** The reader drains the helper's output while it runs. End of stream wakes the worker, which accepts the text only after a successful exit. A single 60-second deadline covers reading and waiting for exit. Both waits use a 5 ms cancellation check interval. The short benchmark uses a local script and checks each file's text and OCR flag. It excludes Vision inference.
-- **简** 读取线程在助手运行期间持续读取输出。输出流结束时唤醒工作线程，只有助手成功退出才接收文字。读取和等待退出共用 60 秒时限，两段等待的取消检查间隔均设为 5 毫秒。短基准使用本地脚本，逐文件核对文字和 OCR 标记，不含 Vision 推理。
-- **繁** 讀取執行緒在輔助程式執行期間持續讀取輸出。輸出串流結束時喚醒工作執行緒，只有輔助程式成功結束才接收文字。讀取和等待程式結束共用 60 秒時限，兩段等待的取消檢查間隔均設為 5 毫秒。短基準使用本機指令碼，逐檔核對文字和 OCR 標記，不含 Vision 推論。
+- **EN** Each indexing worker starts the bundled Vision helper on demand and sends one path at a time. The reply carries the request ID and UTF-8 byte count. Zero bytes means no text. A dash means the file failed and can be retried. Cancellation, a 60-second timeout or a broken reply discards the session. The worker releases it on pause or completion. Direct reads, paths with line breaks and single-file helpers still require a successful exit. The short benchmark checks stored text and OCR flags with a local script and excludes Vision inference.
+- **简** 每个索引工作线程按需启动随应用提供的 Vision 助手，每次发送一个路径。回复包含请求编号和 UTF-8 字节数。零字节表示没有文字，短横线表示该文件失败，可重试。取消、单文件超时 60 秒或回复损坏时丢弃会话，暂停或结束时释放助手。直接读取、含换行的路径和单文件助手仍须成功退出才接收结果。短基准用本地脚本核对入库文字和 OCR 标记，不含 Vision 推理。
+- **繁** 每個索引工作執行緒按需啟動隨應用程式提供的 Vision 輔助程式，每次傳送一個路徑。回覆包含請求編號和 UTF-8 位元組數。零位元組表示沒有文字，短橫線表示該檔案失敗，可重試。取消、單檔逾時 60 秒或回覆損壞時捨棄工作階段，暫停或結束時釋放輔助程式。直接讀取、含換行的路徑和單檔輔助程式仍須成功結束才接收結果。短基準用本機指令碼核對寫入的文字和 OCR 標記，不含 Vision 推論。
 
 **Live indexing / 增量索引 / 即時索引**
 
