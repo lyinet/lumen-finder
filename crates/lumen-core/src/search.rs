@@ -1537,18 +1537,25 @@ fn append_records(
     if ids.is_empty() {
         return Ok(());
     }
-    let marks = vec!["?"; ids.len()].join(",");
+    // Drive primary-key lookups from the ranked IDs. An IN list would
+    // build a temporary index and return rows in file ID order.
+    let marks = vec!["(?)"; ids.len()].join(",");
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {} FROM files f WHERE f.id IN ({marks})",
+        "WITH page(id) AS (VALUES {marks})
+         SELECT {} FROM page CROSS JOIN files f ON f.id = page.id",
         FileRecord::COLS
     ))?;
-    let mut by_id: std::collections::HashMap<i64, FileRecord> = stmt
-        .query_map(rusqlite::params_from_iter(ids.iter()), FileRecord::from_row)?
-        .filter_map(|r| r.ok())
-        .map(|r| (r.id, r))
-        .collect();
+    let start = hits.len();
     hits.reserve(ids.len());
-    hits.extend(ids.iter().filter_map(|id| by_id.remove(id)));
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), FileRecord::from_row)?;
+    hits.extend(rows.flatten());
+    // SQL does not guarantee VALUES order. Repair only the new suffix
+    // if the plan reordered it or a row could not be decoded.
+    if !hits[start..].iter().map(|r| r.id).eq(ids.iter().copied()) {
+        let mut by_id: std::collections::HashMap<_, _> =
+            hits.drain(start..).map(|r| (r.id, r)).collect();
+        hits.extend(ids.iter().filter_map(|id| by_id.remove(id)));
+    }
     Ok(())
 }
 
@@ -1561,10 +1568,11 @@ fn add_snippets(
     terms: &[String],
 ) -> Result<bool> {
     let mut stmt = conn.prepare_cached("SELECT body, ocr FROM content WHERE id = ?1")?;
+    let folded: Vec<_> = terms.iter().map(|t| crate::fold(t)).collect();
     let mut complete = true;
     for h in hits.iter_mut() {
         let name = crate::fold(&h.name);
-        if terms.iter().all(|t| name.contains(&crate::fold(t))) {
+        if folded.iter().all(|t| name.contains(t)) {
             continue;
         }
         match stmt.query_row([h.id], |r| {

@@ -116,9 +116,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 智慧型合集會重用相同的檔名候選查詢。在大型索引中，如果英文詞尾變化較少，統計時會逐一比對這些詞形，降低記憶體峰值。搜尋「number」仍能找到「numbers」。
 
 - **Ranked search pages / 排名分页 / 排名分頁**
-  **EN** Lumen can now reuse up to 32 pages of ranked file IDs during a scroll while retaining up to 16 recent result pages. Even when long paths make a page too large to cache, Lumen can keep its ranking and load file details and snippets as you browse. Index updates invalidate the ranking.
-  **简** 连续翻页时，Lumen 现在最多可复用 32 页已排序的文件 ID，同时保留最近 16 个结果页。即使文件路径过长，整页无法缓存，也能保留排名，按需读取详情和正文片段。索引更新后排名失效。
-  **繁** 連續翻頁時，Lumen 現在最多可沿用 32 頁已排序的檔案 ID，同時保留最近 16 個結果頁。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
+  **EN** Lumen can reuse up to 32 pages of ranked file IDs while retaining up to 16 recent result pages. As you scroll, Lumen requests file details in rank order and skips reordering when the returned IDs match. Even when long paths make a page too large to cache, Lumen can keep its ranking and load details and snippets on demand. Index updates invalidate the ranking.
+  **简** 连续翻页时，Lumen 最多可复用 32 页已排序的文件 ID，同时保留最近 16 个结果页。Lumen 按排名顺序请求文件详情，返回的 ID 顺序一致时可省去重排。即使文件路径过长，整页无法缓存，也能保留排名，按需读取详情和正文片段。索引更新后排名失效。
+  **繁** 連續翻頁時，Lumen 最多可沿用 32 頁已排序的檔案 ID，同時保留最近 16 個結果頁。Lumen 按排名順序請求檔案詳細資料，傳回的 ID 順序一致時可省去重新排序。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
 
 - **Incremental watcher path checks / 增量监听路径检查 / 增量監聽路徑檢查**
   **EN** Live indexing reuses the configured ancestor decision for files sharing a parent and selected root within one batch. It delays canonicalizing linked roots until an event falls outside the configured roots and reuses the root availability check during prefiltering. The writer still rechecks metadata, symlinks and offline state before changing rows.

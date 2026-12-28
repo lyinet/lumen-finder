@@ -380,6 +380,34 @@ fn ranked_pages_match_full_order_across_jumps_and_ties() {
 }
 
 #[test]
+fn ranked_expansion_keeps_the_prefix_and_skips_unreadable_rows_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 16);
+    // Only record loading decodes cloud. The bad row still counts and
+    // participates in ranking, but an incomplete page must not stick.
+    index
+        .conn()
+        .execute_batch(
+            "PRAGMA reverse_unordered_selects = ON;
+             UPDATE files SET cloud=x'80' WHERE id=5;",
+        )
+        .unwrap();
+    let mut req = SearchRequest {
+        limit: 8,
+        ..request("report")
+    };
+    let prefix = check(&index, &req, false).hits;
+    req.limit = 16;
+    let expected: Vec<_> = (1..=16).rev().filter(|&id| id != 5).collect();
+    for _ in 0..2 {
+        let page = check(&index, &req, false);
+        assert_eq!(page.total, 16);
+        assert_eq!(&page.hits[..8], prefix);
+        assert_eq!(page.hits.iter().map(|r| r.id).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
 fn ranked_windows_match_uncached_heap_across_partitions_and_deep_offsets() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 9001);
@@ -394,9 +422,12 @@ fn ranked_windows_match_uncached_heap_across_partitions_and_deep_offsets() {
             // More than 1,024 rows forces the range collector to fall back.
             ..request("report >=1")
         };
-        // Last fully covered page, one row past it, then either side of
-        // the 8,192-key cutoff. Reverse the deep jumps to force fresh scans.
-        for offset in [0, 1200, 1201, 6913, 6912, 8990] {
+        // Cover the 32-page ID window, then miss it by one row. Visit
+        // the heap side first so the batch window cannot mask the switch.
+        let span = 32 * req.limit;
+        let last = span - req.limit;
+        let cutoff = 8192 - span;
+        for offset in [0, last, last + 1, cutoff + 1, cutoff, 8990] {
             req.offset = offset;
             let page = check(&index, &req, false);
             assert_eq!(page.total, 9001);
