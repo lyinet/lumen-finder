@@ -122,6 +122,10 @@ async function fixture(dir, quick) {
   const draw = () => ui.draw(0)
   const press = i => keydown({ key: i % 2 ? 'ArrowUp' : 'ArrowDown', target: input, preventDefault() {} })
   const ctrl = i => keydown({ key: i % 2 ? 'p' : 'n', ctrlKey: true, target: input, preventDefault() {} })
+  const caret = i => keydown({
+    key: i % 2 ? 'ArrowLeft' : 'ArrowRight', target: input,
+    preventDefault() { assert.fail('caret movement intercepted') },
+  })
   const edge = () => keydown({ key: 'ArrowUp', repeat: true, target: input, preventDefault() {} })
   function focused(key) {
     const event = { key, target: doc.activeElement, preventDefault() { this.defaultPrevented = true } }
@@ -164,6 +168,11 @@ async function fixture(dir, quick) {
     ctrl(1)
     edge()
     assert.equal(input.getAttribute('aria-activedescendant'), doc.rows[0].id)
+    const before = input.writes
+    caret(0)
+    caret(1)
+    assert.equal(input.writes, before)
+    assert.equal(doc.activeElement, input)
     return list.html
   }
   // Check cold and repeated jumps outside the timing loop. A redraw reuses
@@ -175,6 +184,7 @@ async function fixture(dir, quick) {
       const row = doc.rows[index]
       assert.equal(doc.activeElement, row)
       assert.equal(input.getAttribute('aria-activedescendant'), row.id)
+      if (!quick && dir === dirs.at(-1)) assert.equal(ids.get('sel').style.transform, `translateY(${index * 100}%)`)
       assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0), [row])
       assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true'), [row])
     }
@@ -199,6 +209,19 @@ async function fixture(dir, quick) {
       doc.rows.push(row)
       ui.append(files[n])
       jump('End', n)
+      jump('Home', 0)
+      // Cross the marker cache limit in both directions, then replace the list.
+      seed(files.concat(files))
+      doc.rows[1023].focus()
+      jump('ArrowDown', 1024)
+      jump('ArrowDown', 1025)
+      jump('ArrowUp', 1024)
+      jump('ArrowUp', 1023)
+      jump('End', doc.rows.length - 1)
+      jump('Home', 0)
+      seed(files.slice(0, n))
+      doc.rows[0].focus()
+      jump('End', n - 1)
       jump('Home', 0)
     }
   }
@@ -226,7 +249,7 @@ async function fixture(dir, quick) {
     ids.get('quick-empty-action').onclick()
     assert.equal(opened, 'invoice 資料')
   }
-  return { doc, input, seed, press, ctrl, edge, focused, draw, progress, checkEmpty, checkJumps, recent: ui.recent }
+  return { doc, input, seed, press, ctrl, caret, edge, focused, draw, progress, checkEmpty, checkJumps, recent: ui.recent }
 }
 
 function measure(label, fixtures, iterations, run) {
@@ -250,6 +273,7 @@ function measure(label, fixtures, iterations, run) {
 }
 
 console.log('JS µs · P50 · 9 batches / 微秒 · 9 批中位数 / 微秒 · 9 批中位數')
+const jumpChecks = []
 for (const quick of [false, true]) {
   const fixtures = []
   for (const dir of dirs) fixtures.push(await fixture(dir, quick))
@@ -271,6 +295,7 @@ for (const quick of [false, true]) {
       (f, i) => f.press(i % (2 * span) < span ? 0 : 1))
     if (n !== 800) {
       measure(label + ' Ctrl+N/P', fixtures, 4096, (f, i) => f.ctrl(i))
+      measure(label + ' caret / 左右键 / 左右鍵', fixtures, 4096, (f, i) => f.caret(i))
       measure(label + ' edge / 首行长按 / 首列長按', fixtures, 4096, f => f.edge())
     }
     for (const { doc, focused } of fixtures) {
@@ -305,5 +330,7 @@ for (const quick of [false, true]) {
     assert.ok(html[0].length && html[0] === html.at(-1))
     measure('List 60 HTML mixed / 列表混合 / 清單混合', fixtures, 3, f => f.recent(rows))
   }
-  for (const f of fixtures) f.checkJumps()
+  for (const f of fixtures) jumpChecks.push(f.checkJumps)
 }
+// Keep the large redraws out of the interval between the two windows' timings.
+for (const check of jumpChecks) check()

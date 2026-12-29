@@ -483,8 +483,9 @@ function renderRows(from) {
     const input = $('#q'), marker = $('#sel')
     searchSelection = initOptionSelection(input, 'result-', 0, state.hits.length)
     searchSelection.marker = marker
+    searchSelection.transforms = ['translateY(0%)']
     marker.style.opacity = 1
-    marker.style.transform = 'translateY(0%)'
+    marker.style.transform = searchSelection.transforms[0]
   }
 }
 const EMPTY_COPY = {
@@ -533,21 +534,30 @@ function emptyHTML() {
   return `<div class="empty"><div><div class="orb"></div><div class="big">${T.empty_title}</div><div>${T.empty_sub}</div>
     <div class="tips">${tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`
 }
+// Rows and the marker share a height, so percentages survive resizing.
+// Keep only visited positions in the first 1024 rows of this result list.
+function markerTransform(index) {
+  const { transforms } = searchSelection
+  if (transforms[index]) return transforms[index]
+  const transform = `translateY(${index * 100}%)`
+  if (index < 1024) transforms[index] = transform
+  return transform
+}
 function moveSel(next, scroll = true) {
   if (!searchSelection) return
   const { input, marker, row: previous } = searchSelection
-  const row = optionAt(searchSelection, state.sel, next, state.hits.length)
+  const unchanged = next === state.sel
+  const row = unchanged && previous ? previous : optionAt(searchSelection, state.sel, next, state.hits.length)
   if (!row) return
   // Reveal even a clamped selection after manual scrolling. Scroll before
   // changing styles, and leave the marker alone on repeated boundary keys.
   if (scroll) row.scrollIntoView({ block: 'nearest' })
-  if (next === state.sel) return
+  if (unchanged) return
   const active = document.activeElement
   selectOption(input, row, previous)
   searchSelection.row = row
   state.sel = next
-  // The marker and each row share a height. Percentages avoid reading layout.
-  marker.style.transform = `translateY(${state.sel * 100}%)`
+  marker.style.transform = markerTransform(next)
   if (active && active !== input && active !== row && (active === previous || active.closest('.row'))) {
     row.focus({ preventScroll: true })
   }
@@ -1414,8 +1424,7 @@ addEventListener('keydown', e => {
   if (state.view !== 'search') return
   const q = searchSelection?.input ?? document.getElementById('q')
   if (!q) return
-  const f = selected()
-  const action = searchKeyAction(e, q, !!f, false, searchSelection)
+  const action = searchKeyAction(e, q, state.hits.length > 0, false, searchSelection)
   if (action === 'next' || action === 'previous') {
     e.preventDefault()
     const delta = action === 'next' ? 1 : -1
@@ -1425,12 +1434,12 @@ addEventListener('keydown', e => {
   } else if (action === 'first' || action === 'last') {
     e.preventDefault()
     moveSel(action === 'first' ? 0 : state.hits.length - 1)
-  } else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, f.path) }
-  else if (action === 'preview') { e.preventDefault(); act('ql', f.path) }
-  else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', f.path) }
+  } else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, selected().path) }
+  else if (action === 'preview') { e.preventDefault(); act('ql', selected().path) }
+  else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', selected().path) }
   else if (action === 'clear-query') { e.preventDefault(); q.value = ''; q.dispatchEvent(new Event('input')) }
   else if (action === 'close' && isApp) { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().hide() }
-  else if (document.activeElement !== q && e.key.length === 1 && !e.metaKey && !e.ctrlKey) q.focus()
+  else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && document.activeElement !== q) q.focus()
 })
 
 // ------------------------------------------------------------ live status

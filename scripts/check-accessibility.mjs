@@ -106,6 +106,13 @@ for (const quick of [false, true]) {
     assert.equal(searchKeyAction(move, input, false, quick), 'next')
     assert.equal(keyboardAction(move, { targetIsControl: true, quick }), null)
   }
+  for (const key of ['ArrowLeft', 'ArrowRight', 'Tab', 'Backspace', 'a', '文']) {
+    const edit = {
+      key, target: input,
+      get shiftKey() { assert.fail('editing key checked the preview modifier') },
+    }
+    assert.equal(searchKeyAction(edit, input, true, quick, selection), null)
+  }
   const field = { value: '  ', selectionStart: 1, ownerDocument: {} }
   field.ownerDocument.activeElement = field
   const press = (key, opts) => searchKeyAction({ key, target: field, ...opts }, field, true, quick)

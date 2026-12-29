@@ -37,6 +37,8 @@ export function searchKeyAction(event, input, hasSelection, quick = false, selec
   const move = movementAction(key, event)
   if (move) return move
   if (key === 'Home' || key === 'End') return jumpAction(key, hasSelection, input.ownerDocument.activeElement === input)
+  // Leave caret movement, Tab and ordinary typing to the focused control.
+  if (key !== ' ' && key !== 'Escape' && key !== 'Enter' && !event.metaKey) return null
   const checkQuery = key === 'Escape' || key === ' ' || (quick && event.metaKey && key.toLowerCase() === 'o')
   return commandAction(event, {
     hasSelection, quick,

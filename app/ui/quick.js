@@ -170,7 +170,7 @@ function setSelection(next, keyboard = true) {
 q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(timer); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
-  const action = searchKeyAction(e, q, !!hits[sel], true, selection)
+  const action = searchKeyAction(e, q, hits.length > 0, true, selection)
   if (action === 'next') { e.preventDefault(); setSelection(sel + 1) }
   else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1) }
   else if (action === 'close') { e.preventDefault(); hide() }

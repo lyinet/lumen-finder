@@ -161,6 +161,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** The main window reuses the selection marker's position when you revisit a result in the first 1,024 rows. Both windows do less work when you move the text cursor with the left and right arrow keys.
+  **简** 主窗口会记住前 1,024 条结果中已访问行的选中标记位置，返回该行时直接复用。在两个窗口的搜索框中按左右方向键移动光标时，按键处理开销也更低。
+  **繁** 主視窗會記住前 1,024 筆結果中已瀏覽列的選取標記位置，回到該列時直接沿用。在兩個視窗的搜尋框中按左右方向鍵移動游標時，按鍵處理的負擔也更低。
+
   **EN** With a result focused, repeated Home and End presses reuse the first and last rows in both windows. End follows new results as the main window loads more. In the search field, both keys still move the text cursor.
   **简** 结果行获得焦点后，主窗口和快捷面板会在反复按 Home 和 End 时复用首尾行。主窗口加载更多结果后，End 会跳到新的末行。在搜索框中，这两个键仍用于移动光标。
   **繁** 結果列取得焦點後，主視窗和快捷面板會在重複按下 Home 和 End 時重用首尾列。主視窗載入更多結果後，End 會跳到新的最後一列。在搜尋框中，這兩個鍵仍用於移動游標。
