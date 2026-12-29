@@ -47,9 +47,13 @@ changes, so rescans don't churn the full-text index.
 - **简** 行号空间充足时，批量扫描通常先尝试更新。索引为空或连续新增两条记录后，优先执行 `INSERT … ON CONFLICT(path) DO NOTHING`。监听器、小批次和接近行号上限的批次沿用原有 UPSERT 和插入触发器。
 - **繁** 列識別碼空間充足時，批次掃描通常先嘗試更新。索引為空或連續新增兩筆記錄後，優先執行 `INSERT … ON CONFLICT(path) DO NOTHING`。監聽器、小批次與接近列識別碼上限的批次沿用原有 UPSERT 和插入觸發器。
 
-- **EN** Once a batch has added a path, a miss on the update that only sets `seen_gen` and `ctime` can reuse the prepared insert before trying other updates. After eight consecutive misses, this shortcut stops until that update matches again. Each row gets at most one insert attempt. A path conflict, including a duplicate in the same batch, still goes through version checks and updates in the same immediate transaction.
-- **简** 批内新增路径后，若只写入 `seen_gen` 和 `ctime` 的更新未命中，可先复用已准备的插入语句，再尝试其他更新。连续八次未命中后，暂停这一步，直到该更新再次命中。每条记录最多尝试插入一次。路径冲突时，包括同批内的重复路径，仍在同一个立即事务中核对版本并执行更新。
-- **繁** 批次內新增路徑後，若只寫入 `seen_gen` 和 `ctime` 的更新未命中，可先重用已準備的插入陳述式，再嘗試其他更新。連續八次未命中後，暫停這一步，直到該更新再次命中。每筆記錄最多嘗試插入一次。路徑衝突時，包括同一批次內的重複路徑，仍在同一個立即交易中核對版本並執行更新。
+- **EN** If the update that only sets `seen_gen` and `ctime` misses, the batch can reuse an already prepared insert before trying other updates. By default, eight consecutive misses switch the order back to updates until the next hit. Each row gets at most one insert attempt. A path conflict still goes through version checks in the same immediate transaction.
+- **简** 若只写入 `seen_gen` 和 `ctime` 的更新未命中，批内可先复用已准备的插入语句，再尝试其他更新。默认连续八次未命中后恢复更新优先，直到该更新再次命中。每条记录最多尝试插入一次。路径冲突时，仍在同一个立即事务中核对版本。
+- **繁** 若只寫入 `seen_gen` 和 `ctime` 的更新未命中，批次內可先重用已準備的插入陳述式，再嘗試其他更新。預設連續八次未命中後恢復更新優先，直到該更新再次命中。每筆記錄最多嘗試插入一次。路徑衝突時，仍在同一個立即交易中核對版本。
+
+- **EN** `InsertOrder` can override that default within a batch. It skips rows handled by the lightweight update and tracks what follows an insert separately from what follows an update. If the last four outcomes after the same operation agree, it tries that outcome first next time. A different outcome resets just that run.
+- **简** `InsertOrder` 可在批内调整上述默认顺序。它跳过已由轻量更新处理的行，分别记录插入后和更新后的下一次写入结果。若同一种操作之后最近四次结果一致，下次就先尝试对应的写入。结果变化时，只重置这一组计数。
+- **繁** `InsertOrder` 可在批次內調整上述預設順序。它略過已由輕量更新處理的資料列，分別記錄插入後和更新後的下一次寫入結果。若同一種操作之後最近四次結果一致，下次就先嘗試對應的寫入。結果改變時，只重設這一組計數。
 
 - **EN** Bulk scans can update existing paths even after appending new ones. For a file of the same type, a size change alone leaves both time indexes intact. A modification time change alone leaves the size index intact. A new stamp or cloud state alone leaves all three intact. These updates clear the hash and trigger invalidation of text and both vector caches. Each specialized update backs off independently after eight misses and retries after 64, then 128, then every 256 eligible rows until a hit. The general update and UPSERT still compare versions.
 - **简** 批量扫描在追加新路径后仍可局部更新已有路径。文件类型不变时，仅大小变化可保留两个时间索引，仅修改时间变化可保留大小索引，仅指纹或云端状态变化可保留这三个索引。更新时一并清除哈希，触发器使正文和两种向量缓存失效。各条局部更新语句独立计数，连续未命中八次后，先隔 64 条、再隔 128 条、之后每 256 条符合条件的记录重试一次，命中后恢复逐条尝试。常规更新和 UPSERT 仍会比较版本。

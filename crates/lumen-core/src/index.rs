@@ -1857,12 +1857,41 @@ impl<'a> RescanProbe<'a> {
     }
 }
 
+/// Track what follows inserts and updates separately. Rows handled by
+/// the lightweight seen probe leave both histories intact.
+#[derive(Default)]
+struct InsertOrder {
+    last_insert: Option<bool>,
+    // Positive runs count inserts, negative runs count updates.
+    runs: [i8; 2],
+}
+
+impl InsertOrder {
+    fn record(&mut self, inserted: bool) {
+        if let Some(previous) = self.last_insert.replace(inserted) {
+            let run = &mut self.runs[previous as usize];
+            *run = if inserted {
+                (*run).max(0).saturating_add(1)
+            } else {
+                (*run).min(0).saturating_sub(1)
+            };
+        }
+    }
+
+    fn prefer_insert(&self) -> Option<bool> {
+        let run = self.runs[self.last_insert? as usize];
+        // One contrary result resets the run for that predecessor.
+        (run.unsigned_abs() >= 4).then_some(run > 0)
+    }
+}
+
 /// Shared by full scans and tool imports. Watcher batches can delete rows
 /// and reuse their ids, so they always use the ordinary insert triggers.
 pub(crate) struct FileBatch<'a> {
     conn: &'a Connection,
     bulk_after: Option<i64>,
     append_run: u8,
+    order: InsertOrder,
     seen: RescanProbe<'a>,
     revision: RescanProbe<'a>,
     resized: RescanProbe<'a>,
@@ -1887,6 +1916,7 @@ impl<'a> FileBatch<'a> {
             conn: tx,
             bulk_after,
             append_run: 0,
+            order: InsertOrder::default(),
             // Creation time is neither indexed nor part of the version test.
             seen: RescanProbe::new(
                 "UPDATE files SET seen_gen = ?1, ctime = ?5 WHERE path = ?2
@@ -1961,12 +1991,15 @@ impl<'a> FileBatch<'a> {
             return Ok(1);
         }
 
-        // In a mixed batch a missed observation often means a new path.
-        // Only reuse an already prepared insert here, so an update-only
-        // rescan never drops triggers. Once the seen probe backs off,
-        // prefer the narrow metadata updates again.
-        let insert_next =
-            !insert_first && self.insert.is_some() && self.seen.misses < PROBE_MISS_LIMIT;
+        // Only reuse a prepared insert, so update-only rescans keep their
+        // triggers. Without a consistent pattern, follow the seen probe's
+        // backoff. A conflict still needs the ordinary version checks.
+        let insert_next = !insert_first
+            && self.insert.is_some()
+            && self
+                .order
+                .prefer_insert()
+                .unwrap_or(self.seen.misses < PROBE_MISS_LIMIT);
         if insert_next {
             let inserted = self.insert_row(file, gen, stamp)?;
             if inserted != 0 {
@@ -1976,6 +2009,9 @@ impl<'a> FileBatch<'a> {
         }
 
         let updated = self.update_changed(metadata, stamp.is_some())?;
+        if updated != 0 {
+            self.order.record(false);
+        }
         if updated != 0 || insert_first || insert_next {
             self.append_run = 0;
             return Ok(updated);
@@ -2029,7 +2065,11 @@ impl<'a> FileBatch<'a> {
                 self.insert.insert(self.conn.prepare_cached(sql)?)
             }
         };
-        Ok(file.upsert(stmt, gen, stamp)?)
+        let written = file.upsert(stmt, gen, stamp)?;
+        if written != 0 && self.bulk_after.is_some() {
+            self.order.record(true);
+        }
+        Ok(written)
     }
 
     pub(crate) fn finish(self) -> Result<()> {
@@ -3607,6 +3647,86 @@ mod cjk_tests {
         );
         assert_eq!(matches(&conn, "files_fts", "fresh"), n);
         assert_eq!(matches(&conn, "files_cjk", "新增"), n);
+    }
+
+    #[test]
+    fn insert_order_requires_consistent_results_and_relearns_after_a_change() {
+        let mut order = InsertOrder::default();
+        assert_eq!(order.prefer_insert(), None);
+        for _ in 0..4 {
+            order.record(true);
+            order.record(false);
+        }
+        // Four updates followed inserts, but only three inserts followed updates.
+        assert_eq!(order.prefer_insert(), None);
+        order.record(true);
+        assert_eq!(order.prefer_insert(), Some(false));
+        order.record(false);
+        assert_eq!(order.prefer_insert(), Some(true));
+        order.record(false);
+        assert_eq!(order.prefer_insert(), None);
+
+        for inserted in [false, true] {
+            for _ in 0..256 {
+                order.record(inserted);
+            }
+            assert_eq!(order.prefer_insert(), Some(inserted));
+        }
+    }
+
+    #[test]
+    fn alternating_changes_keep_the_timestamp_update_available() {
+        for unchanged_siblings in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let index = Index::open(dir.path().join("mixed.db")).unwrap();
+            let mut old = Vec::new();
+            let mut rows = Vec::new();
+            for i in 0..2 * PROBE_MISS_LIMIT {
+                rows.push(pdf(&format!("新增 fresh-{i}.pdf")));
+                if unchanged_siblings {
+                    let same = pdf(&format!("same-{i}.pdf"));
+                    old.push(same.clone());
+                    rows.push(same);
+                }
+                let mut changed = pdf(&format!("changed-{i}.pdf"));
+                old.push(changed.clone());
+                changed.size += 1;
+                rows.push(changed);
+            }
+            rows.push(pdf("新增 final.pdf"));
+            let mut last = pdf("last.pdf");
+            old.push(last.clone());
+            last.mtime += 1;
+            rows.push(last);
+            index.insert_files(&old).unwrap();
+            let conn = index.writer().unwrap();
+            // With unchanged siblings, avoid the speculative conflict.
+            // Without them, misses on new paths must not exhaust retimed.
+            conn.execute_batch(
+                "UPDATE files SET hash='cached';
+                 CREATE TRIGGER protect_insert BEFORE INSERT ON files WHEN new.name='last.pdf'
+                 BEGIN SELECT raise(ABORT, 'retried insert after additions'); END;
+                 CREATE TRIGGER protect_size BEFORE UPDATE OF size,kind ON files WHEN old.name='last.pdf'
+                 BEGIN SELECT raise(ABORT, 'rewrote size on a time change'); END;",
+            )
+            .unwrap();
+            index.insert_files(&rows).unwrap();
+            let count = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            let n = 2 * PROBE_MISS_LIMIT as i64;
+            assert_eq!(
+                count(
+                    "SELECT count(*) FROM files WHERE first_gen=1 AND seen_gen=2
+                       AND changed_gen=2 AND hash IS NULL AND (size=2 OR mtime=2)"
+                ),
+                n + 1
+            );
+            assert_eq!(
+                count("SELECT count(*) FROM files WHERE seen_gen=2 AND changed_gen=1 AND hash='cached'"),
+                if unchanged_siblings { n } else { 0 }
+            );
+            assert_eq!(matches(&conn, "files_fts", "fresh"), n);
+            assert_eq!(matches(&conn, "files_cjk", "新增"), n + 1);
+        }
     }
 
     #[test]
