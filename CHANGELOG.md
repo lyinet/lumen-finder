@@ -195,9 +195,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 連續翻頁時，Lumen 最多可沿用 32 頁已排序的檔案 ID，同時保留最近 16 個結果頁。只搜尋一個詞且內文沒有符合項目時，Lumen 可以直接從檔案索引讀取符合的結果。開啟記錄稀疏時，Lumen 無須逐一查詢已確認沒有開啟記錄的檔案。Lumen 按排名順序請求檔案詳細資料，傳回的 ID 順序一致時可省去重新排序。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
 
 - **Live updates for accented names / 重音文件名的增量更新 / 重音檔名的即時更新**
-  **EN** When a changed name has more than one Unicode spelling, Lumen caches only the folder entries that need a spelling check. This reduces work in large folders. If two spellings exist on disk, each still updates its own file.
-  **简** 文件名有多种 Unicode 拼写时，Lumen 只缓存目录中需要核对拼写的名称，减少大目录的更新开销。磁盘上若同时存在两种拼写，仍会分别更新对应文件。
-  **繁** 檔名有多種 Unicode 拼法時，Lumen 只快取資料夾中需要核對拼法的名稱，減少大型資料夾的更新負擔。磁碟上若同時存在兩種拼法，仍會分別更新對應的檔案。
+  **EN** Lumen can update accented filenames faster when events use the spelling shown on disk. It delays building a Unicode lookup table and skips redundant disk checks when the index has no records under an old spelling. Files with distinct spellings still update separately.
+  **简** 文件变更事件中的重音文件名与磁盘拼写一致时，Lumen 可以更快地更新索引。它会推迟构建 Unicode 拼写查找表。旧拼写下没有索引记录时，也会跳过多余的磁盘复查。不同拼写的文件仍会分别更新。
+  **繁** 檔案變更事件中的重音檔名與磁碟拼法一致時，Lumen 可以更快更新索引。程式會延後建立 Unicode 拼法查詢表。舊拼法下沒有索引記錄時，也會略過多餘的磁碟複查。不同拼法的檔案仍會分別更新。
 
 - **Incremental watcher path checks / 增量监听路径检查 / 增量監聽路徑檢查**
   **EN** Live indexing reuses the configured ancestor decision for files sharing a parent and selected root within one batch. It delays canonicalizing linked roots until an event falls outside the configured roots and reuses the root availability check during prefiltering. The writer still rechecks metadata, symlinks and offline state before changing rows.

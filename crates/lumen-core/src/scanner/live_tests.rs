@@ -205,7 +205,7 @@ fn listed_twins_prefer_the_exact_spelling_and_aliases_use_a_listed_name() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    let listing = Listing::read(home);
+    let mut listing = Listing::read(home);
     for name in ["Å.txt", "A\u{30a}.txt", "Å.txt", "가.txt", "가.txt"] {
         let name = OsStr::new(name);
         let found = listing.find(name).unwrap();
@@ -223,15 +223,48 @@ fn listed_twins_prefer_the_exact_spelling_and_aliases_use_a_listed_name() {
 fn listing_keeps_the_first_equivalent_as_fallback_in_either_order() {
     // Exercise both insertion orders even on disks that merge these names.
     for (first, second) in [("Å.txt", "A\u{30a}.txt"), ("A\u{30a}.txt", "Å.txt")] {
-        let mut listing = Listing::default();
-        listing.insert(first.into());
-        listing.insert(second.into());
-        for (query, expected) in [(first, first), (second, second), ("Å.txt", first)] {
+        let mut listing = Listing {
+            pending: vec![first.into(), second.into()],
+            ..Listing::default()
+        };
+        for (query, expected) in [
+            (first, first),
+            (second, second),
+            ("Å.txt", first),
+            (second, second),
+            (first, first),
+        ] {
             assert_eq!(
                 listing.find(query.as_ref()),
                 Some(std::ffi::OsStr::new(expected))
             );
         }
+    }
+}
+
+#[test]
+fn exact_matches_defer_normalization_until_a_miss_or_a_long_burst() {
+    use std::ffi::OsStr;
+
+    for scans in [1, Listing::MAX_EXACT_SCANS] {
+        let first = "A\u{30a}.txt";
+        let second = "Å.txt";
+        let mut listing = Listing {
+            pending: vec![first.into(), second.into()],
+            ..Listing::default()
+        };
+        for _ in 0..scans {
+            assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
+        }
+        assert!(listing.by_form.is_empty());
+        if scans == Listing::MAX_EXACT_SCANS {
+            assert_eq!(listing.find(first.as_ref()), Some(OsStr::new(first)));
+            assert!(listing.pending.is_empty());
+        }
+        assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
+        assert!(listing.pending.is_empty());
+        assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
+        assert_eq!(listing.find("Ä.txt".as_ref()), None);
     }
 }
 
@@ -305,6 +338,38 @@ fn unicode_events_keep_the_innermost_root_before_and_after_a_link_target() {
 }
 
 #[test]
+fn stale_spelling_removes_an_exact_row_and_preserves_its_neighbor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    fs::write(root.join("Café.txt"), b"old").unwrap();
+    let path = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+    let neighbor = path.with_extension("txt0.txt");
+    fs::write(&neighbor, b"keep").unwrap();
+    let events = [path.clone(), neighbor.clone()];
+    assert_eq!(
+        apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
+        (2, 0)
+    );
+    fs::remove_file(&path).unwrap();
+    let stale = || LiveChange::Stale {
+        path: path.clone(),
+        root,
+        alias_parent: None,
+    };
+    let mut changes = vec![stale(), stale()];
+    let mut counts = (0, 0);
+    flush_live(&mut conn, &mut changes, &filter, &mut counts).unwrap();
+    assert_eq!(counts, (0, 1));
+    let remaining: String = conn
+        .query_row("SELECT path FROM files", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(Path::new(&remaining), neighbor);
+}
+
+#[test]
 fn waiting_stale_spelling_preserves_a_restored_directory() {
     let dir = tempfile::tempdir().unwrap();
     let (index, cfg) = setup(dir.path());
@@ -351,7 +416,7 @@ fn replacing_the_parent_invalidates_a_cached_unicode_alias() {
     let parent = dir.path().join("old");
     fs::create_dir(&parent).unwrap();
     fs::write(parent.join("Café.txt"), b"old").unwrap();
-    let listed = Listing::read(&parent);
+    let mut listed = Listing::read(&parent);
     let actual = listed.find(std::ffi::OsStr::new("Café.txt")).unwrap();
     let alternate = ["Cafe\u{301}.txt", "Café.txt"]
         .into_iter()

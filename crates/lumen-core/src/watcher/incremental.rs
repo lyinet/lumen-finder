@@ -257,17 +257,20 @@ fn incremental_root_latency() {
     assert_eq!(index.file_count().unwrap(), 128);
 }
 
-/// Replay accented names with a fresh directory listing per batch. Half the
-/// events use the other spelling. Keep disk writes and verification untimed.
+/// Replay accented names with a fresh directory listing per batch. Compare
+/// exact disk spellings with mixed events. Writes and checks are untimed.
 /// cargo test --release -p lumen-core --lib incremental_spelling_latency -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore]
 fn incremental_spelling_latency() {
-    for (label, prefix, extra) in [
-        ("small", "", 0),
-        ("ascii", "note", 2048),
-        ("cjk", "笔记", 2048),
-        ("accent", "Résumé", 2048),
+    for (label, prefix, extra, exact) in [
+        ("small", "", 0, false),
+        ("ascii", "note", 2048, false),
+        ("cjk", "笔记", 2048, false),
+        ("accent", "Résumé", 2048, false),
+        ("exact", "", 0, true),
+        ("exact_extra", "Re\u{301}sume\u{301}", 1, true),
+        ("exact_large", "Re\u{301}sume\u{301}", 2048, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("docs");
@@ -276,14 +279,22 @@ fn incremental_spelling_latency() {
         let filter = cfg.filter_for(&cfg.roots);
         let index = Index::open(dir.path().join("index.db")).unwrap();
         let mut conn = index.writer().unwrap();
-        for i in 0..extra {
-            fs::write(root.join(format!("{prefix}-{i}.txt")), b"x").unwrap();
-        }
         let mut events = Vec::new();
         for i in 0..64 {
             fs::write(root.join(format!("Cafe\u{301}-{i}.txt")), b"same").unwrap();
             let name = if i % 2 == 0 { "Café" } else { "Cafe\u{301}" };
             events.push(root.join(format!("{name}-{i}.txt")));
+        }
+        if exact {
+            events = fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            events.sort();
+            assert_eq!(events.len(), 64);
+        }
+        for i in 0..extra {
+            fs::write(root.join(format!("{prefix}-{i}.txt")), b"x").unwrap();
         }
         for n in [1, events.len()] {
             let mut times = Vec::new();

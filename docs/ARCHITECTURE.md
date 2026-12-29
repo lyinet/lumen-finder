@@ -104,9 +104,9 @@ remain in the document count because they are identified during extraction.
 
 **Live indexing / 增量索引 / 即時索引**
 
-- **EN** When a path component needs a Unicode spelling check, the watcher reads its parent directory once per batch. It caches only names that need the same check. Each NFC key identifies the first spelling the directory returned. The watcher tracks additional spellings separately so an exact match always wins. A partial listing cannot prove that a path is an alias.
-- **简** 路径中的某一段需要核对 Unicode 拼写时，监听器在本批次内只读取一次其父目录，仅缓存同样需要核对的名称。每个 NFC 键对应目录首次列出的拼写，其他等价拼写单独保存，查找时优先精确匹配。目录读取不完整时，不能据此认定路径是别名。
-- **繁** 路徑中的某一段需要核對 Unicode 拼法時，監聽器在這批事件中只讀取一次上層資料夾，僅快取同樣需要核對的名稱。每個 NFC 鍵對應資料夾最先列出的拼法，其他等價拼法另行儲存，查找時優先精確比對。資料夾讀取不完整時，不能據此認定路徑是別名。
+- **EN** For Unicode spelling checks, the watcher reads each parent directory once per batch and keeps only names that need checking, in directory order. It tries up to 64 exact lookups per directory by scanning this list. On the first miss or the next lookup after 64 hits, it builds an NFC index from the entire list. Exact matches still win, followed by the first equivalent spelling listed. A partial listing cannot establish that a path is an alias.
+- **简** 核对 Unicode 拼写时，监听器每批只读取一次各父目录，按列出顺序保留需要核对的名称。每个目录最多逐次扫描这份列表进行 64 次精确查找。首次未命中或连续命中 64 次后再次查找时，才用完整列表建立 NFC 索引。始终优先选择精确拼写，其次选择最先列出的等价拼写。目录读取不完整时，不能据此认定路径是别名。
+- **繁** 核對 Unicode 拼法時，監聽器每批只讀取一次各上層資料夾，依列出順序保留需要核對的名稱。每個資料夾最多逐次掃描這份清單進行 64 次精確查詢。首次未命中或連續命中 64 次後再次查詢時，才用完整清單建立 NFC 索引。一律優先採用精確拼法，其次採用最先列出的等價拼法。資料夾讀取不完整時，不能據此認定路徑是別名。
 
 - **EN** The watcher waits for 25 ms of quiet for one distinct path, including repeated events for that path. The second distinct path extends the quiet period to 100 ms. Collection stops at 700 ms from the first event or 8,192 distinct paths. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. The watcher commits pending changes and checks for symlinks again before walking a directory in separate transactions.
 - **简** 监听器收到单条路径的事件后，等待 25 毫秒没有新事件就结束收集，同一路径的重复通知也适用。出现第二条不同路径后，等待时间延长到 100 毫秒。距首个事件满 700 毫秒或收集到 8,192 条不同路径时立即结束本批。空闲检查仍为每 700 毫秒一次。每次事务最多处理 256 条输入路径。遍历目录前先提交待处理变更，再复查符号链接。目录遍历使用独立事务。
@@ -116,9 +116,9 @@ remain in the document count because they are identified during extraction.
 - **简** 监听器持有写锁时重新核对文件元数据和版本指纹。同一扫描代次内完全匹配的记录会跳过更新，整批索引没有变化时可保留搜索结果缓存。监听器仍会登记待抽取正文的文件、检查残留的子路径并处理待索引的中日韩名称。
 - **繁** 監聽器持有寫入鎖時重新核對檔案中繼資料和版本指紋。同一掃描代次內完全符合的記錄會略過更新，整批索引沒有變化時可保留搜尋結果快取。監聽器仍會登記待擷取內文的檔案、檢查殘留的子路徑並處理待索引的中日韓名稱。
 
-- **EN** For a missing path, the watcher checks the exact name and the range of descendants in the index for each possible spelling. An empty range with no exact match needs no further disk check. Before deleting any matching rows, it rechecks the root, symlinks and file absence. Interleaved saves and deletions share one scan generation and prepared statements per transaction. Changes stay in event order. A deletion clears the pending CJK entry, so the final pass before commit indexes only surviving names even when SQLite reuses an ID.
-- **简** 路径缺失时，监听器逐一检查每种可能的拼写在索引中的精确记录和子路径范围。两者都为空时无需再访问磁盘。删除匹配记录前，仍会复查根目录、符号链接以及文件是否确实不存在。保存与删除交替发生时，同一事务复用扫描代次和预编译语句，按事件顺序处理。删除会清除对应的中日韩短词待处理项，即使 SQLite 复用 ID，提交前也只为保留的名称建立短词索引。
-- **繁** 路徑缺失時，監聽器逐一檢查每種可能的拼寫在索引中的精確記錄與子路徑範圍。兩者皆空時無需再次存取磁碟。刪除符合的記錄前，仍會複查根目錄、符號連結以及檔案是否確實不存在。儲存與刪除交替發生時，同一交易重用掃描代次與預編譯陳述式，依事件順序處理。刪除會清除對應的中日韓短詞待處理項目，即使 SQLite 重用 ID，提交前也只為保留的名稱建立短詞索引。
+- **EN** For missing paths and spellings absent from the directory listing, the watcher checks the exact name and the range of descendants in the index for each possible spelling. An empty range with no exact match needs no further disk check. Before deleting any matching rows, it rechecks the root, symlinks and whether the path is still missing or an alias of the listed name. Interleaved saves and deletions share one scan generation and prepared statements per transaction. Changes stay in event order. A deletion clears the pending CJK entry, so the final pass before commit indexes only surviving names even when SQLite reuses an ID.
+- **简** 路径缺失或目录中未列出某种拼写时，监听器逐一检查每种可能的拼写在索引中的精确记录和子路径范围。两者都为空时无需再访问磁盘。删除匹配记录前，仍会复查根目录、符号链接以及路径是否仍然缺失或仍是已列出名称的别名。保存与删除交替发生时，同一事务复用扫描代次和预编译语句，按事件顺序处理。删除会清除对应的中日韩短词待处理项，即使 SQLite 复用 ID，提交前也只为保留的名称建立短词索引。
+- **繁** 路徑缺失或資料夾中未列出某種拼法時，監聽器逐一檢查每種可能的拼寫在索引中的精確記錄與子路徑範圍。兩者皆空時無需再次存取磁碟。刪除符合的記錄前，仍會複查根目錄、符號連結以及路徑是否仍然缺失或仍是已列出名稱的別名。儲存與刪除交替發生時，同一交易重用掃描代次與預編譯陳述式，依事件順序處理。刪除會清除對應的中日韓短詞待處理項目，即使 SQLite 重用 ID，提交前也只為保留的名稱建立短詞索引。
 
 **One filter for scanner and watcher.** `PathFilter` decides directories
 (system paths, `~/Library`, packages like `.app` / `.photoslibrary`, dev

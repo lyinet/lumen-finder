@@ -900,6 +900,9 @@ impl Spelled {
 /// that fail the same one_form check in spell_as_listed need a lookup.
 #[derive(Default)]
 struct Listing {
+    /// Disk order matters when multiple names share an NFC form.
+    pending: Vec<String>,
+    exact_hits: usize,
     /// NFC → first listed spelling. None means the key itself was listed.
     by_form: std::collections::HashMap<String, Option<String>>,
     /// Additional spellings on disks where equivalent names can coexist.
@@ -909,6 +912,10 @@ struct Listing {
 }
 
 impl Listing {
+    // Bound full scans per directory, regardless of batch size. A small
+    // number of exact events can skip normalizing even a large directory.
+    const MAX_EXACT_SCANS: usize = 64;
+
     fn read(dir: &Path) -> Listing {
         let mut l = Listing {
             stamp: dir.metadata().ok().map(|m| crate::version::stamp(&m)),
@@ -926,13 +933,13 @@ impl Listing {
                 continue;
             };
             if !one_form(&name) {
-                l.insert(name);
+                l.pending.push(name);
             }
         }
         l
     }
 
-    fn insert(&mut self, name: String) {
+    fn index_name(&mut self, name: String) {
         use std::borrow::Cow;
         use std::collections::hash_map::Entry;
 
@@ -952,8 +959,25 @@ impl Listing {
     }
 
     /// Prefer an exact match, then the first listed equivalent.
-    fn find(&self, name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
+    fn find(&mut self, name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
         let name = name.to_str()?;
+        if !self.pending.is_empty() {
+            if self.exact_hits < Self::MAX_EXACT_SCANS {
+                if let Some(i) = self.pending.iter().position(|s| s == name) {
+                    self.exact_hits += 1;
+                    return Some(self.pending[i].as_ref());
+                }
+            }
+            // One miss or a long burst switches the whole listing to
+            // indexed lookups. Keep earlier hits for alias resolution too.
+            self.by_form.reserve(self.pending.len());
+            for name in std::mem::take(&mut self.pending) {
+                self.index_name(name);
+            }
+        }
+        if self.by_form.is_empty() {
+            return None;
+        }
         if let Some(twin) = self.twins.get(name) {
             return Some(twin.as_ref());
         }
@@ -1209,6 +1233,18 @@ fn flush_live(
     let tx = conn.transaction_with_behavior(Immediate)?;
     let (mut upserted, mut removed) = *counts;
     let mut indexed = None;
+    // A missing path or an unlisted spelling often has no rows. Check
+    // under the writer lock, including children of a former directory.
+    let mut has_rows = |key: &str| -> rusqlite::Result<bool> {
+        let probe = match &mut indexed {
+            Some(stmt) => stmt,
+            None => indexed.insert(tx.prepare_cached(
+                "SELECT 1 FROM files WHERE path = ?1 UNION ALL
+                 SELECT 1 FROM files WHERE path >= ?1 || '/' AND path < ?1 || '0' LIMIT 1",
+            )?),
+        };
+        probe.exists([key.trim_end_matches('/')])
+    };
     let mut writer = None;
     for change in changes.drain(..) {
         match change {
@@ -1230,20 +1266,10 @@ fn flush_live(
                 root,
                 missing,
             } => {
-                // Editors often rename a temporary file before we see it.
-                // Under the writer lock an empty range needs no disk recheck
-                // or DELETE. A missing directory may have only child rows.
-                let probe = match &mut indexed {
-                    Some(stmt) => stmt,
-                    None => indexed.insert(tx.prepare_cached(
-                        "SELECT 1 FROM files WHERE path = ?1 UNION ALL
-                         SELECT 1 FROM files WHERE path >= ?1 || '/' AND path < ?1 || '0' LIMIT 1",
-                    )?),
-                };
                 let aliases = alternate_spellings(&path, missing);
                 for q in std::iter::once(&path).chain(&aliases) {
                     let key = q.to_string_lossy();
-                    if probe.exists([key.trim_end_matches('/')])?
+                    if has_rows(&key)?
                         && !root_offline(root)
                         && !nested_link(&path, root)
                         && std::fs::symlink_metadata(q)
@@ -1271,11 +1297,13 @@ fn flush_live(
                 root,
                 alias_parent,
             } => {
-                if !root_offline(root)
+                let key = path.to_string_lossy();
+                if has_rows(&key)?
+                    && !root_offline(root)
                     && !nested_link(&path, root)
                     && still_stale(&path, alias_parent.as_deref())
                 {
-                    removed += remove_tree(&tx, &path.to_string_lossy())?;
+                    removed += remove_tree(&tx, &key)?;
                 }
             }
         }
