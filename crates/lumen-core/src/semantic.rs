@@ -788,6 +788,7 @@ const MAX_POINT_LOOKUPS: usize = MAX_SEMANTIC_HITS;
 struct CachedRows {
     vectors: Vec<u8>,
     files: Vec<CachedFile>,
+    has_model: [bool; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -896,7 +897,14 @@ fn load_rows(
             keywords,
         });
     }
-    Ok(Some(CachedRows { vectors, files }))
+    // Only nonempty blobs reach this loop, so an untouched range means
+    // the model has no rows. Avoid a second full scan of a one-model index.
+    let has_model = last.map(|range| !range.is_empty());
+    Ok(Some(CachedRows {
+        vectors,
+        files,
+        has_model,
+    }))
 }
 
 #[derive(Debug)]
@@ -1030,6 +1038,9 @@ impl<'a> Scorer<'a> {
             Model::En => Model::Zh,
         };
         for model in [self.own, other] {
+            if !rows.has_model[model as usize] {
+                continue;
+            }
             let Some(query) = self.queries[model as usize].as_deref() else {
                 continue;
             };
@@ -1406,7 +1417,9 @@ mod tests {
         // initial and lengths, so they replace each other in one slot.
         db.execute_batch(
             "UPDATE files SET name = 'note-' || id || '.txt' WHERE id IN (15, 23);
-             UPDATE files SET name = 'slow-' || id || '.txt' WHERE id IN (17, 19);",
+             UPDATE files SET name = 'slow-' || id || '.txt' WHERE id IN (17, 19);
+             UPDATE files SET parent = '/doca' WHERE id IN (25, 29);
+             UPDATE files SET parent = '/docb' WHERE id IN (27, 31);",
         )
         .unwrap();
         let bytes = db
@@ -1421,7 +1434,7 @@ mod tests {
         // share a vector and text, while ID 9 shares only the vector.
         let groups: Vec<_> = cached
             .for_model(Model::En)
-            .filter(|(c, _)| matches!(c.file.id, 3 | 8 | 9 | 13 | 19 | 23 | 83))
+            .filter(|(c, _)| matches!(c.file.id, 3 | 8 | 9 | 13 | 19 | 23 | 29 | 31 | 83))
             .map(|(c, _)| (c.file.id, c.keyword_group))
             .collect();
         assert_eq!(
@@ -1433,11 +1446,14 @@ mod tests {
                 (13, 11),
                 (19, 17),
                 (23, 15),
+                (29, 25),
+                (31, 27),
                 (83, 21)
             ]
         );
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
         let numbered = crate::search::Relevance::new(&crate::search::parse("snow-79"));
+        let folder = crate::search::Relevance::new(&crate::search::parse("snow doca"));
         // Exclude first occurrences of vectors and numbered titles.
         let subset = (3..=120)
             .filter(|&id| !matches!(id, 8 | 11 | 12 | 17 | 21) && id % 5 != 0)
@@ -1463,6 +1479,8 @@ mod tests {
                     (&words, 120, 9),
                     (&numbered, 1, 79),
                     (&numbered, 120, 79),
+                    // Only one of the interleaved folders contributes evidence.
+                    (&folder, 120, 9),
                 ] {
                     let run = |packed| {
                         let mut scores = Scorer {
@@ -1557,11 +1575,18 @@ mod tests {
             .is_none());
         let rows = load_rows(&db, "vectors", 2, 3, budget).unwrap().unwrap();
         assert_eq!(rows.files.len(), 2);
+        assert_eq!(rows.has_model, [true, true]);
         let mut start = 0;
         for file in rows.files {
             let expected: &[u8] = if file.id == 1 { &[0x11] } else { &[0x22, 0x33] };
             assert_eq!(&rows.vectors[start..file.end as usize], expected);
             start = file.end as usize;
+        }
+        for (model, expected) in [(0, [true, false]), (1, [false, true]), (2, [false, false])] {
+            db.execute("UPDATE vectors SET model = ?1", [model])
+                .unwrap();
+            let rows = load_rows(&db, "vectors", 2, 3, budget).unwrap().unwrap();
+            assert_eq!(rows.has_model, expected);
         }
     }
 

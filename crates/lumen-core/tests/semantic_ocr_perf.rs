@@ -11,6 +11,7 @@
 //! Set LUMEN_SEMANTIC_MIXED=1 for different signed vectors per file.
 //! Set LUMEN_SEMANTIC_NO_TITLE=1 for a query unrelated to the fixture names.
 //! Set LUMEN_SEMANTIC_INTERLEAVED=1 to alternate plain and zero-padded IDs.
+//! Set LUMEN_SEMANTIC_SIBLINGS=1 to cycle through 26 equal-length folders.
 
 mod common;
 use lumen_core::{
@@ -26,6 +27,10 @@ fn interleaved_names() -> bool {
     std::env::var("LUMEN_SEMANTIC_INTERLEAVED").as_deref() == Ok("1")
 }
 
+fn sibling_folders() -> bool {
+    std::env::var("LUMEN_SEMANTIC_SIBLINGS").as_deref() == Ok("1")
+}
+
 fn fixture_name(id: usize, ext: &str, interleaved: bool) -> String {
     // Preserve the numeric ID used by both the mock embedder and the SQL oracle.
     let width = if interleaved && id % 2 == 1 { 8 } else { 0 };
@@ -33,7 +38,16 @@ fn fixture_name(id: usize, ext: &str, interleaved: bool) -> String {
 }
 
 fn fixture_files(root: &Path, count: usize, ext: &str, bytes: usize) -> Vec<NewFile> {
-    std::fs::create_dir_all(root).unwrap();
+    let folders: Vec<_> = if ext == "txt" && sibling_folders() {
+        ('a'..='z')
+            .map(|suffix| root.join(format!("album-{suffix}")))
+            .collect()
+    } else {
+        vec![root.to_owned()]
+    };
+    for folder in &folders {
+        std::fs::create_dir_all(folder).unwrap();
+    }
     let payload = vec![b'x'; bytes];
     let kind = if ext.eq_ignore_ascii_case("jpg") {
         Kind::Image
@@ -42,7 +56,7 @@ fn fixture_files(root: &Path, count: usize, ext: &str, bytes: usize) -> Vec<NewF
     };
     let mut out = Vec::with_capacity(count);
     let interleaved = ext == "txt" && interleaved_names();
-    let path = |id| root.join(fixture_name(id, ext, interleaved));
+    let path = |id: usize| folders[id % folders.len()].join(fixture_name(id, ext, interleaved));
     // The probes need distinct paths, not distinct payloads. Finish all
     // links and sync each inode before recording metadata. Deferred writes
     // can otherwise change ctime during Version::validate. Keep link counts
@@ -190,6 +204,14 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
             .eq(expected.iter().copied()));
     }
     let peak = common::peak_kib();
+    let siblings = sibling_folders();
+    if siblings {
+        let distinct: usize = index
+            .conn()
+            .query_row("SELECT count(DISTINCT parent) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(distinct, count.min(26));
+    }
     // File names are semantic-<id>.txt. Fewer negative coordinates win,
     // then newer timestamps and smaller database IDs break ties.
     let ordered = {
@@ -223,7 +245,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved} siblings={siblings}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0

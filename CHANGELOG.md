@@ -122,6 +122,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。单线程按每组 8 条计算缓存向量，支持 AVX2 的 x86-64 处理器可一次计算满批的 16 条。支持 AVX-512F 时，一次计算这 16 条向量的同一维度。每个分数的累加顺序不变。同一模型中连续相同的向量共用一份存储和一次点积结果。缓存将文件名、拼音键和目录一并存储。当这些字段中不可能出现任何查询词或中日韩双字片段时，语义搜索跳过关键词匹配，文件仍按语义参与排序。
   **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每組計算 8 筆快取向量，支援 AVX2 的 x86-64 處理器可一次計算滿批的 16 筆。支援 AVX-512F 時，一次計算這 16 筆向量的同一維度。每個分數的累加順序不變。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。快取將檔名、拼音鍵和資料夾一併儲存。當這些欄位中不可能出現任何查詢詞或中日韓雙字片段時，語意搜尋會略過關鍵字比對，檔案仍依語意參與排序。
 
+- **Semantic search across sibling folders / 同级目录中的语义搜索 / 同層資料夾中的語意搜尋**
+  **EN** Semantic search can reuse text scores within each folder when numbered files from folders such as `album-a` and `album-b` appear in turn. If the cache contains vectors from only one language model, search scans the file list once.
+  **简** 当 `album-a`、`album-b` 等目录中的编号文件交替出现时，语义搜索可以在各自目录内复用文本评分。若缓存中只有一种语言模型的向量，搜索只扫描一次文件列表。
+  **繁** 當 `album-a`、`album-b` 等資料夾中的編號檔案交替出現時，語意搜尋可在各自的資料夾內重用文字評分。若快取中只有一種語言模型的向量，搜尋只掃描一次檔案清單。
+
 - **Numbered files in semantic search / 语义搜索中的编号文件 / 語意搜尋中的編號檔案**
   **EN** When search terms contain no ASCII digits, semantic search can reuse text scores for cached files such as `report-01.pdf` and `report-02.pdf` even when another series appears between them. Searching for a specific number still scores each file separately.
   **简** 当查询词不含 ASCII 数字时，即使缓存中的 `report-01.pdf` 和 `report-02.pdf` 之间夹着另一系列文件，语义搜索也可复用文本评分。搜索具体编号时仍逐个文件评分。

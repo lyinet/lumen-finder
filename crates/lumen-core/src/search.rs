@@ -1007,13 +1007,16 @@ impl CachedKeywords {
         }
     }
 
-    // This only selects a candidate for comparison. A collision can evict a
-    // series, but never establishes equality. Leading digits share a slot.
+    // Sample both ends so equal-length sibling folders can keep separate
+    // series. A slot only selects a candidate, never establishes equality.
     pub(crate) fn slot(&self) -> usize {
-        let first = self.text.as_bytes().first().copied().unwrap_or(0);
-        let initial = if first.is_ascii_digit() { 0 } else { first };
-        (initial as usize + self.name_end as usize + self.key_end as usize + self.text.len())
-            % KEYWORD_SLOTS
+        let edge = |byte: Option<&u8>| match byte {
+            Some(&b) if !b.is_ascii_digit() => b as usize,
+            _ => 0,
+        };
+        let bytes = self.text.as_bytes();
+        let lengths = self.name_end as usize + self.key_end as usize + bytes.len();
+        (lengths + edge(bytes.first()) + edge(bytes.last())) % KEYWORD_SLOTS
     }
 
     // Keep every field boundary and every non-digit byte in place. Replacing
@@ -1954,6 +1957,7 @@ mod tests {
         let file = CachedKeywords::new("Résumé-12.txt", "resume-12.txt\the12 ht12", "/报告12");
         let next = CachedKeywords::new("Résumé-34.txt", "resume-34.txt\the34 ht34", "/报告34");
         assert!(file.same_except_digits(&next));
+        assert_eq!(file.slot(), next.slot());
         for different in [
             CachedKeywords::new("Résumé-1a.txt", "resume-12.txt\the12 ht12", "/报告12"),
             CachedKeywords::new("Résumé-12.txt", "resume-12.txt\the12 hx12", "/报告12"),
@@ -1994,6 +1998,26 @@ mod tests {
                 !query.bytes().any(|b| b.is_ascii_digit())
             );
         }
+    }
+
+    #[test]
+    fn numbered_siblings_keep_separate_slots_and_check_collisions() {
+        let mut slots = [false; KEYWORD_SLOTS];
+        for suffix in 'a'..='z' {
+            let parent = format!("/資料/album-{suffix}");
+            let file = CachedKeywords::new("01.txt", "", &parent);
+            assert!(!slots[file.slot()]);
+            slots[file.slot()] = true;
+            assert_eq!(
+                file.slot(),
+                CachedKeywords::new("98.txt", "", &parent).slot()
+            );
+        }
+        let a = CachedKeywords::new("01.txt", "", "/east/a");
+        let b = CachedKeywords::new("02.txt", "", "/west/a");
+        assert_eq!(a.slot(), b.slot());
+        assert!(!a.same_except_digits(&b));
+        assert!(CachedKeywords::new("", "", "").slot() < KEYWORD_SLOTS);
     }
 
     #[test]
