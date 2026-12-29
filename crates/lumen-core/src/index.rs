@@ -2051,6 +2051,7 @@ impl InsertOrder {
 pub(crate) struct FileBatch<'a> {
     conn: &'a Connection,
     bulk_after: Option<i64>,
+    bulk_needs_cjk: bool,
     append_run: u8,
     order: InsertOrder,
     seen: RescanProbe<'a>,
@@ -2077,6 +2078,7 @@ impl<'a> FileBatch<'a> {
         Ok(Self {
             conn: tx,
             bulk_after,
+            bulk_needs_cjk: false,
             append_run: 0,
             order: InsertOrder::default(),
             // Creation time is neither indexed nor part of the version test.
@@ -2240,6 +2242,10 @@ impl<'a> FileBatch<'a> {
         };
         let written = file.upsert(stmt, gen, stamp)?;
         if written != 0 && self.bulk_after.is_some() {
+            // ASCII names and parents cannot produce short CJK tokens. Avoid
+            // scanning the newly appended range when a bulk batch has no such
+            // fields. Non-ASCII rows retain the existing Rust tokenization.
+            self.bulk_needs_cjk |= !file.name.is_ascii() || !file.parent.is_ascii();
             self.order.record(true);
             self.append_run = self.append_run.saturating_add(1);
         }
@@ -2275,12 +2281,14 @@ impl<'a> FileBatch<'a> {
                  SELECT id, name, name_py, parent FROM files WHERE id > ?1 ORDER BY id",
                 [last],
             )?;
-            index_cjk_rows(
-                self.conn,
-                "SELECT id, name, parent FROM files WHERE id > ?1 ORDER BY id",
-                last,
-                "INSERT INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
-            )?;
+            if self.bulk_needs_cjk {
+                index_cjk_rows(
+                    self.conn,
+                    "SELECT id, name, parent FROM files WHERE id > ?1 ORDER BY id",
+                    last,
+                    "INSERT INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
+                )?;
+            }
             self.conn.execute_batch(INSERT_TRIGGERS)?;
         }
         flush_cjk(self.conn)
@@ -3575,6 +3583,29 @@ mod cjk_tests {
         assert!(cjk_ready(&conn).unwrap());
         assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
         assert_eq!(matches(&conn, "files_cjk", "报表"), 1);
+    }
+
+    #[test]
+    fn ascii_bulk_inserts_skip_the_empty_short_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("ascii.db")).unwrap();
+        let files = [
+            pdf("invoice.pdf"),
+            pdf("report.pdf"),
+            pdf("draft.pdf"),
+            pdf("notes.pdf"),
+        ];
+
+        index.insert_files(&files).unwrap();
+
+        assert_eq!(index.file_count().unwrap(), 4);
+        let conn = index.conn();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM files_cjk", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
     }
 
     fn ordinary_insert(conn: &Connection) {
