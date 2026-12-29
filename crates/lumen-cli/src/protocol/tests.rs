@@ -167,6 +167,23 @@ fn single_bytes_between_escapes_survive_block_and_buffer_boundaries() {
 }
 
 #[test]
+fn quotes_and_backslashes_next_to_controls_match_serde() {
+    let mut actual = Vec::new();
+    for offset in 0..2 * BLOCK_BYTES {
+        let mut text = "a".repeat(offset);
+        for control in '\0'..='\u{1f}' {
+            text.push_str("\\\"");
+            text.push(control);
+            text.push_str("\"\\檔案");
+        }
+        actual.clear();
+        write_fragment(&mut actual, &text).unwrap();
+        let expected = serde_json::to_vec(&text).unwrap();
+        assert_eq!(actual, expected[1..expected.len() - 1], "offset {offset}");
+    }
+}
+
+#[test]
 fn sparse_escapes_preserve_multibyte_text_on_both_sides() {
     // Shift two-, three- and four-byte characters through both cut points.
     // A fragment can begin in a buffer already containing part of a subtitle.
@@ -395,6 +412,31 @@ fn alfred_escaped_paths_survive_growth_and_subtitles_reset() {
 }
 
 #[test]
+fn alfred_parent_reuse_respects_disk_spelling_and_home_escapes() {
+    let suffix = "/文檔\n\"draft\"\\\u{1f}🗂️".repeat(48);
+    for home in [HOME, "/用戶/歷史", "/home/a\\b\"c\n\u{1f}"] {
+        let mut exact = file(1);
+        exact.parent = format!("{home}{suffix}");
+        exact.path = format!("{}/{}", exact.parent, exact.name);
+        let mut other = exact.clone();
+        other.parent = format!("{home}/different{suffix}");
+        let mut placeholder = exact.clone();
+        placeholder.path = format!("{}/.{}.icloud", exact.parent, exact.name);
+        let files = [&exact, &other, &placeholder];
+        let bytes = alfred_line(files.iter().map(|&f| (f, None)), &format!("{home}/")).unwrap();
+        let doc = document(&bytes);
+        for (i, file) in files.iter().enumerate() {
+            let item = &doc["items"][i];
+            assert_eq!(item["arg"], file.path);
+            assert_eq!(item["title"], file.name);
+            assert_eq!(item["subtitle"], format!("~{}", &file.parent[home.len()..]));
+        }
+        let bytes = alfred_line(std::iter::once((&exact, None)), "/other").unwrap();
+        assert_eq!(document(&bytes)["items"][0]["subtitle"], exact.parent);
+    }
+}
+
+#[test]
 fn home_becomes_tilde_only_as_a_prefix() {
     let tilde = |path: &str, home: &str| {
         let mut local = file(1);
@@ -509,6 +551,17 @@ fn protocol_throughput() {
             "\"a\",\"b\",\"c\",\"報告\",\"計画\"\r\n".repeat(10),
         ),
         ("dense-json", "dense-alfred", "\"".repeat(400)),
+        (
+            "slashes-json",
+            "slashes-alfred",
+            r#"C:\Users\demo\docs\work\file"#.repeat(16),
+        ),
+        ("lines-json", "lines-alfred", "a\nb\tc\r".repeat(80)),
+        (
+            "controls-json",
+            "controls-alfred",
+            "\0\u{1f}\u{b}\u{2}".repeat(64),
+        ),
     ] {
         for f in &mut excerpts.hits {
             f.snippet = Some(text.clone());
@@ -546,4 +599,22 @@ fn protocol_throughput() {
     }
     assert_eq!(search_line(&plain).unwrap(), compact_line(&plain));
     measure("escaped-parent-json", || search_line(&plain).unwrap());
+    measure("escaped-parent-alfred", || {
+        alfred_line(plain.hits.iter().map(|f| (f, None)), HOME).unwrap()
+    });
+
+    for f in &mut plain.hits {
+        f.parent = format!(
+            "{HOME}/Archive/報告 \"Budget\" 2025/{}/Folder {}/Q1 \\ Q2/{}",
+            "簡歷/".repeat(13),
+            f.id,
+            "最後版本/".repeat(5)
+        );
+        f.path = format!("{}/{}", f.parent, f.name);
+    }
+    assert_eq!(search_line(&plain).unwrap(), compact_line(&plain));
+    measure("folders-json", || search_line(&plain).unwrap());
+    measure("folders-alfred", || {
+        alfred_line(plain.hits.iter().map(|f| (f, None)), HOME).unwrap()
+    });
 }

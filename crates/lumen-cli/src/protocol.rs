@@ -28,18 +28,27 @@ fn escape_mask(block: &[u8]) -> u32 {
 fn write_escape(out: &mut Vec<u8>, byte: u8) -> serde_json::Result<()> {
     use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
     debug_assert!(needs_escape(byte));
-    let escape = match byte {
-        b'"' => CharEscape::Quote,
-        b'\\' => CharEscape::ReverseSolidus,
-        b'\n' => CharEscape::LineFeed,
-        b'\t' => CharEscape::Tab,
-        b'\r' => CharEscape::CarriageReturn,
-        0x08 => CharEscape::Backspace,
-        0x0c => CharEscape::FormFeed,
-        control => CharEscape::AsciiControl(control),
+    // Index by the original byte so each short escape is one two-byte
+    // copy. Among marked bytes, only the other ASCII controls have no entry.
+    const SHORT: [[u8; 2]; 256] = {
+        let mut codes = [[0; 2]; 256];
+        codes[b'"' as usize] = *b"\\\"";
+        codes[b'\\' as usize] = *br"\\";
+        codes[b'\n' as usize] = *br"\n";
+        codes[b'\t' as usize] = *br"\t";
+        codes[b'\r' as usize] = *br"\r";
+        codes[0x08] = *br"\b";
+        codes[0x0c] = *br"\f";
+        codes
     };
+    let code = SHORT[byte as usize];
+    if code[0] != 0 {
+        out.extend_from_slice(&code);
+        return Ok(());
+    }
+    debug_assert!(byte < 0x20);
     CompactFormatter
-        .write_char_escape(out, escape)
+        .write_char_escape(out, CharEscape::AsciiControl(byte))
         .map_err(serde::ser::Error::custom)
 }
 
@@ -131,6 +140,18 @@ fn write_path(
     Ok(Some(start..out.len()))
 }
 
+// write_path matched the exact name suffix. The separator is one byte in
+// both strings, but escapes can change the directory length.
+fn encoded_parent(
+    file: &FileRecord,
+    start: usize,
+    title: Option<&Range<usize>>,
+) -> Option<Range<usize>> {
+    let title = title?;
+    let prefix = &file.path[..file.path.len() - file.name.len()];
+    (prefix.strip_suffix('/') == Some(file.parent.as_str())).then(|| start..title.start - 1)
+}
+
 fn write_or_copy(
     out: &mut Vec<u8>,
     text: &str,
@@ -174,12 +195,7 @@ fn file_fields(out: &mut Vec<u8>, file: &FileRecord) -> serde_json::Result<()> {
     out.extend_from_slice(br#","path":""#);
     let start = out.len();
     let title = write_path(out, path, name)?;
-    let directory = title.as_ref().and_then(|title| {
-        // write_path matched the exact name suffix. The separator is one
-        // byte in both strings, but escapes can change the directory length.
-        let prefix = &path[..path.len() - name.len()];
-        (prefix.strip_suffix('/') == Some(parent.as_str())).then(|| start..title.start - 1)
-    });
+    let directory = encoded_parent(file, start, title.as_ref());
     out.extend_from_slice(br#"","name":""#);
     write_or_copy(out, name, title)?;
     out.extend_from_slice(br#"","parent":""#);
@@ -297,6 +313,7 @@ fn write_subtitle(
     file: &FileRecord,
     home: &str,
     snippet: Option<&str>,
+    directory: Option<Range<usize>>,
 ) -> serde_json::Result<()> {
     if file.cloud {
         let name = file.provider.as_ref().map_or("iCloud", |p| p.name.as_str());
@@ -312,9 +329,9 @@ fn write_subtitle(
     match file.parent.strip_prefix(home) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
             out.push(b'~');
-            write_fragment(out, rest)
+            write_or_copy(out, rest, directory.map(|r| r.start + home.len()..r.end))
         }
-        _ => write_fragment(out, &file.parent),
+        _ => write_or_copy(out, &file.parent, directory),
     }
 }
 
@@ -344,6 +361,9 @@ fn alfred_line<'a>(
         )?;
     } else {
         let home = home.trim_end_matches('/');
+        // A raw HOME byte offset applies to the encoded directory only
+        // if HOME itself needs no escaping.
+        let plain_home = !home.bytes().any(needs_escape);
         for (i, (file, snippet)) in hits.enumerate() {
             if i != 0 {
                 out.push(b',');
@@ -361,7 +381,14 @@ fn alfred_line<'a>(
             out.extend_from_within(path);
 
             out.extend_from_slice(br#"","subtitle":""#);
-            write_subtitle(&mut out, file, home, snippet)?;
+            // Keep short directories on the fragment scanner to avoid
+            // an extra comparison with the disk path.
+            let directory = if file.parent.len() >= 2 * BLOCK_BYTES && plain_home {
+                encoded_parent(file, start, title.as_ref())
+            } else {
+                None
+            };
+            write_subtitle(&mut out, file, home, snippet, directory)?;
             out.extend_from_slice(br#"","title":""#);
             write_or_copy(&mut out, &file.name, title)?;
             out.extend_from_slice(br#"","type":"file"}"#);
