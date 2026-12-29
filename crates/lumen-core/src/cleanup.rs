@@ -77,21 +77,17 @@ impl DuplicateReview {
     /// Call before returning the matching array to the view. Reject aliases
     /// even across groups (e.g. a scan root and a link to that same root).
     pub fn replace(&mut self, groups: &[DuplicateGroup]) -> u64 {
-        // Count paths even for stale or offline rows without a usable identity.
-        // Another group must never be allowed to move their chosen keeper.
-        let count = groups.iter().map(|g| g.files.len()).sum();
-        let mut paths = HashMap::with_capacity(count);
-        let mut identities = HashMap::with_capacity(count);
+        let mut count = 0;
         let mut stamped = 0;
         self.groups = groups
             .iter()
             .map(|g| {
+                count += g.files.len();
                 let size = u64::try_from(g.size).unwrap_or(0);
                 let files = g
                     .files
                     .iter()
                     .map(|f| {
-                        *paths.entry(Path::new(&f.path)).or_insert(0usize) += 1;
                         let snapshot = if f.offline {
                             Err(Reason::Offline)
                         } else if f.cloud {
@@ -101,10 +97,7 @@ impl DuplicateReview {
                         } else {
                             stamp(Path::new(&f.path), size)
                         };
-                        if let Ok(s) = &snapshot {
-                            stamped += 1;
-                            *identities.entry(s.id.clone()).or_insert(0usize) += 1;
-                        }
+                        stamped += usize::from(snapshot.is_ok());
                         Member {
                             path: f.path.clone(),
                             snapshot,
@@ -118,22 +111,55 @@ impl DuplicateReview {
                 })
             })
             .collect();
-        // A table with one distinct key per insertion cannot contain aliases.
-        // Failed snapshots only contributed a path, never an identity.
-        let repeated_paths = paths.len() < count;
-        let repeated_ids = identities.len() < stamped;
-        if repeated_paths || repeated_ids {
-            for file in self.groups.iter_mut().flatten().flat_map(|g| &mut g.files) {
-                let Ok(s) = &file.snapshot else { continue };
-                if (repeated_paths && paths[Path::new(&file.path)] > 1)
-                    || (repeated_ids && identities[&s.id] > 1)
-                {
-                    file.snapshot = Err(Reason::Alias);
-                }
-            }
+        if stamped != 0 {
+            self.reject_aliases(count, stamped);
         }
         self.revision += 1;
         self.revision
+    }
+
+    fn reject_aliases(&mut self, count: usize, stamped: usize) {
+        // A single pair needs no tables. Even a failed snapshot still
+        // reserves its path so another choice cannot move that keeper.
+        if let [Some(group)] = self.groups.as_mut_slice() {
+            if let [a, b] = group.files.as_mut_slice() {
+                if Path::new(&a.path) == Path::new(&b.path)
+                    || matches!((&a.snapshot, &b.snapshot), (Ok(x), Ok(y)) if x.id == y.id)
+                {
+                    a.reject_alias();
+                    b.reject_alias();
+                }
+                return;
+            }
+        }
+
+        let mut paths = HashMap::with_capacity(count);
+        let mut identities = HashMap::with_capacity(stamped);
+        let mut aliases = None;
+        let files = self.groups.iter().flatten().flat_map(|g| &g.files);
+        for (index, file) in files.enumerate() {
+            // Each insertion returns the previous occurrence. Flag both ends
+            // of every match, keeping all identities intact until the end.
+            let mut record = |previous: Option<usize>| {
+                if let Some(previous) = previous {
+                    let flags = aliases.get_or_insert_with(|| vec![false; count]);
+                    flags[previous] = true;
+                    flags[index] = true;
+                }
+            };
+            record(paths.insert(Path::new(&file.path), index));
+            if let Ok(s) = &file.snapshot {
+                record(identities.insert(&s.id, index));
+            }
+        }
+        if let Some(flags) = aliases {
+            let files = self.groups.iter_mut().flatten().flat_map(|g| &mut g.files);
+            for (file, alias) in files.zip(flags) {
+                if alias {
+                    file.reject_alias();
+                }
+            }
+        }
     }
 
     /// The shell serializes calls through this mutable review. Invalid, stale
@@ -225,6 +251,12 @@ impl Group {
 }
 
 impl Member {
+    fn reject_alias(&mut self) {
+        if self.snapshot.is_ok() {
+            self.snapshot = Err(Reason::Alias);
+        }
+    }
+
     fn check(&self, size: u64) -> Result<(), Reason> {
         let expected = self.snapshot.as_ref().map_err(|&e| e)?;
         if stamp(Path::new(&self.path), size)? != *expected {

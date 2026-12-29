@@ -469,6 +469,66 @@ fn an_empty_mount_directory_is_not_a_mounted_drive() {
 }
 
 #[test]
+fn a_pair_preserves_failed_snapshots_and_reserves_their_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = copies(dir.path(), 2, b"original");
+    let parent = Path::new(&pair.files[1].path).parent().unwrap();
+    pair.files[0].path = format!("{}//./file-1", parent.display());
+    pair.files[0].offline = true;
+    let mut review = DuplicateReview::default();
+    for (keep, reason) in [(0, Reason::Offline), (1, Reason::Alias)] {
+        let rev = review.replace(std::slice::from_ref(&pair));
+        rejected(&mut review, rev, keep, Some(keep), reason);
+    }
+
+    pair.files[1].cloud = true;
+    let rev = review.replace(&[pair]);
+    rejected(&mut review, rev, 1, Some(1), Reason::Unavailable);
+    rejected(&mut review, rev, 1, None, Reason::Stale);
+}
+
+#[test]
+fn an_all_offline_preview_invalidates_the_previous_live_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut group = copies(dir.path(), 2, b"original");
+    let mut review = DuplicateReview::default();
+    let live = review.replace(std::slice::from_ref(&group));
+
+    for file in &mut group.files {
+        file.offline = true;
+    }
+    let offline = review.replace(&[group]);
+    rejected(&mut review, live, 0, None, Reason::Stale);
+    rejected(&mut review, offline, 1, Some(1), Reason::Offline);
+    rejected(&mut review, offline, 1, None, Reason::Stale);
+}
+
+#[cfg(unix)]
+#[test]
+fn repeated_paths_do_not_hide_overlapping_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut group = copies(dir.path(), 4, b"original");
+    let path = group.files[0].path.clone();
+    let link = Path::new(&path).with_file_name("link");
+    fs::hard_link(&path, &link).unwrap();
+    group.files[1].path = path.clone();
+    group.files[1].offline = true;
+    group.files[2].path = path;
+    group.files[3].path = link.to_str().unwrap().to_string();
+
+    let mut review = DuplicateReview::default();
+    for keep in 0..4 {
+        let rev = review.replace(std::slice::from_ref(&group));
+        let reason = if keep == 1 {
+            Reason::Offline
+        } else {
+            Reason::Alias
+        };
+        rejected(&mut review, rev, keep, Some(keep), reason);
+    }
+}
+
+#[test]
 fn stale_offline_row_cannot_let_another_group_move_its_keeper() {
     let dir = tempfile::tempdir().unwrap();
     let mut offline = copies(&dir.path().join("offline"), 2, b"original");
@@ -520,6 +580,42 @@ fn path_and_identity_collisions_reject_only_the_affected_groups() {
     }
     assert!(results[4].issue.is_none());
     assert_eq!(results[4].moved, [1]);
+}
+
+// Only replace is timed. Preview reads metadata, so the payload can stay small.
+#[test]
+#[ignore = "Duplicate preview benchmark / 重复预览短基准 / 重複預覽短基準"]
+fn duplicate_preview_latency() {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut groups: Vec<_> = (0..40)
+        .map(|i| copies(&dir.path().join(i.to_string()), 2, b"preview"))
+        .collect();
+    let mut review = DuplicateReview::default();
+    let mut measure = |label: &str, fixtures: &[DuplicateGroup]| {
+        review.replace(fixtures);
+        let mut samples = [std::time::Duration::ZERO; 9];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..8 {
+                std::hint::black_box(review.replace(fixtures));
+            }
+            *sample = start.elapsed() / 8;
+        }
+        samples.sort_unstable();
+        eprintln!("{label} replace P50={:?}", samples[4]);
+    };
+    measure("1 × 2", &groups[..1]);
+    measure("40 × 2", &groups);
+    let alias = groups[0].files[0].path.clone();
+    let original = std::mem::replace(&mut groups[39].files[1].path, alias);
+    measure("40 × 2 (alias / 别名 / 別名)", &groups);
+    groups[39].files[1].path = original;
+    for file in groups.iter_mut().flat_map(|g| &mut g.files) {
+        file.offline = true;
+    }
+    measure("40 × 2 (offline / 离线 / 離線)", &groups);
 }
 
 // Time verification and same-directory renames. Keep setup and restoration
