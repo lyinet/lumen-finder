@@ -8,7 +8,7 @@
 
 mod settings;
 mod tasks;
-use settings::{RunningConfig, Settings, SettingsEdit, SnapshotConfig, SnapshotView};
+use settings::{PresetList, RunningConfig, Settings, SettingsEdit, SnapshotConfig, SnapshotView};
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
@@ -618,8 +618,8 @@ fn changed_presets(app: &AppHandle, window: &tauri::Window, kind: &str) {
 }
 
 #[tauri::command(async)]
-fn saved_searches(state: State<AppState>) -> Res<Vec<SavedSearch>> {
-    Ok(state.config.lock().unwrap().saved_searches.clone())
+fn saved_searches(state: State<AppState>) -> Res<PresetList<SavedSearch>> {
+    Ok(state.config.lock().unwrap().presets())
 }
 
 #[tauri::command(async)]
@@ -628,7 +628,7 @@ fn save_saved_search(
     window: tauri::Window,
     state: State<AppState>,
     mut search: SavedSearch,
-) -> Res<Vec<SavedSearch>> {
+) -> Res<PresetList<SavedSearch>> {
     let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort)?;
     search.id = if id.is_empty() { next_preset_id("search") } else { id };
     search.name = name;
@@ -646,15 +646,15 @@ fn delete_saved_search(
     window: tauri::Window,
     state: State<AppState>,
     id: String,
-) -> Res<Vec<SavedSearch>> {
+) -> Res<PresetList<SavedSearch>> {
     let searches = state.config.lock().unwrap().delete_preset(&state.config_path, id.trim())?;
     changed_presets(&app, &window, "saved_searches");
     Ok(searches)
 }
 
 #[tauri::command(async)]
-fn user_collections(state: State<AppState>) -> Res<Vec<UserCollection>> {
-    Ok(state.config.lock().unwrap().user_collections.clone())
+fn user_collections(state: State<AppState>) -> Res<PresetList<UserCollection>> {
+    Ok(state.config.lock().unwrap().presets())
 }
 
 #[tauri::command(async)]
@@ -663,7 +663,7 @@ fn save_user_collection(
     window: tauri::Window,
     state: State<AppState>,
     mut collection: UserCollection,
-) -> Res<Vec<UserCollection>> {
+) -> Res<PresetList<UserCollection>> {
     let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort)?;
     collection.id = if id.is_empty() { next_preset_id("collection") } else { id };
     collection.name = name;
@@ -685,7 +685,7 @@ fn delete_user_collection(
     window: tauri::Window,
     state: State<AppState>,
     id: String,
-) -> Res<Vec<UserCollection>> {
+) -> Res<PresetList<UserCollection>> {
     let collections = state.config.lock().unwrap().delete_preset(&state.config_path, id.trim())?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)

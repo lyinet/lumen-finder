@@ -186,6 +186,101 @@ fn repeated_saves_recheck_disk_and_only_reuse_successful_edits() {
 }
 
 #[test]
+fn empty_preset_replies_do_not_retain_the_config() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(1));
+    let searches = running.delete_preset::<SavedSearch>(&path, "s0").unwrap();
+    let collections = running
+        .delete_preset::<UserCollection>(&path, "c0")
+        .unwrap();
+    assert!(Arc::get_mut(&mut running.config).is_some());
+    running
+        .save_preset(&path, sample(1).saved_searches.remove(0))
+        .unwrap();
+    assert_eq!(to_vec(&searches).unwrap(), b"[]");
+    assert_eq!(to_vec(&collections).unwrap(), b"[]");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn boot_and_preset_replies_share_one_version_until_an_edit_changes_it() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let original = sample(3);
+    let mut running = RunningConfig::new(original.clone());
+    let (Some(SnapshotConfig::Full(boot)), None) = running.snapshot(None, None) else {
+        panic!("expected full startup snapshot");
+    };
+    let searches = running.presets::<SavedSearch>();
+    let collections = running.presets::<UserCollection>();
+    assert!(Arc::ptr_eq(&boot, searches.0.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&boot, collections.0.as_ref().unwrap()));
+
+    // Same-value writes still check disk, even with outstanding replies.
+    let search = original.saved_searches[0].clone();
+    let saved = running.save_preset(&path, search.clone()).unwrap();
+    assert!(Arc::ptr_eq(&boot, saved.0.as_ref().unwrap()));
+    std::fs::remove_file(&path).unwrap();
+    let unchanged = running
+        .delete_preset::<UserCollection>(&path, "absent")
+        .unwrap();
+    assert!(Arc::ptr_eq(&boot, unchanged.0.as_ref().unwrap()));
+    assert_eq!(std::fs::read(&path).unwrap(), to_vec(&original).unwrap());
+    running
+        .save_paused(&path, original.background_paused)
+        .unwrap();
+    assert!(Arc::ptr_eq(&boot, &running.config));
+    assert_eq!(running.revision, 1);
+
+    let mut expected = original.clone();
+    expected.saved_searches[0].query = "new".into();
+    let updated = running
+        .save_preset(&path, expected.saved_searches[0].clone())
+        .unwrap();
+    assert!(!Arc::ptr_eq(&boot, &running.config));
+    assert!(Arc::ptr_eq(updated.0.as_ref().unwrap(), &running.config));
+    let deleted = running
+        .delete_preset::<UserCollection>(&path, "c1")
+        .unwrap();
+    expected.user_collections.remove(1);
+    assert_eq!(running.revision, 1);
+    assert!(running
+        .save_preset(&path.join("bad"), search.clone())
+        .is_err());
+    assert_eq!(to_vec(&*running).unwrap(), to_vec(&expected).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), to_vec(&expected).unwrap());
+
+    // Serialize out of order after a second edit and after dropping the state.
+    running.save_preset(&path, search).unwrap();
+    running
+        .save_paused(&path, !original.background_paused)
+        .unwrap();
+    drop(running);
+    assert_eq!(
+        to_vec(&deleted).unwrap(),
+        to_vec(&expected.user_collections).unwrap()
+    );
+    assert_eq!(
+        to_vec(&updated).unwrap(),
+        to_vec(&expected.saved_searches).unwrap()
+    );
+    assert_eq!(
+        to_vec(&collections).unwrap(),
+        to_vec(&original.user_collections).unwrap()
+    );
+    assert_eq!(
+        to_vec(&searches).unwrap(),
+        to_vec(&original.saved_searches).unwrap()
+    );
+    assert_eq!(
+        to_vec(&SnapshotConfig::Full(boot)).unwrap(),
+        to_vec(&original).unwrap()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn deletion_rolls_back_duplicate_ids_in_order_and_keeps_settings_reusable() {
     let dir = test_dir();
     let path = dir.join("config.json");
@@ -205,11 +300,8 @@ fn deletion_rolls_back_duplicate_ids_in_order_and_keeps_settings_reusable() {
     let kept = running
         .delete_preset::<UserCollection>(&path, "c0")
         .unwrap();
-    assert_eq!(
-        kept,
-        [c.user_collections[1].clone(), c.user_collections[3].clone()]
-    );
-    c.user_collections = kept;
+    c.user_collections.retain(|item| item.id != "c0");
+    assert_eq!(to_vec(&kept).unwrap(), to_vec(&c.user_collections).unwrap());
     assert_eq!(std::fs::read(&path).unwrap(), to_vec(&c).unwrap());
     assert_eq!(running.revision, 0);
     assert!(Arc::ptr_eq(&reply.scope, &running.settings().scope));
@@ -264,14 +356,17 @@ fn settings_and_preset_writes_preserve_the_other_fields_and_rollback_on_error() 
 
     // A later index failure must not undo an intervening preset edit.
     let saved = running.delete_preset::<SavedSearch>(&path, "s0").unwrap();
-    assert_eq!(saved, original.saved_searches[1..]);
+    assert_eq!(
+        to_vec(&saved).unwrap(),
+        to_vec(&original.saved_searches[1..]).unwrap()
+    );
     assert!(running
         .snapshot(Some(SnapshotView::Settings), changed.1)
         .0
         .is_none());
     running.apply(&path, undo).unwrap();
     let mut expected = original;
-    expected.saved_searches = saved;
+    expected.saved_searches.remove(0);
     assert_eq!(to_value(&*running).unwrap(), to_value(&expected).unwrap());
 
     running.save_paused(&path, true).unwrap();
@@ -300,15 +395,15 @@ fn settings_and_preset_writes_preserve_the_other_fields_and_rollback_on_error() 
     std::fs::remove_dir(dir).unwrap();
 }
 
-// Compare the previous per-view projection with the conditional reply.
-// Only the config and revision fields, without status, disk writes or IPC.
+// Only configuration fields and preset lists, without status, disk writes or IPC.
+// Compare owned copies against shared replies, including JSON serialization.
 #[test]
 #[ignore = "short release benchmark, run with --ignored --nocapture --test-threads=1"]
 fn settings_sync_latency() {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
-    struct Reply {
-        config: Option<SnapshotConfig>,
+    struct Reply<T> {
+        config: Option<T>,
         #[serde(skip_serializing_if = "Option::is_none")]
         settings_revision: Option<u64>,
     }
@@ -322,38 +417,52 @@ fn settings_sync_latency() {
             }
             start.elapsed().as_secs_f64() * 1e6 / batch as f64
         };
-        for name in ["reused", "settings", "quick", "full"] {
-            let view = || match name {
-                "quick" => Some(SnapshotView::Quick),
-                "full" => None,
-                _ => Some(SnapshotView::Settings),
-            };
+        for name in [
+            "reused",
+            "settings",
+            "quick",
+            "full",
+            "searches",
+            "collections",
+        ] {
             let known = (name == "reused").then_some(0);
             let baseline = || {
-                to_vec(&Reply {
-                    config: Some(match view() {
-                        None => SnapshotConfig::Full(black_box(&running.config).clone()),
-                        Some(SnapshotView::Quick) => {
-                            SnapshotConfig::Quick(QuickSettings::from(black_box(&running.config)))
-                        }
-                        Some(SnapshotView::Settings) => {
-                            SnapshotConfig::Settings(uncached_settings(black_box(&running.config)))
-                        }
+                let config = black_box(&*running);
+                match name {
+                    "searches" => to_vec(&config.saved_searches.clone()),
+                    "collections" => to_vec(&config.user_collections.clone()),
+                    "full" => to_vec(&Reply {
+                        config: Some(config.clone()),
+                        settings_revision: None,
                     }),
-                    settings_revision: None,
-                })
+                    "quick" => to_vec(&Reply {
+                        config: Some(QuickSettings::from(config)),
+                        settings_revision: None,
+                    }),
+                    _ => to_vec(&Reply {
+                        config: Some(uncached_settings(config)),
+                        settings_revision: None,
+                    }),
+                }
                 .unwrap()
             };
             let current = || {
-                let (config, settings_revision) =
-                    black_box(&running).snapshot(view(), black_box(known));
+                let running = black_box(&running);
+                let view = match name {
+                    "searches" => return to_vec(&running.presets::<SavedSearch>()).unwrap(),
+                    "collections" => return to_vec(&running.presets::<UserCollection>()).unwrap(),
+                    "full" => None,
+                    "quick" => Some(SnapshotView::Quick),
+                    _ => Some(SnapshotView::Settings),
+                };
+                let (config, settings_revision) = running.snapshot(view, black_box(known));
                 to_vec(&Reply {
                     config,
                     settings_revision,
                 })
                 .unwrap()
             };
-            if matches!(name, "quick" | "full") {
+            if !matches!(name, "reused" | "settings") {
                 assert_eq!(baseline(), current());
             }
             let mut old = Vec::new();

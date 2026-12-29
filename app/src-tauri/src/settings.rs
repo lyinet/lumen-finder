@@ -1,17 +1,20 @@
-//! Only copy the preferences a window will consume. The main window still
-//! bootstraps both preset lists from a complete snapshot.
+//! The main window starts with a full snapshot. Later replies send only
+//! the settings or preset list requested by the window.
 use lumen_core::{
     config::{PreparedConfig, UiLanguage},
     Config, SavedSearch, UserCollection,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// The config and its revision share one lock. Reads can borrow the config,
 /// but preference changes must update the revision before releasing it.
 pub(crate) struct RunningConfig {
-    config: Config,
+    // Boot and preset replies serialize after unlocking. Share that version
+    // until a write overlaps an outstanding reply.
+    config: Arc<Config>,
     revision: u64,
     scope: OnceLock<Arc<Scope>>,
     saved: Option<PreparedConfig>,
@@ -25,13 +28,18 @@ impl std::ops::Deref for RunningConfig {
     }
 }
 
-pub(crate) trait Preset: Clone + PartialEq {
-    fn list(config: &mut Config) -> &mut Vec<Self>;
+pub(crate) trait Preset: Sized + PartialEq {
+    fn list(config: &Config) -> &[Self];
+    fn list_mut(config: &mut Config) -> &mut Vec<Self>;
     fn id(&self) -> &str;
 }
 
 impl Preset for SavedSearch {
-    fn list(config: &mut Config) -> &mut Vec<Self> {
+    fn list(config: &Config) -> &[Self] {
+        &config.saved_searches
+    }
+
+    fn list_mut(config: &mut Config) -> &mut Vec<Self> {
         &mut config.saved_searches
     }
 
@@ -41,7 +49,11 @@ impl Preset for SavedSearch {
 }
 
 impl Preset for UserCollection {
-    fn list(config: &mut Config) -> &mut Vec<Self> {
+    fn list(config: &Config) -> &[Self] {
+        &config.user_collections
+    }
+
+    fn list_mut(config: &mut Config) -> &mut Vec<Self> {
         &mut config.user_collections
     }
 
@@ -50,10 +62,23 @@ impl Preset for UserCollection {
     }
 }
 
+/// Keep the source alive, but send only the requested array to the window.
+pub(crate) struct PresetList<T>(Option<Arc<Config>>, PhantomData<T>);
+
+impl<T: Preset + Serialize> Serialize for PresetList<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0
+            .as_deref()
+            .map(T::list)
+            .unwrap_or_default()
+            .serialize(serializer)
+    }
+}
+
 impl RunningConfig {
     pub(crate) fn new(config: Config) -> Self {
         Self {
-            config,
+            config: Arc::new(config),
             revision: 0,
             scope: OnceLock::new(),
             saved: None,
@@ -77,27 +102,37 @@ impl RunningConfig {
         Ok(())
     }
 
+    pub(crate) fn presets<T: Preset>(&self) -> PresetList<T> {
+        // An empty reply must not force a copy on the next write.
+        let source = (!T::list(&self.config).is_empty()).then(|| Arc::clone(&self.config));
+        PresetList(source, PhantomData)
+    }
+
     // Presets use their own change events. Leave the settings projection
     // and revision intact, even when the saved JSON changes.
     pub(crate) fn save_preset<T: Preset>(
         &mut self,
         path: &Path,
         preset: T,
-    ) -> Result<Vec<T>, String> {
-        let items = T::list(&mut self.config);
+    ) -> Result<PresetList<T>, String> {
+        let items = T::list(&self.config);
         let index = items
             .iter()
             .position(|old| old.id() == preset.id())
             .unwrap_or(items.len());
+        if items.get(index) == Some(&preset) {
+            self.persist(path, false)?;
+            return Ok(self.presets());
+        }
+        let items = T::list_mut(Arc::make_mut(&mut self.config));
         let previous = if let Some(slot) = items.get_mut(index) {
             Some(std::mem::replace(slot, preset))
         } else {
             items.push(preset);
             None
         };
-        let changed = previous.as_ref() != Some(&items[index]);
-        if let Err(error) = self.persist(path, changed) {
-            let items = T::list(&mut self.config);
+        if let Err(error) = self.persist(path, true) {
+            let items = T::list_mut(Arc::make_mut(&mut self.config));
             if let Some(old) = previous {
                 items[index] = old;
             } else {
@@ -105,19 +140,23 @@ impl RunningConfig {
             }
             return Err(error);
         }
-        Ok(T::list(&mut self.config).clone())
+        Ok(self.presets())
     }
 
     pub(crate) fn delete_preset<T: Preset + Default>(
         &mut self,
         path: &Path,
         id: &str,
-    ) -> Result<Vec<T>, String> {
-        // Older files may contain duplicate IDs. Remove every match in one
-        // pass and keep only those entries, with their original positions.
+    ) -> Result<PresetList<T>, String> {
+        if !T::list(&self.config).iter().any(|item| item.id() == id) {
+            self.persist(path, false)?;
+            return Ok(self.presets());
+        }
+        // Older files may contain duplicate IDs. Keep all removed entries
+        // with their original positions so a failed save can restore them.
         let mut removed = Vec::new();
         let mut index = 0;
-        T::list(&mut self.config).retain_mut(|item| {
+        T::list_mut(Arc::make_mut(&mut self.config)).retain_mut(|item| {
             let keep = item.id() != id;
             if !keep {
                 removed.push((index, std::mem::take(item)));
@@ -125,14 +164,14 @@ impl RunningConfig {
             index += 1;
             keep
         });
-        if let Err(error) = self.persist(path, !removed.is_empty()) {
-            let items = T::list(&mut self.config);
+        if let Err(error) = self.persist(path, true) {
+            let items = T::list_mut(Arc::make_mut(&mut self.config));
             for (index, item) in removed {
                 items.insert(index, item);
             }
             return Err(error);
         }
-        Ok(T::list(&mut self.config).clone())
+        Ok(self.presets())
     }
 
     /// Exchange only the requested fields while the caller holds the lock.
@@ -161,7 +200,7 @@ impl RunningConfig {
     pub(crate) fn settings(&self) -> Settings {
         let scope = self
             .scope
-            .get_or_init(|| Arc::new(Scope::from(&self.config)));
+            .get_or_init(|| Arc::new(Scope::from(self.config.as_ref())));
         Settings::new(&self.config, Arc::clone(scope))
     }
 
@@ -188,8 +227,10 @@ impl RunningConfig {
             return (None, revision);
         }
         let payload = match view {
-            None => SnapshotConfig::Full(self.config.clone()),
-            Some(SnapshotView::Quick) => SnapshotConfig::Quick(QuickSettings::from(&self.config)),
+            None => SnapshotConfig::Full(Arc::clone(&self.config)),
+            Some(SnapshotView::Quick) => {
+                SnapshotConfig::Quick(QuickSettings::from(self.config.as_ref()))
+            }
             Some(SnapshotView::Settings) => SnapshotConfig::Settings(self.settings()),
         };
         (Some(payload), revision)
@@ -219,54 +260,49 @@ pub(crate) struct SettingsEdit {
 }
 
 impl SettingsEdit {
-    fn swap(&mut self, config: &mut Config) -> bool {
-        fn exchange<T: PartialEq>(edit: &mut Option<T>, current: &mut T) -> bool {
-            if let Some(value) = edit {
-                if value != current {
-                    std::mem::swap(value, current);
-                    return true;
-                }
-            }
-            false
-        }
-
+    fn swap(&mut self, config: &mut Arc<Config>) -> bool {
         // Path equality can ignore repeated separators and "." components.
         // The persisted strings and the window's reply must agree exactly.
-        fn paths(edit: &mut Option<Vec<PathBuf>>, current: &mut Vec<PathBuf>) -> bool {
-            if let Some(value) = edit {
-                if value
-                    .iter()
-                    .map(|p| p.as_os_str())
-                    .ne(current.iter().map(|p| p.as_os_str()))
-                {
-                    std::mem::swap(value, current);
-                    return true;
-                }
-            }
-            false
+        fn same_paths(a: &[PathBuf], b: &[PathBuf]) -> bool {
+            a.iter()
+                .map(|p| p.as_os_str())
+                .eq(b.iter().map(|p| p.as_os_str()))
         }
 
-        let mut changed = paths(&mut self.roots, &mut config.roots);
-        changed |= exchange(&mut self.scope_needs_review, &mut config.scope_needs_review);
-        changed |= paths(&mut self.excluded_paths, &mut config.excluded_paths);
-        changed |= exchange(&mut self.excluded_names, &mut config.excluded_names);
-        changed |= exchange(&mut self.hotkey, &mut config.hotkey);
-        changed |= exchange(&mut self.content_search, &mut config.content_search);
-        changed |= exchange(&mut self.include_external, &mut config.include_external);
-        changed |= exchange(&mut self.ocr, &mut config.ocr);
-        changed |= exchange(&mut self.quick_panel, &mut config.quick_panel);
-        changed |= exchange(&mut self.launch_at_login, &mut config.launch_at_login);
-        changed |= exchange(&mut self.theme, &mut config.theme);
-        changed |= exchange(&mut self.language, &mut config.language);
-        changed |= exchange(&mut self.auto_update, &mut config.auto_update);
-        changed |= exchange(&mut self.semantic, &mut config.semantic);
-        changed |= exchange(&mut self.include_icloud, &mut config.include_icloud);
-        changed |= exchange(
-            &mut self.include_cloud_storage,
-            &mut config.include_cloud_storage,
-        );
-        changed |= exchange(&mut self.pause_on_battery, &mut config.pause_on_battery);
-        changed |= exchange(&mut self.background_paused, &mut config.background_paused);
+        // Compare before asking for mutable access. A no-op save must not
+        // copy an entire configuration still being sent to another window.
+        let mut changed = false;
+        macro_rules! exchange {
+            ($field:ident) => {
+                exchange!($field, PartialEq::eq)
+            };
+            ($field:ident, $same:path) => {
+                if let Some(value) = &mut self.$field {
+                    if !$same(value, &config.$field) {
+                        std::mem::swap(value, &mut Arc::make_mut(config).$field);
+                        changed = true;
+                    }
+                }
+            };
+        }
+        exchange!(roots, same_paths);
+        exchange!(scope_needs_review);
+        exchange!(excluded_paths, same_paths);
+        exchange!(excluded_names);
+        exchange!(hotkey);
+        exchange!(content_search);
+        exchange!(include_external);
+        exchange!(ocr);
+        exchange!(quick_panel);
+        exchange!(launch_at_login);
+        exchange!(theme);
+        exchange!(language);
+        exchange!(auto_update);
+        exchange!(semantic);
+        exchange!(include_icloud);
+        exchange!(include_cloud_storage);
+        exchange!(pause_on_battery);
+        exchange!(background_paused);
         changed
     }
 }
@@ -281,7 +317,7 @@ pub(crate) enum SnapshotView {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum SnapshotConfig {
-    Full(Config),
+    Full(#[serde(serialize_with = "Config::serialize")] Arc<Config>),
     Quick(QuickSettings),
     Settings(Settings),
 }

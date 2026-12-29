@@ -27,9 +27,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 在 macOS 和 Linux 上，冷啟動時若索引至少為 4 MiB，已全部駐留記憶體的區塊可略過重複預讀。SQLite 仍執行完整性檢查。
 
 - **Settings sync / 设置同步 / 設定同步**
-  **EN** The main window loads saved searches and custom collections at startup, then reuses unchanged settings during status updates. Saving a preference no longer copies either list. The quick panel still requests only the settings it uses.
-  **简** 主窗口启动时加载已保存搜索和自定义合集，刷新状态时复用未变的设置。保存偏好设置时不再复制这两份列表。快捷面板仍只请求所需的设置。
-  **繁** 主視窗啟動時載入已儲存的搜尋和自訂合集，重新整理狀態時沿用未變更的設定。儲存偏好設定時不再複製這兩份清單。快速搜尋面板仍只要求所需的設定。
+  **EN** The main window reuses unchanged settings during status updates. The quick panel still requests only the settings it uses. Startup and saved search or collection replies now share a snapshot, so large lists can be sent without copying each entry. Edits made while a reply is in progress leave that reply unchanged.
+  **简** 主窗口刷新状态时复用未变的设置，快捷面板仍只请求所需的设置。启动时和返回已保存搜索或自定义合集时，应用可共享同一份配置快照，省去逐条复制大列表的开销。此时修改设置也不会改变正在发送的内容。
+  **繁** 主視窗重新整理狀態時沿用未變更的設定，快速搜尋面板仍只要求所需的設定。啟動時和傳回已儲存的搜尋或自訂合集時，應用程式可共用同一份設定快照，省去逐筆複製大型清單的開銷。此時修改設定也不會改變正在傳送的內容。
 
 - **Repeated settings saves / 重复保存设置 / 重複儲存設定**
   **EN** Changing a preference such as the theme now reuses the folder and exclusion lists. Saving unchanged settings reuses the last encoded configuration and still checks the file on disk. Editing a saved search or collection now keeps only the affected entries for rollback.
