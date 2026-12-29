@@ -247,6 +247,52 @@ fn rejects_stale_revisions_conflicting_choices_and_invalid_keepers() {
 }
 
 #[test]
+fn conflicts_across_small_and_large_group_indices_leave_the_preview_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let mut offline = copies(&dir.path().join("offline"), 2, b"offline");
+    for file in &mut offline.files {
+        file.offline = true;
+    }
+    let mut groups = vec![offline; 65];
+    groups[0] = copies(&dir.path().join("a"), 2, b"first");
+    groups[64] = copies(&dir.path().join("b"), 2, b"second");
+    let rev = review.replace(&groups);
+    assert!(review.cleanup(rev, &[], never_trash).is_empty());
+    let last = usize::MAX;
+    for ids in [[0, 63, 63], [0, 64, 0], [64, 0, 64], [0, last, last]] {
+        let choices = ids.map(|group| DuplicateChoice { group, keep: 0 });
+        let results = review.cleanup(rev, &choices, never_trash);
+        assert_eq!(results.len(), ids.len());
+        for (result, id) in results.iter().zip(ids) {
+            assert_eq!(result.group, id);
+            assert!(result.moved.is_empty());
+            let issue = result.issue.as_ref().unwrap();
+            assert_eq!((issue.file, issue.reason), (None, Reason::Stale));
+        }
+    }
+
+    // A unique but out-of-range group only fails its own choice. Both live
+    // groups must still be available, and move in the caller's order.
+    let choices = [64, last, 63, 0].map(|group| DuplicateChoice { group, keep: 1 });
+    let mut paths = Vec::new();
+    let results = review.cleanup(rev, &choices, |path| {
+        paths.push(path.to_owned());
+        move_aside(path)
+    });
+    let expected = [64, 0].map(|i: usize| groups[i].files[0].path.as_str());
+    assert_eq!(paths, expected);
+    assert_eq!(results[0].moved, [0]);
+    assert_eq!(results[1].issue.as_ref().unwrap().reason, Reason::Stale);
+    assert_eq!(results[2].issue.as_ref().unwrap().reason, Reason::Offline);
+    assert_eq!(results[3].moved, [0]);
+    let replay = review.cleanup(rev, &choices, never_trash);
+    assert!(replay
+        .iter()
+        .all(|r| r.issue.as_ref().unwrap().reason == Reason::Stale));
+}
+
+#[test]
 fn valid_groups_still_run_and_a_trash_error_reports_only_real_moves() {
     let dir = tempfile::tempdir().unwrap();
     let bad = copies(&dir.path().join("bad"), 2, b"original");
@@ -616,6 +662,48 @@ fn duplicate_preview_latency() {
         file.offline = true;
     }
     measure("40 × 2 (offline / 离线 / 離線)", &groups);
+}
+
+// Isolate batch handling from file I/O. Each timed call consumes a fresh
+// offline review, including the result allocation and disposal of the groups.
+#[test]
+#[ignore = "Cleanup choices benchmark / 清理选组短基准 / 清理選組短基準"]
+fn cleanup_choices_latency() {
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut group = copies(dir.path(), 2, b"offline");
+    for file in &mut group.files {
+        file.offline = true;
+    }
+    let groups = vec![group; 40];
+    let mut review = DuplicateReview::default();
+    for step in [40, 10, 1] {
+        let choices: Vec<_> = (0..groups.len())
+            .step_by(step)
+            .map(|group| DuplicateChoice { group, keep: 0 })
+            .collect();
+        let mut samples = Vec::new();
+        for round in 0..=51 {
+            let rev = review.replace(&groups);
+            let start = Instant::now();
+            let results = review.cleanup(rev, &choices, never_trash);
+            let elapsed = start.elapsed();
+            assert_eq!(results.len(), choices.len());
+            for result in results {
+                assert_eq!(result.issue.unwrap().reason, Reason::Offline);
+            }
+            if round > 0 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "{} / 40 (offline / 离线 / 離線) P50={:?}",
+            choices.len(),
+            samples[samples.len() / 2]
+        );
+    }
 }
 
 // Time verification and same-directory renames. Keep setup and restoration

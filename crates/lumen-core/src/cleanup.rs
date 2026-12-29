@@ -16,6 +16,22 @@ pub struct DuplicateChoice {
     pub keep: usize,
 }
 
+fn distinct_groups(choices: &[DuplicateChoice]) -> bool {
+    // The desktop preview has at most 40 groups. Track them in one word,
+    // but still check every larger index, even one outside the preview.
+    let mut seen = 0u64;
+    let mut overflow = HashSet::new();
+    choices.iter().all(|c| {
+        if c.group >= u64::BITS as usize {
+            return overflow.insert(c.group);
+        }
+        let bit = 1u64 << c.group;
+        let fresh = seen & bit == 0;
+        seen |= bit;
+        fresh
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub struct CleanupResult {
     pub group: usize,
@@ -170,8 +186,7 @@ impl DuplicateReview {
         choices: &[DuplicateChoice],
         mut trash: impl FnMut(&str) -> Result<(), E>,
     ) -> Vec<CleanupResult> {
-        let mut seen = HashSet::new();
-        let valid = revision == self.revision && choices.iter().all(|c| seen.insert(c.group));
+        let valid = revision == self.revision && distinct_groups(choices);
         // Reuse only the read buffer. Every verification opens and hashes the file anew.
         let mut buffer = DuplicateBuffer::default();
         choices
