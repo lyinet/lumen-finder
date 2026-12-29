@@ -192,6 +192,50 @@ fn overlapping_roots_cache_ancestor_rules_per_selected_root() {
 }
 
 #[test]
+fn listed_twins_prefer_the_exact_spelling_and_aliases_use_a_listed_name() {
+    use std::ffi::OsStr;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    // Some disks keep the two names distinct. Others expose only one.
+    for name in ["Å.txt", "A\u{30a}.txt", "가.txt", "plain.txt", "笔记.txt"] {
+        fs::write(home.join(name), b"x").unwrap();
+    }
+    let disk: Vec<_> = fs::read_dir(home)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let listing = Listing::read(home);
+    for name in ["Å.txt", "A\u{30a}.txt", "Å.txt", "가.txt", "가.txt"] {
+        let name = OsStr::new(name);
+        let found = listing.find(name).unwrap();
+        assert!(disk.iter().any(|entry| entry == found));
+        if disk.iter().any(|entry| entry == name) {
+            assert_eq!(found, name);
+        } else {
+            assert!(same_name(found, name));
+        }
+    }
+    assert_eq!(listing.find(OsStr::new("Ä.txt")), None);
+}
+
+#[test]
+fn listing_keeps_the_first_equivalent_as_fallback_in_either_order() {
+    // Exercise both insertion orders even on disks that merge these names.
+    for (first, second) in [("Å.txt", "A\u{30a}.txt"), ("A\u{30a}.txt", "Å.txt")] {
+        let mut listing = Listing::default();
+        listing.insert(first.into());
+        listing.insert(second.into());
+        for (query, expected) in [(first, first), (second, second), ("Å.txt", first)] {
+            assert_eq!(
+                listing.find(query.as_ref()),
+                Some(std::ffi::OsStr::new(expected))
+            );
+        }
+    }
+}
+
+#[test]
 fn sibling_matches_respect_root_depth_and_unicode_spelling() {
     // Kelvin sign normalizes to ASCII K. The first two siblings are at
     // root depth, and the last three alternate literal and Unicode lookup.
@@ -308,9 +352,10 @@ fn replacing_the_parent_invalidates_a_cached_unicode_alias() {
     fs::create_dir(&parent).unwrap();
     fs::write(parent.join("Café.txt"), b"old").unwrap();
     let listed = Listing::read(&parent);
+    let actual = listed.find(std::ffi::OsStr::new("Café.txt")).unwrap();
     let alternate = ["Cafe\u{301}.txt", "Café.txt"]
         .into_iter()
-        .find(|name| !listed.exact.contains(std::ffi::OsStr::new(name)))
+        .find(|name| std::ffi::OsStr::new(name) != actual)
         .unwrap();
     let path = parent.join(alternate);
     let stamp = listed.stamp.as_deref().unwrap();

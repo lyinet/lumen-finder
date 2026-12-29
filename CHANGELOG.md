@@ -157,6 +157,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 连续翻页时，Lumen 最多可复用 32 页已排序的文件 ID，同时保留最近 16 个结果页。只搜一个词且正文没有命中时，Lumen 可以直接从文件索引读取匹配结果。Lumen 按排名顺序请求文件详情，返回的 ID 顺序一致时可省去重排。即使文件路径过长，整页无法缓存，也能保留排名，按需读取详情和正文片段。索引更新后排名失效。
   **繁** 連續翻頁時，Lumen 最多可沿用 32 頁已排序的檔案 ID，同時保留最近 16 個結果頁。只搜尋一個詞且內文沒有符合項目時，Lumen 可以直接從檔案索引讀取符合的結果。Lumen 按排名順序請求檔案詳細資料，傳回的 ID 順序一致時可省去重新排序。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
 
+- **Live updates for accented names / 重音文件名的增量更新 / 重音檔名的即時更新**
+  **EN** When a changed name has more than one Unicode spelling, Lumen caches only the folder entries that need a spelling check. This reduces work in large folders. If two spellings exist on disk, each still updates its own file.
+  **简** 文件名有多种 Unicode 拼写时，Lumen 只缓存目录中需要核对拼写的名称，减少大目录的更新开销。磁盘上若同时存在两种拼写，仍会分别更新对应文件。
+  **繁** 檔名有多種 Unicode 拼法時，Lumen 只快取資料夾中需要核對拼法的名稱，減少大型資料夾的更新負擔。磁碟上若同時存在兩種拼法，仍會分別更新對應的檔案。
+
 - **Incremental watcher path checks / 增量监听路径检查 / 增量監聽路徑檢查**
   **EN** Live indexing reuses the configured ancestor decision for files sharing a parent and selected root within one batch. It delays canonicalizing linked roots until an event falls outside the configured roots and reuses the root availability check during prefiltering. The writer still rechecks metadata, symlinks and offline state before changing rows.
   **简** 增量索引在同一批次中复用共享父目录和所选根目录的祖先规则判断。只有事件路径不在配置根目录下时才解析链接根，并在预筛选时复用根目录可用性检查。写入前仍会重新核对元数据、符号链接和离线状态。

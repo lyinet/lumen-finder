@@ -96,6 +96,10 @@ remain in the document count because they are identified during extraction.
 
 **Live indexing / 增量索引 / 即時索引**
 
+- **EN** When a path component needs a Unicode spelling check, the watcher reads its parent directory once per batch. It caches only names that need the same check. Each NFC key identifies the first spelling the directory returned. The watcher tracks additional spellings separately so an exact match always wins. A partial listing cannot prove that a path is an alias.
+- **简** 路径中的某一段需要核对 Unicode 拼写时，监听器在本批次内只读取一次其父目录，仅缓存同样需要核对的名称。每个 NFC 键对应目录首次列出的拼写，其他等价拼写单独保存，查找时优先精确匹配。目录读取不完整时，不能据此认定路径是别名。
+- **繁** 路徑中的某一段需要核對 Unicode 拼法時，監聽器在這批事件中只讀取一次上層資料夾，僅快取同樣需要核對的名稱。每個 NFC 鍵對應資料夾最先列出的拼法，其他等價拼法另行儲存，查找時優先精確比對。資料夾讀取不完整時，不能據此認定路徑是別名。
+
 - **EN** The watcher waits for 25 ms of quiet for one distinct path, including repeated events for that path. The second distinct path extends the quiet period to 100 ms. Collection stops at 700 ms from the first event or 8,192 distinct paths. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. The watcher commits pending changes and checks for symlinks again before walking a directory in separate transactions.
 - **简** 监听器收到单条路径的事件后，等待 25 毫秒没有新事件就结束收集，同一路径的重复通知也适用。出现第二条不同路径后，等待时间延长到 100 毫秒。距首个事件满 700 毫秒或收集到 8,192 条不同路径时立即结束本批。空闲检查仍为每 700 毫秒一次。每次事务最多处理 256 条输入路径。遍历目录前先提交待处理变更，再复查符号链接。目录遍历使用独立事务。
 - **繁** 監聽器收到單一路徑的事件後，等待 25 毫秒沒有新事件就結束收集，同一路徑的重複通知也適用。出現第二條不同路徑後，等待時間延長到 100 毫秒。距首個事件滿 700 毫秒或收集到 8,192 條不同路徑時立即結束本批。閒置檢查仍為每 700 毫秒一次。每次交易最多處理 256 條輸入路徑。走訪資料夾前先提交待處理變更，再複查符號連結。走訪資料夾使用獨立交易。

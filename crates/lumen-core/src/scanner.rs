@@ -865,15 +865,11 @@ fn same_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
 
 /// A name that has a single Unicode spelling (ASCII, Chinese, most others):
 /// no folder listing needed to know how the disk spells it.
-fn one_form(name: &std::ffi::OsStr) -> bool {
+fn one_form(name: &str) -> bool {
     use unicode_normalization::{is_nfc_quick, is_nfd_quick, IsNormalized};
-    match name.to_str() {
-        Some(s) => {
-            s.is_ascii()
-                || (is_nfc_quick(s.chars()) == IsNormalized::Yes && is_nfd_quick(s.chars()) == IsNormalized::Yes)
-        }
-        None => true,
-    }
+    name.is_ascii()
+        || (is_nfc_quick(name.chars()) == IsNormalized::Yes
+            && is_nfd_quick(name.chars()) == IsNormalized::Yes)
 }
 
 /// A path from a file-system event, spelled as the walk spells it.
@@ -899,20 +895,15 @@ impl Spelled {
     }
 }
 
-/// An event may spell an accented (or Hangul) name in the other Unicode
-/// form than the folder lists it, and the disk opens either. The walk
-/// stores the folder's spelling, so a live update in the event's spelling
-/// added a second row for the file, and a removal left the first one.
-/// Only names that can be spelled two ways are looked up (one folder
-/// listing each, cached for the batch); ASCII and Chinese names are not.
-/// One folder's names, for looking a name up in either form at once (a
-/// folder of thousands, with thousands of events in it, was matched name by
-/// name).
+/// The walk stores the disk spelling, even when the disk also opens the
+/// event's spelling. Cache one listing per folder per batch. Only names
+/// that fail the same one_form check in spell_as_listed need a lookup.
 #[derive(Default)]
 struct Listing {
-    exact: std::collections::HashSet<std::ffi::OsString>,
-    /// Precomposed form → the name as listed, for names with two forms.
-    by_form: std::collections::HashMap<String, std::ffi::OsString>,
+    /// NFC → first listed spelling. None means the key itself was listed.
+    by_form: std::collections::HashMap<String, Option<String>>,
+    /// Additional spellings on disks where equivalent names can coexist.
+    twins: std::collections::HashSet<String>,
     /// Only a complete listing can prove that a name which opens is an alias.
     stamp: Option<Vec<u8>>,
 }
@@ -931,23 +922,43 @@ impl Listing {
                 l.stamp = None;
                 continue;
             };
-            let name = e.file_name();
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
             if !one_form(&name) {
-                if let Some(s) = name.to_str() {
-                    l.by_form.entry(crate::nfc(s).into_owned()).or_insert_with(|| name.clone());
-                }
+                l.insert(name);
             }
-            l.exact.insert(name);
         }
         l
     }
 
-    /// The listed name `name` stands for, if any.
-    fn find(&self, name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
-        if let Some(e) = self.exact.get(name) {
-            return Some(e);
+    fn insert(&mut self, name: String) {
+        use std::borrow::Cow;
+        use std::collections::hash_map::Entry;
+
+        let (key, original) = match crate::nfc(&name) {
+            Cow::Borrowed(_) => (name, None),
+            Cow::Owned(key) => (key, Some(name)),
+        };
+        match self.by_form.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(original);
+            }
+            Entry::Occupied(entry) => {
+                self.twins
+                    .insert(original.unwrap_or_else(|| entry.key().clone()));
+            }
         }
-        self.by_form.get(&*crate::nfc(name.to_str()?)).map(|e| e.as_os_str())
+    }
+
+    /// Prefer an exact match, then the first listed equivalent.
+    fn find(&self, name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
+        let name = name.to_str()?;
+        if let Some(twin) = self.twins.get(name) {
+            return Some(twin.as_ref());
+        }
+        let (key, original) = self.by_form.get_key_value(&*crate::nfc(name))?;
+        Some(original.as_ref().unwrap_or(key).as_ref())
     }
 }
 
@@ -984,7 +995,7 @@ fn spell_as_listed(p: &Path, roots: &[PathBuf], listings: &mut Listings) -> Spel
             missing += 1;
             continue;
         }
-        if one_form(name) {
+        if name.to_str().is_none_or(one_form) {
             out.push(name);
             continue;
         }

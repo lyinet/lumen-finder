@@ -256,3 +256,52 @@ fn incremental_root_latency() {
     }
     assert_eq!(index.file_count().unwrap(), 128);
 }
+
+/// Replay accented names with a fresh directory listing per batch. Half the
+/// events use the other spelling. Keep disk writes and verification untimed.
+/// cargo test --release -p lumen-core --lib incremental_spelling_latency -- --ignored --nocapture --test-threads=1
+#[test]
+#[ignore]
+fn incremental_spelling_latency() {
+    for (label, prefix, extra) in [
+        ("small", "", 0),
+        ("ascii", "note", 2048),
+        ("cjk", "笔记", 2048),
+        ("accent", "Résumé", 2048),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("docs");
+        fs::create_dir(&root).unwrap();
+        let cfg = config(root.clone());
+        let filter = cfg.filter_for(&cfg.roots);
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let mut conn = index.writer().unwrap();
+        for i in 0..extra {
+            fs::write(root.join(format!("{prefix}-{i}.txt")), b"x").unwrap();
+        }
+        let mut events = Vec::new();
+        for i in 0..64 {
+            fs::write(root.join(format!("Cafe\u{301}-{i}.txt")), b"same").unwrap();
+            let name = if i % 2 == 0 { "Café" } else { "Cafe\u{301}" };
+            events.push(root.join(format!("{name}-{i}.txt")));
+        }
+        for n in [1, events.len()] {
+            let mut times = Vec::new();
+            for round in 0..=21 {
+                let start = Instant::now();
+                let counts = apply_paths(&mut conn, &events[..n], &filter, &cfg.roots).unwrap();
+                let elapsed = start.elapsed();
+                assert_eq!(counts, (n, 0));
+                assert_eq!(
+                    conn.execute("DELETE FROM temp.lumen_touched", []).unwrap(),
+                    n
+                );
+                if round != 0 {
+                    times.push(elapsed);
+                }
+            }
+            report(&format!("spelling_{label}_replay{n}"), &mut times);
+        }
+        assert_eq!(index.file_count().unwrap(), events.len() as i64);
+    }
+}
