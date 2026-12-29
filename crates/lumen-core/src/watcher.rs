@@ -300,7 +300,7 @@ impl Watcher {
                             // image's OCR can take a minute, and restarting
                             // the watcher used to wait for every one of them.
                             match crate::content::index_pending(&mut conn, &stop2, &enabled, &ocr_enabled, false, None, |_| {}) {
-                                Ok(r) => (content_read, content_failed, content_left) = (r.read, r.failed, r.left),
+                                Ok((r, _)) => (content_read, content_failed, content_left) = (r.read, r.failed, r.left),
                                 Err(e) => {
                                     log::warn!("content update failed: {e}");
                                     content_failed = 1;

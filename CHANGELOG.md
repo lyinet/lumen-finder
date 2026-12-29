@@ -262,9 +262,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
 - **OCR queue rechecks / OCR 队列复查 / OCR 佇列複查**
-  **EN** Repeated full OCR passes can reuse one SQLite connection per index and its prepared queries. Each pass checks current file versions again, so newly added and changed files still enter the queue. Turning off OCR or content search releases the idle connection.
-  **简** 全库 OCR 再次扫描时，每个索引可复用一个 SQLite 连接及其预编译查询。每次扫描都会重新核对文件版本，新增和变更的文件仍可入队。关闭 OCR 或正文搜索时会释放空闲连接。
-  **繁** 全庫 OCR 再次掃描時，每個索引可重用一個 SQLite 連線及其預先編譯的查詢。每次掃描都會重新核對檔案版本，新增和變更的檔案仍可進入佇列。關閉 OCR 或內文搜尋時會釋放閒置連線。
+  **EN** Once a full OCR pass has saved all pending results, another pass can report an empty queue immediately if the index is unchanged. New or changed files and incomplete writes still trigger a fresh check. Turning off OCR or content search releases the idle connection.
+  **简** 全库 OCR 已写入所有待处理结果且索引未变时，再次扫描可直接报告队列为空。新增或修改文件、上轮写入未完成时，仍会重新检查。关闭 OCR 或正文搜索会释放空闲连接。
+  **繁** 全庫 OCR 已寫入所有待處理結果且索引未變時，再次掃描可直接回報佇列為空。新增或修改檔案、上輪寫入未完成時，仍會重新檢查。關閉 OCR 或內文搜尋會釋放閒置連線。
 
 - **OCR queue selection / OCR 队列筛选 / OCR 佇列篩選**
   **EN** The OCR queue skips unsupported extensions with fewer SQLite operations. When most sampled files have current text, the background pass checks timestamps and sizes by file ID before checking extensions. The three sampling probes share one query, and extension filters are built once per process. The watcher still reserves a slot for an image when documents fill a batch.

@@ -87,7 +87,7 @@ fn ocr_helper() -> Option<OcrHelper> {
     OCR_HELPER.read().unwrap().clone()
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ContentProgress {
     pub done: u64,
     pub total: u64,
@@ -115,44 +115,109 @@ pub struct ContentReport {
     pub left: bool,
 }
 
+// A revision belongs to one connection. Other connections advance
+// data_version, while this writer's own changes need a separate counter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct QueueRevision {
+    data_version: i64,
+    changes: u64,
+}
+
+impl QueueRevision {
+    fn read(conn: &Connection) -> rusqlite::Result<Self> {
+        let data_version = conn
+            .prepare_cached("PRAGMA main.data_version")?
+            .query_row([], |row| row.get(0))?;
+        Ok(Self {
+            data_version,
+            changes: conn.total_changes(),
+        })
+    }
+}
+
+pub(crate) struct OcrWriter {
+    pub(crate) conn: Connection,
+    drained: Option<QueueRevision>,
+}
+
+impl OcrWriter {
+    fn new(conn: Connection) -> Self {
+        Self {
+            conn,
+            drained: None,
+        }
+    }
+}
+
 /// Read every document whose text is missing or out of date.
 pub fn index_content(
     index: &Index,
     cancel: Arc<AtomicBool>,
-    on_progress: impl FnMut(&ContentProgress),
+    mut on_progress: impl FnMut(&ContentProgress),
 ) -> Result<ContentReport> {
     if !index.content_search_enabled() {
         return Ok(ContentReport::default());
     }
-    // Reuse SQLite's page cache, never a job list or a read transaction.
-    // Every pass still checks the current file and content versions.
-    let mut conn = match index.take_ocr_writer() {
-        Some(conn) => conn,
-        None => index.writer()?,
+    let mut writer = match index.take_ocr_writer() {
+        Some(writer) => writer,
+        None => OcrWriter::new(index.writer()?),
     };
-    if !precompose_text_once(&mut conn, &cancel)? {
-        return Ok(ContentReport { read: 0, with_text: 0, failed: 0, ocr_failed: 0, elapsed_ms: 0, cancelled: true, left: false });
-    }
-    if !cancel.load(Ordering::Relaxed) {
-        refresh_workbooks_once(&mut conn)?;
-    }
-    let mut report = index_pending(
-        &mut conn,
-        &cancel,
-        &index.content_search,
-        &index.ocr_enabled,
-        true,
-        None,
-        on_progress,
-    )?;
-    // After the reading: new and changed documents do not wait for it.
-    if !report.cancelled && index.ocr_enabled() && !mark_ocr_once(&mut conn, &cancel)? {
-        report.cancelled = true;
-    }
+    let conn = &mut writer.conn;
+    // Keep the version from BEFORE selection. Another connection may commit
+    // during extraction or in a progress callback, including the empty one.
+    let revision = if index.ocr_enabled()
+        && !cancel.load(Ordering::Relaxed)
+        && OCR_HELPER.read().unwrap().is_some()
+    {
+        Some(QueueRevision::read(conn)?)
+    } else {
+        None
+    };
+    let report = if revision.is_some() && writer.drained == revision {
+        let started = Instant::now();
+        on_progress(&ContentProgress {
+            finished: true,
+            ..Default::default()
+        });
+        ContentReport {
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            ..Default::default()
+        }
+    } else {
+        if !precompose_text_once(conn, &cancel)? {
+            return Ok(ContentReport {
+                cancelled: true,
+                ..Default::default()
+            });
+        }
+        if !cancel.load(Ordering::Relaxed) {
+            refresh_workbooks_once(conn)?;
+        }
+        let (mut report, drained) = index_pending(
+            conn,
+            &cancel,
+            &index.content_search,
+            &index.ocr_enabled,
+            true,
+            None,
+            on_progress,
+        )?;
+        // After the reading: new and changed documents do not wait for it.
+        if !report.cancelled && index.ocr_enabled() && !mark_ocr_once(conn, &cancel)? {
+            report.cancelled = true;
+        }
+        // Only this connection's own completed migrations and publications
+        // can be folded into the revision. Never advance data_version here.
+        writer.drained = revision.filter(|_| drained).map(|mut current| {
+            current.changes = conn.total_changes();
+            current
+        });
+        report
+    };
     // An empty queue can finish before the workers observe cancellation.
     if !report.cancelled && !cancel.load(Ordering::Relaxed) && OCR_HELPER.read().unwrap().is_some()
     {
-        index.keep_ocr_writer(conn);
+        index.keep_ocr_writer(writer);
     }
     Ok(report)
 }
@@ -185,6 +250,7 @@ pub fn index_content_roots(
         scope,
         on_progress,
     )
+    .map(|(report, _)| report)
 }
 
 /// Older readers cached only the shared string table, including successful
@@ -549,6 +615,8 @@ fn image_extension_filter() -> &'static str {
     })
 }
 
+/// The second result is true only for a full OCR pass with every job
+/// committed. The public report counts extractions even if validation fails.
 pub(crate) fn index_pending(
     conn: &mut Connection,
     cancel: &Arc<AtomicBool>,
@@ -559,12 +627,13 @@ pub(crate) fn index_pending(
     paced: bool,
     scope: Option<(i64, &[std::path::PathBuf], &crate::config::PathFilter)>,
     mut on_progress: impl FnMut(&ContentProgress),
-) -> Result<ContentReport> {
+) -> Result<(ContentReport, bool)> {
     let started = Instant::now();
     if !enabled.load(Ordering::Acquire) {
-        return Ok(ContentReport::default());
+        return Ok((ContentReport::default(), false));
     }
     let ocr_active = ocr_enabled.load(Ordering::Acquire) && ocr_helper().is_some();
+    let full_ocr = ocr_active && paced && scope.is_none();
     if scope.is_none() && ocr_active {
         prepare_ocr_once(conn)?;
     }
@@ -602,7 +671,7 @@ pub(crate) fn index_pending(
     on_progress(&progress);
     if jobs.is_empty() {
         report.elapsed_ms = started.elapsed().as_millis() as u64;
-        return Ok(report);
+        return Ok((report, full_ocr));
     }
 
     // Extract on worker threads (PDFs are CPU-bound), write on this one.
@@ -698,6 +767,7 @@ pub(crate) fn index_pending(
     };
 
     let mut pending = Vec::new();
+    let mut committed = 0;
     let mut pending_bytes = 0;
     let mut last_write = Instant::now();
     let mut last_tick = Instant::now() - Duration::from_secs(1);
@@ -722,7 +792,7 @@ pub(crate) fn index_pending(
             || last_write.elapsed() >= CONTENT_WRITE_INTERVAL
         {
             if enabled.load(Ordering::Acquire) {
-                write(conn, &pending, ocr_enabled)?;
+                committed += write(conn, &pending, ocr_enabled)?;
             }
             pending.clear();
             pending_bytes = 0;
@@ -735,7 +805,7 @@ pub(crate) fn index_pending(
         }
     }
     if enabled.load(Ordering::Acquire) {
-        write(conn, &pending, ocr_enabled)?;
+        committed += write(conn, &pending, ocr_enabled)?;
     }
     let _ = feeder.join();
     for w in workers {
@@ -747,13 +817,19 @@ pub(crate) fn index_pending(
     progress.finished = true;
     progress.current.clear();
     on_progress(&progress);
-    Ok(report)
+    let drained = full_ocr && !report.cancelled && committed == total;
+    Ok((report, drained))
 }
 
-fn write(conn: &mut Connection, items: &[(Version, Extraction)], ocr_enabled: &Arc<AtomicBool>) -> Result<()> {
+fn write(
+    conn: &mut Connection,
+    items: &[(Version, Extraction)],
+    ocr_enabled: &Arc<AtomicBool>,
+) -> Result<u64> {
     if items.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
+    let mut committed = 0;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     {
         let mut stmt = tx.prepare_cached(
@@ -791,7 +867,10 @@ fn write(conn: &mut Connection, items: &[(Version, Extraction)], ocr_enabled: &A
             }
             let body = text.as_deref().unwrap_or("");
             invalidate.execute(params![v.id, body])?;
-            stmt.execute(params![v.id, v.mtime, v.size, body, by_ocr])?;
+            if stmt.execute(params![v.id, v.mtime, v.size, body, by_ocr])? == 0 {
+                continue;
+            }
+            committed += 1;
             fts_del.execute([v.id])?;
             if !body.is_empty() {
                 fts_ins.execute(params![v.id, crate::cjk::index_text(body)])?;
@@ -799,7 +878,7 @@ fn write(conn: &mut Connection, items: &[(Version, Extraction)], ocr_enabled: &A
         }
     }
     tx.commit()?;
-    Ok(())
+    Ok(committed)
 }
 
 // ------------------------------------------------------------ extraction --
@@ -2096,11 +2175,29 @@ mod tests {
             crate::scanner::apply_paths(&mut conn, std::slice::from_ref(&moved), &cfg.filter(), &cfg.effective_roots()).unwrap();
         assert_eq!(n, WATCHER_MAX_JOBS + 1);
         let stop = Arc::new(AtomicBool::new(false));
-        let r = index_pending(&mut conn, &stop, &index.content_search, &index.ocr_enabled, false, None, |_| {}).unwrap();
+        let (r, _) = index_pending(
+            &mut conn,
+            &stop,
+            &index.content_search,
+            &index.ocr_enabled,
+            false,
+            None,
+            |_| {},
+        )
+        .unwrap();
         assert_eq!(r.read, WATCHER_MAX_JOBS as u64);
         assert!(r.left, "the rest must be handed to a background pass");
         // The next live batch does not pick them up (they are old)...
-        let r = index_pending(&mut conn, &stop, &index.content_search, &index.ocr_enabled, false, None, |_| {}).unwrap();
+        let (r, _) = index_pending(
+            &mut conn,
+            &stop,
+            &index.content_search,
+            &index.ocr_enabled,
+            false,
+            None,
+            |_| {},
+        )
+        .unwrap();
         assert_eq!((r.read, r.left), (0, false));
         // ...the background pass does.
         let r = index_content(&index, stop, |_| {}).unwrap();
@@ -2198,10 +2295,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.db");
         let index = Index::open(&path).unwrap();
-        let writer = index.writer().unwrap();
+        let writer = OcrWriter::new(index.writer().unwrap());
         let other = index.writer().unwrap();
         let pending = |conn: &Connection| pending_jobs(conn, true, true, None).unwrap().len();
-        assert_eq!(pending(&writer), 0);
+        assert_eq!(pending(&writer.conn), 0);
+        let empty = QueueRevision::read(&writer.conn).unwrap();
+        assert!(empty == QueueRevision::read(&writer.conn).unwrap());
         index.keep_ocr_writer(writer);
         other
             .execute_batch(
@@ -2211,14 +2310,15 @@ mod tests {
             )
             .unwrap();
         let writer = index.take_ocr_writer().unwrap();
-        assert_eq!(pending(&writer), 1);
+        assert!(empty != QueueRevision::read(&writer.conn).unwrap());
+        assert_eq!(pending(&writer.conn), 1);
         other
             .execute(
                 "INSERT INTO content(id, mtime, size) VALUES (1, 3, 24576)",
                 [],
             )
             .unwrap();
-        assert_eq!(pending(&writer), 0);
+        assert_eq!(pending(&writer.conn), 0);
         index.keep_ocr_writer(writer);
         let busy: i64 = other
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
@@ -2227,7 +2327,16 @@ mod tests {
         other.execute("UPDATE content SET size = -1", []).unwrap();
         drop(other);
         let writer = index.take_ocr_writer().unwrap();
-        assert_eq!(pending(&writer), 1);
+        assert_eq!(pending(&writer.conn), 1);
+        let stale = QueueRevision::read(&writer.conn).unwrap();
+        writer
+            .conn
+            .execute("UPDATE content SET size = 24576", [])
+            .unwrap();
+        let fresh = QueueRevision::read(&writer.conn).unwrap();
+        assert_eq!(stale.data_version, fresh.data_version);
+        assert_ne!(stale.changes, fresh.changes);
+        assert_eq!(pending(&writer.conn), 0);
         index.keep_ocr_writer(writer);
         drop(index);
         assert!(!dir.path().join("index.db-wal").exists());
@@ -2237,12 +2346,12 @@ mod tests {
     fn ocr_writer_slot_rejects_transactions_and_releases_disabled_passes() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("index.db")).unwrap();
-        let writer = index.writer().unwrap();
-        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let writer = OcrWriter::new(index.writer().unwrap());
+        writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         index.keep_ocr_writer(writer);
         assert!(index.take_ocr_writer().is_none());
 
-        let keep = || index.keep_ocr_writer(index.writer().unwrap());
+        let keep = || index.keep_ocr_writer(OcrWriter::new(index.writer().unwrap()));
         keep();
         keep();
         let in_flight = index.take_ocr_writer().unwrap();
@@ -2273,8 +2382,9 @@ mod tests {
 
         // Shadow the real table only on this connection. A fresh connection
         // must still be able to build the queue after the failed pass.
-        let writer = index.writer().unwrap();
+        let writer = OcrWriter::new(index.writer().unwrap());
         writer
+            .conn
             .execute_batch("CREATE TEMP TABLE files(id INTEGER PRIMARY KEY)")
             .unwrap();
         index.keep_ocr_writer(writer);

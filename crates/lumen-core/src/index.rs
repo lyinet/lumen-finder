@@ -426,7 +426,7 @@ pub struct Index {
     pub(crate) semantic_reader: Mutex<Option<crate::semantic::Reader>>,
     // Only a completed full OCR pass can leave a writer here. Drop it
     // before the main connection so the last close can checkpoint the WAL.
-    ocr_writer: Mutex<Option<Connection>>,
+    ocr_writer: Mutex<Option<crate::content::OcrWriter>>,
     conn: Mutex<Connection>,
     pub(crate) search_cache: Mutex<crate::search::SearchCache>,
     pub(crate) content_search: Arc<AtomicBool>,
@@ -1009,20 +1009,20 @@ impl Index {
 
     // Never hold the slot lock across SQLite calls, extraction or progress
     // callbacks. An overlapping pass can still open its own connection.
-    pub(crate) fn take_ocr_writer(&self) -> Option<Connection> {
+    pub(crate) fn take_ocr_writer(&self) -> Option<crate::content::OcrWriter> {
         self.ocr_writer
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
     }
 
-    pub(crate) fn keep_ocr_writer(&self, conn: Connection) {
-        if !conn.is_autocommit() {
+    pub(crate) fn keep_ocr_writer(&self, writer: crate::content::OcrWriter) {
+        if !writer.conn.is_autocommit() {
             return;
         }
         let mut slot = self.ocr_writer.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() && self.ocr_enabled() && self.content_search_enabled() {
-            *slot = Some(conn);
+            *slot = Some(writer);
         }
     }
 

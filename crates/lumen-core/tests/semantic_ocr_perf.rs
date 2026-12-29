@@ -1,6 +1,6 @@
 //! Short, opt-in performance probes for the semantic and OCR pipelines.
 //!
-//! These tests create only temporary fixture files. They are ignored by the
+//! These tests create only temporary fixture files. The probes are ignored by the
 //! normal test run because the semantic probe writes tens of thousands of
 //! vectors and the OCR probe runs a local helper over an image queue.
 //! Set `LUMEN_OCR_SINGLE=1` to compare one process per image on the same build.
@@ -219,10 +219,80 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
 }
 
 #[cfg(unix)]
+static OCR_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+#[test]
+fn ocr_rechecks_skipped_writes_and_changes_during_progress() {
+    let _guard = OCR_TEST.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let files = fixture_files(&dir.path().join("images"), 3, "jpg", 24 * 1024);
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    set_ocr_helper(Some("/bin/echo".into()));
+    let run = || index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+    index.insert_files(&files[..1]).unwrap();
+
+    // Skip exactly one publication without another connection intervening.
+    // The first extraction is reported as read, but must stay eligible.
+    index
+        .conn()
+        .execute_batch(
+            "CREATE TABLE skipped(id INTEGER PRIMARY KEY);
+             CREATE TRIGGER skip_once BEFORE INSERT ON content
+             WHEN NOT EXISTS (SELECT 1 FROM skipped) BEGIN
+                 INSERT INTO skipped VALUES (new.id);
+                 SELECT RAISE(IGNORE);
+             END;",
+        )
+        .unwrap();
+    assert_eq!(run().read, 1);
+    let stored = || {
+        index
+            .conn()
+            .query_row("SELECT count(*) FROM content", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(stored(), 0);
+
+    // Insert through another connection between selection and publication.
+    let mut inserted = false;
+    let retry = index_content(&index, Arc::new(AtomicBool::new(false)), |p| {
+        if !inserted {
+            assert_eq!((p.total, p.finished), (1, false));
+            index.insert_files(&files[1..2]).unwrap();
+            inserted = true;
+        }
+    })
+    .unwrap();
+    assert_eq!((retry.read, stored()), (1, 1));
+    assert_eq!((run().read, stored()), (1, 2));
+
+    // A write from the empty progress callback must also be visible next time.
+    let mut calls = 0;
+    let empty = index_content(&index, Arc::new(AtomicBool::new(false)), |p| {
+        assert_eq!((p.total, p.images_total, p.finished), (0, 0, true));
+        calls += 1;
+        index.insert_files(&files[2..]).unwrap();
+    })
+    .unwrap();
+    assert_eq!((empty.read, calls), (0, 1));
+    assert_eq!((run().read, stored()), (1, 3));
+    assert_eq!(run().read, 0);
+    index
+        .conn()
+        .execute("UPDATE content SET size = -1", [])
+        .unwrap();
+    assert_eq!((run().read, stored()), (3, 3));
+    set_ocr_helper(None);
+}
+
+#[cfg(unix)]
 #[test]
 #[ignore]
 fn ocr_queue_throughput() {
     use std::os::unix::fs::PermissionsExt;
+
+    let _guard = OCR_TEST.lock().unwrap();
 
     let count = std::env::var("LUMEN_OCR_FILES")
         .ok()
@@ -324,19 +394,40 @@ done
         )
         .unwrap();
     assert_eq!(stored, count as i64);
-    let started = Instant::now();
-    let retry = index_content(&index, Arc::new(AtomicBool::new(false)), |p| {
-        assert_eq!((p.total, p.images_total, p.finished), (0, 0, true));
-    })
-    .unwrap();
-    let recheck = started.elapsed();
-    assert_eq!(retry.read, 0);
+    let recheck_empty = || {
+        let mut calls = 0;
+        let started = Instant::now();
+        let retry = index_content(&index, Arc::new(AtomicBool::new(false)), |p| {
+            calls += 1;
+            assert_eq!((p.total, p.images_total, p.finished), (0, 0, true));
+        })
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!((retry.read, calls), (0, 1));
+        assert!(!retry.cancelled && !retry.left && retry.failed == 0);
+        elapsed
+    };
+    let recheck = recheck_empty();
+    // Change only scan metadata on the main connection. The queue must
+    // be checked again even though no file needs another extraction.
+    assert_eq!(
+        index
+            .conn()
+            .execute(
+                "UPDATE files SET seen_gen = seen_gen + 1 WHERE id = (SELECT max(id) FROM files)",
+                [],
+            )
+            .unwrap(),
+        1
+    );
+    let refresh = recheck_empty();
     println!(
-        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives}",
+        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives} refresh_ms={:.3}",
         elapsed.as_secs_f64() * 1000.0,
         count as f64 / elapsed.as_secs_f64(),
         report.elapsed_ms,
-        recheck.as_secs_f64() * 1000.0
+        recheck.as_secs_f64() * 1000.0,
+        refresh.as_secs_f64() * 1000.0
     );
     set_ocr_helper(None);
 }
