@@ -424,6 +424,9 @@ pub struct Index {
     snapshot_reader: Mutex<Option<SnapshotReader>>,
     summary_reader: Mutex<Option<SummaryReader>>,
     pub(crate) semantic_reader: Mutex<Option<crate::semantic::Reader>>,
+    // Only a completed full OCR pass can leave a writer here. Drop it
+    // before the main connection so the last close can checkpoint the WAL.
+    ocr_writer: Mutex<Option<Connection>>,
     conn: Mutex<Connection>,
     pub(crate) search_cache: Mutex<crate::search::SearchCache>,
     pub(crate) content_search: Arc<AtomicBool>,
@@ -432,7 +435,7 @@ pub struct Index {
     pub(crate) ocr_enabled: Arc<AtomicBool>,
 }
 
-/// Keep the long-lived reader and short-lived writer connections bounded.
+/// Keep the long-lived reader and writer connections bounded.
 /// SQLite interprets a negative cache size as a target in KiB.
 pub(crate) const READER_CACHE_KIB: i64 = 32_768;
 pub(crate) const WRITER_CACHE_KIB: i64 = 8_192;
@@ -634,6 +637,7 @@ impl Index {
         tx.commit()?;
         conn.execute_batch("VACUUM;")?;
         drop(conn);
+        self.take_ocr_writer();
         self.clear_semantic_cache();
         self.forget_memos();
         Ok(())
@@ -753,6 +757,7 @@ impl Index {
             snapshot_reader: Default::default(),
             summary_reader: Default::default(),
             semantic_reader: Default::default(),
+            ocr_writer: Default::default(),
             conn: Mutex::new(conn),
             search_cache: Default::default(),
             content_search: Arc::new(AtomicBool::new(true)),
@@ -840,6 +845,9 @@ impl Index {
     /// preference from their configuration snapshot.
     pub fn set_content_search(&self, enabled: bool) {
         if self.content_search.swap(enabled, Ordering::AcqRel) != enabled {
+            if !enabled {
+                self.take_ocr_writer();
+            }
             self.clear_search_cache();
             self.clear_semantic_cache();
         }
@@ -899,6 +907,9 @@ impl Index {
             self.ocr_enabled.store(previous, Ordering::Release);
         }
         result?;
+        if !enabled {
+            self.take_ocr_writer();
+        }
         self.forget_memos();
         Ok(())
     }
@@ -994,6 +1005,25 @@ impl Index {
 
     pub(crate) fn writer(&self) -> Result<Connection> {
         open_conn(&self.path)
+    }
+
+    // Never hold the slot lock across SQLite calls, extraction or progress
+    // callbacks. An overlapping pass can still open its own connection.
+    pub(crate) fn take_ocr_writer(&self) -> Option<Connection> {
+        self.ocr_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    pub(crate) fn keep_ocr_writer(&self, conn: Connection) {
+        if !conn.is_autocommit() {
+            return;
+        }
+        let mut slot = self.ocr_writer.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() && self.ocr_enabled() && self.content_search_enabled() {
+            *slot = Some(conn);
+        }
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {

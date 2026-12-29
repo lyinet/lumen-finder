@@ -215,6 +215,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 索引图片和扫描版 PDF 时，每个工作线程复用随应用提供的 Vision 助手，减少文件之间的启动等待。每个文件仍可取消，超时上限为 60 秒。自定义单文件助手的调用方式不变。
   **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
+- **OCR queue rechecks / OCR 队列复查 / OCR 佇列複查**
+  **EN** Repeated full OCR passes can reuse one SQLite connection per index and its prepared queries. Each pass checks current file versions again, so newly added and changed files still enter the queue. Turning off OCR or content search releases the idle connection.
+  **简** 全库 OCR 再次扫描时，每个索引可复用一个 SQLite 连接及其预编译查询。每次扫描都会重新核对文件版本，新增和变更的文件仍可入队。关闭 OCR 或正文搜索时会释放空闲连接。
+  **繁** 全庫 OCR 再次掃描時，每個索引可重用一個 SQLite 連線及其預先編譯的查詢。每次掃描都會重新核對檔案版本，新增和變更的檔案仍可進入佇列。關閉 OCR 或內文搜尋時會釋放閒置連線。
+
 - **OCR queue selection / OCR 队列筛选 / OCR 佇列篩選**
   **EN** The OCR queue skips unsupported extensions with fewer SQLite operations. When most sampled files have current text, the background pass checks timestamps and sizes by file ID before checking extensions. The three sampling probes share one query, and extension filters are built once per process. The watcher still reserves a slot for an image when documents fill a batch.
   **简** OCR 队列跳过不支持的扩展名时，SQLite 执行的步骤更少。若抽样文件中超过半数的正文仍为最新，后台扫描会先按文件 ID 核对时间戳和大小，再检查扩展名。三个抽样探针共用一次查询，扩展名条件在每个进程中只构建一次。文件监听批次被文档占满时，仍会为图片预留一个位置。

@@ -78,6 +78,10 @@ remain in the document count because they are identified during extraction.
 
 **OCR queue / OCR 队列 / OCR 佇列**
 
+- **EN** After a full pass with OCR enabled and a helper registered, each index can keep one idle SQLite writer with an 8 MiB page cache target. The next full pass takes it out of the slot before any database work or progress callbacks. Overlapping passes can open their own connections. SQLite can reuse prepared statements for the ID bounds, sampling and queue queries. Each pass reads a fresh snapshot and rebuilds the queue. Cancelled or failed passes discard their writer. Resetting the index or disabling OCR or content search releases the idle writer. Folder scans and the watcher keep separate connections.
+- **简** 启用 OCR 且已注册助手时，全库扫描完成后每个索引可保留一个空闲的 SQLite 写连接，页缓存目标为 8 MiB。下次全库扫描会先取出连接并释放锁，再操作数据库或调用进度回调。重叠的扫描可以自行打开连接。SQLite 可复用查询 ID 范围、抽样和筛选队列的预编译语句。每轮都会读取新快照并重建队列。取消或出错的扫描会丢弃本轮连接。重置索引、关闭 OCR 或正文搜索会释放空闲连接。文件夹扫描与监听器仍使用各自的连接。
+- **繁** 啟用 OCR 且已註冊輔助程式時，全庫掃描完成後每個索引可保留一個閒置的 SQLite 寫入連線，頁面快取目標為 8 MiB。下次全庫掃描會先取出連線並釋放鎖定，再操作資料庫或呼叫進度回呼。重疊的掃描可以自行開啟連線。SQLite 可重用查詢 ID 範圍、抽樣和篩選佇列的預先編譯陳述式。每輪都會讀取新快照並重建佇列。取消或發生錯誤的掃描會捨棄該輪連線。重設索引、關閉 OCR 或內文搜尋會釋放閒置連線。資料夾掃描與監看器仍使用各自的連線。
+
 - **EN** Each indexing worker starts the bundled Vision helper on demand and sends one path at a time. The reply carries the request ID and UTF-8 byte count. Zero bytes means no text. A dash means the file failed and can be retried. Cancellation, a 60-second timeout or a broken reply discards the session. The worker releases it on pause or completion. Direct reads, paths with line breaks and single-file helpers still require a successful exit. The short benchmark checks stored text and OCR flags with a local script and excludes Vision inference.
 - **简** 每个索引工作线程按需启动随应用提供的 Vision 助手，每次发送一个路径。回复包含请求编号和 UTF-8 字节数。零字节表示没有文字，短横线表示该文件失败，可重试。取消、单文件超时 60 秒或回复损坏时丢弃会话，暂停或结束时释放助手。直接读取、含换行的路径和单文件助手仍须成功退出才接收结果。短基准用本地脚本核对入库文字和 OCR 标记，不含 Vision 推理。
 - **繁** 每個索引工作執行緒按需啟動隨應用程式提供的 Vision 輔助程式，每次傳送一個路徑。回覆包含請求編號和 UTF-8 位元組數。零位元組表示沒有文字，短橫線表示該檔案失敗，可重試。取消、單檔逾時 60 秒或回覆損壞時捨棄工作階段，暫停或結束時釋放輔助程式。直接讀取、含換行的路徑和單檔輔助程式仍須成功結束才接收結果。短基準用本機指令碼核對寫入的文字和 OCR 標記，不含 Vision 推論。

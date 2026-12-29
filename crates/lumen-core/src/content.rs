@@ -124,7 +124,12 @@ pub fn index_content(
     if !index.content_search_enabled() {
         return Ok(ContentReport::default());
     }
-    let mut conn = index.writer()?;
+    // Reuse SQLite's page cache, never a job list or a read transaction.
+    // Every pass still checks the current file and content versions.
+    let mut conn = match index.take_ocr_writer() {
+        Some(conn) => conn,
+        None => index.writer()?,
+    };
     if !precompose_text_once(&mut conn, &cancel)? {
         return Ok(ContentReport { read: 0, with_text: 0, failed: 0, ocr_failed: 0, elapsed_ms: 0, cancelled: true, left: false });
     }
@@ -143,6 +148,11 @@ pub fn index_content(
     // After the reading: new and changed documents do not wait for it.
     if !report.cancelled && index.ocr_enabled() && !mark_ocr_once(&mut conn, &cancel)? {
         report.cancelled = true;
+    }
+    // An empty queue can finish before the workers observe cancellation.
+    if !report.cancelled && !cancel.load(Ordering::Relaxed) && OCR_HELPER.read().unwrap().is_some()
+    {
+        index.keep_ocr_writer(conn);
     }
     Ok(report)
 }
@@ -410,7 +420,8 @@ fn pending_jobs(
     } else {
         String::new()
     };
-    let version_first = ocr_active && paced && generation.is_none() && mostly_indexed(conn)?;
+    let full_ocr = ocr_active && paced && generation.is_none();
+    let version_first = full_ocr && mostly_indexed(conn)?;
     // With mostly current content, compare versions directly instead of
     // testing the joined ID again. IS NOT also catches a missing row because
     // files.mtime and files.size are non-null. Otherwise only join current
@@ -445,12 +456,21 @@ fn pending_jobs(
         })
     };
     let mut jobs = {
-        let mut stmt = conn.prepare(&format!(
+        let sql = format!(
             "{select}{version_join} WHERE {eligible}
              ORDER BY CASE WHEN {image} THEN 1 ELSE 0 END, f.mtime DESC, f.id ASC {limit}"
-        ))?;
-        let rows = stmt.query_map([MAX_FILE_BYTES], job)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
+        );
+        let fetch = |stmt: &mut rusqlite::Statement<'_>| {
+            let rows = stmt.query_map([MAX_FILE_BYTES], job)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        };
+        // Only full OCR passes reuse this connection. Watcher cutoffs and
+        // folder generations would otherwise fill the cache with one-offs.
+        if full_ocr {
+            fetch(&mut *conn.prepare_cached(&sql)?)?
+        } else {
+            fetch(&mut conn.prepare(&sql)?)?
+        }
     };
     // Only a full SQL page of documents can hide an image from the
     // watcher's reserved slot. Shorter pages already contain every match.
@@ -473,17 +493,16 @@ fn pending_jobs(
 fn mostly_indexed(conn: &Connection) -> rusqlite::Result<bool> {
     const REGIONS: i64 = 3;
     const ROWS: i64 = 8;
-    let (first, last): (i64, i64) = conn.query_row(
+    let mut bounds = conn.prepare_cached(
         "SELECT coalesce((SELECT min(id) FROM files), 0),
                 coalesce((SELECT max(id) FROM files), 0)",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let (first, last): (i64, i64) = bounds.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let step = last.saturating_sub(first) / (REGIONS + 1);
     if step < 64 {
         return Ok(false);
     }
-    conn.query_row(
+    let mut sample = conn.prepare_cached(
         "WITH sample AS (
              SELECT id, mtime, size FROM
                  (SELECT id, mtime, size FROM files WHERE id >= ?1 ORDER BY id LIMIT ?4)
@@ -496,6 +515,8 @@ fn mostly_indexed(conn: &Connection) -> rusqlite::Result<bool> {
          )
          SELECT count(c.id) * 2 > count(*)
          FROM sample f LEFT JOIN content c USING (id, mtime, size)",
+    )?;
+    sample.query_row(
         params![first + step, first + 2 * step, first + 3 * step, ROWS],
         |row| row.get::<_, i64>(0).map(|value| value != 0),
     )
@@ -2076,6 +2097,96 @@ mod tests {
         assert_eq!(ids(true, None), [5, 7, 1, 2]);
         assert_eq!(ids(true, Some(1)), [7, 1]);
         assert_eq!(ids(true, Some(2)), [2]);
+    }
+
+    #[test]
+    fn idle_ocr_writer_rechecks_other_connections_and_releases_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let index = Index::open(&path).unwrap();
+        let writer = index.writer().unwrap();
+        let other = index.writer().unwrap();
+        let pending = |conn: &Connection| pending_jobs(conn, true, true, None).unwrap().len();
+        assert_eq!(pending(&writer), 0);
+        index.keep_ocr_writer(writer);
+        other
+            .execute_batch(
+                "INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                                   first_gen, seen_gen, changed_gen, stamp)
+                 VALUES (1, '/a.jpg', 'a.jpg', '/', 'jpg', 1, 24576, 3, 1, 1, 1, 1, x'01');",
+            )
+            .unwrap();
+        let writer = index.take_ocr_writer().unwrap();
+        assert_eq!(pending(&writer), 1);
+        other
+            .execute(
+                "INSERT INTO content(id, mtime, size) VALUES (1, 3, 24576)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(pending(&writer), 0);
+        index.keep_ocr_writer(writer);
+        let busy: i64 = other
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, 0);
+        other.execute("UPDATE content SET size = -1", []).unwrap();
+        drop(other);
+        let writer = index.take_ocr_writer().unwrap();
+        assert_eq!(pending(&writer), 1);
+        index.keep_ocr_writer(writer);
+        drop(index);
+        assert!(!dir.path().join("index.db-wal").exists());
+    }
+
+    #[test]
+    fn ocr_writer_slot_rejects_transactions_and_releases_disabled_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let writer = index.writer().unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        index.keep_ocr_writer(writer);
+        assert!(index.take_ocr_writer().is_none());
+
+        let keep = || index.keep_ocr_writer(index.writer().unwrap());
+        keep();
+        keep();
+        let in_flight = index.take_ocr_writer().unwrap();
+        assert!(index.take_ocr_writer().is_none());
+        keep();
+        index.set_content_search(false);
+        assert!(index.take_ocr_writer().is_none());
+        index.keep_ocr_writer(in_flight);
+        assert!(index.take_ocr_writer().is_none());
+        index.set_content_search(true);
+        keep();
+        index.set_ocr_enabled(false).unwrap();
+        assert!(index.take_ocr_writer().is_none());
+        keep();
+        assert!(index.take_ocr_writer().is_none());
+        index.set_ocr_enabled(true).unwrap();
+        keep();
+        index.reset().unwrap();
+        assert!(index.take_ocr_writer().is_none());
+    }
+
+    #[test]
+    fn failed_full_pass_discards_the_reused_ocr_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let run = || index_content(&index, Arc::new(AtomicBool::new(false)), |_| {});
+        assert_eq!(run().unwrap().read, 0);
+
+        // Shadow the real table only on this connection. A fresh connection
+        // must still be able to build the queue after the failed pass.
+        let writer = index.writer().unwrap();
+        writer
+            .execute_batch("CREATE TEMP TABLE files(id INTEGER PRIMARY KEY)")
+            .unwrap();
+        index.keep_ocr_writer(writer);
+        assert!(run().is_err());
+        assert!(index.take_ocr_writer().is_none());
+        assert_eq!(run().unwrap().read, 0);
     }
 
     #[test]
