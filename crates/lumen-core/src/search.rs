@@ -1361,6 +1361,89 @@ fn needs_body_index(conn: &rusqlite::Connection, p: &Parsed) -> Result<bool> {
         .query_row([expr], |r| r.get(0))?)
 }
 
+fn open_boost(
+    row: &rusqlite::Row<'_>,
+    count_col: usize,
+    window: &mut cache::OpenWindow,
+) -> rusqlite::Result<(i64, i64)> {
+    match row.get(count_col + 1)? {
+        Some(last) if window.recent(last) => Ok((row.get(count_col)?, last)),
+        _ => Ok((0, 0)),
+    }
+}
+
+// Matching IDs often arrive in rowid order. Remember only an interval
+// proven empty in this snapshot, so jumps and reverse scans are safe too.
+struct SparseOpens<'conn> {
+    lookup: rusqlite::CachedStatement<'conn>,
+    gap: std::ops::Range<i64>,
+}
+
+enum OpenHistory<'conn> {
+    Empty,
+    Joined,
+    Sparse(SparseOpens<'conn>),
+}
+
+impl<'conn> OpenHistory<'conn> {
+    fn read(conn: &'conn rusqlite::Connection, cacheable: bool) -> rusqlite::Result<Self> {
+        use rusqlite::OptionalExtension;
+
+        if !cacheable {
+            let any = conn
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM opens)")?
+                .query_row([], |r| r.get::<_, bool>(0))?;
+            return Ok(if any { Self::Joined } else { Self::Empty });
+        }
+        // Sample the first 16 gaps. Prefer the join if they average
+        // fewer than eight IDs per open. The sample only chooses the
+        // lookup strategy, even when later opens are clustered.
+        const GAPS: i64 = 16;
+        let sample = conn
+            .prepare_cached(
+                "SELECT id, (SELECT id FROM opens ORDER BY id LIMIT 1 OFFSET ?)
+                 FROM opens ORDER BY id LIMIT 1",
+            )?
+            .query_row([GAPS], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+            })
+            .optional()?;
+        let Some((first, last)) = sample else {
+            return Ok(Self::Empty);
+        };
+        if last.is_some_and(|id| id.saturating_sub(first) < GAPS * 8) {
+            return Ok(Self::Joined);
+        }
+        Ok(Self::Sparse(SparseOpens {
+            lookup: conn.prepare_cached(
+                "SELECT id, count, last FROM opens WHERE id >= ? ORDER BY id LIMIT 2",
+            )?,
+            gap: i64::MIN..first,
+        }))
+    }
+}
+
+impl SparseOpens<'_> {
+    fn boost(&mut self, id: i64, window: &mut cache::OpenWindow) -> rusqlite::Result<(i64, i64)> {
+        if self.gap.contains(&id) {
+            return Ok((0, 0));
+        }
+        let mut rows = self.lookup.query([id])?;
+        let mut next = rows.next()?;
+        let mut boost = (0, 0);
+        if let Some(row) = next {
+            if row.get::<_, i64>(0)? == id {
+                boost = open_boost(row, 1, window)?;
+                next = rows.next()?;
+            }
+        }
+        // Only the candidate's own open may shorten the cache deadline.
+        let end = next.map(|r| r.get(0)).transpose()?.unwrap_or(i64::MAX);
+        self.gap = id.saturating_add(1)..end;
+        Ok(boost)
+    }
+}
+
 /// Searches with words. Matching a word means scanning names (or the
 /// full-text index), so this makes that pass once: it reads every match's
 /// sort keys and kind, counts the kinds, and loads only the requested records.
@@ -1390,13 +1473,13 @@ fn ranked(
         Sort::Largest => "f.size",
         Sort::Name => "f.name",
     };
-    // An empty history is common on a fresh index. Check once in the
-    // search snapshot instead of doing a LEFT JOIN for every candidate.
-    let history = sort == Sort::Relevance
-        && conn
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM opens)")?
-            .query_row([], |r| r.get::<_, bool>(0))?;
-    let (extra, join) = if history {
+    let mut history = if sort == Sort::Relevance {
+        OpenHistory::read(conn, cacheable)?
+    } else {
+        OpenHistory::Empty
+    };
+    let join_opens = matches!(history, OpenHistory::Joined);
+    let (extra, join) = if join_opens {
         (", o.count, o.last", "LEFT JOIN opens o ON o.id = f.id")
     } else {
         ("", "")
@@ -1437,14 +1520,15 @@ fn ranked(
             }
             total += 1;
             let Some(top) = top.as_mut() else { continue };
+            let id = r.get::<_, i64>(0)?;
             let key = match sort {
                 Sort::Relevance => {
                     let py = if words.cjk_only { "" } else { r.get_ref(4)?.as_str()? };
                     let tier = words.rank(r.get_ref(3)?.as_str()?, py, r.get_ref(5)?.as_str()?);
-                    let last = if history { r.get(7)? } else { None };
-                    let (opened, last) = match last {
-                        Some(last) if opens.recent(last) => (r.get(6)?, last),
-                        _ => (0, 0),
+                    let (opened, last) = match &mut history {
+                        OpenHistory::Empty => (0, 0),
+                        OpenHistory::Joined => open_boost(r, 6, opens)?,
+                        OpenHistory::Sparse(sparse) => sparse.boost(id, opens)?,
                     };
                     RankKey::Relevance(tier, Reverse(opened), Reverse(last), Reverse(r.get(2)?))
                 }
@@ -1453,11 +1537,10 @@ fn ranked(
                 Sort::Largest => RankKey::Largest(Reverse(r.get(2)?)),
                 Sort::Name => RankKey::Name(r.get_ref(2)?.as_str()?.to_lowercase()),
             };
-            let id = r.get::<_, i64>(0)?;
             if collect {
                 if candidates.len() < cache::MAX_RANKED {
                     if let (RankKey::Relevance(_, _, _, Reverse(mtime)), Ok(size)) =
-                        (&key, r.get::<_, i64>(if history { 8 } else { 6 }))
+                        (&key, r.get::<_, i64>(if join_opens { 8 } else { 6 }))
                     {
                         let row = cache::RankedRow {
                             id,
@@ -1653,6 +1736,57 @@ fn add_snippets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_sampling_keeps_the_join_for_dense_and_uncached_searches() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE opens(id INTEGER PRIMARY KEY, count INTEGER, last INTEGER)",
+        )
+        .unwrap();
+        let read = |cached| OpenHistory::read(&conn, cached).unwrap();
+        assert!(matches!(read(true), OpenHistory::Empty));
+        for stride in [8, 7] {
+            conn.execute("DELETE FROM opens", []).unwrap();
+            for i in 0..=16 {
+                conn.execute("INSERT INTO opens VALUES (?,1,0)", [i * stride])
+                    .unwrap();
+            }
+            assert!(matches!(read(false), OpenHistory::Joined));
+            assert_eq!(matches!(read(true), OpenHistory::Sparse(_)), stride == 8);
+        }
+    }
+
+    #[test]
+    fn open_gaps_handle_jumps_and_only_age_matching_files() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let now = 4_000_000;
+        let cutoff = now - 30 * 86_400;
+        conn.execute_batch(
+            "CREATE TABLE opens(id INTEGER PRIMARY KEY, count INTEGER, last INTEGER);
+             PRAGMA reverse_unordered_selects = ON;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO opens VALUES (-1,1,?1), (8,2,?2), (9,3,?2-1), (?3,4,?1)",
+            [now, cutoff, i64::MAX],
+        )
+        .unwrap();
+        let OpenHistory::Sparse(mut lookup) = OpenHistory::read(&conn, true).unwrap() else {
+            panic!("expected sparse open history");
+        };
+        let mut window = cache::OpenWindow::new(now);
+        for id in [0, 7, 3, 9, i64::MIN, 10] {
+            assert_eq!(lookup.boost(id, &mut window).unwrap(), (0, 0));
+        }
+        assert!(window == cache::OpenWindow::new(now));
+        for (id, count, last) in [(i64::MAX, 4, now), (-1, 1, now), (8, 2, cutoff)] {
+            assert_eq!(lookup.boost(id, &mut window).unwrap(), (count, last));
+        }
+        let mut expected = cache::OpenWindow::new(now);
+        assert!(expected.recent(cutoff));
+        assert!(window == expected);
+    }
 
     #[test]
     fn semantic_rank_keeps_keyword_evidence_separate_from_title_ties() {

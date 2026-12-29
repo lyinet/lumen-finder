@@ -407,6 +407,52 @@ fn ranked_pages_match_full_order_across_jumps_and_ties() {
 }
 
 #[test]
+fn ranked_pages_keep_open_boosts_for_sparse_and_dense_histories() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 1539);
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET mtime=1;
+             PRAGMA reverse_unordered_selects = ON;",
+        )
+        .unwrap();
+    // Strides 8 and 7 straddle the density threshold.
+    for (stride, count) in [(8, 192), (7, 219), (3, 1)] {
+        index.conn().execute("DELETE FROM opens", []).unwrap();
+        index
+            .conn()
+            .execute(
+                "INSERT INTO opens SELECT id, id,
+                    CASE WHEN id%15=0 THEN 1 ELSE unixepoch() END
+                 FROM files WHERE id%?1=0 AND id<=?2",
+                [stride, stride * count],
+            )
+            .unwrap();
+        let mut req = SearchRequest {
+            limit: 80,
+            ..request("report")
+        };
+        let page = check(&index, &req, false);
+        assert_eq!(page.hits[0].id, stride * count);
+        for offset in [80, 400, 1520] {
+            req.offset = offset;
+            check(&index, &req, false);
+            check(&index, &req, true);
+        }
+
+        // A short literal can scan in reverse. Exercise the size column
+        // both with and without joined history and then refine the range.
+        req.offset = 0;
+        req.query = "re >=600".into();
+        assert_eq!(check(&index, &req, false).total, 940);
+        req.query = "re >=900".into();
+        req.kinds = vec![Kind::Pdf];
+        assert_eq!(check(&index, &req, false).total, 320);
+    }
+}
+
+#[test]
 fn ranked_pages_recheck_body_matches_after_another_writer_commits() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 161);
