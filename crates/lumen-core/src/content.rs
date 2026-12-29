@@ -1421,7 +1421,7 @@ fn normalize_unicode(mut s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS * 3));
     let mut left = MAX_TEXT_CHARS;
     while let Some((rest, budget)) = copy_plain_prefix(&mut out, s, left) {
-        if let Some((tail, remaining)) = copy_two_accents(&mut out, rest, budget) {
+        if let Some((tail, remaining)) = copy_accents(&mut out, rest, budget) {
             if remaining == 0 {
                 break;
             }
@@ -1476,9 +1476,14 @@ fn copy_plain_prefix<'a>(
                 out.push_str(&s[start..i]);
                 return None;
             }
+            if !separator {
+                space = false;
+                left -= 1;
+                continue;
+            }
             // Keep single ASCII spaces inside the pending slice. Copy it
             // only when a separator needs replacing or dropping.
-            if separator && (space || c != ' ') {
+            if space || c != ' ' {
                 out.push_str(&s[start..i]);
                 start = i + c.len_utf8();
                 if space {
@@ -1486,7 +1491,7 @@ fn copy_plain_prefix<'a>(
                 }
                 out.push(' ');
             }
-            space = separator;
+            space = true;
             left -= 1;
             continue;
         }
@@ -1524,16 +1529,12 @@ fn copy_plain_prefix<'a>(
 }
 
 // Non-starters with no canonical decomposition. Test both properties for
-// the whole range so ordering the two marks is enough to obtain NFD.
+// the whole range so ordering the marks after an ASCII letter gives NFD.
 const SIMPLE_ACCENTS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{33f}';
 
 // The copy loop returns the uncommitted starter with at least one slot.
 // Leave the entire sequence untouched if it needs the general NFC path.
-fn copy_two_accents<'a>(
-    out: &mut String,
-    rest: &'a str,
-    budget: usize,
-) -> Option<(&'a str, usize)> {
+fn copy_accents<'a>(out: &mut String, rest: &'a str, budget: usize) -> Option<(&'a str, usize)> {
     use unicode_normalization::char::{canonical_combining_class, compose};
 
     let mut chars = rest.chars();
@@ -1543,32 +1544,52 @@ fn copy_two_accents<'a>(
     }
     let a = chars.next()?;
     let b = chars.next()?;
-    let tail = chars.as_str();
-    if !SIMPLE_ACCENTS.contains(&a)
-        || !SIMPLE_ACCENTS.contains(&b)
-        || !chars.next().is_none_or(plain_char)
-    {
+    if !SIMPLE_ACCENTS.contains(&a) || !SIMPLE_ACCENTS.contains(&b) {
         return None;
     }
 
-    // Equal classes retain their input order. An uncomposed first mark
-    // can block the second, so only proceed when the first one joins.
-    let (first, second) = if canonical_combining_class(a) > canonical_combining_class(b) {
-        (b, a)
-    } else {
-        (a, b)
+    let mut tail = chars.as_str();
+    let mut marks = [a, b, '\0'];
+    let marks = match chars.next() {
+        Some(c) if SIMPLE_ACCENTS.contains(&c) => {
+            tail = chars.as_str();
+            if !chars.next().is_none_or(plain_char) {
+                return None;
+            }
+            marks[2] = c;
+            &mut marks[..]
+        }
+        next if next.is_none_or(plain_char) => &mut marks[..2],
+        _ => return None,
     };
-    let starter = compose(base, first)?;
-    if let Some(joined) = compose(starter, second) {
-        out.push(joined);
-        return Some((tail, budget - 1));
+
+    // Preserve ties. A mark that didn't join blocks later marks of the
+    // same class. Keep such marks at the front of the scratch array.
+    marks.sort_by_key(|&c| canonical_combining_class(c));
+    let mut starter = compose(base, marks[0])?;
+    let mut blocked = 0;
+    let mut kept = 0;
+    for i in 1..marks.len() {
+        let mark = marks[i];
+        let class = canonical_combining_class(mark);
+        if class > blocked {
+            if let Some(joined) = compose(starter, mark) {
+                starter = joined;
+                continue;
+            }
+        }
+        marks[kept] = mark;
+        kept += 1;
+        blocked = class;
     }
+
+    // A later mark can change the starter even when only one slot remains.
     out.push(starter);
-    if budget == 1 {
-        return Some((tail, 0));
+    let emit = kept.min(budget - 1);
+    for &mark in &marks[..emit] {
+        out.push(mark);
     }
-    out.push(second);
-    Some((tail, budget - 2))
+    Some((tail, budget - 1 - emit))
 }
 
 fn append_normalized(out: &mut String, rest: &str, left: usize) {
@@ -1598,38 +1619,77 @@ fn plain_char(c: char) -> bool {
     plain_separator(c).is_some()
 }
 
-// None requires normalization. Check frequent ranges first.
+// None requires normalization. Keep Latin text and common combining
+// marks on a direct path, and look up the remaining BMP characters.
 #[inline]
 fn plain_separator(c: char) -> Option<bool> {
-    // Send combining diacritics straight to the composition path.
     if c < '\u{388}' {
         return (c <= '\u{2ff}').then_some(clean_latin1(c) == ' ');
     }
-    // Katakana and Han, then Hangul syllables.
-    if ('\u{309b}'..='\u{9fff}').contains(&c) || ('\u{ac00}'..='\u{d7a3}').contains(&c) {
-        return Some(false);
+    let i = c as usize;
+    let Some(&block) = PLAIN_BMP.index.get(i / BLOCK_LEN) else {
+        return ('\u{1f300}'..='\u{1faff}').contains(&c).then_some(false);
+    };
+    PLAIN_BMP.blocks[usize::from(block & 0xf)][i % BLOCK_LEN]
+}
+
+// Share uniform blocks across the Basic Multilingual Plane. Four bits
+// suffice for a block index. The table occupies 2.5 KiB and is built at
+// compile time, where adding too many mixed blocks fails bounds checking.
+const BLOCK_LEN: usize = 128;
+struct PlainBmp {
+    index: [u8; 65536 / BLOCK_LEN],
+    blocks: [[Option<bool>; BLOCK_LEN]; 16],
+}
+
+static PLAIN_BMP: PlainBmp = {
+    let mut table = PlainBmp {
+        index: [0; 65536 / BLOCK_LEN],
+        blocks: [[None; BLOCK_LEN]; 16],
+    };
+    table.blocks[1] = [Some(false); BLOCK_LEN];
+    let mut next = 2;
+    let mut page = 0;
+    while page < table.index.len() {
+        let mut block = [None; BLOCK_LEN];
+        let mut all_text = true;
+        let mut any_known = false;
+        let mut i = 0;
+        while i < BLOCK_LEN {
+            if let Some(c) = char::from_u32((page * BLOCK_LEN + i) as u32) {
+                block[i] = bmp_separator(c);
+            }
+            all_text = all_text && matches!(block[i], Some(false));
+            any_known = any_known || block[i].is_some();
+            i += 1;
+        }
+        if all_text {
+            table.index[page] = 1;
+        } else if any_known {
+            table.blocks[next] = block;
+            table.index[page] = next as u8;
+            next += 1;
+        }
+        page += 1;
     }
-    // Greek and Cyrillic from U+0388, plus leading Hangul consonants.
-    if c <= '\u{482}' || ('\u{1100}'..='\u{1112}').contains(&c) {
-        return Some(false);
-    }
-    // Ideographic punctuation starts with a space. Skip tone marks
-    // before Hiragana and leave combining voicing marks for composition.
-    if ('\u{3000}'..='\u{3029}').contains(&c) {
-        return Some(c == '\u{3000}');
-    }
-    if ('\u{3030}'..='\u{309a}').contains(&c) {
-        return (c <= '\u{3096}').then_some(false);
-    }
+    table
+};
+
+const fn bmp_separator(c: char) -> Option<bool> {
     match c {
         '\u{2002}'..='\u{200a}' | '\u{2028}'..='\u{2029}' | '\u{202f}' | '\u{205f}'
-        | '\u{fffd}' => Some(true),
-        '\u{1e00}'..='\u{1eff}' // Latin Extended Additional
+        | '\u{3000}' | '\u{fffd}' => Some(true),
+        '\u{388}'..='\u{482}' // Greek and Cyrillic
+        | '\u{1100}'..='\u{1112}' // Leading Hangul consonants
+        | '\u{1e00}'..='\u{1eff}' // Latin Extended Additional
         | '\u{200b}'..='\u{2027}' // Join controls, direction marks, dashes and quotes
         | '\u{2600}'..='\u{27bf}' // Symbols and dingbats
+        | '\u{3001}'..='\u{3029}' // Ideographic punctuation, excluding tone marks
+        | '\u{3030}'..='\u{3096}' // Hiragana, excluding combining voicing marks
+        | '\u{309b}'..='\u{9fff}' // Katakana and Han
+        | '\u{ac00}'..='\u{d7a3}' // Hangul syllables
         | '\u{fe00}'..='\u{fe0f}' // Variation selectors
-        | '\u{ff01}'..='\u{ff5e}' // Fullwidth ASCII
-        | '\u{1f300}'..='\u{1faff}' => Some(false), // Pictographs
+        | '\u{ff01}'..='\u{ff5e}' => Some(false), // Fullwidth ASCII
         _ => None,
     }
 }
@@ -1688,6 +1748,9 @@ mod tests {
     #[test]
     fn plain_character_ranges_preserve_nfc_and_separator_rules() {
         use unicode_normalization::{char::canonical_combining_class, is_nfc_quick, IsNormalized};
+        for c in '\u{388}'..='\u{ffff}' {
+            assert_eq!(plain_separator(c), bmp_separator(c), "{c:?}");
+        }
         let plain: String = ('\0'..=char::MAX).filter(|&c| plain_char(c)).collect();
         assert_eq!(is_nfc_quick(plain.chars()), IsNormalized::Yes);
         for c in plain.chars() {
@@ -1733,30 +1796,61 @@ mod tests {
     }
 
     #[test]
-    fn two_accents_commit_only_a_complete_sequence_within_budget() {
+    fn accents_commit_only_a_complete_sequence_within_budget() {
         for (input, budget, expected, tail, remaining) in [
             ("A\u{30a}\u{301}", 1, "Ǻ", "", 0),
             ("e\u{302}\u{323}中", 2, "ệ", "中", 1),
             ("a\u{301}\u{323}\t", 1, "ạ", "\t", 0),
             ("a\u{301}\u{323}か", 3, "ạ\u{301}", "か", 1),
+            ("a\u{301}\u{315}\u{323}中", 2, "ạ\u{301}", "中", 0),
+            // A retained grave blocks an acute of the same class.
+            ("A\u{30a}\u{300}\u{301}", 4, "Å\u{300}\u{301}", "", 1),
+            ("A\u{30a}\u{301}\u{300}", 2, "Ǻ\u{300}", "", 0),
+            // A lower class doesn't block composition, even in the last slot.
+            ("a\u{323}\u{316}\u{302}\t", 1, "ậ", "\t", 0),
+            ("a\u{323}\u{316}\u{302}가", 3, "ậ\u{316}", "가", 1),
         ] {
             let mut out = String::from("文 ");
             assert_eq!(
-                copy_two_accents(&mut out, input, budget),
+                copy_accents(&mut out, input, budget),
                 Some((tail, remaining))
             );
             assert_eq!(out, format!("文 {expected}"));
         }
         for input in [
-            "á\u{323}\u{315}",        // precomposed starter
-            "a\u{301}\u{315}\u{323}", // third mark changes the order
-            "a\u{327}\u{301}",        // first mark doesn't compose
-            "A\u{344}\u{323}",        // decomposable mark
-            "a\u{301}\u{34f}",        // combining grapheme joiner
+            "á\u{323}\u{315}",               // precomposed starter
+            "a\u{301}\u{315}\u{323}\u{328}", // fourth mark changes the order
+            "a\u{327}\u{301}",               // first mark doesn't compose
+            "a\u{327}\u{301}\u{315}",
+            "A\u{344}\u{323}", // decomposable mark
+            "A\u{30a}\u{301}\u{344}",
+            "a\u{301}\u{34f}", // combining grapheme joiner
         ] {
             let mut out = String::from("文 ");
-            assert_eq!(copy_two_accents(&mut out, input, 1), None);
+            assert_eq!(copy_accents(&mut out, input, 1), None);
             assert_eq!(out, "文 ");
+        }
+    }
+
+    #[test]
+    fn three_accents_match_full_nfc_across_classes_and_boundaries() {
+        use unicode_normalization::UnicodeNormalization;
+
+        let marks = [
+            '\u{300}', '\u{301}', '\u{302}', '\u{30a}', '\u{315}', '\u{316}', '\u{31b}', '\u{323}',
+            '\u{327}', '\u{334}',
+        ];
+        for a in marks {
+            for b in marks {
+                for c in marks {
+                    let input = format!("A{a}{b}{c}한a{b}{c}{a}o{c}{a}{b}か\u{3099}");
+                    assert_eq!(
+                        normalize(&input),
+                        input.nfc().collect::<String>(),
+                        "{input:?}"
+                    );
+                }
+            }
         }
     }
 

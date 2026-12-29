@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Text normalization / 正文规范化 / 內文正規化**
+  **EN** Lumen extracts text faster from documents with repeated three-mark sequences on Latin letters. It also processes mixed Korean notes with symbols and varied spacing more efficiently. Lumen considers every combining mark on the last letter before truncating text at 120,000 characters.
+  **简** 文档中反复出现带三个组合标记的拉丁字母时，Lumen 能更快地抽取正文。处理混有符号和多种空白的韩文笔记时，效率也有所提升。达到 12 万字符上限时，Lumen 会先处理末尾字母的所有组合标记，再截断正文。
+  **繁** 文件中反覆出現帶有三個組合標記的拉丁字母時，Lumen 能更快擷取內文。處理混有符號和多種空白的韓文筆記時，效率也有所提升。達到 12 萬字元上限時，Lumen 會先處理末尾字母的所有組合標記，再截斷內文。
+
 - **Large Excel worksheets / 大型 Excel 工作表 / 大型 Excel 工作表**
   **EN** Lumen uses less memory when long stretches of shared references, numbers or formulas precede the first inline text. Search still finds text near the end of the sheet within the existing read limit.
   **简** 如果大型工作表开头有大量共享字符串引用、数字或公式，Lumen 抽取正文时占用的内存更少。原读取上限内靠近表尾的内联文字仍可搜索。
