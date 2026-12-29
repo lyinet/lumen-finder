@@ -204,6 +204,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **Résumé collection / 简历合集 / 履歷合集**
+  **EN** When checking how often names start with `CV`, Lumen can reuse the first 256 matching file IDs for the résumé page or count. Later matches still appear in the same order.
+  **简** 统计或打开简历合集时，Lumen 可以复用探查 `CV` 前缀时找到的前 256 个文件 ID。后续命中仍按原顺序显示。
+  **繁** 統計或開啟履歷合集時，Lumen 可以重用探查 `CV` 前綴時找到的前 256 個檔案 ID。後續符合的檔案仍按原順序顯示。
+
 - **ASCII text extraction / ASCII 正文抽取 / ASCII 內文擷取**
   **EN** Lumen checks eight ASCII bytes at a time when folding whitespace and control characters. Single spaces between words stay in place, and the text limit remains 120,000 characters.
   **简** 抽取纯 ASCII 正文时，Lumen 每次检查 8 个字节，合并连续的空白和控制符。词间的单个空格原样保留，正文上限仍为 12 万字符。

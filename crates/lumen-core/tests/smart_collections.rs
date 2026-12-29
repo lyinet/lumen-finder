@@ -1,5 +1,6 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
-//! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse, pending
+//! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse,
+//! cv_tail (4% CV prefixes), cv_dense (20% CV prefixes), pending
 //! (one queued rename), pending_batch and pending_batch_cjk (10% queued),
 //! pending_quarter and pending_cjk (25%), or pending_half and pending_half_cjk (50%).
 //! The _cjk cases have non-ASCII characters in every file name.
@@ -15,6 +16,8 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
             let (prefix, kind) = match (case, i % 100) {
                 ("dense", n) if n % 2 == 0 => ("invoice", Kind::Pdf),
                 ("dense", _) => ("Screenshot", Kind::Image),
+                ("cv_tail", n) if n % 25 == 3 => ("CV", Kind::Pdf),
+                ("cv_dense", n) if n % 5 == 3 => ("CV", Kind::Pdf),
                 ("sparse", 4..) => ("track", Kind::Audio),
                 (_, 0) => ("invoice-发票", Kind::Pdf),
                 (_, 1) => ("Screenshot", Kind::Image),
@@ -319,6 +322,77 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
 }
 
 #[test]
+fn cv_prefix_pages_keep_signed_ids_and_matches_past_the_first_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("cv.db")).unwrap();
+    // At 258 matches the first batch ends at -1. The tail starts at zero
+    // and ends beyond f64 precision, with large gaps on both sides.
+    index.conn().execute_batch(&format!(
+        "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4096)
+         INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+         SELECT CASE i WHEN 1 THEN -9007199254740993 WHEN 2 THEN 9007199254740993
+                       WHEN 258 THEN 0 ELSE i*7-1800 END,
+                '/'||i,'other','/','pdf',CASE WHEN i=4 THEN {} ELSE {} END,i,1,1,1,1,1 FROM seq;
+         INSERT INTO content(id,mtime,size,body) SELECT id,mtime,size,'work experience'
+             FROM files WHERE size IN (1,900);
+         INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;",
+        Kind::Image.as_i64(),
+        Kind::Pdf.as_i64()
+    )).unwrap();
+    index.insert_files(&[]).unwrap();
+    // A queue above 10% makes summaries probe the name hits too.
+    index
+        .conn()
+        .execute_batch("UPDATE files SET parent=parent WHERE size BETWEEN 2001 AND 2500;")
+        .unwrap();
+    assert_eq!(
+        index
+            .conn()
+            .query_row(
+                "SELECT (SELECT count(*) FROM cjk_pending)
+                 FROM meta WHERE key='cjk_v1' AND value='1'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        500
+    );
+    for n in [0, 1, 2, 255, 256, 257, 258, 408, 409, 410, 0] {
+        index
+            .conn()
+            .execute(
+                "UPDATE files SET name=CASE WHEN size>?1 THEN 'other'
+                 WHEN size=3 THEN 'cv-resume' WHEN size=5 THEN 'Cv-简历' ELSE 'CV' END
+                 WHERE size<=410",
+                [n],
+            )
+            .unwrap();
+        for enabled in [true, false] {
+            index.set_content_search(enabled);
+            let all = index.collection("resumes", usize::MAX, 0).unwrap();
+            let names = n - usize::from(n >= 4);
+            let extra = if enabled { 1 + usize::from(n == 0) } else { 0 };
+            assert_eq!(all.len(), names + extra);
+            let expected = pages(&index);
+            assert_eq!(stats(&index), expected);
+            assert_eq!(
+                stats(&index),
+                expected,
+                "cached at {n} prefixes, text {enabled}"
+            );
+            for offset in [0, 250, 256, 400, all.len()] {
+                let page = index.collection("resumes", 32, offset).unwrap();
+                assert_eq!(
+                    page,
+                    &all[offset.min(all.len())..(offset + 32).min(all.len())],
+                    "{n} prefixes, text {enabled}, offset {offset}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn queued_short_names_overlap_trigrams_and_text_without_losing_prefixes() {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("renames.db")).unwrap();
@@ -435,6 +509,8 @@ fn benchmark_case() -> String {
         "mixed"
             | "dense"
             | "sparse"
+            | "cv_tail"
+            | "cv_dense"
             | "pending"
             | "pending_batch"
             | "pending_batch_cjk"
