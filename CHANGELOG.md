@@ -54,6 +54,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。
   **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
+- **Index status snapshots / 索引状态快照 / 索引狀態快照**
+  **EN** The startup status snapshot keeps its cached counts and releases SQLite pages read by a changed snapshot after the transaction closes. Repeated reads at the same index revision still use the cached values without another scan.
+  **简** 启动状态快照保留已缓存的统计结果，并在事务结束后释放读取新快照所占用的 SQLite 页面。索引版本不变时的重复读取仍直接使用缓存，不会再次扫描。
+  **繁** 啟動狀態快照保留已快取的統計結果，並在交易結束後釋放讀取新快照所使用的 SQLite 頁面。索引版本不變時的重複讀取仍直接使用快取，不會再次掃描。
+
 - **HTML and Excel text extraction / HTML 与 Excel 正文抽取 / HTML 與 Excel 內文擷取**
   **EN** Lumen extracts text faster from saved web pages with comments, scripts or styles and from Excel worksheets with many plain inline cells. Formatting changes within a cell still keep words together.
   **简** 对于含有注释、脚本或样式的网页文件，以及包含大量普通内联文本单元格的 Excel 工作表，Lumen 能更快地抽取正文。单元格内的格式变化仍不会拆开单词。

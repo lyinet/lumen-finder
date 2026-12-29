@@ -1067,9 +1067,20 @@ impl Index {
                 return Ok((cached.status.clone(), cached.vectors));
             }
         }
-        let status = Self::read_status(&tx, content)?;
-        let vectors = crate::semantic::vector_count(&tx, content);
-        tx.commit()?;
+        let result = (|| {
+            let status = Self::read_status(&tx, content)?;
+            // Preserve a successful status when the optional vector count
+            // fails. The next snapshot will retry that count.
+            let vectors = crate::semantic::vector_count(&tx, content);
+            tx.commit()?;
+            Ok::<_, anyhow::Error>((status, vectors))
+        })();
+        // The status and vector totals are retained above, so the pages read
+        // for a cache miss are no longer useful after the snapshot closes.
+        // Release them on both commit and rollback without making this hint
+        // part of the result.
+        let _ = reader.conn.execute_batch("PRAGMA shrink_memory");
+        let (status, vectors) = result?;
         // Preserve the UI fallback on a vector count error, but retry it
         // next time instead of caching a transient failure as zero.
         if let Ok(vectors) = vectors {
@@ -2937,6 +2948,51 @@ mod startup_tests {
         index.reset().unwrap();
         assert_eq!(counts(), (0, 0, 0, 0, 0));
         assert!(!index.has_completed_scan().unwrap());
+    }
+
+    #[test]
+    fn snapshot_scans_release_idle_pages_after_success() {
+        fn cache_bytes(conn: &Connection) -> i32 {
+            use rusqlite::ffi;
+            let (mut used, mut high) = (0, 0);
+            // SAFETY: The snapshot reader is locked, both outputs are live,
+            // and this only inspects the cache of the borrowed connection.
+            let rc = unsafe {
+                ffi::sqlite3_db_status(
+                    conn.handle(),
+                    ffi::SQLITE_DBSTATUS_CACHE_USED,
+                    &mut used,
+                    &mut high,
+                    0,
+                )
+            };
+            assert_eq!(rc, ffi::SQLITE_OK);
+            used
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("snapshot-memory.db")).unwrap();
+        index
+            .conn()
+            .execute_batch(
+                "WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids WHERE i<511)
+                 INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+                 SELECT printf('/%01024d-%d',i,i), printf('%d',i), '/', 'txt', 0, i+1, 1, 1, 1, 1, 1
+                 FROM ids",
+            )
+            .unwrap();
+        let (_, vectors) = index.snapshot_status().unwrap();
+        assert_eq!(vectors, 0);
+        let mut raw = open_bulk_reader(index.path()).unwrap();
+        let tx = raw.unchecked_transaction().unwrap();
+        Index::read_status(&tx, true).unwrap();
+        crate::semantic::vector_count(&tx, true).unwrap();
+        tx.commit().unwrap();
+        let raw_cache = cache_bytes(&raw);
+        let slot = index.snapshot_reader.lock().unwrap();
+        let reader = slot.as_ref().unwrap();
+        assert!(cache_bytes(&reader.conn) < raw_cache);
+        assert!(reader.cached.is_some());
     }
 
     #[test]
