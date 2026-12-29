@@ -58,6 +58,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 更改主题等偏好设置时，窗口可复用目录和排除列表。重复保存时复用上次编码的配置，仍会核对磁盘文件。编辑已保存搜索或自定义合集时，只保留受影响的条目用于回滚。
   **繁** 變更佈景主題等偏好設定時，視窗可沿用資料夾和排除清單。重複儲存時沿用上次編碼的設定，仍會核對磁碟檔案。編輯已儲存的搜尋或自訂合集時，僅保留受影響的項目以便復原。
 
+- **Smart collections after batch renames / 批量改名后的智能合集 / 批次重新命名後的智慧型合集**
+  **EN** After a batch rename, built-in smart collections can open and refresh counts faster while the short CJK index catches up. Renamed files remain searchable during the update.
+  **简** 批量改名后，在中日韩短词索引更新期间，内置智能合集的详情页可更快打开，统计也可更快刷新。更新期间仍可搜到改名后的文件。
+  **繁** 批次重新命名後，在中日韓短詞索引更新期間，內建智慧型合集的詳細頁面可更快開啟，統計也可更快重新整理。更新期間仍可找到重新命名後的檔案。
+
 - **Smart collection pages / 智能合集详情页 / 智慧型合集詳細頁面**
   **EN** The first page of a built-in collection opens faster on large indexes with a mix of file types or many matching names. Files with the same modification time now appear in a consistent order by type and file ID across pages.
   **简** 在文件类型混合或大量文件名命中的大型索引上，内置智能合集的首屏打开更快。修改时间相同的文件按类型和文件 ID 排列，翻页时顺序一致。

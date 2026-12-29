@@ -1,7 +1,7 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
 //! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse, pending
-//! (one queued rename), pending_batch (10% queued), pending_quarter and
-//! pending_cjk (25% queued), or pending_half and pending_half_cjk (50%).
+//! (one queued rename), pending_batch and pending_batch_cjk (10% queued),
+//! pending_quarter and pending_cjk (25%), or pending_half and pending_half_cjk (50%).
 //! The _cjk cases have non-ASCII characters in every file name.
 use lumen_core::{index::NewFile, Index, Kind};
 use std::time::Instant;
@@ -69,12 +69,12 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
                  WHERE {predicate};"
             ))
             .unwrap();
-    } else if matches!(case, "pending" | "pending_batch") {
+    } else if matches!(case, "pending" | "pending_batch" | "pending_batch_cjk") {
         index
             .conn()
             .execute("UPDATE files SET name='合同.txt' WHERE id=7", [])
             .unwrap();
-        if case == "pending_batch" {
+        if case != "pending" {
             index
                 .conn()
                 .execute("UPDATE files SET parent=parent WHERE size<=?", [count / 10])
@@ -218,7 +218,7 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         ("スクリーンショット別紙", Document),
     ];
     // All five rules have common kinds. Folder and pinyin hits must not leak in.
-    let rows: Vec<_> = (0..2048)
+    let rows: Vec<_> = (0..4096)
         .map(|i| {
             let (name, kind) = cases
                 .get(i)
@@ -233,7 +233,7 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
                 kind,
                 ext: String::new(),
                 size: i as i64 + 1,
-                mtime: i as i64 - 2048,
+                mtime: i as i64 - 4096,
                 ctime: 1,
                 cloud: false,
             }
@@ -273,7 +273,7 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
     index
         .conn()
         .execute_batch(
-            "UPDATE files SET name='合同' WHERE size=2048;
+            "UPDATE files SET name='合同' WHERE size=4096;
              UPDATE files SET parent=parent WHERE size<=25;",
         )
         .unwrap();
@@ -287,8 +287,9 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
              UPDATE files SET name='cv-new' WHERE size=16;",
         )
         .unwrap();
-    // Include the last row when counting both sides of 10%, 25% and 50%.
-    for end in [203, 204, 511, 512, 1023, 1024] {
+    // The last row is already queued. Cross 255/256 queued names, then
+    // both sides of 10%, 25% and 50% of this library.
+    for end in [254, 255, 408, 409, 1023, 1024, 2047, 2048] {
         index
             .conn()
             .execute("UPDATE files SET parent=parent WHERE size<=?", [end])
@@ -436,6 +437,7 @@ fn benchmark_case() -> String {
             | "sparse"
             | "pending"
             | "pending_batch"
+            | "pending_batch_cjk"
             | "pending_quarter"
             | "pending_cjk"
             | "pending_half"

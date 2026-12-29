@@ -69,6 +69,14 @@ struct NameIndex {
     threshold: i64,
 }
 
+impl NameIndex {
+    // For a few renames the extra join and LIKE checks cost more than
+    // merging the IDs. Cap this shortcut even when 10% is a large batch.
+    fn merge_all_pending(self) -> bool {
+        self.pending < 256 && self.pending <= self.threshold
+    }
+}
+
 #[derive(Default)]
 struct NameSources {
     queries: Vec<String>,
@@ -160,7 +168,7 @@ impl Rule {
             let terms = if literal.chars().nth(2).is_some() {
                 &mut long
             } else if !literal.is_empty() && literal.chars().all(crate::cjk::is_cjk) {
-                if index.pending > index.threshold {
+                if !index.merge_all_pending() {
                     sources.pending_patterns.push(*pattern);
                 }
                 &mut short
@@ -214,7 +222,7 @@ impl Rule {
                 "SELECT p.id FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
                  WHERE octet_length(f.name) != length(f.name) AND {kinds} AND ({names})"
             ));
-        } else if index.pending > 0 && index.pending <= index.threshold {
+        } else if index.pending > 0 && index.merge_all_pending() {
             // Small queues can merge rowids without a second file lookup.
             sources
                 .queries
