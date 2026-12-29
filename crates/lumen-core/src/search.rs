@@ -1644,7 +1644,7 @@ fn ranked(
     // Partition away previous pages and sort only the retained IDs.
     let mut rows = top.map(TopRows::into_vec).unwrap_or_default();
     let end = if panel {
-        cache::panel_prefix(rows.len())
+        cache::MAIN_PAGE.min(rows.len())
     } else {
         rows.len()
     };
