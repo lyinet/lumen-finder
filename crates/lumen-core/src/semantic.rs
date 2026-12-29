@@ -848,18 +848,80 @@ fn select_vectors(table: &str) -> String {
     )
 }
 
+fn load_snapshot(conn: &Connection, table: &str, budget: i64) -> Result<(i64, Option<CachedRows>)> {
+    // The INTEGER PRIMARY KEY bounds the row count, even with gaps. Read
+    // the two ends of the B-tree in the same snapshot as the join. The
+    // larger endpoint width is only a hint, verified before each copy.
+    let (first, last, width): (i64, i64, i64) = conn.query_row(
+        &format!(
+            "SELECT coalesce((SELECT min(id) FROM {table}), 1),
+                    coalesce((SELECT max(id) FROM {table}), 0),
+                    coalesce(max((SELECT length(vec) FROM {table} ORDER BY id LIMIT 1),
+                                 (SELECT length(vec) FROM {table} ORDER BY id DESC LIMIT 1)), 0)"
+        ),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let span = last.saturating_sub(first).saturating_add(1);
+    let estimate = span.saturating_mul(width);
+    let trial = if width > 0 && estimate <= budget {
+        match load_rows(conn, table, span, estimate, budget, Some(width))? {
+            // Every possible ID produced a usable row within the reservation.
+            RowLoad::Ready(rows) if rows.files.len() as i64 == span => {
+                return Ok((span, Some(rows)));
+            }
+            other => other,
+        }
+    } else {
+        RowLoad::Retry
+    };
+
+    let (indexed, bytes) = conn.query_row(
+        &format!(
+            "SELECT count(*), coalesce(sum(length(vec)), 0) FROM {table} WHERE length(vec) > 0"
+        ),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    match trial {
+        // Gaps, empty vectors, orphan rows and unknown models can change
+        // the count. A completed join still contains every usable file.
+        RowLoad::Ready(mut rows) if bytes <= estimate => {
+            rows.files.shrink_to_fit();
+            return Ok((indexed, Some(rows)));
+        }
+        // Don't repeat a join that exhausted the text budget.
+        RowLoad::OverBudget if (indexed, bytes) == (span, estimate) => return Ok((indexed, None)),
+        other => drop(other),
+    }
+    let rows = match load_rows(conn, table, indexed, bytes, budget, None)? {
+        RowLoad::Ready(rows) => Some(rows),
+        RowLoad::OverBudget => None,
+        RowLoad::Retry => unreachable!("exact vector totals need no width estimate"),
+    };
+    Ok((indexed, rows))
+}
+
+enum RowLoad {
+    Ready(CachedRows),
+    OverBudget,
+    Retry,
+}
+
 fn load_rows(
     conn: &Connection,
     table: &str,
     indexed: i64,
     vector_bytes: i64,
     budget: i64,
-) -> Result<Option<CachedRows>> {
+    width: Option<i64>,
+) -> Result<RowLoad> {
     let mut remaining = budget - vector_bytes - indexed * std::mem::size_of::<CachedFile>() as i64;
     if remaining < 0 {
-        return Ok(None);
+        return Ok(RowLoad::OverBudget);
     }
     let mut vectors = Vec::with_capacity(vector_bytes as usize);
+    let mut unread = vector_bytes;
     let mut files: Vec<CachedFile> = Vec::with_capacity(indexed as usize);
     let mut last_file = [[None; crate::search::KEYWORD_SLOTS]; 2];
     let mut last = [0..0, 0..0];
@@ -874,9 +936,15 @@ fn load_rows(
         let parent = r.get_ref(5)?.as_str()?;
         remaining -= (name.len() + name_py.len() + parent.len()) as i64;
         if remaining < 0 {
-            return Ok(None);
+            return Ok(RowLoad::OverBudget);
         }
         let blob = r.get_ref(2)?.as_blob()?;
+        // Stop at the first wider vector, before copying it. Waiting for
+        // the entire reservation to run out can waste almost a full join.
+        if width.is_some_and(|limit| blob.len() as i64 > limit) {
+            return Ok(RowLoad::Retry);
+        }
+        unread -= blob.len() as i64;
         let previous = &mut last[model as usize];
         if &vectors[previous.clone()] != blob {
             *previous = vectors.len()..vectors.len() + blob.len();
@@ -897,10 +965,15 @@ fn load_rows(
             keywords,
         });
     }
+    // A shorter vector or a skipped row can leave part of the estimate
+    // unused. Release it without rereading the joined rows.
+    if unread != 0 {
+        vectors.shrink_to_fit();
+    }
     // Only nonempty blobs reach this loop, so an untouched range means
     // the model has no rows. Avoid a second full scan of a one-model index.
     let has_model = last.map(|range| !range.is_empty());
-    Ok(Some(CachedRows {
+    Ok(RowLoad::Ready(CachedRows {
         vectors,
         files,
         has_model,
@@ -1200,20 +1273,14 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     });
     if !current {
         *cache = None;
-        let (indexed, vector_bytes): (i64, i64) = conn.query_row(
-            &format!(
-                "SELECT count(*), coalesce(sum(length(vec)), 0) FROM {table} WHERE length(vec) > 0"
-            ),
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (indexed, rows) = load_snapshot(&conn, table, SEMANTIC_CACHE_BYTES)?;
         *cache = Some(Cache {
             owner: reader.identity.clone(),
             revision,
             data_version,
             content,
             indexed,
-            rows: load_rows(&conn, table, indexed, vector_bytes, SEMANTIC_CACHE_BYTES)?,
+            rows,
         });
     }
     let snapshot = cache.as_ref().unwrap();
@@ -1422,12 +1489,12 @@ mod tests {
              UPDATE files SET parent = '/docb' WHERE id IN (27, 31);",
         )
         .unwrap();
-        let bytes = db
+        let bytes: i64 = db
             .query_row("SELECT sum(length(vec)) FROM vectors", [], |r| r.get(0))
             .unwrap();
-        let cached = load_rows(&db, "vectors", 120, bytes, 16384)
-            .unwrap()
-            .unwrap();
+        let (indexed, cached) = load_snapshot(&db, "vectors", 16384).unwrap();
+        assert_eq!(indexed, 120);
+        let cached = cached.unwrap();
         // IDs 3, 6 and 9 reuse six bytes each. ID 10 reuses ID 7's seven.
         assert_eq!(cached.vectors.len(), bytes as usize - 3 * 6 - 7);
         // Skip the leaders of the numbered and plain runs. IDs 3 and 8
@@ -1560,6 +1627,107 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_checks_the_count_and_raw_size_before_reusing_rows() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, name, name_py, parent, mtime);
+             CREATE TABLE vectors(id INTEGER PRIMARY KEY, model, vec);
+             INSERT INTO files VALUES (1,'雪','','',1),(2,'a','','',2);",
+        )
+        .unwrap();
+        let file_bytes = std::mem::size_of::<CachedFile>() as i64;
+        let load = |budget| load_snapshot(&db, "vectors", budget).unwrap();
+        let (indexed, empty) = load(0);
+        assert_eq!((indexed, empty.unwrap().files.len()), (0, 0));
+
+        db.execute_batch("INSERT INTO vectors VALUES (1,0,x'11'),(2,0,x'11');")
+            .unwrap();
+        // Repeats share storage, but both vectors count against admission.
+        let budget = 2 * file_bytes + 4 + 2;
+        let (indexed, cached) = load(budget);
+        let rows = cached.unwrap();
+        assert_eq!((indexed, rows.files.len(), rows.vectors.len()), (2, 2, 1));
+        assert!(load(budget - 1).1.is_none());
+
+        // Sampling the wider end can predict streaming even though an
+        // exact fit exists. Check both orders and release excess capacity.
+        for id in [2, 1] {
+            db.execute(
+                "UPDATE vectors SET vec = CASE WHEN id = ?1 THEN x'223344' ELSE x'11' END",
+                [id],
+            )
+            .unwrap();
+            let (indexed, cached) = load(budget + 2);
+            let rows = cached.unwrap();
+            assert_eq!((indexed, rows.files.len(), rows.vectors.len()), (2, 2, 4));
+            assert!(load(budget + 1).1.is_none());
+            assert_eq!(load(4096).1.unwrap().vectors.len(), 4);
+        }
+
+        // Neither end reveals a wider vector in the middle. Never publish
+        // the partial join when it runs out of reserved bytes.
+        db.execute_batch(
+            "UPDATE vectors SET vec = CASE WHEN id=2 THEN x'223344' ELSE x'11' END;
+             INSERT INTO vectors VALUES (3,0,x'11');
+             INSERT INTO files VALUES (3,'b','','',3);",
+        )
+        .unwrap();
+        let budget = 3 * file_bytes + 5 + 5;
+        assert_eq!(load(budget).1.unwrap().vectors.len(), 5);
+        assert!(load(budget - 1).1.is_none());
+
+        // Empty vectors do not count. Orphans and unknown models count
+        // towards admission and indexed, but yield no candidates.
+        db.execute_batch(
+            "UPDATE vectors SET vec = CASE WHEN id=3 THEN x'' ELSE x'11' END;
+             INSERT INTO vectors VALUES (4,0,x'11'),(5,2,x'11');
+             INSERT INTO files VALUES (5,'c','','',5);",
+        )
+        .unwrap();
+        let budget = 4 * file_bytes + 4 + 4;
+        let (indexed, cached) = load(budget);
+        assert_eq!((indexed, cached.unwrap().files.len()), (4, 2));
+        assert!(load(budget - 1).1.is_none());
+        assert_eq!(load(4096).0, 4);
+        db.execute("UPDATE vectors SET vec = x''", []).unwrap();
+        let (indexed, empty) = load(0);
+        assert_eq!((indexed, empty.unwrap().files.len()), (0, 0));
+    }
+
+    #[test]
+    fn snapshot_handles_gaps_and_extreme_ids_without_counting_the_span() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, name, name_py, parent, mtime);
+             CREATE TABLE vectors(id INTEGER PRIMARY KEY, model, vec);
+             INSERT INTO files VALUES (1,'a','','',1),(3,'b','','',3);
+             INSERT INTO vectors VALUES (1,0,x'11'),(3,1,x'22');",
+        )
+        .unwrap();
+        let budget = 2 * std::mem::size_of::<CachedFile>() as i64 + 4;
+        let check = || {
+            for limit in [budget - 1, budget, 4096] {
+                let (indexed, rows) = load_snapshot(&db, "vectors", limit).unwrap();
+                assert_eq!(indexed, 2);
+                assert_eq!(rows.is_some(), limit >= budget);
+                if let Some(rows) = rows {
+                    assert_eq!(rows.files.len(), 2);
+                    assert_eq!(rows.has_model, [true, true]);
+                }
+            }
+        };
+        check();
+        for table in ["files", "vectors"] {
+            db.execute(
+                &format!("UPDATE {table} SET id = CASE WHEN id=1 THEN ?1 ELSE ?2 END"),
+                params![i64::MIN, i64::MAX],
+            )
+            .unwrap();
+        }
+        check();
+    }
+
+    #[test]
     fn packed_cache_counts_utf8_bytes_and_never_publishes_a_prefix() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
@@ -1570,10 +1738,11 @@ mod tests {
         )
         .unwrap();
         let budget = 2 * std::mem::size_of::<CachedFile>() as i64 + 3 + 5 + 8;
-        assert!(load_rows(&db, "vectors", 2, 3, budget - 1)
+        assert!(load_snapshot(&db, "vectors", budget - 1)
             .unwrap()
+            .1
             .is_none());
-        let rows = load_rows(&db, "vectors", 2, 3, budget).unwrap().unwrap();
+        let rows = load_snapshot(&db, "vectors", budget).unwrap().1.unwrap();
         assert_eq!(rows.files.len(), 2);
         assert_eq!(rows.has_model, [true, true]);
         let mut start = 0;
@@ -1585,7 +1754,7 @@ mod tests {
         for (model, expected) in [(0, [true, false]), (1, [false, true]), (2, [false, false])] {
             db.execute("UPDATE vectors SET model = ?1", [model])
                 .unwrap();
-            let rows = load_rows(&db, "vectors", 2, 3, budget).unwrap().unwrap();
+            let rows = load_snapshot(&db, "vectors", budget).unwrap().1.unwrap();
             assert_eq!(rows.has_model, expected);
         }
     }

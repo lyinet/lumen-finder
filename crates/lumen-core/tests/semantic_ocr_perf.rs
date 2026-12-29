@@ -13,6 +13,7 @@
 //! Set LUMEN_SEMANTIC_NO_TITLE=1 for a query unrelated to the fixture names.
 //! Set LUMEN_SEMANTIC_INTERLEAVED=1 to alternate plain and zero-padded IDs.
 //! Set LUMEN_SEMANTIC_SIBLINGS=1 to cycle through 26 equal-length folders.
+//! Set LUMEN_SEMANTIC_RELOAD=1 to time five additional cache rebuilds.
 
 mod common;
 use lumen_core::{
@@ -204,6 +205,29 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
             .map(|hit| hit.file.id)
             .eq(expected.iter().copied()));
     }
+    let mut reload = String::new();
+    if std::env::var("LUMEN_SEMANTIC_RELOAD").as_deref() == Ok("1") {
+        let mut times = Vec::with_capacity(5);
+        for _ in 0..5 {
+            // Switching back to name-only search drops the reader and
+            // cached vectors. The database and OS page cache stay warm.
+            index.set_content_search(true);
+            index.set_content_search(false);
+            let started = Instant::now();
+            let rebuilt = semantic_search(index, &request).unwrap();
+            times.push(started.elapsed());
+            assert_eq!(rebuilt.indexed, result.indexed);
+            assert_eq!(rebuilt.hits.len(), result.hits.len());
+            for (a, b) in rebuilt.hits.iter().zip(&result.hits) {
+                assert_eq!(a.file.id, b.file.id);
+                assert_eq!(a.score.to_bits(), b.score.to_bits());
+                assert_eq!(a.evidence.semantic.to_bits(), b.evidence.semantic.to_bits());
+                assert_eq!(a.evidence.keyword.to_bits(), b.evidence.keyword.to_bits());
+            }
+        }
+        times.sort_unstable();
+        reload = format!(" reload_p50_ms={:.2}", times[2].as_secs_f64() * 1000.0);
+    }
     let peak = common::peak_kib();
     let siblings = sibling_folders();
     if siblings {
@@ -246,7 +270,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved} siblings={siblings}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved} siblings={siblings}{reload}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0
