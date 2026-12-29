@@ -83,9 +83,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 导出诊断信息时复用启动快照中的文件数和正文数。索引变化后，导出操作通过小缓存只读连接刷新统计，跳过向量计数。每次导出仍会核对数据库及其附属文件的当前大小。
   **繁** 匯出診斷資訊時沿用啟動快照中的檔案數和內文數。索引變更後，匯出作業透過小快取唯讀連線更新統計，略過向量計數。每次匯出仍會核對資料庫及其附屬檔案的目前大小。
 
-  **EN** The startup status snapshot keeps its cached counts and releases SQLite pages read by a changed snapshot after the transaction closes. Repeated reads at the same index revision still use the cached values without another scan.
-  **简** 启动状态快照保留已缓存的统计结果，并在事务结束后释放读取新快照所占用的 SQLite 页面。索引版本不变时的重复读取仍直接使用缓存，不会再次扫描。
-  **繁** 啟動狀態快照保留已快取的統計結果，並在交易結束後釋放讀取新快照所使用的 SQLite 頁面。索引版本不變時的重複讀取仍直接使用快取，不會再次掃描。
+  **EN** Startup and diagnostic scans now target a 64 KiB SQLite page cache, down from 256 KiB. After a scan, Lumen releases the reader’s pages and keeps the counts for repeated requests at the same index revision and content search setting.
+  **简** 启动和诊断扫描的 SQLite 页缓存目标从 256 KiB 降至 64 KiB。扫描结束后，Lumen 释放该只读连接的缓存页。索引版本和正文搜索设置未变时，后续请求仍可复用统计结果。
+  **繁** 啟動和診斷掃描的 SQLite 頁面快取目標從 256 KiB 降至 64 KiB。掃描結束後，Lumen 釋放該唯讀連線的快取頁面。索引版本和內文搜尋設定未變時，後續請求仍可沿用統計結果。
 
 - **HTML and Excel text extraction / HTML 与 Excel 正文抽取 / HTML 與 Excel 內文擷取**
   **EN** Lumen extracts text faster from saved web pages with comments, scripts or styles and from Excel worksheets with many plain inline cells. Formatting changes within a cell still keep words together.

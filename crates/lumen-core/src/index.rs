@@ -442,6 +442,9 @@ pub(crate) const WRITER_CACHE_KIB: i64 = 8_192;
 // Sequential checks and counts have little page reuse. Keep them out of
 // the search connection's page cache and off its mutex.
 pub(crate) const BULK_READ_CACHE_KIB: i64 = 256;
+// Status and vector counts walk one table or covering index at a time.
+// Keep a small working set for these sequential scans.
+const SNAPSHOT_CACHE_KIB: i64 = 64;
 // Summaries retain their connection between refreshes. Keep a smaller
 // cache here without changing short-lived bulk reads or search.
 pub(crate) const SUMMARY_CACHE_KIB: i64 = 128;
@@ -482,6 +485,43 @@ struct Memo {
 struct SnapshotReader {
     conn: Connection,
     cached: Option<SnapshotCounts>,
+}
+
+impl SnapshotReader {
+    /// Resetting the cache can advance data_version even without a write.
+    /// Read the private pager's counter directly after the reset. A second
+    /// PRAGMA would start a new read and could tag old counts with a newer
+    /// commit. The next transaction will observe any intervening WAL writes.
+    fn release_pages(&mut self) -> Option<i64> {
+        use rusqlite::ffi;
+
+        let mut version = 0u32;
+        // SAFETY: the reader is exclusively borrowed and the connection
+        // stays open throughout both calls. RESET_CACHE takes no argument.
+        // DATA_VERSION writes one unsigned 32-bit value to a live local.
+        unsafe {
+            let db = self.conn.handle();
+            let main = c"main".as_ptr();
+            if ffi::sqlite3_file_control(
+                db,
+                main,
+                ffi::SQLITE_FCNTL_RESET_CACHE,
+                std::ptr::null_mut(),
+            ) != ffi::SQLITE_OK
+            {
+                return None;
+            }
+            let rc = ffi::sqlite3_file_control(
+                db,
+                main,
+                ffi::SQLITE_FCNTL_DATA_VERSION,
+                std::ptr::addr_of_mut!(version).cast(),
+            );
+            // PRAGMA data_version returns the same bits as a signed SQLite
+            // cookie. Keep cache hits working past the counter's high bit.
+            (rc == ffi::SQLITE_OK).then_some(i64::from(version as i32))
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1061,7 +1101,7 @@ impl Index {
         let reader = match slot.as_mut() {
             Some(reader) => reader,
             None => slot.insert(SnapshotReader {
-                conn: open_bulk_reader(&self.path)?,
+                conn: open_read_only(&self.path, SNAPSHOT_CACHE_KIB)?,
                 cached: None,
             }),
         };
@@ -1094,13 +1134,14 @@ impl Index {
                 vectors,
             })
         })();
-        // Keep the startup trim after commit or rollback. Diagnostics alone
-        // must not request it: with SQLITE_ENABLE_MEMORY_MANAGEMENT the hint
-        // can also discard hot pages belonging to unrelated connections.
-        if with_vectors {
-            let _ = reader.conn.execute_batch("PRAGMA shrink_memory");
+        // After commit or rollback, discard only this scan's pages. With
+        // SQLITE_ENABLE_MEMORY_MANAGEMENT, PRAGMA shrink_memory can also
+        // empty the interactive reader's cache. Hits return before this point.
+        let after_reset = reader.release_pages();
+        let mut counts = result?;
+        if let Some(version) = after_reset {
+            counts.version = version;
         }
-        let counts = result?;
         reader.cached = Some(counts.clone());
         Ok(counts)
     }
@@ -1562,7 +1603,11 @@ pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
 }
 
 fn open_read_only(path: &Path, cache_kib: i64) -> Result<Connection> {
-    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    use rusqlite::OpenFlags;
+    // Each reader tracks its own pager revision, even if another library
+    // has enabled SQLite shared-cache mode for the process.
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
+    let conn = Connection::open_with_flags(path, flags)
         .with_context(|| format!("reading index ({})", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     conn.pragma_update(None, "cache_size", -cache_kib)?;
@@ -3366,7 +3411,35 @@ mod startup_tests {
     }
 
     #[test]
-    fn snapshot_scans_release_idle_pages_after_success() {
+    fn snapshot_page_reset_does_not_mask_an_intervening_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("snapshot-version.db")).unwrap();
+        let writer = index.writer().unwrap();
+        set_meta(&writer, "generation", 1).unwrap();
+        assert_eq!(index.diagnostics().unwrap().generation, 1);
+
+        let mut slot = index.snapshot_reader.lock().unwrap();
+        let reader = slot.as_mut().unwrap();
+        let read_version = |conn: &Connection| -> i64 {
+            conn.query_row("PRAGMA data_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        // An unchanged database must still hit after the diagnostic reset.
+        assert_eq!(
+            read_version(&reader.conn),
+            reader.cached.as_ref().unwrap().version
+        );
+        // Interleave a WAL commit between the end of the read and the reset.
+        // A fresh PRAGMA inside release_pages would consume this change.
+        set_meta(&writer, "generation", 2).unwrap();
+        let reset_version = reader.release_pages().unwrap();
+        assert_ne!(read_version(&reader.conn), reset_version);
+        drop(slot);
+        assert_eq!(index.snapshot_status().unwrap().0.generation, 2);
+    }
+
+    #[test]
+    fn snapshot_scans_release_idle_pages_after_success_and_error() {
         use rusqlite::ffi;
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("snapshot-memory.db")).unwrap();
@@ -3391,21 +3464,45 @@ mod startup_tests {
         let before = search_reads();
         assert_eq!(index.diagnostics().unwrap().files, 512);
         assert_eq!(search_reads(), before);
-        // Force a full status scan again for the startup path.
+        let idle_bytes = || {
+            let slot = index.snapshot_reader.lock().unwrap();
+            let reader = slot.as_ref().unwrap();
+            assert!(reader.conn.is_autocommit());
+            let kib: i64 = reader
+                .conn
+                .query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(kib, -SNAPSHOT_CACHE_KIB);
+            cache_bytes(&reader.conn)
+        };
+        let diagnostic = idle_bytes();
+
+        // Fail after the file count, then retry the same revision at startup.
+        let on_reader = |sql: &str| {
+            let slot = index.snapshot_reader.lock().unwrap();
+            slot.as_ref().unwrap().conn.execute_batch(sql).unwrap();
+        };
         set_meta(&writer, "generation", 2).unwrap();
+        on_reader("CREATE TEMP TABLE content(x)");
+        assert!(index.diagnostics().is_err());
+        let rolled_back = idle_bytes();
+        on_reader("DROP TABLE temp.content");
         let (status, vectors) = index.snapshot_status().unwrap();
         assert_eq!(status.generation, 2);
         assert_eq!(vectors, 0);
-        let raw = open_bulk_reader(index.path()).unwrap();
+        let startup = idle_bytes();
+        // Compare against the same cache target with no post-scan reset.
+        let raw = open_read_only(index.path(), SNAPSHOT_CACHE_KIB).unwrap();
         let tx = raw.unchecked_transaction().unwrap();
         Index::read_status(&tx, true).unwrap();
         crate::semantic::vector_count(&tx, true).unwrap();
         tx.commit().unwrap();
         let raw_cache = cache_bytes(&raw);
+        assert!(diagnostic < raw_cache);
+        assert!(rolled_back < raw_cache);
+        assert!(startup < raw_cache);
         let slot = index.snapshot_reader.lock().unwrap();
-        let reader = slot.as_ref().unwrap();
-        assert!(cache_bytes(&reader.conn) < raw_cache);
-        assert!(reader.cached.is_some());
+        assert!(slot.as_ref().unwrap().cached.is_some());
     }
 
     #[test]
