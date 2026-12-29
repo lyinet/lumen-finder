@@ -188,6 +188,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** When you use the keyboard to open a file, show it in Finder, preview it or copy its path, the main window reads the offline status directly from the selected result. Both windows skip reading the query when Shift+Space or Space at the start of the search field triggers a preview.
+  **简** 在主窗口用键盘打开文件、在访达中显示、预览或复制路径时，会直接使用选中文件的离线状态。两个窗口用 Shift+空格或在搜索框开头按空格预览时，都会跳过读取查询文本。
+  **繁** 在主視窗用鍵盤打開檔案、在 Finder 中顯示、預覽或複製路徑時，會直接使用所選檔案的離線狀態。兩個視窗用 Shift+空白鍵或在搜尋欄開頭按空白鍵預覽時，都會略過讀取查詢文字。
+
   **EN** The main window reuses the selection marker's position when you revisit a result in the first 1,024 rows. Both windows do less work when you move the text cursor with the left and right arrow keys.
   **简** 主窗口会记住前 1,024 条结果中已访问行的选中标记位置，返回该行时直接复用。在两个窗口的搜索框中按左右方向键移动光标时，按键处理开销也更低。
   **繁** 主視窗會記住前 1,024 筆結果中已瀏覽列的選取標記位置，回到該列時直接沿用。在兩個視窗的搜尋框中按左右方向鍵移動游標時，按鍵處理的負擔也更低。

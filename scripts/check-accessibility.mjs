@@ -113,6 +113,21 @@ for (const quick of [false, true]) {
     }
     assert.equal(searchKeyAction(edit, input, true, quick, selection), null)
   }
+  // Decide preview shortcuts before touching the search field. A Space
+  // in the middle of the query still depends on its contents.
+  const space = { key: ' ', target: input }
+  assert.equal(searchKeyAction(space, input, false, quick), null)
+  assert.equal(searchKeyAction({ ...space, shiftKey: true }, input, true, quick), 'preview')
+  assert.equal(searchKeyAction({ ...space, target: button, shiftKey: true }, input, true, quick), null)
+  const guarded = {
+    ownerDocument: { activeElement: selected },
+    get value() { assert.fail('preview read the query') },
+    get selectionStart() { assert.fail('row preview read the text caret') },
+  }
+  assert.equal(searchKeyAction({ key: ' ', target: selected }, guarded, true, quick, selection), 'preview')
+  const start = { ownerDocument: {}, selectionStart: 0, get value() { assert.fail('start preview read the query') } }
+  start.ownerDocument.activeElement = start
+  assert.equal(searchKeyAction({ key: ' ', target: start }, start, true, quick), 'preview')
   const field = { value: '  ', selectionStart: 1, ownerDocument: {} }
   field.ownerDocument.activeElement = field
   const press = (key, opts) => searchKeyAction({ key, target: field, ...opts }, field, true, quick)
@@ -131,6 +146,8 @@ for (const quick of [false, true]) {
   }
   assert.equal(press('n', { ctrlKey: true }), 'next')
   field.value = 'invoice'
+  assert.equal(press(' '), null)
+  assert.equal(press(' ', { shiftKey: true }), 'preview')
   assert.equal(press('o', { metaKey: true }), quick ? 'show-all' : null)
   field.selectionStart = 0
   assert.equal(press(' '), 'preview')

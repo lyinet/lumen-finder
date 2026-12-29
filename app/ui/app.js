@@ -1341,8 +1341,15 @@ async function checkForUpdate(manual = false) {
 }
 
 // ------------------------------------------------------------ actions ----
+function isOffline(path) {
+  // Input and focused-row commands already have the matching search hit.
+  // Menus and retries can target a different path after selection changes.
+  const hit = state.view === 'search' && selected()
+  if (hit && hit.path === path) return hit.offline
+  return state.hits.find(f => f.path === path)?.offline
+}
 async function act(what, path, offline = false) {
-  const unavailable = offline || state.hits.find(f => f.path === path)?.offline
+  const unavailable = offline || isOffline(path)
   if (unavailable && ['open', 'reveal', 'ql'].includes(what)) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
   try {
     if (what === 'open') await api.open(path)

@@ -39,12 +39,13 @@ export function searchKeyAction(event, input, hasSelection, quick = false, selec
   if (key === 'Home' || key === 'End') return jumpAction(key, hasSelection, input.ownerDocument.activeElement === input)
   // Leave caret movement, Tab and ordinary typing to the focused control.
   if (key !== ' ' && key !== 'Escape' && key !== 'Enter' && !event.metaKey) return null
-  const checkQuery = key === 'Escape' || key === ' ' || (quick && event.metaKey && key.toLowerCase() === 'o')
+  // Only ordinary Space inside the field depends on the query text.
+  const targetIsSearch = key === ' ' && hasSelection && !event.shiftKey && input.ownerDocument.activeElement === input
+  const cursorAtStart = targetIsSearch && input.selectionStart === 0
+  const checkQuery = key === 'Escape' || (targetIsSearch && !cursorAtStart) || (quick && event.metaKey && key.toLowerCase() === 'o')
   return commandAction(event, {
-    hasSelection, quick,
-    targetIsSearch: key === ' ' && input.ownerDocument.activeElement === input,
+    hasSelection, quick, targetIsSearch, cursorAtStart,
     hasQuery: checkQuery && (quick ? !!input.value.trim() : !!input.value),
-    cursorAtStart: key === ' ' && input.selectionStart === 0,
   })
 }
 

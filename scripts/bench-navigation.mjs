@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dirs = [new URL('../app/ui/', import.meta.url)]
+const warmups = 6, batches = 9
 const keysOnly = process.argv.includes('--keys-only')
 const baseline = process.argv.slice(2).find(arg => arg !== '--keys-only')
 if (baseline) dirs.unshift(pathToFileURL(resolve(baseline) + '/'))
@@ -72,7 +73,9 @@ async function loadUI(dir, quick) {
              hits = rows; sel = 0; total = rows.length; home = "/Home"
              snapshot = { status: { files: 0, content_files: 0 } }
            }`
-        : `export { api, renderRows as draw, bindRows }
+        : `export { api, T, renderRows as draw, bindRows }
+           export const notices = []
+           toast = text => notices.push(text)
            export function seed(rows) {
              Object.assign(state, { view: "search", sel: 0, hits: rows, total: rows.length, home: "/Home", query: document.activeElement.value })
            }
@@ -126,9 +129,13 @@ async function fixture(dir, quick) {
     key: i % 2 ? 'ArrowLeft' : 'ArrowRight', target: input,
     preventDefault() { assert.fail('caret movement intercepted') },
   })
+  const space = () => keydown({
+    key: ' ', target: input,
+    preventDefault() { assert.fail('space inside the query intercepted') },
+  })
   const edge = () => keydown({ key: 'ArrowUp', repeat: true, target: input, preventDefault() {} })
-  function focused(key) {
-    const event = { key, target: doc.activeElement, preventDefault() { this.defaultPrevented = true } }
+  function focused(key, target = doc.activeElement) {
+    const event = { key, target, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
     results.handlers.keydown?.(event)
     keydown(event)
     return event.defaultPrevented
@@ -249,12 +256,70 @@ async function fixture(dir, quick) {
     ids.get('quick-empty-action').onclick()
     assert.equal(opened, 'invoice 資料')
   }
-  return { doc, input, seed, press, ctrl, caret, edge, focused, draw, progress, checkEmpty, checkJumps, recent: ui.recent }
+  let calls = 0, lastAction, lastPath
+  function prepareCommands(last) {
+    globalThis.document = doc
+    if (last) {
+      doc.rows[0].focus()
+      assert.ok(focused('End'))
+      assert.equal(doc.activeElement, doc.rows.at(-1))
+      input.focus()
+    }
+    // Stop at the first await. A fresh pending promise avoids queuing a
+    // continuation for every key in the synchronous timing loop.
+    calls = 0
+    for (const action of ['open', 'reveal', 'quickLook']) {
+      ui.api[action] = path => {
+        calls++
+        lastAction = action
+        lastPath = path
+        return new Promise(() => {})
+      }
+    }
+  }
+  function command(i) {
+    const preview = i % 3 === 2
+    keydown({ key: preview ? ' ' : 'Enter', metaKey: i % 3 === 1, shiftKey: preview, target: input, preventDefault() {} })
+  }
+  function checkCommands() {
+    const rows = files.slice(0, 80)
+    let reads = 0
+    rows[0] = { ...rows[0], get path() { reads++; return files[0].path } }
+    seed(rows)
+    prepareCommands(true)
+    // Reading the first path here means dispatch scanned the list again.
+    reads = 0
+    for (const [i, action] of ['open', 'reveal', 'quickLook'].entries()) {
+      command(i)
+      assert.deepEqual([calls, lastAction, lastPath], [i + 1, action, rows.at(-1).path])
+    }
+    doc.rows.at(-1).dataset.path = rows.at(-1).path
+    doc.rows.at(-1).focus()
+    assert.ok(focused('Enter'))
+    assert.deepEqual([calls, lastAction, lastPath], [4, 'open', rows.at(-1).path])
+    assert.ok(focused(' '))
+    assert.deepEqual([calls, lastAction, lastPath], [5, 'quickLook', rows.at(-1).path])
+    if (dir === dirs.at(-1)) assert.equal(reads, 0, 'scanned earlier results')
+    // The offline flag must follow the requested path even when another
+    // row is selected. Exercise both a different path and the selected one.
+    doc.rows[1].dataset.path = rows[1].path
+    assert.ok(focused('Enter', doc.rows[1]))
+    assert.deepEqual(ui.notices, [ui.T.offline_action])
+    doc.rows[1].focus()
+    input.focus()
+    command(2)
+    assert.deepEqual(ui.notices, [ui.T.offline_action, ui.T.offline_preview])
+    assert.equal(calls, 5)
+  }
+  return {
+    doc, input, seed, press, ctrl, caret, edge, focused, draw, progress, checkEmpty, checkJumps, recent: ui.recent,
+    space, command, prepareCommands, checkCommands, get calls() { return calls },
+  }
 }
 
-function measure(label, fixtures, iterations, run) {
+function measure(label, fixtures, iterations, run, selected = 0) {
   const samples = fixtures.map(() => [])
-  for (let round = -6; round < 9; round++) {
+  for (let round = -warmups; round < batches; round++) {
     const order = [...fixtures.keys()]
     for (const index of round % 2 ? order.reverse() : order) {
       const f = fixtures[index]
@@ -263,22 +328,24 @@ function measure(label, fixtures, iterations, run) {
       for (let i = 0; i < iterations; i++) run(f, i)
       const us = 1000 * (performance.now() - start) / iterations
       if (round >= 0) samples[index].push(us)
-      assert.equal(f.input.getAttribute('aria-activedescendant'), f.doc.rows[0].id)
+      assert.equal(f.input.getAttribute('aria-activedescendant'), f.doc.rows.at(selected).id)
     }
   }
-  const times = samples.map(a => a.toSorted((a, b) => a - b)[4])
+  const times = samples.map(a => a.toSorted((a, b) => a - b)[Math.floor(batches / 2)])
   const wins = samples.at(-1).filter((x, i) => x < samples[0][i]).length
-  const ratio = times.length === 2 ? '  ' + (times[0] / times[1]).toFixed(2) + '×  ' + wins + '/9' : ''
+  const ratio = times.length === 2 ? '  ' + (times[0] / times[1]).toFixed(2) + '×  ' + wins + '/' + batches : ''
   console.log(label, times.map(t => t.toFixed(3)).join(' → ') + ratio)
 }
 
 console.log('JS µs · P50 · 9 batches / 微秒 · 9 批中位数 / 微秒 · 9 批中位數')
-const jumpChecks = []
+const windows = []
 for (const quick of [false, true]) {
   const fixtures = []
   for (const dir of dirs) fixtures.push(await fixture(dir, quick))
+  const prefix = quick ? 'Quick / 快捷 / 快捷 ' : 'Main / 主窗口 / 主視窗 '
+  windows.push({ fixtures, prefix, quick })
   for (const n of quick ? [8] : [80, 800]) {
-    const label = (quick ? 'Quick / 快捷 / 快捷 ' : 'Main / 主窗口 / 主視窗 ') + n
+    const label = prefix + n
     const seed = rows => {
       const html = fixtures.map(f => f.seed(rows))
       // The previous quick panel duplicated aria-selected with an "on" class.
@@ -330,7 +397,29 @@ for (const quick of [false, true]) {
     assert.ok(html[0].length && html[0] === html.at(-1))
     measure('List 60 HTML mixed / 列表混合 / 清單混合', fixtures, 3, f => f.recent(rows))
   }
-  for (const f of fixtures) jumpChecks.push(f.checkJumps)
+}
+// Time typing and activation separately from movement. The command mix
+// repeats Enter, Command+Enter and Shift+Space from the search field.
+for (const { fixtures, prefix, quick } of windows) {
+  for (const n of quick ? [8] : [80, 800]) {
+    for (const f of fixtures) {
+      f.seed(files.slice(0, n))
+      f.input.selectionStart = 1
+    }
+    if (n !== 800) measure(prefix + n + ' space / 输入空格 / 輸入空格', fixtures, 4096, f => f.space())
+    if (quick) continue
+    const iterations = 192
+    for (const [index, label] of [[0, 'first / 首行命令 / 首列命令'], [-1, 'last / 末行命令 / 末列命令']]) {
+      for (const f of fixtures) f.prepareCommands(index === -1)
+      measure(prefix + n + ' ' + label, fixtures, iterations, (f, i) => f.command(i), index)
+      for (const f of fixtures) assert.equal(f.calls, iterations * (warmups + batches))
+    }
+  }
 }
 // Keep the large redraws out of the interval between the two windows' timings.
-for (const check of jumpChecks) check()
+for (const { fixtures, quick } of windows) {
+  for (const f of fixtures) {
+    if (!quick) f.checkCommands()
+    f.checkJumps()
+  }
+}
