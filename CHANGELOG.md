@@ -175,9 +175,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 重新整理概覽、智慧型合集或時間軸後，Lumen 會請求 SQLite 釋放閒置頁面，並保留統計結果供下次開啟時使用。
 
 - **Smart collections during name updates / 文件名更新期间的智能合集 / 檔名更新期間的智慧型合集**
-  **EN** On large indexes, smart collection counts and pages can now refresh faster even when up to a quarter of files are waiting for the CJK name index to catch up after renames. Each matching file still counts once.
-  **简** 大型索引中，即使有多达四分之一的文件在改名后等待更新中日韩短词索引，智能合集统计和详情页也能更快刷新。每个命中文件仍只计一次。
-  **繁** 大型索引中，即使有多達四分之一的檔案在重新命名後等待更新中日韓短詞索引，智慧型合集統計與詳細頁面也能更快重新整理。每個符合條件的檔案仍只計一次。
+  **EN** After a batch rename, smart collection counts and pages can now use the name indexes while up to half the files await CJK indexing. Each matching file still counts once.
+  **简** 批量改名后，即使有一半文件等待更新中日韩短词索引，智能合集统计和详情页仍可使用名称索引。每个命中文件仍只计一次。
+  **繁** 批次重新命名後，即使有一半檔案等待更新中日韓短詞索引，智慧型合集統計與詳細頁面仍可使用名稱索引。每個符合條件的檔案仍只計一次。
 
 - **Post-scan memory / 扫描后内存 / 掃描後記憶體**
   **EN** After counting files by folder, Lumen releases unused database pages and keeps a smaller cache for the overview, smart collections and timeline. Search and indexing keep their existing cache sizes.

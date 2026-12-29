@@ -1,7 +1,8 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
 //! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse, pending
-//! (one queued rename), pending_batch (10% queued), pending_quarter or
-//! pending_cjk (25% scattered updates with mixed or all non-ASCII names).
+//! (one queued rename), pending_batch (10% queued), pending_quarter and
+//! pending_cjk (25% queued), or pending_half and pending_half_cjk (50%).
+//! The _cjk cases have non-ASCII characters in every file name.
 use lumen_core::{index::NewFile, Index, Kind};
 use std::time::Instant;
 
@@ -30,7 +31,11 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
                 Kind::Audio => "mp3",
                 _ => "txt",
             };
-            let suffix = if case == "pending_cjk" { "-資料" } else { "" };
+            let suffix = if case.ends_with("_cjk") {
+                "-資料"
+            } else {
+                ""
+            };
             let name = format!("{prefix}-{i:05}{suffix}.{ext}");
             NewFile {
                 path: format!("/synthetic/{name}"),
@@ -51,13 +56,18 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
         "INSERT INTO content(id,mtime,size,body) SELECT id,mtime,size,'invoice number' FROM files WHERE id%25=1;
          INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;"
     ).unwrap();
-    if matches!(case, "pending_quarter" | "pending_cjk") {
+    let queued = match case {
+        "pending_quarter" | "pending_cjk" => Some("size%4=3"),
+        "pending_half" | "pending_half_cjk" => Some("size%8>=4"),
+        _ => None,
+    };
+    if let Some(predicate) = queued {
         index
             .conn()
-            .execute_batch(
+            .execute_batch(&format!(
                 "UPDATE files SET name=CASE WHEN size=7 THEN '合同.txt' ELSE name END
-                 WHERE size%4=3;",
-            )
+                 WHERE {predicate};"
+            ))
             .unwrap();
     } else if matches!(case, "pending" | "pending_batch") {
         index
@@ -277,8 +287,8 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
              UPDATE files SET name='cv-new' WHERE size=16;",
         )
         .unwrap();
-    // Include the last row when counting both sides of 10% and 25%.
-    for end in [203, 204, 511, 512] {
+    // Include the last row when counting both sides of 10%, 25% and 50%.
+    for end in [203, 204, 511, 512, 1023, 1024] {
         index
             .conn()
             .execute("UPDATE files SET parent=parent WHERE size<=?", [end])
@@ -305,6 +315,44 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         .execute("UPDATE files SET parent=parent WHERE size=1", [])
         .unwrap();
     check(4);
+}
+
+#[test]
+fn queued_short_names_overlap_trigrams_and_text_without_losing_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("renames.db")).unwrap();
+    seed(&index, 1024, "mixed", true);
+    // More than a quarter of the names are pending, but fewer than the
+    // number of eligible files for each rule, including screenshots.
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET name=CASE size
+            WHEN 6 THEN '截图-新' WHEN 7 THEN '協議' WHEN 8 THEN '收据'
+            WHEN 9 THEN '護照' WHEN 10 THEN '簡歷'
+            WHEN 11 THEN '截图-非图片' WHEN 12 THEN '旧-截图'
+            WHEN 14 THEN 'id檔card' WHEN 15 THEN 'invoice-報銷'
+            WHEN 16 THEN '合約-agreement' WHEN 26 THEN '发票-收据'
+            ELSE '資料' END WHERE size BETWEEN 6 AND 305 AND size%100 NOT BETWEEN 1 AND 5;",
+        )
+        .unwrap();
+    for enabled in [true, false] {
+        index.set_content_search(enabled);
+        let expected = pages(&index);
+        // The eleven original invoice names already match via text. Size 26
+        // also has an invoice body, while sizes 8 and 15 do not.
+        assert_eq!(
+            expected.iter().map(|s| s.1).collect::<Vec<_>>(),
+            [if enabled { 43 } else { 14 }, 13, 13, 12, 12]
+        );
+        assert_eq!(stats(&index), expected);
+        for id in COLLECTIONS {
+            let all = index.collection(id, usize::MAX, 0).unwrap();
+            for (i, chunk) in all.chunks(5).enumerate() {
+                assert_eq!(index.collection(id, 5, i * 5).unwrap(), chunk, "{id}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -390,6 +438,8 @@ fn benchmark_case() -> String {
             | "pending_batch"
             | "pending_quarter"
             | "pending_cjk"
+            | "pending_half"
+            | "pending_half_cjk"
     ));
     case
 }

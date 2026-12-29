@@ -69,10 +69,17 @@ struct NameIndex {
     threshold: i64,
 }
 
+#[derive(Default)]
+struct NameSources {
+    queries: Vec<String>,
+    // Only these patterns can be missing from the current name indexes.
+    pending_patterns: Vec<&'static str>,
+}
+
 // Only after the initial backfill does cjk_pending cover every gap in
 // files_cjk. Read the marker and queue in the same snapshot as the hits.
-// Beyond a quarter of the table, repeated pending-name lookups can cost
-// more than a scan, especially when most names contain CJK characters.
+// Beyond half the table, repeated pending-name lookups can cost more
+// than a scan, especially when most names contain CJK characters.
 fn name_index(conn: &Connection, total: i64) -> Result<Option<NameIndex>> {
     if total < MIN_INDEXED_FILES {
         return Ok(None);
@@ -85,7 +92,7 @@ fn name_index(conn: &Connection, total: i64) -> Result<Option<NameIndex>> {
         .query_row([], |row| row.get(0))
         .optional()?;
     Ok(pending
-        .filter(|&n| n <= total / 4)
+        .filter(|&n| n <= total / 2)
         .map(|pending| NameIndex {
             pending,
             threshold: total / 10,
@@ -141,10 +148,10 @@ fn exact_phrases(stmt: &mut Statement<'_>, phrase: &str) -> Option<Vec<String>> 
 impl Rule {
     // A LIKE match must contain each literal run. Use one run per pattern
     // as a candidate, then let LIKE check prefixes, wildcards and case.
-    fn name_sources(&self, args: &mut Vec<Value>) -> Vec<String> {
+    fn name_sources(&self, index: NameIndex, args: &mut Vec<Value>) -> NameSources {
         let mut long: Vec<String> = Vec::new();
         let mut short = Vec::new();
-        let mut sources = Vec::new();
+        let mut sources = NameSources::default();
         for pattern in self.names {
             let literal = pattern
                 .split(['%', '_'])
@@ -153,10 +160,15 @@ impl Rule {
             let terms = if literal.chars().nth(2).is_some() {
                 &mut long
             } else if !literal.is_empty() && literal.chars().all(crate::cjk::is_cjk) {
+                if index.pending > index.threshold {
+                    sources.pending_patterns.push(*pattern);
+                }
                 &mut short
             } else {
                 // CV% has no trigram or CJK token.
-                sources.push("SELECT id FROM files WHERE name LIKE ?".to_owned());
+                sources
+                    .queries
+                    .push("SELECT id FROM files WHERE name LIKE ?".to_owned());
                 args.push(Value::Text((*pattern).into()));
                 continue;
             };
@@ -178,7 +190,7 @@ impl Rule {
         }
         for (table, terms) in [("files_fts", long), ("files_cjk", short)] {
             if !terms.is_empty() {
-                sources.push(format!(
+                sources.queries.push(format!(
                     "SELECT rowid AS id FROM {table} WHERE {table} MATCH ?"
                 ));
                 args.push(Value::Text(format!("name : ({})", terms.join(" OR "))));
@@ -187,25 +199,32 @@ impl Rule {
         sources
     }
 
-    fn candidate_files(mut sources: Vec<String>, index: NameIndex) -> String {
-        if index.pending > index.threshold {
-            // Only short CJK tokens can lag behind a rename. Trigrams and
-            // literal scans already cover ASCII names. For a large queue,
-            // skip those names before merging and rechecking candidates.
-            sources.push(
-                "SELECT p.id FROM cjk_pending p CROSS JOIN files q ON q.id = p.id
-                 WHERE octet_length(q.name) != length(q.name)"
-                    .to_owned(),
-            );
-        } else if index.pending > 0 {
+    fn candidate_files(
+        &self,
+        mut sources: NameSources,
+        index: NameIndex,
+        args: &mut Vec<Value>,
+    ) -> String {
+        if !sources.pending_patterns.is_empty() {
+            // Trigrams and literal scans are already current. Test only the
+            // short CJK patterns on eligible, non-ASCII names before merging.
+            let kinds = self.kind_filter();
+            let names = Self::name_filter(&sources.pending_patterns, args);
+            sources.queries.push(format!(
+                "SELECT p.id FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
+                 WHERE octet_length(f.name) != length(f.name) AND {kinds} AND ({names})"
+            ));
+        } else if index.pending > 0 && index.pending <= index.threshold {
             // Small queues can merge rowids without a second file lookup.
-            sources.push("SELECT id FROM cjk_pending".to_owned());
+            sources
+                .queries
+                .push("SELECT id FROM cjk_pending".to_owned());
         }
         // A file may appear in several sources. Merge sorted rowids once. LIMIT -1
         // keeps SQLite from discarding the ordering inside the join.
         format!(
             "({} ORDER BY 1 LIMIT -1) hits CROSS JOIN files f ON f.id = hits.id",
-            sources.join(" UNION ")
+            sources.queries.join(" UNION ")
         )
     }
 
@@ -238,9 +257,9 @@ impl Rule {
         format!("f.kind IN ({kinds})")
     }
 
-    fn name_filter(&self, args: &mut Vec<Value>) -> String {
+    fn name_filter(patterns: &[&str], args: &mut Vec<Value>) -> String {
         // Number the parameters so both branches can reuse them.
-        self.names
+        patterns
             .iter()
             .map(|pattern| {
                 args.push(Value::Text((*pattern).into()));
@@ -251,7 +270,7 @@ impl Rule {
     }
 
     fn filter(&self, body: Option<String>, args: &mut Vec<Value>) -> String {
-        let mut matches = self.name_filter(args);
+        let mut matches = Self::name_filter(self.names, args);
         if let Some(expr) = body {
             matches
                 .push_str(" OR f.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?)");
@@ -270,7 +289,7 @@ impl Rule {
         args: &mut Vec<Value>,
     ) -> String {
         let kinds = self.kind_filter();
-        let names = self.name_filter(args);
+        let names = Self::name_filter(self.names, args);
         let mut sql = format!("SELECT {columns} FROM {from} WHERE {kinds} AND ({names})");
         if let Some(expr) = body {
             args.push(Value::Text(expr));
@@ -292,8 +311,8 @@ impl Rule {
         body: Option<&str>,
         args: &mut Vec<Value>,
     ) -> Result<Option<String>> {
-        let sources = self.name_sources(args);
-        let mut probe = sources.join(" UNION ALL ");
+        let sources = self.name_sources(index, args);
+        let mut probe = sources.queries.join(" UNION ALL ");
         let name_params = args.len();
         if let Some(expr) = body {
             probe.push_str(" UNION ALL SELECT rowid FROM content_fts WHERE content_fts MATCH ?");
@@ -309,7 +328,7 @@ impl Rule {
             return Ok(None);
         }
         args.truncate(name_params);
-        Ok(Some(Self::candidate_files(sources, index)))
+        Ok(Some(self.candidate_files(sources, index, args)))
     }
 
     // Stop as soon as the covering kind index has enough rows. A page
@@ -397,7 +416,8 @@ impl Index {
                     "files f".to_owned()
                 } else if let Some(index) = indexed.filter(|i| i.pending < candidates) {
                     if index.pending <= index.threshold {
-                        Rule::candidate_files(r.name_sources(&mut args), index)
+                        let sources = r.name_sources(index, &mut args);
+                        r.candidate_files(sources, index, &mut args)
                     } else {
                         // With a larger queue, avoid merging dense postings
                         // as well. The body is streamed separately either way.
