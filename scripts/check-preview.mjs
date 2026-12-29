@@ -138,6 +138,19 @@ assert.equal(textSnippet('ÉCOLE Cafe\u0301/été', 'cafe', 0, 0), '…Cafe\u030
 assert.equal(highlight('CaféΣ & Σ', ['σ']), 'Café<mark>Σ</mark> &amp; <mark>Σ</mark>')
 assert.equal(highlight('É\udca1&', ['e']), '<mark>É\udca1</mark>&amp;')
 
+// A run of BMP text can follow an expansion or a dropped accent. Its letters
+// still need lowercasing and each must keep its own offset in the source.
+assert.equal(highlighterForQuery('cafe 合同')('開店 Café 合同，Cafe\u0301合同 & <附件>'),
+  '開店 <mark>Café</mark> <mark>合同</mark>，<mark>Cafe\u0301合同</mark> &amp; &lt;附件&gt;')
+assert.equal(highlighterForQuery('ss東京ａｂc')('<ß東京ＡＢC\u0301 & 喫茶店>'),
+  '&lt;<mark>ß東京ＡＢC\u0301</mark> &amp; 喫茶店&gt;')
+// Lowercasing the entire last run would turn the final Σ into ς instead of σ.
+assert.equal(highlighterForQuery('資料yἀσ')('資料ỸἈΣ'), '<mark>資料ỸἈΣ</mark>')
+assert.equal(highlighterForQuery('ss 𐐨資料 ａｂ')('<ß會議𐐀資料ＡＢ>'),
+  '&lt;<mark>ß</mark>會議<mark>𐐀資料ＡＢ</mark>&gt;')
+assert.equal(textSnippet('前ß報告書Ａ\u0301📁後', '報告書ａ', 1, 0), '…ß報告書Ａ\u0301…')
+assert.equal(textSnippet('前言 Cafe\u0301 與會議紀錄📄後記', '會議紀錄', 1, 1), '…與會議紀錄📄…')
+
 // Supplementary characters keep their UTF-16 width when lowercased. Both
 // the match and the context window must start and end on whole characters.
 const mixed = highlighterForQuery('𐐨 資料 report')

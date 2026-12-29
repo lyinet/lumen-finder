@@ -109,6 +109,11 @@ const needsIndividualFold = /[\u00c0-\u024f\u0300-\u036f\u03a3\u1e00-\u1eff]/
 const hasLoneSurrogate = String.prototype.isWellFormed
   ? s => !s.isWellFormed()
   : s => /[\ud800-\udfff]/u.test(s)
+// Batch BMP runs outside the span of needsIndividualFold. Stop at either
+// surrogate so both halves of a pair can map to the same source offset.
+function canFoldTogether(n) {
+  return n < 0xc0 || (n > 0x1eff && n <= 0xffff && (n < 0xd800 || n > 0xdfff))
+}
 function foldMap(s, partialQuery) {
   // A query containing a lone half can match inside a valid pair.
   // Otherwise well-formed pairs keep their width when lowercased.
@@ -119,9 +124,10 @@ function foldMap(s, partialQuery) {
   for (let i = 0; i < s.length;) {
     const start = i
     const n = s.codePointAt(i)
+    const batch = canFoldTogether(n)
     let part
-    if (n < 0x80) {
-      do { i++ } while (i < s.length && s.charCodeAt(i) < 0x80)
+    if (batch) {
+      do { i++ } while (i < s.length && canFoldTogether(s.charCodeAt(i)))
       part = s.slice(start, i).toLowerCase()
     } else {
       const c = n > 0xffff ? String.fromCodePoint(n) : s[i]
@@ -135,7 +141,7 @@ function foldMap(s, partialQuery) {
       }
     }
     if (from) {
-      for (let k = 0; k < part.length; k++) from[text.length + k] = n < 0x80 ? start + k : start
+      for (let k = 0; k < part.length; k++) from[text.length + k] = batch ? start + k : start
     }
     text += part
   }
