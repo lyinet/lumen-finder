@@ -22,7 +22,11 @@ launch() {
   first=$!
   sleep 15
   kill -0 "$first" || { tail -n 30 "$RUNNER_TEMP/lumen-stdout.log"; exit 1; }
-  grep -q 'index open' "$RUNNER_TEMP/lumen-stdout.log"
+  grep -q 'index ready' "$RUNNER_TEMP/lumen-stdout.log" || {
+    echo '::error::Launch stdout is missing the index-ready marker.'
+    tail -n 30 "$RUNNER_TEMP/lumen-stdout.log"
+    exit 1
+  }
 }
 
 launch 'first launch'
@@ -38,4 +42,8 @@ if kill -0 "$second" 2>/dev/null; then echo '::error::Two Lumen processes still 
 wait "$second"
 second=
 kill -0 "$first"
-grep -q 'index open' "$log"
+grep -q 'index ready' "$log" || {
+  echo '::error::Launch log is missing the index-ready marker.'
+  tail -n 30 "$log"
+  exit 1
+}
