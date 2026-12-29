@@ -288,22 +288,28 @@ fn io_reason(err: io::Error) -> Reason {
 }
 
 fn stamp(path: &Path, size: u64) -> Result<Stamp, Reason> {
-    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+    // Only parse every component when a parent reference is possible.
+    // Names such as "report..pdf" are still ordinary file names.
+    if !path.is_absolute()
+        || (memchr::memmem::find(path.as_os_str().as_encoded_bytes(), b"..").is_some()
+            && path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir))
+    {
         return Err(Reason::Unavailable);
     }
-    if crate::config::volume_offline(path) {
-        return Err(Reason::Offline);
-    }
-    #[cfg(unix)]
     if let Some(root) = crate::config::volume_root(path) {
+        if crate::config::volume_root_offline(&root) {
+            return Err(Reason::Offline);
+        }
+        #[cfg(unix)]
         check_volume(&root)?;
     }
-    check_parents(path)?;
-    file_stamp(path, size, fs::symlink_metadata(path).map_err(io_reason)?)
+    file_stamp(path, size, checked_metadata(path)?)
 }
 
 #[cfg(target_os = "macos")]
-fn open_directory_no_links(parent: &Path) -> io::Result<fs::File> {
+fn open_no_links(parent: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .read(true)
@@ -312,14 +318,16 @@ fn open_directory_no_links(parent: &Path) -> io::Result<fs::File> {
 }
 
 #[cfg(target_os = "linux")]
-fn open_directory_no_links(parent: &Path) -> io::Result<fs::File> {
+fn open_no_links(path: &Path) -> io::Result<fs::File> {
     use std::ffi::CString;
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
 
-    let name = CString::new(parent.as_os_str().as_bytes())?;
+    let name = CString::new(path.as_os_str().as_bytes())?;
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
+    // O_NOFOLLOW with O_PATH lets file_stamp reject a final symlink by
+    // its own metadata. Links in parent directories still fail resolution.
+    how.flags = (libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) as u64;
     how.resolve = libc::RESOLVE_NO_SYMLINKS;
     let fd = unsafe {
         libc::syscall(
@@ -336,10 +344,18 @@ fn open_directory_no_links(parent: &Path) -> io::Result<fs::File> {
     Ok(unsafe { fs::File::from_raw_fd(fd as libc::c_int) })
 }
 
-fn check_parents(path: &Path) -> Result<(), Reason> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let saw_link = match path.parent().map(open_directory_no_links) {
-        Some(Ok(_)) => return Ok(()),
+fn checked_metadata(path: &Path) -> Result<Metadata, Reason> {
+    // O_PATH resolves the leaf without opening it for I/O. Use that same
+    // handle for metadata so a second lookup cannot follow a replaced parent.
+    #[cfg(target_os = "linux")]
+    let saw_link = match open_no_links(path) {
+        Ok(file) => return file.metadata().map_err(io_reason),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Reason::Missing),
+        Err(error) => error.raw_os_error() == Some(libc::ELOOP),
+    };
+    #[cfg(target_os = "macos")]
+    let saw_link = match path.parent().map(open_no_links) {
+        Some(Ok(_)) => return fs::symlink_metadata(path).map_err(io_reason),
         Some(Err(error)) => error.raw_os_error() == Some(libc::ELOOP),
         None => false,
     };
@@ -354,7 +370,7 @@ fn check_parents(path: &Path) -> Result<(), Reason> {
     if saw_link {
         return Err(Reason::Symlink);
     }
-    Ok(())
+    fs::symlink_metadata(path).map_err(io_reason)
 }
 
 // An unmounted /Volumes drive can leave an ordinary directory behind.

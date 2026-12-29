@@ -339,7 +339,7 @@ fn rejects_a_link_above_an_unchanged_parent_directory() {
     let parent = before.join("nested/parent");
     assert!(!fs::symlink_metadata(&parent).unwrap().is_symlink());
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    assert!(open_directory_no_links(&parent).is_err());
+    assert!(open_no_links(&parent).is_err());
     rejected(&mut review, revision, 1, Some(1), Reason::Symlink);
 
     let revision = review.replace(&[group]);
@@ -348,6 +348,53 @@ fn rejects_a_link_above_an_unchanged_parent_directory() {
         stamp(&before.join("missing/file"), 8).err(),
         Some(Reason::Missing)
     );
+}
+
+#[test]
+fn only_parent_components_invalidate_dotted_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let nested = root.join("folder..name");
+    fs::create_dir(&nested).unwrap();
+    let path = root.join("report..pdf");
+    write(&path, b"original");
+
+    assert!(stamp(&root.join("./report..pdf"), 8).is_ok());
+    assert_eq!(
+        stamp(&nested.join("../report..pdf"), 8).err(),
+        Some(Reason::Unavailable)
+    );
+    assert_eq!(
+        stamp(Path::new("report..pdf"), 8).err(),
+        Some(Reason::Unavailable)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn no_links_handle_pins_the_leaf_without_following_a_link_to_it() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("copy");
+    let saved = root.join("saved");
+    write(&path, b"original");
+    let file = match open_no_links(&path) {
+        Ok(file) => file,
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) => return,
+        Err(e) => panic!("{e}"),
+    };
+    fs::rename(&path, &saved).unwrap();
+    write(&path, b"replaced");
+    let inode = file.metadata().unwrap().ino();
+    assert_eq!(inode, fs::metadata(&saved).unwrap().ino());
+    assert_ne!(inode, fs::metadata(&path).unwrap().ino());
+    fs::remove_file(&path).unwrap();
+    symlink(&saved, &path).unwrap();
+    let link = open_no_links(&path).unwrap();
+    assert!(link.metadata().unwrap().is_symlink());
+    assert_eq!(stamp(&path, 8).err(), Some(Reason::Symlink));
 }
 
 #[cfg(unix)]

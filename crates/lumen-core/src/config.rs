@@ -210,8 +210,13 @@ pub fn external_volumes(dir: &Path) -> Vec<PathBuf> {
 
 /// A path on an external drive whose drive is not mounted right now.
 pub fn volume_offline(path: &Path) -> bool {
-    let Some(root) = volume_root(path) else { return false };
-    let Ok(drive) = std::fs::symlink_metadata(&root) else { return true };
+    volume_root(path).is_some_and(|root| volume_root_offline(&root))
+}
+
+pub(crate) fn volume_root_offline(root: &Path) -> bool {
+    let Ok(drive) = std::fs::symlink_metadata(root) else {
+        return true;
+    };
     if !drive.is_dir() {
         return true;
     }
