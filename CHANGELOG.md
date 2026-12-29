@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Excel formula rows / Excel 公式行 / Excel 公式列**
+  **EN** Lumen finds text faster in Excel worksheets with long groups of cross-sheet formulas between headings. It still skips formulas, cached results and text hidden in XML comments.
+  **简** Excel 工作表的标题之间有大量跨表公式时，Lumen 能更快地找到正文。公式、缓存的计算结果和 XML 注释中的文字仍会跳过。
+  **繁** Excel 工作表的標題之間有大量跨表公式時，Lumen 能更快地找到內文。公式、快取的計算結果和 XML 註解中的文字仍會略過。
+
 - **Text normalization / 正文规范化 / 內文正規化**
   **EN** Lumen extracts text faster from documents with repeated three-mark sequences on Latin letters. It also processes mixed Korean notes with symbols and varied spacing more efficiently. Lumen considers every combining mark on the last letter before truncating text at 120,000 characters.
   **简** 文档中反复出现带三个组合标记的拉丁字母时，Lumen 能更快地抽取正文。处理混有符号和多种空白的韩文笔记时，效率也有所提升。达到 12 万字符上限时，Lumen 会先处理末尾字母的所有组合标记，再截断正文。

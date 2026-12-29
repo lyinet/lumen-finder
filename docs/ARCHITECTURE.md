@@ -239,6 +239,12 @@ watcher.
 
 **繁** 解壓縮後超過 256 KiB 的工作表 XML 以 32 KiB 為視窗分段讀取。讀取器寫入完整內嵌文字儲存格的內容，並保留末尾可能跨視窗的標籤及其命名空間前綴。儲存格、註解或 CDATA 區段跨視窗時，讀取器撤回該未完成項目已寫入的文字，補齊資料後從該項目的起點重新解析。需要保留的內容超過半個視窗時，讀取器改為緩衝剩餘內容。所有讀取共用該部件的 32 MiB 上限，末段及截斷內容由一般解析器處理。
 
+**EN** Each full window starts parsing at the first possible tag, including its namespace prefix. Within a worksheet, if the first 4 KiB of a search contain more than 32 candidate `i` or `!` bytes, the reader switches to searching for `<is`, `:is` and `<!` in growing blocks. It takes the earliest match so comments and CDATA take precedence over tags inside them. Adjacent blocks overlap by two bytes to catch split markers.
+
+**简** 每个完整窗口从首个可能相关的标签开始解析，保留命名空间前缀。在工作表中查找下一个标签时，如果搜索起点后的前 4 KiB 内有超过 32 个候选字节 `i` 或 `!`，读取器就改用逐步扩大的块查找 `<is`、`:is` 和 `<!`。读取器先处理最早的匹配项，避免把注释和 CDATA 中的标签当成单元格。相邻块重叠两个字节，以识别跨块标记。
+
+**繁** 每個完整視窗從首個可能相關的標籤開始解析，保留命名空間前綴。在工作表中尋找下一個標籤時，如果搜尋起點後的前 4 KiB 內有超過 32 個候選位元組 `i` 或 `!`，讀取器就改用逐步擴大的區塊尋找 `<is`、`:is` 和 `<!`。讀取器先處理最早的符合項目，避免把註解和 CDATA 中的標籤當作儲存格。相鄰區塊重疊兩個位元組，以辨識跨區塊標記。
+
 ## External drives (v0.2)
 
 `/Volumes/*` directories are added as roots when `include_external` is on,

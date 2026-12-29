@@ -757,6 +757,35 @@ fn worksheet_keeps_early_text_when_a_long_comment_spans_windows() {
 }
 
 #[test]
+fn worksheet_finds_inline_cells_between_formula_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sections.xlsx");
+    let rows = r#"<row hidden="1"><c><f>Sales!A1+Costs!B2</f><v>42</v></c></row>"#.repeat(100);
+    let group = format!(
+        "{rows}<!-- <is><t>hidden</t></is> -->\
+         {rows}<x:is><x:t>預算 &amp; sales</x:t></x:is>\
+         {rows}<![CDATA[<x:is><t>ignored</t></x:is>]]>\
+         {rows}<is><r><t>Q</t></r><r><t>1</t></r></is>"
+    );
+    for count in [1, 16] {
+        let sheet = format!("<worksheet>{}{rows}</worksheet>", group.repeat(count));
+        fs::write(
+            &path,
+            archive(&[
+                ("xl/worksheets/sheet1.xml", &sheet),
+                ("xl/worksheets/sheet2.xml", "<is><t>end</t></is>"),
+            ]),
+        )
+        .unwrap();
+        let expected = format!("{}end", "預算 & sales Q1 ".repeat(count));
+        assert_eq!(
+            extract(&path, "xlsx").unwrap().as_deref(),
+            Some(expected.as_str())
+        );
+    }
+}
+
+#[test]
 fn worksheet_resumes_after_rich_cells_and_ignores_embedded_markers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.xlsx");
@@ -903,14 +932,38 @@ fn package_throughput() {
     // Cross-sheet formulas and row attributes contain many '!' and 'i'
     // bytes. A late inline string must still be found after many windows.
     let mut formulas = String::from("<worksheet><sheetData>");
+    let mut sections = formulas.clone();
     for i in 1..=10_000 {
         use std::fmt::Write;
+        let start = formulas.len();
         write!(
             formulas,
             r#"<row r="{i}" customHeight="1"><c r="A{i}"><f>Sales!A{i}+Costs!B{i}</f><v>347</v></c></row>"#
         )
         .unwrap();
+        if (i - 1) % 125 == 0 {
+            sections.push_str("<row><c t='inlineStr'><is><t>Sales</t></is></c></row>");
+        }
+        sections.push_str(&formulas[start..]);
+        if i == 2000 {
+            let small = format!("{formulas}</sheetData></worksheet>");
+            let bytes = archive(&[
+                ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+                ("xl/worksheets/sheet1.xml", &small),
+            ]);
+            measure(dir.path(), "small_formulas", "xlsx", 12, &bytes, "Budget");
+        }
     }
+    sections.push_str("</sheetData></worksheet>");
+    let bytes = archive(&[("xl/worksheets/sheet1.xml", &sections)]);
+    measure(
+        dir.path(),
+        "sections",
+        "xlsx",
+        4,
+        &bytes,
+        "Sales ".repeat(80).trim_end(),
+    );
     formulas
         .push_str("<row><c t='inlineStr'><is><t>年報</t></is></c></row></sheetData></worksheet>");
     let late = archive(&[

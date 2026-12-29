@@ -11,6 +11,7 @@ use zip::ZipArchive;
 const PART_LIMIT: u64 = 32 * 1024 * 1024;
 const SMALL_ARCHIVE: u64 = 256 * 1024;
 const SHEET_WINDOW: usize = 32 * 1024;
+const MIN_MARKER_SCAN: usize = 4 * 1024;
 
 pub(super) enum Package {
     Word,
@@ -117,8 +118,8 @@ fn read_large_worksheet(
         if read < need {
             return Ok(());
         }
-        let keep = if has_worksheet_marker(xml) {
-            match parse_worksheet::<true>(xml, out) {
+        let keep = if let Some(tail) = from_first_worksheet_tag(xml) {
+            match parse_worksheet::<true>(tail, out) {
                 WorksheetTail::BetweenCells(rest) => split_tag_len(rest),
                 WorksheetTail::Incomplete { bytes, written } => {
                     // Replay the entire cell, including any runs and leading
@@ -142,16 +143,13 @@ fn read_large_worksheet(
     Ok(())
 }
 
-// A formula can contain many '!' references and attributes often contain
-// 'i'. Only these markers can start an inline string, comment or CDATA.
-fn has_worksheet_marker(xml: &[u8]) -> bool {
-    let Some(first) = memchr2(b'i', b'!', xml) else {
-        return false;
-    };
-    let tail = &xml[first.saturating_sub(1)..];
-    memmem::find(tail, b"<is").is_some()
-        || memmem::find(tail, b":is").is_some()
-        || memmem::find(tail, b"<!").is_some()
+// Reuse the window check so the parser doesn't visit the formula rows
+// before the first marker again. Keep the entire namespace prefix.
+fn from_first_worksheet_tag(xml: &[u8]) -> Option<&[u8]> {
+    let start = memchr2(b'i', b'!', xml)?.saturating_sub(1);
+    let marker = start + first_worksheet_marker(&xml[start..])?;
+    let tag = memrchr(b'<', &xml[..=marker]).unwrap_or(0);
+    Some(&xml[tag..])
 }
 
 // Keep the last '<' and any namespace prefix across a window boundary.
@@ -167,18 +165,60 @@ fn decode(xml: &[u8]) -> Cow<'_, str> {
     }
 }
 
+fn namespaced_tag_start(xml: &[u8], colon: usize) -> Option<usize> {
+    memrchr(b'<', &xml[..colon]).or_else(|| memchr(b'<', xml))
+}
+
+// The markers cannot overlap. Stop each search at the earliest match so
+// a comment or CDATA wins over tags inside it.
+fn first_worksheet_marker(xml: &[u8]) -> Option<usize> {
+    let mut first = xml.len();
+    for marker in [b"<is".as_slice(), b":is", b"<!"] {
+        if let Some(pos) = memmem::find(&xml[..first], marker) {
+            first = pos;
+        }
+    }
+    (first < xml.len()).then_some(first)
+}
+
+// Start with a small block, then double the distance scanned. Repeated
+// comments or namespaced cells must not rescan the rest of a large sheet.
+fn sparse_inline_tag(xml: &[u8], mut start: usize) -> Option<usize> {
+    loop {
+        let end = (start + start.max(MIN_MARKER_SCAN)).min(xml.len());
+        if let Some(offset) = first_worksheet_marker(&xml[start..end]) {
+            let pos = start + offset;
+            return if xml[pos] == b':' {
+                namespaced_tag_start(xml, pos)
+            } else {
+                Some(pos)
+            };
+        }
+        if end == xml.len() {
+            return None;
+        }
+        // A three-byte marker can straddle two blocks.
+        start = end - 2;
+    }
+}
+
 // Look for <is or <prefix:is in the original bytes. A shared-only worksheet
 // needs no decoding, and references between plain cells need no tag parsing.
 #[inline(always)]
 fn next_inline_tag(xml: &[u8]) -> Option<usize> {
-    for pos in memchr2_iter(b'i', b'!', xml) {
+    for (hits, pos) in memchr2_iter(b'i', b'!', xml).enumerate() {
         if pos == 0 {
             continue;
+        }
+        // Attributes and cross-sheet formulas can contain many 'i' and
+        // '!' bytes. A single late cell in a numeric sheet rarely does.
+        if hits == 32 && pos < MIN_MARKER_SCAN {
+            return sparse_inline_tag(xml, pos - 1);
         }
         match &xml[pos - 1..] {
             [b'<', b'!', ..] | [b'<', b'i', b's', ..] => return Some(pos - 1),
             [b':', b'i', b's', ..] => {
-                return memrchr(b'<', &xml[..pos]).or_else(|| memchr(b'<', xml));
+                return namespaced_tag_start(xml, pos - 1);
             }
             // The type attribute often ends immediately before <is>. Skip
             // both 'i' candidates in "inlineStr" only for that exact layout.
@@ -364,6 +404,22 @@ fn parse_worksheet<'a, const PARTIAL: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_scan_keeps_the_first_marker_across_block_boundaries() {
+        for marker in ["<is>", "<prefix:is>", "<!--", "<![CDATA["] {
+            for split in 0..=marker.len() {
+                let mut xml = b"<f>A!B</f>".repeat(32);
+                // The 33rd candidate starts the block scan one byte before '!'.
+                let start = xml.len() + MIN_MARKER_SCAN - split;
+                xml.extend_from_slice(b"A!");
+                xml.resize(start, b' ');
+                xml.extend_from_slice(marker.as_bytes());
+                xml.extend_from_slice(b"<is><t>later</t></is>");
+                assert_eq!(next_inline_tag(&xml), Some(start), "{marker} at {split}");
+            }
+        }
+    }
 
     #[test]
     fn complete_cells_are_emitted_once_across_window_boundaries() {
