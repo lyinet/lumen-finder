@@ -175,7 +175,7 @@ fn broad_panel_queries_fall_back_without_losing_late_candidates() {
 #[test]
 fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
     let dir = tempfile::tempdir().unwrap();
-    let index = fixture(dir.path(), 20);
+    let index = fixture(dir.path(), 259);
     index.set_ocr_enabled(true).unwrap();
     index.conn().execute_batch(
         "INSERT INTO content(id,mtime,size,body,ocr) SELECT id,mtime,size,'needle ' || id,id%2 FROM files;
@@ -188,11 +188,17 @@ fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
     req.names_only = true;
     assert_eq!(check(&index, &req, false).total, 0);
     req.names_only = false;
-    let expanded = check(&index, &req, false);
-    assert_eq!(expanded.hits.len(), 20);
-    assert_eq!(expanded.hits[19].snippet.as_deref(), Some("needle 1"));
-    assert!(expanded.hits[19].ocr);
-    check(&index, &req, true);
+    for (offset, count) in [(0, 80), (80, 80), (160, 80), (240, 19)] {
+        req.offset = offset;
+        let page = check(&index, &req, false);
+        assert_eq!(page.hits.len(), count);
+        for (i, hit) in page.hits.iter().enumerate() {
+            let id = 259 - offset - i;
+            assert_eq!(hit.snippet, Some(format!("needle {id}")));
+            assert_eq!(hit.ocr, id % 2 == 1);
+        }
+        check(&index, &req, true);
+    }
 }
 
 #[test]

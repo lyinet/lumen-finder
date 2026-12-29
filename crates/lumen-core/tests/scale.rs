@@ -660,6 +660,16 @@ fn search_cache_latency() {
             })
             .collect()
     };
+    // Open "See all" and load full pages before timing the requested page.
+    let after_panel = |page: usize| {
+        WORDS[..24]
+            .iter()
+            .map(|q| SearchRequest {
+                offset: page * 80,
+                ..request(q, 80)
+            })
+            .collect()
+    };
     let mixed = [
         ("inv", 80),
         ("invo", 80),
@@ -701,12 +711,12 @@ fn search_cache_latency() {
             0,
             None,
         ),
-        (
-            "panel_to_main",
-            WORDS[..24].iter().map(|q| request(q, 80)).collect(),
-            0,
-            Some(8),
-        ),
+        ("panel_to_main", after_panel(0), 0, Some(8)),
+        ("panel_second", after_panel(1), 0, Some(8)),
+        ("panel_third", after_panel(2), 0, Some(8)),
+        ("panel_fourth", after_panel(3), 0, Some(8)),
+        // Include the fallback beyond the panel's retained candidates.
+        ("panel_seventh", after_panel(6), 0, Some(8)),
         (
             "overlap",
             WORDS[..24]
@@ -758,13 +768,20 @@ fn search_cache_latency() {
         let mut cached = Vec::new();
         let mut hits = 0;
         for (i, req) in requests.iter().enumerate() {
-            // Time only the expanded or shifted page. The warm page
-            // supplies a ranking but cannot cover the whole request.
+            // Exclude the initial lookup and all preceding pages from the timer.
             if let Some(limit) = warm_limit {
                 let (warm, hit) = index
                     .search_measured(&request(&req.query, limit), true)
                     .unwrap();
                 assert!(!hit && warm.total > limit as i64);
+                for page in 0..req.offset / req.limit {
+                    let prior = SearchRequest {
+                        offset: page * req.limit,
+                        ..request(&req.query, req.limit)
+                    };
+                    let (response, hit) = index.search_measured(&prior, true).unwrap();
+                    assert!(!hit && response.hits.len() == req.limit);
+                }
             }
             // Alternate order on the same connection. Compare full pages
             // outside the timer, including snippets, facets and row order.

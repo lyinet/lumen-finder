@@ -1402,14 +1402,14 @@ fn ranked(
         ("", "")
     };
     let mut collect = cacheable && key.keep_range(offset, limit);
-    // Keep a short run of IDs for scrolling. The quick panel still needs
-    // just enough for "See all". Only the requested rows are materialized.
+    // "See all" inherits the panel's ID window. Size it for main-window
+    // scrolling, but only load the requested records.
+    let panel = cacheable && sort == Sort::Relevance && offset == 0 && limit <= 8;
     let span = if !cacheable || limit > cache::MAIN_PAGE {
         limit
-    } else if sort == Sort::Relevance && offset == 0 && limit <= 8 {
-        cache::MAIN_PAGE
+    } else if panel {
+        cache::PANEL_ROWS
     } else {
-        // Keep a longer exact-key run while it fits the page budget.
         limit * cache::RANK_PAGES
     };
     let size = if collect { ", f.size" } else { "" };
@@ -1495,12 +1495,21 @@ fn ranked(
     }
     // Partition away previous pages and sort only the retained IDs.
     let mut rows = top.map(TopRows::into_vec).unwrap_or_default();
+    // Sort enough for "See all" now. Later pages can finish the remaining
+    // relevance keys without re-reading the matching files.
+    let pending = panel && rows.len() > cache::MAIN_PAGE;
     let ids = if offset < rows.len() {
         if offset != 0 {
             rows.select_nth_unstable(offset);
         }
-        rows[offset..].sort_unstable();
-        rows[offset..].iter().map(|&(_, id)| id).collect::<Vec<_>>()
+        let page = if pending {
+            rows.select_nth_unstable(cache::MAIN_PAGE);
+            &mut rows[..cache::MAIN_PAGE]
+        } else {
+            &mut rows[offset..]
+        };
+        page.sort_unstable();
+        page.iter().map(|&(_, id)| id).collect::<Vec<_>>()
     } else {
         Vec::new()
     };
@@ -1511,7 +1520,9 @@ fn ranked(
         &mut hits,
         FileRecord::from_row,
     )?;
-    let ordering = if ids.len() > limit {
+    let ordering = if pending {
+        cache::Ranking::Pending(rows.into_boxed_slice())
+    } else if ids.len() > limit {
         cache::Ranking::Window(ids.into_boxed_slice())
     } else {
         cache::Ranking::None

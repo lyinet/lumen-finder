@@ -17,6 +17,8 @@ const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RANKED: usize = 1024;
 pub(super) const MAIN_PAGE: usize = 80;
+// Leave half the budget for the records loaded by "See all".
+pub(super) const PANEL_ROWS: usize = MAX_ROW_BYTES / 2 / std::mem::size_of::<super::Candidate>();
 
 // A mount can change without an index write. Share its status across the
 // cached prefix and newly read suffix, then discard it with this request.
@@ -98,13 +100,27 @@ impl Key {
 pub(super) enum Ranking {
     None,
     Window(Box<[i64]>),
+    // Exact-key relevance window, sorted through MAIN_PAGE. Relevance
+    // keys own no strings, so the slice accounts for all retained bytes.
+    Pending(Box<[super::Candidate]>),
     Complete(Box<[RankedRow]>),
 }
 
 impl Ranking {
+    fn finish_panel(&mut self) {
+        if let Self::Pending(rows) = self {
+            rows[MAIN_PAGE..].sort_unstable();
+            *self = Self::Window(rows.iter().map(|&(_, id)| id).collect());
+        }
+    }
+
     // Keep as much of a scrolling window as fits beside the page.
     // A range ranking must remain complete to answer narrower filters.
-    fn fit(self, budget: usize, loaded: usize) -> Self {
+    fn fit(mut self, budget: usize, loaded: usize) -> Self {
+        // Long paths or snippets may leave room only for the sorted IDs.
+        if matches!(self, Self::Pending(_)) && self.bytes() > budget {
+            self.finish_panel();
+        }
         if self.bytes() <= budget {
             return self;
         }
@@ -123,6 +139,7 @@ impl Ranking {
         match self {
             Self::None => 0,
             Self::Window(ids) => std::mem::size_of_val(&**ids),
+            Self::Pending(rows) => std::mem::size_of_val(&**rows),
             Self::Complete(rows) => std::mem::size_of_val(&**rows),
         }
     }
@@ -285,7 +302,8 @@ impl SearchCache {
         now: i64,
     ) -> Option<Selection> {
         self.check_revision(version);
-        let (i, result) = self.pages.iter().enumerate().find_map(|(i, page)| {
+        let (i, result) = (0..self.pages.len()).find_map(|i| {
+            let page = &self.pages[i];
             if !(page.window.since..page.window.until).contains(&now) {
                 return None;
             }
@@ -299,6 +317,20 @@ impl SearchCache {
                 Ranking::Window(ids) if page.key == *key => {
                     let ids = ids.get(range()?)?;
                     self.select_exact(page, offset, ids.iter().copied())
+                }
+                Ranking::Pending(rows) if page.key == *key => {
+                    let range = range()?;
+                    let slice = rows.get(range.clone())?;
+                    if range.end <= MAIN_PAGE {
+                        self.select_exact(page, offset, slice.iter().map(|&(_, id)| id))
+                    } else {
+                        self.pages[i].ranked.finish_panel();
+                        let page = &self.pages[i];
+                        let Ranking::Window(ids) = &page.ranked else {
+                            unreachable!()
+                        };
+                        self.select_exact(page, offset, ids[range].iter().copied())
+                    }
                 }
                 Ranking::Complete(rows) if page.key == *key => {
                     let rows = rows.get(range()?)?;
@@ -815,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn only_complete_orderings_within_the_page_budget_survive() {
+    fn panel_ids_cover_scrolling_after_expansion_but_cannot_refine() {
         let dir = tempfile::tempdir().unwrap();
         let index = ranked_index(dir.path());
         let mut req = SearchRequest {
@@ -823,22 +855,84 @@ mod tests {
             limit: 8,
             ..Default::default()
         };
+        let key = Key {
+            parsed: super::super::parse("report"),
+            sort: Sort::Relevance,
+            content: index.content_search_enabled(),
+        };
         assert_eq!(index.search(&req).unwrap().total, MAX_RANKED as i64);
         {
             let mut cache = index.lock_search_cache();
             let version = cache.version.unwrap();
-            let key = Key {
-                parsed: super::super::parse("report"),
-                sort: Sort::Relevance,
-                content: index.content_search_enabled(),
-            };
             let now = crate::index::now();
             let expanded = cache.select(version, &key, 0, 80, now).unwrap();
             assert_eq!(expanded.prefix, cache.pages[0].response.hits);
             assert_eq!(expanded.missing, (945..=1016).rev().collect::<Vec<_>>());
-            assert!(cache.select(version, &key, 1, 80, now).is_none());
+            assert!(cache
+                .select(version, &key, PANEL_ROWS - MAIN_PAGE + 1, MAIN_PAGE, now)
+                .is_none());
+            assert!(
+                matches!(&cache.pages[0].ranked, Ranking::Pending(rows) if rows.len() == PANEL_ROWS)
+            );
         }
-        req.query = "report >=1".into();
+        req.limit = MAIN_PAGE;
+        assert_eq!(index.search(&req).unwrap().hits.len(), MAIN_PAGE);
+        {
+            let mut cache = index.lock_search_cache();
+            let version = cache.version.unwrap();
+            let now = crate::index::now();
+            assert!(matches!(&cache.pages[0].ranked, Ranking::Pending(_)));
+            let overlap = cache.select(version, &key, 8, MAIN_PAGE, now).unwrap();
+            assert_eq!(overlap.prefix, cache.pages[0].response.hits[8..]);
+            assert_eq!(overlap.missing, (937..=944).rev().collect::<Vec<_>>());
+            assert!(
+                matches!(&cache.pages[0].ranked, Ranking::Window(ids) if ids.len() == PANEL_ROWS)
+            );
+            let next = cache
+                .select(version, &key, MAIN_PAGE, MAIN_PAGE, now)
+                .unwrap();
+            assert!(next.prefix.is_empty());
+            assert_eq!(next.missing, (865..=944).rev().collect::<Vec<_>>());
+            // The panel retained only IDs, not a complete range ranking.
+            let narrower = Key {
+                parsed: super::super::parse("report >=1"),
+                ..key
+            };
+            assert!(cache.select(version, &narrower, 0, 8, now).is_none());
+        }
+    }
+
+    #[test]
+    fn tight_panel_budget_keeps_the_best_ids_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index(dir.path());
+        index
+            .search(&SearchRequest {
+                query: "report".into(),
+                limit: 8,
+                ..Default::default()
+            })
+            .unwrap();
+        let page = index.lock_search_cache().pages.pop_front().unwrap();
+        assert!(matches!(page.ranked, Ranking::Pending(_)));
+        assert!(page.ranked.bytes() <= MAX_ROW_BYTES / 2);
+        let count = MAIN_PAGE + 3;
+        let budget = count * std::mem::size_of::<i64>();
+        let Ranking::Window(ids) = page.ranked.fit(budget, MAIN_PAGE) else {
+            panic!("expected the sorted IDs to fit");
+        };
+        assert_eq!(&*ids, &(1..=1024).rev().take(count).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_complete_orderings_within_the_page_budget_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index(dir.path());
+        let mut req = SearchRequest {
+            query: "report >=1".into(),
+            limit: 8,
+            ..Default::default()
+        };
         assert_eq!(index.search(&req).unwrap().total, MAX_RANKED as i64);
         {
             let mut cache = index.lock_search_cache();
