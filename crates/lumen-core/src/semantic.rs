@@ -790,8 +790,15 @@ struct CachedRows {
     files: Vec<CachedFile>,
 }
 
+#[derive(Clone, Copy)]
+struct CachedCandidate<'a> {
+    file: &'a CachedFile,
+    keyword_group: i64,
+}
+
 impl CachedRows {
-    fn for_model(&self, model: Model) -> impl Iterator<Item = (&CachedFile, &[u8])> {
+    fn for_model(&self, model: Model) -> impl Iterator<Item = (CachedCandidate<'_>, &[u8])> {
+        let mut keyword_group = 0;
         let mut start = 0;
         let mut blob = &[][..];
         self.files.iter().filter_map(move |file| {
@@ -805,7 +812,15 @@ impl CachedRows {
             if begin != end {
                 blob = &self.vectors[begin..end];
             }
-            Some((file, blob))
+            // The first file ID identifies this run even if filters skip it.
+            if !file.same_keywords {
+                keyword_group = file.id;
+            }
+            let candidate = CachedCandidate {
+                file,
+                keyword_group,
+            };
+            Some((candidate, blob))
         })
     }
 }
@@ -817,6 +832,8 @@ struct CachedFile {
     // End of the packed buffer after this file. An unchanged offset
     // reuses the last blob of this model.
     end: u32,
+    // Same fields as the preceding file of this model except for ASCII digits.
+    same_keywords: bool,
     keywords: crate::search::CachedKeywords,
 }
 
@@ -839,7 +856,8 @@ fn load_rows(
         return Ok(None);
     }
     let mut vectors = Vec::with_capacity(vector_bytes as usize);
-    let mut files = Vec::with_capacity(indexed as usize);
+    let mut files: Vec<CachedFile> = Vec::with_capacity(indexed as usize);
+    let mut last_file: [Option<usize>; 2] = [None, None];
     let mut last = [0..0, 0..0];
     let mut stmt = conn.prepare(&select_vectors(table))?;
     let mut rows = stmt.query([])?;
@@ -860,12 +878,17 @@ fn load_rows(
             *previous = vectors.len()..vectors.len() + blob.len();
             vectors.extend_from_slice(blob);
         }
+        let keywords = crate::search::CachedKeywords::new(name, name_py, parent);
+        let same_keywords = last_file[model as usize]
+            .replace(files.len())
+            .is_some_and(|i| keywords.same_except_digits(&files[i].keywords));
         files.push(CachedFile {
             id: r.get(0)?,
             mtime: r.get(6)?,
             model,
             end: vectors.len() as u32,
-            keywords: crate::search::CachedKeywords::new(name, name_py, parent),
+            same_keywords,
+            keywords,
         });
     }
     Ok(Some(CachedRows { vectors, files }))
@@ -978,18 +1001,19 @@ impl<'a> Scorer<'a> {
 
     fn consider_cached(
         &mut self,
-        ranker: &crate::search::CachedRanker<'_>,
-        file: &CachedFile,
+        ranker: &mut crate::search::CachedRanker<'_>,
+        candidate: CachedCandidate<'_>,
         dot: f32,
     ) {
+        let file = candidate.file;
         if let Some(semantic) = self.adjusted(file.model, dot) {
-            let (rank, keyword) = ranker.rank(&file.keywords);
+            let (rank, keyword) = ranker.rank_group(candidate.keyword_group, &file.keywords);
             self.offer(file.id, semantic, rank, keyword, file.mtime);
         }
     }
 
     fn scan_cached(&mut self, rows: &CachedRows) {
-        let ranker = self.words.cached_ranker();
+        let mut ranker = self.words.cached_ranker();
         // The query's own language has no cross-language penalty. Scoring
         // it first can raise the cutoff before we visit the other model.
         let other = match self.own {
@@ -1003,15 +1027,15 @@ impl<'a> Scorer<'a> {
             let allowed = self.allowed;
             let mut candidates = rows
                 .for_model(model)
-                .filter(|(file, blob)| {
+                .filter(|(candidate, blob)| {
                     blob.len() == query.len() + 4
-                        && allowed.is_none_or(|ids| ids.contains(&file.id))
+                        && allowed.is_none_or(|ids| ids.contains(&candidate.file.id))
                 })
                 .peekable();
             let mut last = (&[][..], 0.0);
             while let Some((file, blob)) = candidates.next() {
                 if std::ptr::eq(blob, last.0) {
-                    self.consider_cached(&ranker, file, last.1);
+                    self.consider_cached(&mut ranker, file, last.1);
                     continue;
                 }
                 let mut files = [file; DOT_ROWS];
@@ -1030,7 +1054,7 @@ impl<'a> Scorer<'a> {
                 }
                 let dots = cached_dots(&blobs[..n], query);
                 for i in 0..n {
-                    self.consider_cached(&ranker, files[i], dots[i]);
+                    self.consider_cached(&mut ranker, files[i], dots[i]);
                 }
                 last = (blobs[n - 1], dots[n - 1]);
             }
@@ -1353,8 +1377,11 @@ mod tests {
                 params![id, blob],
             )
             .unwrap();
-            db.execute("INSERT INTO files VALUES (?1,'a','','/docs',?1)", [id])
-                .unwrap();
+            db.execute(
+                "INSERT INTO files VALUES (?1,'snow-' || ?1 || '.txt','','/docs',?1)",
+                [id],
+            )
+            .unwrap();
         }
         // Two full 16-row batches plus a tail, with a per-vector scale
         // and three dimensions beyond the last 16-byte tile.
@@ -1374,9 +1401,20 @@ mod tests {
             .unwrap();
         // IDs 3, 6 and 9 reuse six bytes each. ID 10 reuses ID 7's seven.
         assert_eq!(cached.vectors.len(), bytes as usize - 3 * 6 - 7);
+        // Skip the leaders of the numbered and plain runs. IDs 3 and 8
+        // share a vector and text, while ID 9 shares only the vector.
+        let groups: Vec<_> = cached
+            .for_model(Model::En)
+            .filter(|(c, _)| matches!(c.file.id, 3 | 8 | 9 | 13 | 83))
+            .map(|(c, _)| (c.file.id, c.keyword_group))
+            .collect();
+        assert_eq!(groups, [(3, 1), (8, 1), (9, 9), (13, 11), (83, 11)]);
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
-        // Exclude the first occurrences (1, 2 and 8), but keep repeats.
-        let subset = (3..=120).filter(|&id| id != 8 && id % 5 != 0).collect();
+        let numbered = crate::search::Relevance::new(&crate::search::parse("snow-79"));
+        // Exclude first occurrences of vectors and numbered titles.
+        let subset = (3..=120)
+            .filter(|&id| !matches!(id, 8 | 11 | 12) && id % 5 != 0)
+            .collect();
         for zh in [
             Some(vec![0.0, 1.0]),
             Some(vec![0.6, 0.0, 0.8]),
@@ -1390,10 +1428,18 @@ mod tests {
                 (None, Model::Zh),
                 (Some(&subset), Model::Zh),
             ] {
-                for limit in [1, 10, 120] {
+                // Only file 79 matches the numbered stem. Reusing the
+                // first surviving title in its run would lose that match.
+                for (words, limit, first) in [
+                    (&words, 1, 9),
+                    (&words, 10, 9),
+                    (&words, 120, 9),
+                    (&numbered, 1, 79),
+                    (&numbered, 120, 79),
+                ] {
                     let run = |packed| {
                         let mut scores = Scorer {
-                            words: &words,
+                            words,
                             queries: &queries,
                             own,
                             allowed,
@@ -1428,7 +1474,7 @@ mod tests {
                     let packed = run(true);
                     assert_eq!(packed, run(false));
                     if own == Model::En {
-                        assert_eq!(packed[0].0, 9);
+                        assert_eq!(packed[0].0, first);
                     }
                 }
             }

@@ -1003,15 +1003,47 @@ impl CachedKeywords {
             key_end: (name.len() + key.len()) as u32,
         }
     }
+
+    // Keep every field boundary and every non-digit byte in place. Replacing
+    // an ASCII digit with another cannot change a digit-free match, its word
+    // boundaries, the stem, or the split between folded title and pinyin.
+    pub(crate) fn same_except_digits(&self, other: &Self) -> bool {
+        self.name_end == other.name_end
+            && self.key_end == other.key_end
+            && self.text.len() == other.text.len()
+            && self
+                .text
+                .bytes()
+                .zip(other.text.bytes())
+                .all(|(a, b)| a == b || (a.is_ascii_digit() && b.is_ascii_digit()))
+    }
 }
 
 pub(crate) struct CachedRanker<'a> {
     words: &'a Relevance,
     masks: Vec<u64>,
+    digit_free: bool,
+    previous: Option<(i64, TitleRank, f32)>,
 }
 
 impl CachedRanker<'_> {
-    pub(crate) fn rank(&self, file: &CachedKeywords) -> (TitleRank, f32) {
+    // A group covers one run of files equal up to digit substitutions.
+    // Only reuse text evidence. Vector scores and file tie-breakers vary.
+    pub(crate) fn rank_group(&mut self, group: i64, file: &CachedKeywords) -> (TitleRank, f32) {
+        if !self.digit_free {
+            return self.rank(file);
+        }
+        if let Some((last, rank, keyword)) = self.previous {
+            if last == group {
+                return (rank, keyword);
+            }
+        }
+        let (rank, keyword) = self.rank(file);
+        self.previous = Some((group, rank, keyword));
+        (rank, keyword)
+    }
+
+    fn rank(&self, file: &CachedKeywords) -> (TitleRank, f32) {
         // Every full term and every CJK pair must be absent to skip
         // scoring. Empty and single-byte terms have zero masks and
         // always reach the normal scorer, as does a query with no terms.
@@ -1125,7 +1157,13 @@ impl Relevance {
         } else {
             expanded.iter().map(|t| pair_mask(&t.text)).collect()
         };
-        CachedRanker { words: self, masks }
+        CachedRanker {
+            words: self,
+            masks,
+            // The folded phrase also includes name: filters.
+            digit_free: !self.phrase.bytes().any(|b| b.is_ascii_digit()),
+            previous: None,
+        }
     }
 
     /// The semantic heap needs both signals, even when only the title rank
@@ -1848,6 +1886,53 @@ mod tests {
                 let (title, score) = ranker.rank(&file);
                 assert_eq!((title, score.to_bits()), expected, "{query:?}");
             }
+        }
+    }
+
+    #[test]
+    fn numbered_keywords_preserve_each_field_and_digit_sensitive_evidence() {
+        let file = CachedKeywords::new("Résumé-12.txt", "resume-12.txt\the12 ht12", "/报告12");
+        let next = CachedKeywords::new("Résumé-34.txt", "resume-34.txt\the34 ht34", "/报告34");
+        assert!(file.same_except_digits(&next));
+        for different in [
+            CachedKeywords::new("Résumé-1a.txt", "resume-12.txt\the12 ht12", "/报告12"),
+            CachedKeywords::new("Résumé-12.txt", "resume-12.txt\the12 hx12", "/报告12"),
+            CachedKeywords::new("Résumé-12.txt", "resume-12.txt\the12 ht12", "/报告123"),
+            CachedKeywords::new("Résumé-12.txt", "resume-12.txt\the12 ht12", "/报告1a"),
+        ] {
+            assert!(!file.same_except_digits(&different));
+        }
+        // Identical concatenation with different field boundaries.
+        let split = CachedKeywords::new("a", "b", "c");
+        assert!(!split.same_except_digits(&CachedKeywords::new("ab", "", "c")));
+        assert!(!split.same_except_digits(&CachedKeywords::new("a", "", "bc")));
+
+        for query in [
+            "resume ht",
+            "报告",
+            "报告文件",
+            "resume-34",
+            "he12",
+            "报告34",
+            "resume name:12",
+        ] {
+            let words = Relevance::new(&parse(query));
+            let mut ranker = words.cached_ranker();
+            for (group, row) in [(0, &file), (0, &next), (1, &split)] {
+                let (text, parent) = row.text.split_at(row.key_end as usize);
+                let (name, key) = text.split_at(row.name_end as usize);
+                let (rank, score) = words.semantic_rank(name, key, parent);
+                let (actual, keyword) = ranker.rank_group(group, row);
+                assert_eq!(
+                    (actual, keyword.to_bits()),
+                    (rank, score.to_bits()),
+                    "{query}"
+                );
+            }
+            assert_eq!(
+                ranker.previous.is_some(),
+                !query.bytes().any(|b| b.is_ascii_digit())
+            );
         }
     }
 

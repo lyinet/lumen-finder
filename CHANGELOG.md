@@ -78,6 +78,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。单线程按每组 8 条计算缓存向量，支持 AVX2 的 x86-64 处理器可一次计算满批的 16 条。支持 AVX-512F 时，一次计算这 16 条向量的同一维度。每个分数的累加顺序不变。同一模型中连续相同的向量共用一份存储和一次点积结果。缓存将文件名、拼音键和目录一并存储。当这些字段中不可能出现任何查询词或中日韩双字片段时，语义搜索跳过关键词匹配，文件仍按语义参与排序。
   **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每組計算 8 筆快取向量，支援 AVX2 的 x86-64 處理器可一次計算滿批的 16 筆。支援 AVX-512F 時，一次計算這 16 筆向量的同一維度。每個分數的累加順序不變。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。快取將檔名、拼音鍵和資料夾一併儲存。當這些欄位中不可能出現任何查詢詞或中日韓雙字片段時，語意搜尋會略過關鍵字比對，檔案仍依語意參與排序。
 
+- **Numbered files in semantic search / 语义搜索中的编号文件 / 語意搜尋中的編號檔案**
+  **EN** Semantic search can reuse text scores for consecutive cached files such as `report-01.pdf` and `report-02.pdf` when the search terms contain no ASCII digits. Searching for a specific number still scores each file separately.
+  **简** 当查询词不含 ASCII 数字时，语义搜索可为缓存中连续的 `report-01.pdf`、`report-02.pdf` 等文件复用文本评分。搜索具体编号时仍逐个文件评分。
+  **繁** 當查詢詞不含 ASCII 數字時，語意搜尋可為快取中連續的 `report-01.pdf`、`report-02.pdf` 等檔案重用文字評分。搜尋特定編號時仍會逐一評分。
+
 - **Duplicate cleanup**
   **EN** Duplicate previews and cleanup now resolve external drive roots once per path check. On Linux, when supported, Lumen checks the entire path for symbolic links and reads metadata from the same file handle. On macOS, it checks the parent path in one operation when possible. Both systems can fall back to checking each folder separately. The preview skips a second lookup for paths or file identities when all their keys are unique. Each cleanup batch reuses one 4 KiB-aligned read buffer and initializes up to 256 KiB of it as needed. Before each move to the Trash, Lumen reads both files in full, checks each open file’s metadata before and after reading, then rechecks both paths. Files with valid snapshots reuse the preview-time validation result without repeating the full path metadata walk before opening.
   **简** 预览和清理重复文件时，每次检查路径只解析一次外接卷的挂载点。系统支持时，Linux 版会检查整条路径中的符号链接，并通过同一文件句柄读取元数据。macOS 版仍会优先一次检查整条父目录路径。两者均可回退到逐层检查。预览时，路径或文件标识没有重复就跳过对应的二次查表。每批清理共用一个按 4 KiB 对齐的读取缓冲区，按需初始化最多 256 KiB 的读取区域。每次移入废纸篓前，Lumen 都会完整读取保留文件和待移副本，在读取前后核对已打开文件的元数据，最后复查两条路径。有效快照会复用预览时的校验结果，打开前无需重复遍历完整路径元数据。
