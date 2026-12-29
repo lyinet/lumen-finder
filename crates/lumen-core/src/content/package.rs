@@ -84,7 +84,7 @@ impl Package {
             let mut reader = (&mut part).take(PART_LIMIT);
             xml.clear();
             if worksheet && size > SMALL_ARCHIVE {
-                read_large_worksheet(reader, &mut xml)?;
+                read_large_worksheet(reader, &mut xml, &mut out)?;
             } else {
                 xml.reserve(size.min(SMALL_ARCHIVE) as usize + 1);
                 reader.read_to_end(&mut xml)?;
@@ -103,9 +103,13 @@ impl Package {
     }
 }
 
-// Discard worksheet prefixes that cannot contribute text. Keep one limit
-// across all windows, including the bytes that the parser never sees.
-fn read_large_worksheet(mut reader: impl Read, xml: &mut Vec<u8>) -> std::io::Result<()> {
+// Append complete cells as we go. The caller parses the final buffer and
+// applies a single byte limit to the reader across all windows.
+fn read_large_worksheet(
+    mut reader: impl Read,
+    xml: &mut Vec<u8>,
+    out: &mut String,
+) -> std::io::Result<()> {
     xml.reserve(SHEET_WINDOW + 1);
     loop {
         let need = SHEET_WINDOW - xml.len();
@@ -113,29 +117,46 @@ fn read_large_worksheet(mut reader: impl Read, xml: &mut Vec<u8>) -> std::io::Re
         if read < need {
             return Ok(());
         }
-        // A formula can contain many '!' references and attributes often
-        // contain 'i'. Only these markers can start an inline string,
-        // comment or CDATA section. Leave them to the normal parser.
-        if let Some(first) = memchr2(b'i', b'!', xml) {
-            let tail = &xml[first.saturating_sub(1)..];
-            if memmem::find(tail, b"<is").is_some()
-                || memmem::find(tail, b":is").is_some()
-                || memmem::find(tail, b"<!").is_some()
-            {
-                break;
+        let keep = if has_worksheet_marker(xml) {
+            match parse_worksheet::<true>(xml, out) {
+                WorksheetTail::BetweenCells(rest) => split_tag_len(rest),
+                WorksheetTail::Incomplete { bytes, written } => {
+                    // Replay the entire cell, including any runs and leading
+                    // space already emitted, once we have more input.
+                    out.truncate(written);
+                    bytes
+                }
             }
-        }
-        // The last tag (including an arbitrary namespace prefix) may
-        // cross the boundary. Fall back if we can't free half a window.
-        let Some(start) = memrchr(b'<', xml).filter(|&i| i >= SHEET_WINDOW / 2) else {
-            break;
+        } else {
+            split_tag_len(xml)
         };
-        xml.copy_within(start.., 0);
-        xml.truncate(SHEET_WINDOW - start);
+        xml.copy_within(SHEET_WINDOW - keep.., 0);
+        xml.truncate(keep);
+        // Avoid repeatedly parsing a long cell, comment or namespace.
+        if keep > SHEET_WINDOW / 2 {
+            break;
+        }
     }
     xml.reserve(SMALL_ARCHIVE as usize + 1 - xml.len());
     reader.read_to_end(xml)?;
     Ok(())
+}
+
+// A formula can contain many '!' references and attributes often contain
+// 'i'. Only these markers can start an inline string, comment or CDATA.
+fn has_worksheet_marker(xml: &[u8]) -> bool {
+    let Some(first) = memchr2(b'i', b'!', xml) else {
+        return false;
+    };
+    let tail = &xml[first.saturating_sub(1)..];
+    memmem::find(tail, b"<is").is_some()
+        || memmem::find(tail, b":is").is_some()
+        || memmem::find(tail, b"<!").is_some()
+}
+
+// Keep the last '<' and any namespace prefix across a window boundary.
+fn split_tag_len(xml: &[u8]) -> usize {
+    xml.len() - memrchr(b'<', xml).unwrap_or(0)
 }
 
 // Lossy decoding also handles a character split by the byte cap.
@@ -148,6 +169,7 @@ fn decode(xml: &[u8]) -> Cow<'_, str> {
 
 // Look for <is or <prefix:is in the original bytes. A shared-only worksheet
 // needs no decoding, and references between plain cells need no tag parsing.
+#[inline(always)]
 fn next_inline_tag(xml: &[u8]) -> Option<usize> {
     for pos in memchr2_iter(b'i', b'!', xml) {
         if pos == 0 {
@@ -216,6 +238,7 @@ fn append_plain_text<'a>(tag: &'a [u8], out: &mut String) -> Option<&'a [u8]> {
 
 // Consume adjacent simple runs. Leave the first unfamiliar tag intact so
 // the general parser can resume inside the same cell, even mid-formatting.
+#[inline(always)]
 fn append_inline_runs<'a>(tag: &'a [u8], inline: &mut bool, out: &mut String) -> Option<&'a [u8]> {
     let mut rest = tag;
     if let Some(tail) = tag.strip_prefix(b"<is>") {
@@ -237,13 +260,28 @@ fn append_inline_runs<'a>(tag: &'a [u8], inline: &mut bool, out: &mut String) ->
     }
 }
 
+// Only restart outside an inline cell so run, text and phonetic state
+// stay together. The final buffer keeps all output, even at a byte cap.
+enum WorksheetTail<'a> {
+    BetweenCells(&'a [u8]),
+    Incomplete { bytes: usize, written: usize },
+}
+
 // An inline cell stores text in <is><t> or in several <is><r><t> runs.
 // <v> may be a shared-string index, a number or a cached formula result.
 // Keep only text runs and allow an XML namespace prefix on every element.
-fn append_worksheet(mut xml: &[u8], out: &mut String) {
+fn append_worksheet(xml: &[u8], out: &mut String) {
+    parse_worksheet::<false>(xml, out);
+}
+
+fn parse_worksheet<'a, const PARTIAL: bool>(
+    mut xml: &'a [u8],
+    out: &mut String,
+) -> WorksheetTail<'a> {
     let mut inline = false;
     let mut text = false;
     let mut phonetic = false;
+    let mut pending = WorksheetTail::BetweenCells(xml);
     while let Some(start) = if inline {
         memchr(b'<', xml)
     } else {
@@ -257,6 +295,12 @@ fn append_worksheet(mut xml: &[u8], out: &mut String) {
                 xml = tail;
                 continue;
             }
+            if PARTIAL {
+                pending = WorksheetTail::Incomplete {
+                    bytes: tag.len(),
+                    written: out.len(),
+                };
+            }
         }
         if text {
             append_markup(&decode(before), out);
@@ -269,14 +313,14 @@ fn append_worksheet(mut xml: &[u8], out: &mut String) {
         let tag = &tag[1..];
         if let Some(comment) = tag.strip_prefix(b"!--") {
             let Some(end) = memmem::find(comment, b"-->") else {
-                break;
+                return pending;
             };
             xml = &comment[end + 3..];
             continue;
         }
         if let Some(data) = tag.strip_prefix(b"![CDATA[") {
             let Some(end) = memmem::find(data, b"]]>") else {
-                break;
+                return pending;
             };
             if text {
                 out.push_str(&decode(&data[..end]));
@@ -285,7 +329,7 @@ fn append_worksheet(mut xml: &[u8], out: &mut String) {
             continue;
         }
         let Some(end) = memchr(b'>', tag) else {
-            break;
+            return pending;
         };
         xml = &tag[end + 1..];
         let tag = &tag[..end];
@@ -308,6 +352,42 @@ fn append_worksheet(mut xml: &[u8], out: &mut String) {
             b"rPh" if inline => phonetic = open,
             b"t" if inline => text = open && !phonetic,
             _ => {}
+        }
+    }
+    if inline {
+        pending
+    } else {
+        WorksheetTail::BetweenCells(xml)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_cells_are_emitted_once_across_window_boundaries() {
+        let head = b"<is><t>header</t></is>";
+        let cell = concat!(
+            "<x:is><r><t>年</t></r><rPh><t>hidden</t></rPh>",
+            "<t>報 &amp; <!--ignore--><![CDATA[Q1]]></t></x:is>",
+        )
+        .as_bytes();
+        let rows = b"<row><c><v>42</v></c></row>".repeat(SHEET_WINDOW / 10);
+        for split in 0..=cell.len() {
+            let mut data = head.to_vec();
+            data.resize(SHEET_WINDOW - split - 6, b' ');
+            data.extend_from_slice(b"<row/>");
+            data.extend_from_slice(cell);
+            data.extend_from_slice(&rows);
+            data.extend_from_slice(b"<is><t>end</t></is>");
+
+            let mut out = String::from("previous");
+            let mut tail = Vec::new();
+            read_large_worksheet(&data[..], &mut tail, &mut out).unwrap();
+            assert!(tail.len() < SHEET_WINDOW, "split at {split}");
+            append_worksheet(&tail, &mut out);
+            assert_eq!(out, "previous header 年報 & Q1 end", "split at {split}");
         }
     }
 }

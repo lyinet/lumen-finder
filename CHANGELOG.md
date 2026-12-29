@@ -24,9 +24,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 文件中反覆出現帶有三個組合標記的拉丁字母時，Lumen 能更快擷取內文。處理混有符號和多種空白的韓文筆記時，效率也有所提升。達到 12 萬字元上限時，Lumen 會先處理末尾字母的所有組合標記，再截斷內文。
 
 - **Large Excel worksheets / 大型 Excel 工作表 / 大型 Excel 工作表**
-  **EN** Lumen uses less memory when long stretches of shared references, numbers or formulas precede the first inline text. Search still finds text near the end of the sheet within the existing read limit.
-  **简** 如果大型工作表开头有大量共享字符串引用、数字或公式，Lumen 抽取正文时占用的内存更少。原读取上限内靠近表尾的内联文字仍可搜索。
-  **繁** 如果大型工作表開頭有大量共用字串參照、數字或公式，Lumen 擷取內文時佔用的記憶體更少。原讀取上限內靠近表尾的內嵌文字仍可搜尋。
+  **EN** Lumen now reads large Excel sheets in smaller chunks even when the first row contains inline text. This reduces memory use for sheets with a heading followed by many numbers, formulas or shared references. Text near the end remains searchable within the existing read limit.
+  **简** 即使首行含有内联文字，Lumen 也能分段读取大型 Excel 工作表。表头后有大量数字、公式或共享字符串引用时，抽取正文占用的内存更少。原读取上限内靠近表尾的文字仍可搜索。
+  **繁** 即使首列含有內嵌文字，Lumen 也能分段讀取大型 Excel 工作表。表頭後有大量數字、公式或共用字串參照時，擷取內文佔用的記憶體更少。原讀取上限內靠近表尾的文字仍可搜尋。
 
 - **Cold startup / 冷启动 / 冷啟動**
   **EN** After the synchronous SQLite integrity gate succeeds, Lumen reuses that validated connection for schema setup instead of reopening the index. Startup also skips the OCR preference query when the persisted index value already matches the settings file, while still applying a changed preference before background workers start.

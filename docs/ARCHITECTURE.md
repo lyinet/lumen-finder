@@ -225,11 +225,11 @@ watcher.
 
 **繁** 工作表讀取器遇到完整的 `<is><t>…</t></is>`，且文字中沒有 `<` 或 `&` 時，一次複製整個值。其他情況由片段解析器從原標籤開始處理。共用字串表中的 `</t></si><si><t>` 產生一個換行。標記解析器檢查註解中每個 `>` 前是否有兩個連字號。略過隱藏內容後，解析器會忽略大小寫，直接略過完整的 `</script>` 和 `</style>`，其他形式的結束標籤仍按一般規則處理。
 
-**EN** For worksheet XML larger than 256 KiB after decompression, the reader scans the opening rows in 32 KiB windows. It discards bytes before the last `<` so a split tag keeps its namespace prefix. On `<is`, `:is`, `<!`, or when less than half a window can be discarded, it buffers the remaining XML for the regular parser. Discarded bytes still count toward the 32 MiB limit for that part.
+**EN** For worksheet XML larger than 256 KiB after decompression, the reader processes 32 KiB windows. It appends complete inline cells and keeps the last possible tag prefix, including its namespace. If a cell, comment or CDATA section crosses a window boundary, the reader rolls back any text from that unfinished item and retries it with more bytes. When more than half a window must be retained, it buffers the remainder. All reads share the 32 MiB limit for that part. The regular parser handles the final bytes, including truncated input.
 
-**简** 对于解压后超过 256 KiB 的工作表 XML，读取器以 32 KiB 为窗口扫描开头的行。每次只丢弃最后一个 `<` 之前的字节，保留跨窗口标签的命名空间前缀。遇到 `<is`、`:is`、`<!` 或可丢弃的内容不足半个窗口时，读取器会缓冲余下的 XML，交给常规解析器。已丢弃的字节仍计入该部件的 32 MiB 上限。
+**简** 解压后超过 256 KiB 的工作表 XML 按 32 KiB 分窗读取。读取器写入完整内联单元格的文字，并保留末尾可能跨窗的标签及其命名空间前缀。单元格、注释或 CDATA 段跨窗时，读取器撤回该未完成项已经写入的文字，补齐数据后从该项起点重新解析。需要保留的内容超过半窗时，读取器改为缓冲余下内容。所有读取共用该部件的 32 MiB 上限，末段及截断内容由常规解析器处理。
 
-**繁** 對於解壓縮後超過 256 KiB 的工作表 XML，讀取器以 32 KiB 為視窗掃描開頭的列。每次只捨棄最後一個 `<` 之前的位元組，保留跨視窗標籤的命名空間前綴。遇到 `<is`、`:is`、`<!` 或可捨棄的內容不足半個視窗時，讀取器會緩衝剩餘的 XML，交給一般解析器。已捨棄的位元組仍計入該部件的 32 MiB 上限。
+**繁** 解壓縮後超過 256 KiB 的工作表 XML 以 32 KiB 為視窗分段讀取。讀取器寫入完整內嵌文字儲存格的內容，並保留末尾可能跨視窗的標籤及其命名空間前綴。儲存格、註解或 CDATA 區段跨視窗時，讀取器撤回該未完成項目已寫入的文字，補齊資料後從該項目的起點重新解析。需要保留的內容超過半個視窗時，讀取器改為緩衝剩餘內容。所有讀取共用該部件的 32 MiB 上限，末段及截斷內容由一般解析器處理。
 
 ## External drives (v0.2)
 

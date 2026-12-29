@@ -693,6 +693,31 @@ fn worksheet_keeps_split_inline_tags_and_ignores_split_decoys() {
 }
 
 #[test]
+fn worksheet_keeps_early_text_when_a_long_comment_spans_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("header.xlsx");
+    let rows = "<row><c><v>42</v></c></row>".repeat(10_000);
+    let comment = "<is><t>hidden</t></is>".repeat(3000);
+    let sheet = format!(
+        "<worksheet><is><t>Header</t></is>{rows}<!--{comment}-->\
+         <is><r><t>年</t></r><r><t>報</t></r></is><is><t>unfinished"
+    );
+    fs::write(
+        &path,
+        archive(&[
+            ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+            ("xl/worksheets/sheet1.xml", &sheet),
+            ("xl/worksheets/sheet2.xml", "<is><t>next</t></is>"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("Budget Header 年報 next")
+    );
+}
+
+#[test]
 fn worksheet_resumes_after_rich_cells_and_ignores_embedded_markers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.xlsx");
@@ -849,11 +874,29 @@ fn package_throughput() {
     }
     formulas
         .push_str("<row><c t='inlineStr'><is><t>年報</t></is></c></row></sheetData></worksheet>");
-    let formulas = archive(&[
+    let late = archive(&[
         ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
         ("xl/worksheets/sheet1.xml", &formulas),
     ]);
-    measure(dir.path(), "formulas", "xlsx", 4, &formulas, "Budget 年報");
+    measure(dir.path(), "formulas", "xlsx", 4, &late, "Budget 年報");
+
+    // An inline heading should not force buffering the formula rows.
+    formulas.insert_str(
+        "<worksheet><sheetData>".len(),
+        "<row><c t='inlineStr'><is><t>Sales</t></is></c></row>",
+    );
+    let headed = archive(&[
+        ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+        ("xl/worksheets/sheet1.xml", &formulas),
+    ]);
+    measure(
+        dir.path(),
+        "headed",
+        "xlsx",
+        4,
+        &headed,
+        "Budget Sales 年報",
+    );
 }
 
 #[test]
