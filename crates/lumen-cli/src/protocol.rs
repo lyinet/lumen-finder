@@ -56,7 +56,13 @@ fn write_escapes(
     while mask != 0 {
         let pos = base + mask.trailing_zeros() as usize;
         if pos != start {
-            out.extend_from_slice(&bytes[start..pos]);
+            // Quoted fields often leave a single byte (e.g. the comma in
+            // "a","b") between escapes. Avoid a variable-length copy for it.
+            if pos - start == 1 {
+                out.push(bytes[start]);
+            } else {
+                out.extend_from_slice(&bytes[start..pos]);
+            }
         }
         write_escape(out, bytes[pos])?;
         start = pos + 1;
@@ -72,10 +78,19 @@ fn write_fragment(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
     let bytes = text.as_bytes();
     let mut start = 0;
     let (blocks, tail) = bytes.as_chunks::<BLOCK_BYTES>();
-    for (i, block) in blocks.iter().enumerate() {
+    // Pack two 16-byte masks into one u32. A run can cross the midpoint,
+    // and the low bits still describe the earliest bytes in the input.
+    let (pairs, last) = blocks.as_chunks::<2>();
+    for (i, [left, right]) in pairs.iter().enumerate() {
+        let mask = escape_mask(left) | (escape_mask(right) << BLOCK_BYTES);
+        if mask != 0 {
+            start = write_escapes(out, bytes, start, i * 2 * BLOCK_BYTES, mask)?;
+        }
+    }
+    if let [block] = last {
         let mask = escape_mask(block);
         if mask != 0 {
-            start = write_escapes(out, bytes, start, i * BLOCK_BYTES, mask)?;
+            start = write_escapes(out, bytes, start, pairs.len() * 2 * BLOCK_BYTES, mask)?;
         }
     }
     if !tail.is_empty() {

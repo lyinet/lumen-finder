@@ -143,6 +143,30 @@ fn overlapping_blocks_escape_each_byte_once() {
 }
 
 #[test]
+fn single_bytes_between_escapes_survive_block_and_buffer_boundaries() {
+    let mut text = String::new();
+    for byte in 0x20..=0x7f {
+        text.push('"');
+        text.push(char::from(byte));
+        text.push('\\');
+        text.push(',');
+    }
+    for offset in 0..2 * BLOCK_BYTES {
+        let snippet = format!("{}简\n{text}\t繁🔎", "x".repeat(offset));
+        let mut response = keyword();
+        response.hits[1].snippet = Some(snippet.clone());
+        assert_eq!(search_line(&response).unwrap(), compact_line(&response));
+
+        let f = &response.hits[1];
+        let bytes = alfred_line(std::iter::once((f, f.snippet.as_deref())), HOME).unwrap();
+        assert_eq!(
+            document(&bytes)["items"][0]["subtitle"],
+            format!("{snippet} · ~/Work papers/簡報")
+        );
+    }
+}
+
+#[test]
 fn sparse_escapes_preserve_multibyte_text_on_both_sides() {
     // Shift two-, three- and four-byte characters through both cut points.
     // A fragment can begin in a buffer already containing part of a subtitle.
@@ -476,6 +500,29 @@ fn protocol_throughput() {
         )
         .unwrap()
     });
+
+    for (json, alfred, text) in [
+        ("quotes-json", "quotes-alfred", "x\"".repeat(300)),
+        (
+            "csv-json",
+            "csv-alfred",
+            "\"a\",\"b\",\"c\",\"報告\",\"計画\"\r\n".repeat(10),
+        ),
+        ("dense-json", "dense-alfred", "\"".repeat(400)),
+    ] {
+        for f in &mut excerpts.hits {
+            f.snippet = Some(text.clone());
+        }
+        assert_eq!(search_line(&excerpts).unwrap(), compact_line(&excerpts));
+        measure(json, || search_line(&excerpts).unwrap());
+        measure(alfred, || {
+            alfred_line(
+                excerpts.hits.iter().map(|f| (f, f.snippet.as_deref())),
+                HOME,
+            )
+            .unwrap()
+        });
+    }
 
     let mut plain = keyword();
     for f in &mut plain.hits {
