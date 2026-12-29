@@ -142,6 +142,13 @@ assert.deepEqual(await api.snapshot({ knownScope: resumed.settingsRevision }), o
 assert.deepEqual(await api.snapshot({ knownScope: resumed.settingsRevision + 1 }), resumed)
 assert.deepEqual(await api.snapshot({ knownSettings: resumed.settingsRevision + 1 }), resumed)
 assert.deepEqual(await api.snapshot({ knownSettings: resumed.settingsRevision }), { ...resumed, config: null })
+assert.deepEqual(await api.snapshot({ since: resumed.settingsRevision }), { ...resumed, config: null })
+assert.deepEqual(await api.snapshot({ listsSince: resumed.settingsRevision }), onlyPreferences)
+assert.deepEqual(await api.snapshot({ since: beforePause.settingsRevision }), onlyPreferences)
+for (const since of [-1, 0.5, resumed.settingsRevision + 1]) {
+  assert.deepEqual(await api.snapshot({ since }), resumed)
+  assert.deepEqual(await api.snapshot({ listsSince: since }), resumed)
+}
 await api.setPaused(true)
 
 // A different preview tab can change a setting between local commands.
@@ -173,6 +180,12 @@ assert.equal(recoveredRevision, guarded.settingsRevision + 1)
 assert.equal(recovered.scope_needs_review, false)
 const recoveredFull = (await scopeReview.snapshot('settings', guarded.settingsRevision)).config
 assert.deepEqual((await scopeReview.snapshot({ knownScope: guarded.settingsRevision })).config, recoveredFull)
+const { excluded_paths: oldPaths, excluded_names: oldNames, ...withRoots } = recoveredFull
+assert.ok(oldPaths.length && oldNames.length)
+const rootDelta = await scopeReview.snapshot({ since: guarded.settingsRevision })
+assert.deepEqual(rootDelta.config, withRoots)
+rootDelta.config.roots.push('/Local')
+assert.deepEqual((await scopeReview.snapshot({ listsSince: guarded.settingsRevision })).config, withRoots)
 for (const [key, value] of Object.entries(recovered)) assert.deepEqual(recoveredFull[key], value)
 assert.equal(recovered.include_external, false)
 assert.equal((await scopeReview.snapshot('quick')).config.scope_needs_review, false)
@@ -186,6 +199,17 @@ for (const change of [() => scopeReview.setExcluded([]), () => scopeReview.setEx
   assert.equal(reuse.config.background_paused, false)
   for (const key of ['roots', 'excluded_paths', 'excluded_names']) assert.ok(!(key in reuse.config))
 }
+const afterLists = await scopeReview.snapshot('settings')
+const { roots: currentRoots, ...exclusions } = afterLists.config
+assert.deepEqual(exclusions.excluded_paths, [])
+assert.deepEqual(exclusions.excluded_names, ['*.tmp'])
+assert.deepEqual((await scopeReview.snapshot({ since: recoveredRevision })).config, exclusions)
+assert.deepEqual(await scopeReview.snapshot({ listsSince: guarded.settingsRevision }), afterLists)
+await scopeReview.setRoots(currentRoots)
+await scopeReview.setExcluded([])
+await scopeReview.setExcludedNames(['*.tmp'])
+const repeated = await scopeReview.snapshot({ since: afterLists.settingsRevision })
+for (const key of ['roots', 'excluded_paths', 'excluded_names']) assert.ok(!(key in repeated.config))
 
 // Invalid local values keep safe defaults or the last independent setting.
 storage.set('lumen.preview.theme', 'neon')
@@ -266,8 +290,8 @@ const { edit, refreshStatus } = new Function('api', 'state', 'receiveTasks', 'se
 function pending(known, scope) {
   const done = refreshStatus()
   const request = requests.shift()
-  const expected = known !== undefined ? { knownSettings: known }
-    : scope !== undefined ? { knownScope: scope } : mainWindow.ready ? 'settings' : undefined
+  const expected = known !== undefined ? { since: known }
+    : scope !== undefined ? { listsSince: scope } : mainWindow.ready ? 'settings' : undefined
   assert.deepEqual(request.view, expected)
   assert.equal(request.known, undefined)
   return (settingsRevision, config) => {
@@ -330,7 +354,7 @@ assert.deepEqual(mainWindow.snapshot.config.excluded_names, ['*.log'])
 assert.equal(mainWindow.snapshot.config.language, 'zh-TW')
 edit({ settingsRevision: 9, roots: ['/New'] })
 const corrected = { ...restored, roots: ['/New'], excluded_names: ['*.tmp'], scope_needs_review: true }
-await pending(undefined)(9, corrected)
+await pending(undefined, 7)(9, corrected)
 const { scope_needs_review, ...cleared } = preferences
 await pending(9)(10, { ...cleared, background_paused: true })
 assert.ok(!('scope_needs_review' in mainWindow.snapshot.config))
@@ -345,6 +369,29 @@ const repaired = { ...cleared, theme: 'dark', roots: ['/Updated'], excluded_path
 await pending(undefined, 10)(12, repaired)
 assert.equal(mainWindow.snapshot.config, repaired)
 await pending(12)(12, null)
+
+// A missed root edit and an empty exclusion list each replace only that
+// list. A later response can cover multiple changes from the same base.
+const fromTwelve = pending(12)
+const changedRoots = { ...cleared, roots: ['/Moved'] }
+await pending(12)(13, changedRoots)
+assert.equal(mainWindow.snapshot.config.excluded_paths, repaired.excluded_paths)
+assert.equal(mainWindow.snapshot.config.excluded_names, repaired.excluded_names)
+await fromTwelve(12, { ...cleared, excluded_names: ['stale'] })
+assert.equal(mainWindow.snapshot.config, changedRoots)
+assert.deepEqual(mainWindow.snapshot.config.roots, ['/Moved'])
+edit({ settingsRevision: 15, excluded_names: ['*.log'] })
+const changedLists = { ...cleared, excluded_paths: ['/Moved/Skip'], excluded_names: ['*.log'] }
+await pending(undefined, 13)(15, changedLists)
+assert.equal(mainWindow.snapshot.config.roots, changedRoots.roots)
+assert.deepEqual(mainWindow.snapshot.config.excluded_paths, ['/Moved/Skip'])
+await pending(15)(16, { ...cleared, excluded_names: [] })
+assert.deepEqual(mainWindow.snapshot.config.excluded_names, [])
+assert.equal(mainWindow.snapshot.config.excluded_paths, changedLists.excluded_paths)
+edit({ roots: ['/Unversioned'] })
+await pending(undefined)(16, { ...changedLists, roots: ['/Moved'], excluded_names: [] })
+assert.deepEqual(mainWindow.snapshot.config.roots, ['/Moved'])
+await pending(16)(16, null)
 
 assert.match(appSource, /pathList\(T\.set_roots,[\s\S]*true\)/)
 assert.match(appSource, /set_skip_invalid/)
@@ -378,10 +425,14 @@ await native.snapshot('quick')
 await native.snapshot('settings', 0)
 await native.snapshot({ knownScope: 0 })
 await native.snapshot({ knownSettings: 2 })
+await native.snapshot({ since: 0 })
+await native.snapshot({ listsSince: 3 })
 assert.deepEqual(calls, [
   ['snapshot', {}], ['snapshot', { view: 'settings' }], ['snapshot', { view: 'quick' }],
   ['snapshot', { view: 'settings', knownSettings: 0 }],
   ['snapshot', { view: { knownScope: 0 } }],
   ['snapshot', { view: { knownSettings: 2 } }],
+  ['snapshot', { view: { since: 0 } }],
+  ['snapshot', { view: { listsSince: 3 } }],
 ])
 console.log('Settings snapshots, persistence, corruption fallback, immediate events, update states and check/install boundary OK')

@@ -1506,13 +1506,15 @@ function setSnapshotConfig({ settingsRevision, ...patch }) {
   if (versioned && settingsRevision <= snap.settingsRevision) return
   settingsEdits++
   snap.config = { ...snap.config, ...patch }
-  const known = settingsView?.knownSettings
+  const known = settingsView?.since
   if (versioned && known !== undefined && settingsRevision === known + 1) {
-    settingsView = { knownSettings: settingsRevision }
-  } else if ('roots' in patch || 'excluded_paths' in patch || 'excluded_names' in patch) {
+    settingsView = { since: settingsRevision }
+  } else if (!versioned && ('roots' in patch || 'excluded_paths' in patch || 'excluded_names' in patch)) {
     settingsView = undefined
   } else if (known !== undefined) {
-    settingsView = { knownScope: known }
+    // A versioned list edit is covered by the server's change history, even
+    // across a gap. An unversioned list edit above has no such guarantee.
+    settingsView = { listsSince: known }
   }
   if (versioned) snap.settingsRevision = settingsRevision
 }
@@ -1537,13 +1539,14 @@ async function refreshSnapshot() {
     s.config = current.config
     s.settingsRevision = current.settingsRevision
   } else {
-    if (previous && !('roots' in s.config)) {
-      // Only the three lists survive. An omitted false scope_needs_review
-      // must clear an old warning just like a complete settings reply.
-      const { roots, excluded_paths, excluded_names } = previous.config
-      Object.assign(s.config, { roots, excluded_paths, excluded_names })
+    if (previous) {
+      // An empty array clears a list. Only omitted lists survive, never
+      // omitted preferences such as a cleared scope_needs_review warning.
+      s.config.roots ??= previous.config.roots
+      s.config.excluded_paths ??= previous.config.excluded_paths
+      s.config.excluded_names ??= previous.config.excluded_names
     }
-    settingsView = Number.isSafeInteger(s.settingsRevision) ? { knownSettings: s.settingsRevision } : undefined
+    settingsView = Number.isSafeInteger(s.settingsRevision) && s.settingsRevision >= 0 ? { since: s.settingsRevision } : undefined
   }
   snapshotApplied = request
   state.snapshot = s; state.home = s.home

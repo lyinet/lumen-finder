@@ -180,6 +180,85 @@ fn preferences_reuse_only_confirmed_scope_lists() {
 }
 
 #[test]
+fn list_deltas_follow_successful_changes_and_keep_the_requested_version() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(2));
+    let read = |r: &RunningConfig, view| {
+        let (config, revision) = r.snapshot(Some(serde_json::from_value(view).unwrap()), None);
+        assert_eq!(revision, Some(r.revision));
+        config
+    };
+    let expected = |r: &RunningConfig, omit: &[&str]| {
+        let mut fields = to_value(uncached_settings(r)).unwrap();
+        for key in omit {
+            fields.as_object_mut().unwrap().remove(*key);
+        }
+        fields
+    };
+    let lists = ["roots", "excluded_paths", "excluded_names"];
+    assert!(read(&running, json!({"since": 0})).is_none());
+    assert_eq!(
+        to_value(read(&running, json!({"listsSince": 0}))).unwrap(),
+        expected(&running, &lists)
+    );
+
+    // A spelling-only path change is visible, an identical list in the
+    // same command is not. Serialize after a later edit and a rollback.
+    let edit = SettingsEdit {
+        roots: Some(vec!["/Documents//example".into()]),
+        excluded_names: Some(running.excluded_names.clone()),
+        ..Default::default()
+    };
+    let undo = running.apply(&path, edit).unwrap();
+    let pending = read(&running, json!({"since": 0}));
+    let original = expected(&running, &lists[1..]);
+    assert_eq!(original["roots"], json!(["/Documents//example"]));
+    assert!(running.scope.get().is_none());
+    let clear = || SettingsEdit {
+        excluded_paths: Some(vec![]),
+        ..Default::default()
+    };
+    assert!(running.apply(&path.join("invalid"), clear()).is_err());
+    assert_eq!(
+        to_value(read(&running, json!({"since": 0}))).unwrap(),
+        original
+    );
+    running.apply(&path, clear()).unwrap();
+    for (view, omitted) in [
+        (json!({"listsSince": 0}), &["excluded_names"][..]),
+        (json!({"since": 1}), &["roots", "excluded_names"][..]),
+        (json!({"listsSince": 2}), &lists[..]),
+    ] {
+        assert_eq!(
+            to_value(read(&running, view)).unwrap(),
+            expected(&running, omitted)
+        );
+    }
+    assert!(running.scope.get().is_none());
+    running.apply(&path, undo).unwrap();
+    assert_eq!(to_value(pending).unwrap(), original);
+    assert_eq!(
+        to_value(read(&running, json!({"since": 2}))).unwrap(),
+        expected(&running, &lists[1..])
+    );
+    assert!(read(&running, json!({"since": 3})).is_none());
+    for view in [
+        json!({"since": 4}),
+        json!({"listsSince": 4}),
+        json!({"knownSettings": 2}),
+        json!({"knownScope": 2}),
+    ] {
+        assert_eq!(
+            to_value(read(&running, view)).unwrap(),
+            expected(&running, &[])
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn command_patches_only_include_fields_touched_by_the_edit() {
     let dir = test_dir();
     let path = dir.join("config.json");

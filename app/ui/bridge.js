@@ -210,13 +210,18 @@ function mockBridge() {
   for (const key of Object.keys(opts)) {
     try { restore(key, localStorage.getItem(storageKey(key))) } catch {}
   }
-  let settingsRevision = 0, scopeRevision = 0
+  let settingsRevision = 0
+  const scopeRevisions = { roots: 0, excluded_paths: 0, excluded_names: 0 }
   function save(values) {
     settingsRevision++
-    if ('roots' in values || 'excluded_paths' in values || 'excluded_names' in values) scopeRevision = settingsRevision
     for (const [key, value] of Object.entries(values)) {
       if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey(key), Array.isArray(value) ? JSON.stringify(value) : String(value))
-      opts[key] = Array.isArray(value) ? [...value] : value
+      if (Array.isArray(value)) {
+        const old = opts[key]
+        if (value.length === old.length && value.every((v, i) => v === old[i])) continue
+        scopeRevisions[key] = settingsRevision
+        opts[key] = [...value]
+      } else opts[key] = value
     }
     // Capture the revision before any event handler can save another edit.
     return { ...values, settingsRevision }
@@ -277,13 +282,20 @@ function mockBridge() {
       const { language, theme, scope_needs_review, content_search, semantic } = opts
       return { language, theme, scope_needs_review, content_search, semantic }
     }
-    const revision = view === 'settings' ? knownSettings : view?.knownSettings
+    const revision = view === 'settings' ? knownSettings : view?.since ?? view?.knownSettings
     if (revision === settingsRevision) return null
-    const knownScope = view?.knownScope ?? view?.knownSettings
+    const since = view?.listsSince ?? view?.since
+    const knownScope = since ?? view?.knownScope ?? view?.knownSettings
     const config = { min_size: 1, include_hidden: false, ...opts, background_paused: paused }
-    if (Number.isSafeInteger(knownScope) && knownScope >= scopeRevision && knownScope <= settingsRevision) {
-      const { roots, excluded_paths, excluded_names, ...preferences } = config
-      return preferences
+    if (Number.isSafeInteger(knownScope) && knownScope >= 0 && knownScope <= settingsRevision) {
+      const r = scopeRevisions
+      if (since !== undefined || knownScope >= Math.max(r.roots, r.excluded_paths, r.excluded_names)) {
+        const { roots, excluded_paths, excluded_names, ...preferences } = config
+        if (knownScope < r.roots) preferences.roots = [...roots]
+        if (knownScope < r.excluded_paths) preferences.excluded_paths = [...excluded_paths]
+        if (knownScope < r.excluded_names) preferences.excluded_names = [...excluded_names]
+        return preferences
+      }
     }
     // Only the three lists of strings need independent copies in a settings reply.
     config.roots = [...opts.roots]

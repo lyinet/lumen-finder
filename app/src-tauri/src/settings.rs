@@ -16,10 +16,23 @@ pub(crate) struct RunningConfig {
     // until a write overlaps an outstanding reply.
     config: Arc<Config>,
     revision: u64,
-    // Last settings revision that invalidated the three scope lists.
-    scope_revision: u64,
+    scope_revisions: ScopeRevisions,
     scope: OnceLock<Arc<Scope>>,
     saved: Option<PreparedConfig>,
+}
+
+// A single client revision suffices, even if it missed several different edits.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct ScopeRevisions {
+    roots: u64,
+    excluded_paths: u64,
+    excluded_names: u64,
+}
+
+impl ScopeRevisions {
+    fn latest(self) -> u64 {
+        self.roots.max(self.excluded_paths).max(self.excluded_names)
+    }
 }
 
 impl std::ops::Deref for RunningConfig {
@@ -82,7 +95,7 @@ impl RunningConfig {
         Self {
             config: Arc::new(config),
             revision: 0,
-            scope_revision: 0,
+            scope_revisions: ScopeRevisions::default(),
             scope: OnceLock::new(),
             saved: None,
         }
@@ -184,19 +197,18 @@ impl RunningConfig {
         path: &Path,
         mut edit: SettingsEdit,
     ) -> Result<SettingsEdit, String> {
-        let changed = edit.swap(&mut self.config);
+        // Publish the list revisions only after the write succeeds.
+        let next = self.revision + 1;
+        let mut scope = self.scope_revisions;
+        let changed = edit.swap(&mut self.config, &mut scope, next);
         if let Err(error) = self.persist(path, changed) {
-            edit.swap(&mut self.config);
+            edit.swap(&mut self.config, &mut scope, next);
             return Err(error);
         }
-        self.revision += 1;
-        if changed
-            && (edit.roots.is_some()
-                || edit.excluded_paths.is_some()
-                || edit.excluded_names.is_some())
-        {
+        self.revision = next;
+        if scope != self.scope_revisions {
             self.scope.take();
-            self.scope_revision = self.revision;
+            self.scope_revisions = scope;
         }
         Ok(edit)
     }
@@ -226,33 +238,41 @@ impl RunningConfig {
         view: Option<SnapshotView>,
         known_settings: Option<u64>,
     ) -> (Option<SnapshotConfig>, Option<u64>) {
+        use SnapshotView::*;
+        let revision = Some(self.revision);
         match view {
+            Some(Since(r) | KnownSettings(r)) if r == self.revision => (None, revision),
+            Some(Settings) if known_settings == revision => (None, revision),
             None => (
                 Some(SnapshotConfig::Full(Arc::clone(&self.config))),
-                Some(self.revision),
+                revision,
             ),
-            Some(SnapshotView::Quick) => (
+            Some(Quick) => (
                 Some(SnapshotConfig::Quick(QuickSettings::from(
                     self.config.as_ref(),
                 ))),
                 None,
             ),
-            Some(view) => {
-                let config = match view {
-                    // A plain "settings" caller expects all fields on a miss.
-                    SnapshotView::Settings if known_settings == Some(self.revision) => None,
-                    SnapshotView::KnownSettings(r) if r == self.revision => None,
-                    SnapshotView::KnownSettings(r) | SnapshotView::KnownScope(r)
-                        if (self.scope_revision..=self.revision).contains(&r) =>
-                    {
-                        Some(SnapshotConfig::Preferences(Preferences::from(
-                            self.config.as_ref(),
-                        )))
-                    }
-                    _ => Some(SnapshotConfig::Settings(self.settings())),
-                };
-                (config, Some(self.revision))
+            Some(Since(r) | ListsSince(r) | KnownSettings(r) | KnownScope(r))
+                if (self.scope_revisions.latest()..=self.revision).contains(&r) =>
+            {
+                (
+                    Some(SnapshotConfig::Preferences(Preferences::from(
+                        self.config.as_ref(),
+                    ))),
+                    revision,
+                )
             }
+            // Older clients can only reattach all three lists together.
+            Some(Since(r) | ListsSince(r)) if r < self.revision => (
+                Some(SnapshotConfig::Delta(SettingsDelta {
+                    config: Arc::clone(&self.config),
+                    revisions: self.scope_revisions,
+                    since: r,
+                })),
+                revision,
+            ),
+            _ => (Some(SnapshotConfig::Settings(self.settings())), revision),
         }
     }
 }
@@ -280,7 +300,7 @@ pub(crate) struct SettingsEdit {
 }
 
 impl SettingsEdit {
-    fn swap(&mut self, config: &mut Arc<Config>) -> bool {
+    fn swap(&mut self, config: &mut Arc<Config>, scope: &mut ScopeRevisions, next: u64) -> bool {
         // Path equality can ignore repeated separators and "." components.
         // The persisted strings and the window's reply must agree exactly.
         fn same_paths(a: &[PathBuf], b: &[PathBuf]) -> bool {
@@ -296,19 +316,20 @@ impl SettingsEdit {
             ($field:ident) => {
                 exchange!($field, PartialEq::eq)
             };
-            ($field:ident, $same:path) => {
+            ($field:ident, $same:path $(, $lists:ident)?) => {
                 if let Some(value) = &mut self.$field {
                     if !$same(value, &config.$field) {
                         std::mem::swap(value, &mut Arc::make_mut(config).$field);
+                        $($lists.$field = next;)?
                         changed = true;
                     }
                 }
             };
         }
-        exchange!(roots, same_paths);
+        exchange!(roots, same_paths, scope);
         exchange!(scope_needs_review);
-        exchange!(excluded_paths, same_paths);
-        exchange!(excluded_names);
+        exchange!(excluded_paths, same_paths, scope);
+        exchange!(excluded_names, PartialEq::eq, scope);
         exchange!(hotkey);
         exchange!(content_search);
         exchange!(include_external);
@@ -418,6 +439,10 @@ pub(crate) enum SnapshotView {
     KnownSettings(u64),
     // After a missed edit, even an exact match must refresh preferences.
     KnownScope(u64),
+    // These callers can reattach each missing list independently. ListsSince
+    // makes no claim about preferences, even on an exact revision match.
+    Since(u64),
+    ListsSince(u64),
 }
 
 #[derive(Serialize)]
@@ -426,7 +451,42 @@ pub(crate) enum SnapshotConfig {
     Full(#[serde(serialize_with = "Config::serialize")] Arc<Config>),
     Quick(QuickSettings),
     Preferences(Preferences),
+    Delta(SettingsDelta),
     Settings(Settings),
+}
+
+// Hold one immutable version while serializing outside the lock. A missed
+// folder edit shouldn't build a cached copy of either exclusion list.
+pub(crate) struct SettingsDelta {
+    config: Arc<Config>,
+    revisions: ScopeRevisions,
+    since: u64,
+}
+
+impl Serialize for SettingsDelta {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Delta<'a> {
+            #[serde(flatten)]
+            preferences: Preferences,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            roots: Option<&'a [PathBuf]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            excluded_paths: Option<&'a [PathBuf]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            excluded_names: Option<&'a [String]>,
+        }
+
+        let c = self.config.as_ref();
+        let r = self.revisions;
+        Delta {
+            preferences: Preferences::from(c),
+            roots: (r.roots > self.since).then_some(&c.roots),
+            excluded_paths: (r.excluded_paths > self.since).then_some(&c.excluded_paths),
+            excluded_names: (r.excluded_names > self.since).then_some(&c.excluded_names),
+        }
+        .serialize(serializer)
+    }
 }
 
 // Language and theme are needed at startup. The other three fields drive
