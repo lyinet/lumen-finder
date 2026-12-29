@@ -4,6 +4,7 @@
 use super::{CollectionSummary, FileRecord, Index, Parsed, SearchRequest, SearchResponse, Sort};
 use anyhow::Result;
 use rusqlite::Connection;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
@@ -17,8 +18,10 @@ const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RANKED: usize = 1024;
 pub(super) const MAIN_PAGE: usize = 80;
-// Leave half the budget for the records loaded by "See all".
-pub(super) const PANEL_ROWS: usize = MAX_ROW_BYTES / 2 / std::mem::size_of::<super::Candidate>();
+// Leave half the budget for the records loaded by "See all". Only the
+// unsorted tail still needs comparison keys.
+pub(super) const PANEL_ROWS: usize =
+    MAIN_PAGE + (MAX_ROW_BYTES / 2 - MAIN_PAGE * size_of::<i64>()) / size_of::<PanelRow>();
 
 // A mount can change without an index write. Share its status across the
 // cached prefix and newly read suffix, then discard it with this request.
@@ -95,22 +98,72 @@ impl Key {
     }
 }
 
+// Same ordering as (RankKey::Relevance, id). Keep timestamps and IDs at
+// full width, and narrow the counters only when every value fits.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PanelRow {
+    title: (u8, u16, Reverse<u16>),
+    opened: Reverse<u16>,
+    last: Reverse<i64>,
+    mtime: Reverse<i64>,
+    id: i64,
+}
+
+impl PanelRow {
+    fn compact((key, id): &super::Candidate) -> Option<Self> {
+        let super::RankKey::Relevance((tier, sum, Reverse(parts)), opened, last, mtime) = key
+        else {
+            return None;
+        };
+        Some(Self {
+            title: (
+                *tier,
+                (*sum).try_into().ok()?,
+                Reverse((*parts).try_into().ok()?),
+            ),
+            opened: Reverse(opened.0.try_into().ok()?),
+            last: *last,
+            mtime: *mtime,
+            id: *id,
+        })
+    }
+}
+
 // A window starts at the owning page's offset and requires the exact key.
 // Only a complete ordering can answer tighter filters and recount facets.
 pub(super) enum Ranking {
     None,
     Window(Box<[i64]>),
-    // Exact-key relevance window, sorted through MAIN_PAGE. Relevance
-    // keys own no strings, so the slice accounts for all retained bytes.
-    Pending(Box<[super::Candidate]>),
+    Pending {
+        prefix: Box<[i64]>,
+        tail: Box<[PanelRow]>,
+    },
     Complete(Box<[RankedRow]>),
 }
 
 impl Ranking {
+    pub(super) fn panel(prefix: Vec<i64>, tail: &mut [super::Candidate]) -> Self {
+        if let Some(tail) = tail.iter().map(PanelRow::compact).collect() {
+            return Self::Pending {
+                prefix: prefix.into_boxed_slice(),
+                tail,
+            };
+        }
+        // An unusually large open count still has to sort exactly.
+        tail.sort_unstable();
+        Self::Window(prefix.into_iter().chain(tail.iter().map(|r| r.1)).collect())
+    }
+
     fn finish_panel(&mut self) {
-        if let Self::Pending(rows) = self {
-            rows[MAIN_PAGE..].sort_unstable();
-            *self = Self::Window(rows.iter().map(|&(_, id)| id).collect());
+        if let Self::Pending { prefix, tail } = self {
+            tail.sort_unstable();
+            *self = Self::Window(
+                prefix
+                    .iter()
+                    .copied()
+                    .chain(tail.iter().map(|r| r.id))
+                    .collect(),
+            );
         }
     }
 
@@ -118,7 +171,7 @@ impl Ranking {
     // A range ranking must remain complete to answer narrower filters.
     fn fit(mut self, budget: usize, loaded: usize) -> Self {
         // Long paths or snippets may leave room only for the sorted IDs.
-        if matches!(self, Self::Pending(_)) && self.bytes() > budget {
+        if matches!(self, Self::Pending { .. }) && self.bytes() > budget {
             self.finish_panel();
         }
         if self.bytes() <= budget {
@@ -139,7 +192,9 @@ impl Ranking {
         match self {
             Self::None => 0,
             Self::Window(ids) => std::mem::size_of_val(&**ids),
-            Self::Pending(rows) => std::mem::size_of_val(&**rows),
+            Self::Pending { prefix, tail } => {
+                std::mem::size_of_val(&**prefix) + std::mem::size_of_val(&**tail)
+            }
             Self::Complete(rows) => std::mem::size_of_val(&**rows),
         }
     }
@@ -318,11 +373,13 @@ impl SearchCache {
                     let ids = ids.get(range()?)?;
                     self.select_exact(page, offset, ids.iter().copied())
                 }
-                Ranking::Pending(rows) if page.key == *key => {
+                Ranking::Pending { prefix, tail } if page.key == *key => {
                     let range = range()?;
-                    let slice = rows.get(range.clone())?;
-                    if range.end <= MAIN_PAGE {
-                        self.select_exact(page, offset, slice.iter().map(|&(_, id)| id))
+                    if range.end > prefix.len() + tail.len() {
+                        return None;
+                    }
+                    if range.end <= prefix.len() {
+                        self.select_exact(page, offset, prefix[range].iter().copied())
                     } else {
                         self.pages[i].ranked.finish_panel();
                         let page = &self.pages[i];
@@ -641,13 +698,18 @@ mod tests {
     }
 
     fn ranked_index(dir: &std::path::Path) -> Index {
+        ranked_index_with_rows(dir, 1024)
+    }
+
+    fn ranked_index_with_rows(dir: &std::path::Path, count: usize) -> Index {
         let index = Index::open(dir.join("rank.db")).unwrap();
         index
             .conn()
-            .execute_batch(
-                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1024)
+            .execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1)
              INSERT INTO files(path,name,parent,name_py,ext,kind,size,mtime,ctime,cloud,seen_gen,first_gen,changed_gen)
              SELECT '/report'||i,'report'||i,'/','','',0,i,i,0,0,1,1,1 FROM n;",
+                [count as i64],
             )
             .unwrap();
         index
@@ -849,7 +911,9 @@ mod tests {
     #[test]
     fn panel_ids_cover_scrolling_after_expansion_but_cannot_refine() {
         let dir = tempfile::tempdir().unwrap();
-        let index = ranked_index(dir.path());
+        let count = PANEL_ROWS + 1;
+        let index = ranked_index_with_rows(dir.path(), count);
+        let expected: Vec<_> = (1..=count as i64).rev().collect();
         let mut req = SearchRequest {
             query: "report".into(),
             limit: 8,
@@ -860,19 +924,20 @@ mod tests {
             sort: Sort::Relevance,
             content: index.content_search_enabled(),
         };
-        assert_eq!(index.search(&req).unwrap().total, MAX_RANKED as i64);
+        assert_eq!(index.search(&req).unwrap().total, count as i64);
         {
             let mut cache = index.lock_search_cache();
             let version = cache.version.unwrap();
             let now = crate::index::now();
+            assert!(cache.pages[0].ranked.bytes() <= MAX_ROW_BYTES / 2);
             let expanded = cache.select(version, &key, 0, 80, now).unwrap();
             assert_eq!(expanded.prefix, cache.pages[0].response.hits);
-            assert_eq!(expanded.missing, (945..=1016).rev().collect::<Vec<_>>());
+            assert_eq!(expanded.missing, expected[8..80]);
             assert!(cache
                 .select(version, &key, PANEL_ROWS - MAIN_PAGE + 1, MAIN_PAGE, now)
                 .is_none());
             assert!(
-                matches!(&cache.pages[0].ranked, Ranking::Pending(rows) if rows.len() == PANEL_ROWS)
+                matches!(&cache.pages[0].ranked, Ranking::Pending { prefix, tail } if prefix.len() + tail.len() == PANEL_ROWS)
             );
         }
         req.limit = MAIN_PAGE;
@@ -881,10 +946,10 @@ mod tests {
             let mut cache = index.lock_search_cache();
             let version = cache.version.unwrap();
             let now = crate::index::now();
-            assert!(matches!(&cache.pages[0].ranked, Ranking::Pending(_)));
+            assert!(matches!(&cache.pages[0].ranked, Ranking::Pending { .. }));
             let overlap = cache.select(version, &key, 8, MAIN_PAGE, now).unwrap();
             assert_eq!(overlap.prefix, cache.pages[0].response.hits[8..]);
-            assert_eq!(overlap.missing, (937..=944).rev().collect::<Vec<_>>());
+            assert_eq!(overlap.missing, expected[80..88]);
             assert!(
                 matches!(&cache.pages[0].ranked, Ranking::Window(ids) if ids.len() == PANEL_ROWS)
             );
@@ -892,13 +957,64 @@ mod tests {
                 .select(version, &key, MAIN_PAGE, MAIN_PAGE, now)
                 .unwrap();
             assert!(next.prefix.is_empty());
-            assert_eq!(next.missing, (865..=944).rev().collect::<Vec<_>>());
+            assert_eq!(next.missing, expected[80..160]);
+            // A seventh full page used to trigger a second ranking pass.
+            let seventh = cache.select(version, &key, 480, 80, now).unwrap();
+            assert_eq!(seventh.missing, expected[480..560]);
+            let last = cache
+                .select(version, &key, PANEL_ROWS - MAIN_PAGE, MAIN_PAGE, now)
+                .unwrap();
+            assert_eq!(last.missing, expected[PANEL_ROWS - MAIN_PAGE..PANEL_ROWS]);
             // The panel retained only IDs, not a complete range ranking.
             let narrower = Key {
                 parsed: super::super::parse("report >=1"),
                 ..key
             };
             assert!(cache.select(version, &narrower, 0, 8, now).is_none());
+        }
+    }
+
+    #[test]
+    fn compact_panel_keys_preserve_order_or_sort_at_full_width() {
+        use super::super::RankKey::Relevance;
+        let max = u16::MAX as usize;
+        let row = |sum, parts, count, last, mtime, id| {
+            (
+                Relevance(
+                    (2, sum, Reverse(parts)),
+                    Reverse(count),
+                    Reverse(last),
+                    Reverse(mtime),
+                ),
+                id,
+            )
+        };
+        for (sum, parts, count, fits) in [
+            (max, max, max as i64, true),
+            (max + 1, 0, 0, false),
+            (0, max + 1, 0, false),
+            (0, 0, max as i64 + 1, false),
+            (0, 0, -1, false),
+        ] {
+            let mut tail = vec![
+                row(0, 0, 1, 7, i64::MIN, 10),
+                row(0, 0, 1, 7, i64::MAX, i64::MAX),
+                row(0, 0, 1, 7, i64::MAX, 11),
+                row(0, 0, 1, i64::MAX, 0, 12),
+                row(0, 0, 2, 0, 0, 13),
+                row(0, 1, 0, 0, 0, 14),
+                row(1, 2, 3, 4, 5, 15),
+                row(sum, parts, count, 0, 0, 16),
+            ];
+            let mut ranking = Ranking::panel(vec![1, 2], &mut tail);
+            assert_eq!(matches!(ranking, Ranking::Pending { .. }), fits);
+            ranking.finish_panel();
+            let Ranking::Window(ids) = ranking else {
+                panic!("expected exact IDs");
+            };
+            tail.sort_unstable();
+            let expected: Vec<_> = [1, 2].into_iter().chain(tail.iter().map(|r| r.1)).collect();
+            assert_eq!(&*ids, expected);
         }
     }
 
@@ -914,7 +1030,7 @@ mod tests {
             })
             .unwrap();
         let page = index.lock_search_cache().pages.pop_front().unwrap();
-        assert!(matches!(page.ranked, Ranking::Pending(_)));
+        assert!(matches!(page.ranked, Ranking::Pending { .. }));
         assert!(page.ranked.bytes() <= MAX_ROW_BYTES / 2);
         let count = MAIN_PAGE + 3;
         let budget = count * std::mem::size_of::<i64>();

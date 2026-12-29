@@ -1642,7 +1642,7 @@ fn ranked(
         FileRecord::from_row,
     )?;
     let ordering = if pending {
-        cache::Ranking::Pending(rows.into_boxed_slice())
+        cache::Ranking::panel(ids, &mut rows[cache::MAIN_PAGE..])
     } else if ids.len() > limit {
         cache::Ranking::Window(ids.into_boxed_slice())
     } else {

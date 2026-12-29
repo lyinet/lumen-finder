@@ -175,7 +175,9 @@ fn broad_panel_queries_fall_back_without_losing_late_candidates() {
 #[test]
 fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
     let dir = tempfile::tempdir().unwrap();
-    let index = fixture(dir.path(), 259);
+    // Include a partial last page beyond the panel's retained window.
+    const ROWS: usize = 1103;
+    let index = fixture(dir.path(), ROWS);
     index.set_ocr_enabled(true).unwrap();
     index.conn().execute_batch(
         "INSERT INTO content(id,mtime,size,body,ocr) SELECT id,mtime,size,'needle ' || id,id%2 FROM files;
@@ -188,12 +190,12 @@ fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
     req.names_only = true;
     assert_eq!(check(&index, &req, false).total, 0);
     req.names_only = false;
-    for (offset, count) in [(0, 80), (80, 80), (160, 80), (240, 19)] {
+    for offset in (0..ROWS).step_by(80) {
         req.offset = offset;
         let page = check(&index, &req, false);
-        assert_eq!(page.hits.len(), count);
+        assert_eq!(page.hits.len(), (ROWS - offset).min(80));
         for (i, hit) in page.hits.iter().enumerate() {
-            let id = 259 - offset - i;
+            let id = ROWS - offset - i;
             assert_eq!(hit.snippet, Some(format!("needle {id}")));
             assert_eq!(hit.ocr, id % 2 == 1);
         }
