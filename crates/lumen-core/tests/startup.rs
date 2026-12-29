@@ -5,7 +5,8 @@
 //! append `--exact cold_startup_to_search` for verified cold file pages or
 //! `--exact startup_to_search` for the original warm run. On Linux,
 //! `--exact cold_startup_with_scattered_schema` also exercises schema
-//! pages allocated after the index has grown.
+//! pages allocated after the index has grown. Use
+//! `--exact startup_with_cached_probes` for warm samples with cold gaps.
 
 mod common;
 use common::peak_kib;
@@ -120,40 +121,74 @@ fn startup_to_search() {
     samples("warm", false, |_| {});
 }
 
-// Evict only our temporary fixture. DONTNEED is advisory, so refuse to
-// report a cold result if any page is still resident. This says nothing
-// about the drive's own cache or the executable's pages.
+// Control only the temporary fixture's file pages. This says nothing about
+// the drive's own cache or the executable's pages.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore]
 fn cold_startup_to_search() {
-    cold_samples("cold", false);
+    samples("cold", false, |path| prepare_pages(path, false));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore]
 fn cold_startup_with_scattered_schema() {
-    cold_samples("cold-scattered", true);
+    samples("cold-scattered", true, |path| prepare_pages(path, false));
 }
 
 #[cfg(target_os = "linux")]
-fn cold_samples(cache: &str, scattered_schema: bool) {
-    use std::os::fd::AsRawFd;
+#[test]
+#[ignore]
+fn startup_with_cached_probes() {
+    samples("cached-probes", false, |path| prepare_pages(path, true));
+}
 
-    samples(cache, scattered_schema, |path| {
-        let file = std::fs::File::open(path).unwrap();
-        file.sync_all().unwrap();
-        let fd = file.as_raw_fd();
-        let len = usize::try_from(file.metadata().unwrap().len()).unwrap();
-        // SAFETY: fd stays open throughout. mincore needs one byte per OS
-        // page, rounded up. Never dereference or fault in the mapping.
-        let evict = || unsafe {
-            let page = libc::sysconf(libc::_SC_PAGESIZE);
-            assert!(page > 0 && len > 0);
-            let mut pages = vec![0u8; len.div_ceil(page as usize)];
-            let rc = libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED);
-            assert_eq!(rc, 0, "{}", std::io::Error::from_raw_os_error(rc));
+#[cfg(target_os = "linux")]
+fn prepare_pages(path: &Path, cached_probes: bool) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
+
+    let file = std::fs::File::open(path).unwrap();
+    file.sync_all().unwrap();
+    let fd = file.as_raw_fd();
+    let len = usize::try_from(file.metadata().unwrap().len()).unwrap();
+    // SAFETY: sysconf takes no pointers.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    assert!(page > 0 && len > 0);
+    let page = page as usize;
+    let mut expected = vec![0u8; len.div_ceil(page)];
+    let mut ranges = Vec::new();
+    if cached_probes {
+        // Warm only the header block and 128 KiB around each timed read.
+        // Suppress adjacent read-ahead on this preparation handle only.
+        const BLOCK: usize = 128 * 1024;
+        assert_eq!(BLOCK % page, 0);
+        // SAFETY: the temporary fixture stays open throughout preparation.
+        let rc = unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_RANDOM) };
+        assert_eq!(rc, 0, "{}", std::io::Error::from_raw_os_error(rc));
+        for start in std::iter::once(0).chain((256 * 1024..len).step_by(1024 * 1024)) {
+            let end = (start + BLOCK).min(len);
+            expected[start / page..end.div_ceil(page)].fill(1);
+            ranges.push((start, end));
+        }
+        assert!(expected.contains(&0));
+    }
+
+    // Eviction is advisory. Verify every page before accepting a sample,
+    // including the cold gaps between the intentionally warm blocks.
+    let prepare = || {
+        // SAFETY: fd belongs to the open temporary fixture.
+        let rc = unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED) };
+        assert_eq!(rc, 0, "{}", std::io::Error::from_raw_os_error(rc));
+        for &(start, end) in &ranges {
+            file.read_exact_at(&mut vec![0; end - start], start as u64)
+                .unwrap();
+        }
+        let mut pages = vec![0u8; expected.len()];
+        // SAFETY: mincore needs one byte per OS page, rounded up.
+        // Never dereference or fault in the mapping.
+        unsafe {
             let map = libc::mmap(
                 std::ptr::null_mut(),
                 len,
@@ -166,20 +201,28 @@ fn cold_samples(cache: &str, scattered_schema: bool) {
             let rc = libc::mincore(map, len, pages.as_mut_ptr());
             assert_eq!(libc::munmap(map, len), 0);
             assert_eq!(rc, 0);
-            (pages.iter().filter(|&&p| p & 1 != 0).count(), pages.len())
-        };
-        // Pages may remain pinned briefly after the preceding process
-        // exits. Retry outside the timer, still requiring a cold file.
-        let (mut resident, total) = evict();
-        for _ in 0..2 {
-            if resident == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            resident = evict().0;
         }
-        assert_eq!(resident, 0, "fixture still cached ({total} pages)");
-    });
+        pages
+            .iter()
+            .zip(&expected)
+            .filter(|(actual, wanted)| **actual & 1 != **wanted)
+            .count()
+    };
+    // Pages may remain pinned briefly after the preceding process exits.
+    let mut mismatches = prepare();
+    for _ in 0..2 {
+        if mismatches == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        mismatches = prepare();
+    }
+    assert_eq!(
+        mismatches,
+        0,
+        "unexpected cache state ({} pages)",
+        expected.len()
+    );
 }
 
 fn samples(cache: &str, scattered_schema: bool, prepare: impl Fn(&Path)) {

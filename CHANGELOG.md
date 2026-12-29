@@ -27,6 +27,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** After the synchronous SQLite integrity gate succeeds, Lumen reuses that validated connection for schema setup instead of reopening the index. Startup also skips the OCR preference query when the persisted index value already matches the settings file, while still applying a changed preference before background workers start.
   **简** SQLite 完整性同步检查通过后，Lumen 会复用已经验证的连接完成架构初始化，不再重复打开索引。若索引中保存的 OCR 偏好已与设置文件一致，启动时也会跳过重复查询，但在后台任务启动前仍会应用发生变化的偏好。
   **繁** SQLite 完整性同步檢查通過後，Lumen 會重用已驗證的連線完成結構初始化，不再重複開啟索引。若索引中儲存的 OCR 偏好已與設定檔一致，啟動時也會略過重複查詢，但在背景工作開始前仍會套用已變更的偏好。
+  **EN** On macOS and Linux, Lumen now checks for uncached blocks between fast startup samples when the system can report them. This can speed up the first search when only parts of the index are cached.
+  **简** 在 macOS 和 Linux 上，若启动时抽读都很快，Lumen 会在系统支持时检查采样点之间是否有未缓存的块。索引仅部分缓存时，这有助于加快首次搜索。
+  **繁** 在 macOS 和 Linux 上，若啟動時抽讀都很快，Lumen 會在系統支援時檢查取樣點之間是否有未快取的區塊。索引僅部分快取時，這有助於加快首次搜尋。
   **EN** On macOS and Linux, cold startup can now request index pages before SQLite loads the schema. This can shorten waits when table definitions are scattered across the file.
   **简** 在 macOS 和 Linux 上，冷启动时可在 SQLite 加载表结构前发出索引预读提示。表定义分散在文件各处时，这有助于缩短等待时间。
   **繁** 在 macOS 和 Linux 上，冷啟動時可在 SQLite 載入資料表結構前發出索引預讀提示。資料表定義分散在檔案各處時，這有助於縮短等待時間。
