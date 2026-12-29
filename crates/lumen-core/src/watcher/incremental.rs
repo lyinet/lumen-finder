@@ -258,19 +258,25 @@ fn incremental_root_latency() {
 }
 
 /// Replay accented names with a fresh directory listing per batch. Compare
-/// exact disk spellings with mixed events. Writes and checks are untimed.
+/// exact disk spellings with mixed events. Include the lookup after 64
+/// exact hits and a full live batch. File creation and checks are untimed.
 /// cargo test --release -p lumen-core --lib incremental_spelling_latency -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore]
 fn incremental_spelling_latency() {
-    for (label, prefix, extra, exact) in [
-        ("small", "", 0, false),
-        ("ascii", "note", 2048, false),
-        ("cjk", "笔记", 2048, false),
-        ("accent", "Résumé", 2048, false),
-        ("exact", "", 0, true),
-        ("exact_extra", "Re\u{301}sume\u{301}", 1, true),
-        ("exact_large", "Re\u{301}sume\u{301}", 2048, true),
+    let short = &[1, 64][..];
+    let burst = &[64, 65, 256][..];
+    for (label, prefix, extra, exact, sizes) in [
+        ("small", "", 0, false, short),
+        ("ascii", "note", 2048, false, short),
+        ("cjk", "笔记", 2048, false, short),
+        ("accent", "Résumé", 2048, false, short),
+        ("exact", "", 0, true, short),
+        ("exact_extra", "Re\u{301}sume\u{301}", 1, true, short),
+        ("exact_large", "Re\u{301}sume\u{301}", 2048, true, short),
+        ("burst", "", 0, true, burst),
+        ("burst_large", "Note\u{301}", 2048, true, burst),
+        ("burst_composed", "Noté", 2048, true, burst),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("docs");
@@ -280,7 +286,8 @@ fn incremental_spelling_latency() {
         let index = Index::open(dir.path().join("index.db")).unwrap();
         let mut conn = index.writer().unwrap();
         let mut events = Vec::new();
-        for i in 0..64 {
+        let count = *sizes.last().unwrap();
+        for i in 0..count {
             fs::write(root.join(format!("Cafe\u{301}-{i}.txt")), b"same").unwrap();
             let name = if i % 2 == 0 { "Café" } else { "Cafe\u{301}" };
             events.push(root.join(format!("{name}-{i}.txt")));
@@ -291,12 +298,12 @@ fn incremental_spelling_latency() {
                 .map(|entry| entry.unwrap().path())
                 .collect();
             events.sort();
-            assert_eq!(events.len(), 64);
+            assert_eq!(events.len(), count);
         }
         for i in 0..extra {
             fs::write(root.join(format!("{prefix}-{i}.txt")), b"x").unwrap();
         }
-        for n in [1, events.len()] {
+        for &n in sizes {
             let mut times = Vec::new();
             for round in 0..=21 {
                 let start = Instant::now();

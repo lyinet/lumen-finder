@@ -112,9 +112,9 @@ remain in the document count because they are identified during extraction.
 
 **Live indexing / 增量索引 / 即時索引**
 
-- **EN** For Unicode spelling checks, the watcher reads each parent directory once per batch and keeps only names that need checking, in directory order. It tries up to 64 exact lookups per directory by scanning this list. On the first miss or the next lookup after 64 hits, it builds an NFC index from the entire list. Exact matches still win, followed by the first equivalent spelling listed. A partial listing cannot establish that a path is an alias.
-- **简** 核对 Unicode 拼写时，监听器每批只读取一次各父目录，按列出顺序保留需要核对的名称。每个目录最多逐次扫描这份列表进行 64 次精确查找。首次未命中或连续命中 64 次后再次查找时，才用完整列表建立 NFC 索引。始终优先选择精确拼写，其次选择最先列出的等价拼写。目录读取不完整时，不能据此认定路径是别名。
-- **繁** 核對 Unicode 拼法時，監聽器每批只讀取一次各上層資料夾，依列出順序保留需要核對的名稱。每個資料夾最多逐次掃描這份清單進行 64 次精確查詢。首次未命中或連續命中 64 次後再次查詢時，才用完整清單建立 NFC 索引。一律優先採用精確拼法，其次採用最先列出的等價拼法。資料夾讀取不完整時，不能據此認定路徑是別名。
+- **EN** For Unicode spelling checks, the watcher reads each parent directory once per batch and keeps only names that need checking, in directory order. It scans the list for up to 64 exact matches per directory. After 64 hits, the next lookup indexes the original spellings and their positions. Only the first exact miss triggers an NFC index, built in the original directory order. Exact matches take priority, followed by the first equivalent spelling listed. A partial listing cannot establish that a path is an alias.
+- **简** 核对 Unicode 拼写时，监听器每批只读取一次各父目录，按列出顺序保留需要核对的名称。每个目录最多扫描这份列表 64 次。连续精确命中 64 次后，下次查找时为原始拼写及其位置建立索引。只有首次精确匹配失败时，才按原目录顺序建立 NFC 索引。始终优先选择精确拼写，其次选择最先列出的等价拼写。目录读取不完整时，不能据此认定路径是别名。
+- **繁** 核對 Unicode 拼法時，監聽器每批只讀取一次各上層資料夾，依列出順序保留需要核對的名稱。每個資料夾最多掃描這份清單 64 次。連續精確命中 64 次後，下次查詢時為原始拼法及其位置建立索引。只有首次精確比對失敗時，才依原資料夾順序建立 NFC 索引。一律優先採用精確拼法，其次採用最先列出的等價拼法。資料夾讀取不完整時，不能據此認定路徑是別名。
 
 - **EN** The watcher waits for 25 ms of quiet for one distinct path, including repeated events for that path. The second distinct path extends the quiet period to 100 ms. Collection stops at 700 ms from the first event or 8,192 distinct paths. Idle checks stay at 700 ms. Each transaction covers up to 256 input paths. The watcher commits pending changes and checks for symlinks again before walking a directory in separate transactions.
 - **简** 监听器收到单条路径的事件后，等待 25 毫秒没有新事件就结束收集，同一路径的重复通知也适用。出现第二条不同路径后，等待时间延长到 100 毫秒。距首个事件满 700 毫秒或收集到 8,192 条不同路径时立即结束本批。空闲检查仍为每 700 毫秒一次。每次事务最多处理 256 条输入路径。遍历目录前先提交待处理变更，再复查符号链接。目录遍历使用独立事务。

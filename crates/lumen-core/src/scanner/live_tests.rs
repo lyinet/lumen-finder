@@ -243,29 +243,81 @@ fn listing_keeps_the_first_equivalent_as_fallback_in_either_order() {
 }
 
 #[test]
-fn exact_matches_defer_normalization_until_a_miss_or_a_long_burst() {
+fn long_exact_bursts_index_raw_names_until_the_first_miss() {
     use std::ffi::OsStr;
 
-    for scans in [1, Listing::MAX_EXACT_SCANS] {
-        let first = "A\u{30a}.txt";
-        let second = "Å.txt";
+    for (first, second) in [("Å.txt", "A\u{30a}.txt"), ("A\u{30a}.txt", "Å.txt")] {
         let mut listing = Listing {
-            pending: vec![first.into(), second.into()],
+            pending: vec![first.into(), first.into(), second.into(), "é.txt".into()],
             ..Listing::default()
         };
-        for _ in 0..scans {
+        for _ in 0..Listing::MAX_EXACT_SCANS {
             assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
         }
+        assert!(listing.exact.is_empty());
         assert!(listing.by_form.is_empty());
-        if scans == Listing::MAX_EXACT_SCANS {
-            assert_eq!(listing.find(first.as_ref()), Some(OsStr::new(first)));
-            assert!(listing.pending.is_empty());
+        for i in Listing::MAX_EXACT_SCANS..LIVE_BATCH {
+            let name = if i % 2 == 0 { first } else { second };
+            assert_eq!(listing.find(name.as_ref()), Some(OsStr::new(name)));
         }
-        assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
         assert!(listing.pending.is_empty());
+        assert_eq!(listing.exact.len(), 3);
+        assert!(listing.by_form.is_empty());
+
+        assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
+        assert!(listing.exact.is_empty());
+        assert_eq!(listing.by_form.len(), 2);
         assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
+        assert_eq!(
+            listing.find("e\u{301}.txt".as_ref()),
+            Some(OsStr::new("é.txt"))
+        );
         assert_eq!(listing.find("Ä.txt".as_ref()), None);
     }
+}
+
+#[test]
+fn late_alias_and_deletion_after_a_burst_use_disk_spellings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    for i in 0..Listing::MAX_EXACT_SCANS + 3 {
+        fs::write(root.join(format!("Café-{i}.txt")), b"x").unwrap();
+    }
+    let mut events: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let removed = events.pop().unwrap();
+    let listed = events.pop().unwrap();
+    let alias = alternate_spellings(&listed, 1).pop().unwrap();
+    apply_paths(
+        &mut conn,
+        std::slice::from_ref(&removed),
+        &filter,
+        &cfg.roots,
+    )
+    .unwrap();
+    fs::remove_file(&removed).unwrap();
+
+    // The first miss must still find an untouched name in the exact index.
+    events.push(alias);
+    events.push(removed);
+    assert_eq!(
+        apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
+        (events.len() - 1, 1)
+    );
+    assert_eq!(index.file_count().unwrap(), (events.len() - 1) as i64);
+    let matches: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM files WHERE path = ?1",
+            [listed.to_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(matches, 1);
 }
 
 #[test]

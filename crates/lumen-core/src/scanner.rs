@@ -903,6 +903,8 @@ struct Listing {
     /// Disk order matters when multiple names share an NFC form.
     pending: Vec<String>,
     exact_hits: usize,
+    /// For long runs of exact hits, keep each spelling's directory position.
+    exact: std::collections::HashMap<String, usize>,
     /// NFC → first listed spelling. None means the key itself was listed.
     by_form: std::collections::HashMap<String, Option<String>>,
     /// Additional spellings on disks where equivalent names can coexist.
@@ -912,8 +914,7 @@ struct Listing {
 }
 
 impl Listing {
-    // Bound full scans per directory, regardless of batch size. A small
-    // number of exact events can skip normalizing even a large directory.
+    // Bound full scans per directory without normalizing unrelated names.
     const MAX_EXACT_SCANS: usize = 64;
 
     fn read(dir: &Path) -> Listing {
@@ -958,22 +959,46 @@ impl Listing {
         }
     }
 
+    fn index_exact(&mut self) {
+        self.exact.reserve(self.pending.len());
+        for name in std::mem::take(&mut self.pending) {
+            // Keep positions dense even if read_dir repeated a name.
+            let position = self.exact.len();
+            self.exact.entry(name).or_insert(position);
+        }
+    }
+
+    fn index_forms(&mut self) {
+        if !self.exact.is_empty() {
+            // Hash iteration order must not decide which equivalent wins.
+            self.pending.resize_with(self.exact.len(), String::new);
+            for (name, position) in std::mem::take(&mut self.exact) {
+                self.pending[position] = name;
+            }
+        }
+        self.by_form.reserve(self.pending.len());
+        for name in std::mem::take(&mut self.pending) {
+            self.index_name(name);
+        }
+    }
+
     /// Prefer an exact match, then the first listed equivalent.
-    fn find(&mut self, name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
+    fn find<'a>(&'a mut self, name: &'a std::ffi::OsStr) -> Option<&'a std::ffi::OsStr> {
         let name = name.to_str()?;
+        if !self.pending.is_empty() && self.exact_hits == Self::MAX_EXACT_SCANS {
+            self.index_exact();
+        }
         if !self.pending.is_empty() {
-            if self.exact_hits < Self::MAX_EXACT_SCANS {
-                if let Some(i) = self.pending.iter().position(|s| s == name) {
-                    self.exact_hits += 1;
-                    return Some(self.pending[i].as_ref());
-                }
+            if self.pending.iter().any(|s| s == name) {
+                self.exact_hits += 1;
+                return Some(name.as_ref());
             }
-            // One miss or a long burst switches the whole listing to
-            // indexed lookups. Keep earlier hits for alias resolution too.
-            self.by_form.reserve(self.pending.len());
-            for name in std::mem::take(&mut self.pending) {
-                self.index_name(name);
+            self.index_forms();
+        } else if !self.exact.is_empty() {
+            if self.exact.contains_key(name) {
+                return Some(name.as_ref());
             }
+            self.index_forms();
         }
         if self.by_form.is_empty() {
             return None;
