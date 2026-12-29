@@ -89,6 +89,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** Repeated identical search terms are removed before the highlighter is compiled, while the public term list and rendered HTML stay unchanged.
   **简** 高亮器编译前会移除重复的搜索词，同时保持公开词列表和渲染出的 HTML 不变。
   **繁** 醒目標示器編譯前會移除重複的搜尋詞，同時保持公開詞清單和算繪出的 HTML 不變。
+  **EN** The same fast path now also handles queries with two or three repeated terms.
+  **简** 两个或三个重复词的查询现在也会使用同一条快速路径。
+  **繁** 包含兩個或三個重複詞的搜尋現在也會使用同一條快速路徑。
 
 - **Semantic ranking / 语义排序 / 語意排序**
   **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. On a single thread, it scores cached vectors in groups of eight or, on x86-64 with AVX2, in full batches of 16. With AVX-512F, it reads the same dimension across all 16 vectors at once. Each score keeps its original addition order. Consecutive identical vectors within a model share storage and a dot product. Cached files keep the name, pinyin key and folder together. When none of the query terms or CJK pairs can occur in those fields, semantic search skips keyword matching and still ranks the file by meaning.
