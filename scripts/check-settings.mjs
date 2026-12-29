@@ -24,12 +24,17 @@ globalThis.localStorage = {
   getItem: key => storage.get(key) ?? null,
   setItem: (key, value) => storage.set(key, String(value)),
 }
-globalThis.addEventListener = () => {}
+let onStorage
+globalThis.addEventListener = (type, listener) => {
+  if (type === 'storage') onStorage = listener
+}
 globalThis.setInterval = () => 0
 globalThis.clearInterval = () => {}
 
 const { api } = await import('../app/ui/bridge.js?settings')
 const initial = await api.snapshot()
+assert.equal(initial.settingsRevision, 0)
+assert.equal((await api.snapshot('settings', initial.settingsRevision)).config, null)
 assert.equal(initial.config.language, 'en')
 assert.equal(initial.config.theme, 'auto')
 assert.equal(initial.config.hotkey, 'Alt+Space')
@@ -38,29 +43,31 @@ assert.equal(initial.config.scope_needs_review, false)
 const changes = []
 await api.on('app://theme', value => changes.push(['theme', value]))
 await api.on('app://content-search', value => changes.push(['content', value]))
-const rootsPatch = await api.setRoots(['/Users/lin/Documents/Work'], true)
+const { settingsRevision: rootsRevision, ...rootsPatch } = await api.setRoots(['/Users/lin/Documents/Work'], true)
+assert.equal(rootsRevision, 1)
 assert.deepEqual(Object.keys(rootsPatch).sort(), [
   'include_cloud_storage', 'include_external', 'include_icloud', 'roots', 'scope_needs_review',
 ].sort())
+rootsPatch.roots.push('changed')
 assert.deepEqual((await api.snapshot()).config.roots, ['/Users/lin/Documents/Work'])
 await assert.rejects(api.setRoots([], true), error => error === 'invalid_scope')
 await assert.rejects(api.setRoots(['/Users/lin/../unsafe'], true), error => error === 'invalid_scope')
 assert.deepEqual(await api.setExcluded(['/Users/lin/Documents/Work/Private']), {
-  excluded_paths: ['/Users/lin/Documents/Work/Private'],
+  settingsRevision: 2, excluded_paths: ['/Users/lin/Documents/Work/Private'],
 })
 assert.deepEqual(await api.setExcludedNames(['*.log', 'Cache', '.git']), {
-  excluded_names: ['*.log', 'Cache', '.git'],
+  settingsRevision: 3, excluded_names: ['*.log', 'Cache', '.git'],
 })
 assert.deepEqual((await api.snapshot()).config.excluded_names, ['*.log', 'Cache', '.git'])
 await assert.rejects(api.setExcludedNames(['/Private']), error => error === 'invalid_exclusion')
 await assert.rejects(api.setOptions({ language: 'missing' }), error => error === 'invalid_language')
 await assert.rejects(api.setPaused('yes'), error => error === 'invalid_option')
-await api.setHotkey('Ctrl+Space')
+assert.deepEqual(await api.setHotkey('Ctrl+Space'), { settingsRevision: 4, hotkey: 'Ctrl+Space' })
 await assert.rejects(api.setHotkey('Ctrl+'), error => error === 'invalid')
 await assert.rejects(api.setHotkey('Cmd+Space'), error => error === 'taken')
 assert.equal((await api.snapshot()).config.hotkey, 'Ctrl+Space')
 await api.setPaused(true)
-const savedPatch = await api.setOptions({
+const { settingsRevision: savedRevision, ...savedPatch } = await api.setOptions({
   language: 'zh-TW',
   theme: 'dark',
   contentSearch: false,
@@ -94,7 +101,8 @@ assert.equal(saved_searches.length, 1)
 assert.equal(user_collections.length, 1)
 for (const [key, value] of Object.entries(savedPatch)) assert.deepEqual(settings[key], value)
 const refresh = await api.snapshot('settings')
-assert.ok(Number.isSafeInteger(refresh.settingsRevision))
+assert.equal(savedRevision, 6)
+assert.equal(refresh.settingsRevision, savedRevision)
 assert.deepEqual(refresh, { ...full, config: settings, settingsRevision: refresh.settingsRevision })
 assert.deepEqual(await api.snapshot('settings', refresh.settingsRevision), { ...refresh, config: null })
 assert.deepEqual(await api.snapshot(undefined, refresh.settingsRevision), full)
@@ -104,7 +112,9 @@ assert.equal((await api.snapshot('settings', refresh.settingsRevision)).config, 
 await assert.rejects(api.setOptions({ theme: 'unknown' }), error => error === 'invalid_theme')
 assert.equal((await api.snapshot('settings', refresh.settingsRevision)).config, null)
 const quick = await api.snapshot('quick', refresh.settingsRevision)
-assert.deepEqual(quick, { ...full, config: {
+const { settingsRevision, ...withoutRevision } = full
+assert.equal(settingsRevision, savedRevision)
+assert.deepEqual(quick, { ...withoutRevision, config: {
   language: 'zh-TW', theme: 'dark', scope_needs_review: false, content_search: false, semantic: false,
 } })
 for (const key of ['roots', 'excluded_paths', 'excluded_names']) refresh.config[key].push('changed')
@@ -127,6 +137,14 @@ assert.equal(resumed.config.background_paused, false)
 assert.notEqual(resumed.settingsRevision, beforePause.settingsRevision)
 await api.setPaused(true)
 
+// A different preview tab can change a setting between local commands.
+const beforeStorage = await api.snapshot()
+onStorage({ key: 'lumen.preview.theme', newValue: 'light' })
+const fromStorage = await api.snapshot('settings', beforeStorage.settingsRevision)
+assert.equal(fromStorage.settingsRevision, beforeStorage.settingsRevision + 1)
+assert.equal(fromStorage.config.theme, 'light')
+onStorage({ key: 'lumen.preview.theme', newValue: beforeStorage.config.theme })
+
 const expected = await api.snapshot()
 const { api: reopened } = await import('../app/ui/bridge.js?settings-reopen')
 const roundTrip = await reopened.snapshot()
@@ -141,7 +159,8 @@ const guarded = await scopeReview.snapshot('settings')
 assert.equal(guarded.config.scope_needs_review, true)
 assert.equal((await scopeReview.snapshot('settings', guarded.settingsRevision)).config, null)
 await assert.rejects(scopeReview.setOptions({ includeExternal: true }), error => error === 'scope_needs_review')
-const recovered = await scopeReview.setRoots(['/Users/lin/Recovered'], true)
+const { settingsRevision: recoveredRevision, ...recovered } = await scopeReview.setRoots(['/Users/lin/Recovered'], true)
+assert.equal(recoveredRevision, guarded.settingsRevision + 1)
 assert.equal(recovered.scope_needs_review, false)
 const recoveredFull = (await scopeReview.snapshot('settings', guarded.settingsRevision)).config
 for (const [key, value] of Object.entries(recovered)) assert.deepEqual(recoveredFull[key], value)
@@ -212,6 +231,71 @@ assert.equal((await api.checkUpdate()).signed, false)
 
 const appSource = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
 const nativeSource = readFileSync(new URL('../app/src-tauri/src/main.rs', import.meta.url), 'utf8')
+// Exercise the main window's actual edit and refresh functions without DOM
+// startup. Resolve each snapshot explicitly to control delivery order.
+const begin = appSource.indexOf('let settingsEdits')
+const end = appSource.indexOf('async function syncStatus()', begin)
+assert.ok(begin >= 0 && end > begin)
+const requests = [], taskEvents = []
+const mainWindow = { ready: false }
+const { edit, refreshStatus } = new Function('api', 'state', 'receiveTasks', 'setLive',
+  appSource.slice(begin, end) + '\nreturn { edit: setSnapshotConfig, refreshStatus: refreshSnapshot }'
+)({
+  snapshot: (view, known) => new Promise(resolve => requests.push({ view, known, resolve })),
+}, mainWindow, tasks => taskEvents.push(tasks), () => {})
+function pending(known) {
+  const done = refreshStatus()
+  const request = requests.shift()
+  assert.deepEqual([request.view, request.known], [mainWindow.ready ? 'settings' : undefined, known])
+  return (settingsRevision, config) => {
+    request.resolve({ config, settingsRevision, tasks: settingsRevision })
+    return done
+  }
+}
+const boot = pending()
+const slowBoot = pending()
+await boot(0, initial.config)
+mainWindow.ready = true
+const inFlight = pending(0)
+const beforeEdit = mainWindow.snapshot.config
+edit({ settingsRevision: 1, language: 'zh' })
+// A status notification can start another full request before startup
+// completes. Its late reply must not undo the first user edit.
+await slowBoot(0, beforeEdit)
+assert.equal(mainWindow.snapshot.config.language, 'zh')
+await inFlight(0, null)
+assert.equal(beforeEdit.language, 'en')
+assert.equal(mainWindow.snapshot.config.language, 'zh')
+assert.equal(mainWindow.snapshot.config.roots, beforeEdit.roots)
+assert.ok(!('settingsRevision' in mainWindow.snapshot.config))
+const stale = pending(1)
+edit({ settingsRevision: 2, theme: 'dark' })
+edit({ settingsRevision: 1, language: 'en' })
+await stale(1, beforeEdit)
+assert.equal(mainWindow.snapshot.config.theme, 'dark')
+assert.equal(mainWindow.snapshot.config.language, 'zh')
+await pending(2)(2, null)
+
+// Version 3 was missed. Neither a late reply nor the next consecutive
+// patch proves that the other fields are up to date.
+edit({ settingsRevision: 4, theme: 'light' })
+edit({ settingsRevision: 3, theme: 'dark' })
+edit({ settingsRevision: 5, hotkey: 'Ctrl+Space' })
+assert.equal(mainWindow.snapshot.config.theme, 'light')
+const older = pending(undefined)
+const restored = { ...mainWindow.snapshot.config, language: 'zh-TW' }
+await pending(undefined)(5, restored)
+await older(4, beforeEdit)
+assert.equal(mainWindow.snapshot.config, restored)
+assert.deepEqual(taskEvents.slice(-2), [5, 4])
+const eventRace = pending(5)
+edit({ content_search: false })
+await eventRace(5, null)
+assert.equal(mainWindow.snapshot.config.content_search, false)
+await pending(undefined)(6, { ...restored, content_search: false })
+await pending(6)(6, null)
+assert.equal(mainWindow.snapshot.config.language, 'zh-TW')
+
 assert.match(appSource, /pathList\(T\.set_roots,[\s\S]*true\)/)
 assert.match(appSource, /set_skip_invalid/)
 assert.match(appSource, /if \(RESERVED_HOTKEYS\.has\(acc\)\) \{ toast\(T\.set_hotkey_conflict\); return \}/)

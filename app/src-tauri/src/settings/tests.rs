@@ -86,7 +86,7 @@ fn only_matching_settings_can_skip_the_payload() {
     assert_eq!(rev, None);
     assert_eq!(to_value(quick).unwrap()["scope_needs_review"], true);
     let (full, rev) = running.snapshot(None, revision);
-    assert_eq!(rev, None);
+    assert_eq!(rev, revision);
     assert_eq!(to_value(full).unwrap(), to_value(&*running).unwrap());
 }
 
@@ -107,8 +107,16 @@ fn command_patches_only_include_fields_touched_by_the_edit() {
         .unwrap();
     assert_eq!(
         to_value(running.patch(&previous)).unwrap(),
-        json!({ "theme": "light" })
+        json!({ "theme": "light", "settingsRevision": 1 })
     );
+
+    let pending = running.patch(&previous);
+    // The next refresh after a single edit needs no scope projection.
+    assert!(running
+        .snapshot(Some(SnapshotView::Settings), Some(1))
+        .0
+        .is_none());
+    assert!(running.scope.get().is_none());
 
     let roots = vec![PathBuf::from("/Documents/selected")];
     let previous = running
@@ -123,8 +131,19 @@ fn command_patches_only_include_fields_touched_by_the_edit() {
         .unwrap();
     assert_eq!(
         to_value(running.patch(&previous)).unwrap(),
-        json!({ "roots": roots, "scope_needs_review": false })
+        json!({ "roots": roots, "scope_needs_review": false, "settingsRevision": 2 })
     );
+
+    // Serialization may finish after a later write. The old patch still
+    // names its own revision, which now requires a full settings refresh.
+    let stale = to_value(pending).unwrap();
+    assert_eq!(stale, json!({ "theme": "light", "settingsRevision": 1 }));
+    let (fresh, rev) = running.snapshot(
+        Some(SnapshotView::Settings),
+        stale["settingsRevision"].as_u64(),
+    );
+    assert_eq!(rev, Some(2));
+    assert_eq!(to_value(fresh).unwrap()["roots"], json!(roots));
 
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
@@ -249,7 +268,7 @@ fn boot_and_preset_replies_share_one_version_until_an_edit_changes_it() {
     let path = dir.join("config.json");
     let original = sample(3);
     let mut running = RunningConfig::new(original.clone());
-    let (Some(SnapshotConfig::Full(boot)), None) = running.snapshot(None, None) else {
+    let (Some(SnapshotConfig::Full(boot)), Some(0)) = running.snapshot(None, None) else {
         panic!("expected full startup snapshot");
     };
     let searches = running.presets::<SavedSearch>();
@@ -475,7 +494,7 @@ fn settings_sync_latency() {
                     "patch" => to_vec(&uncached_settings(config)),
                     "full" => to_vec(&Reply {
                         config: Some(config.clone()),
-                        settings_revision: None,
+                        settings_revision: Some(running.revision),
                     }),
                     "quick" => to_vec(&Reply {
                         config: Some(QuickSettings::from(config)),

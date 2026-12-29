@@ -1056,8 +1056,7 @@ async function viewSettings(v) {
   language.onchange = async () => {
     language.disabled = true
     try {
-      const cfg = await api.setOptions({ language: language.value })
-      setSnapshotConfig({ ...state.snapshot.config, language: cfg.language })
+      setSnapshotConfig(await api.setOptions({ language: language.value }))
     } catch {
       language.value = languagePreference(snap.config.language)
       language.disabled = false
@@ -1075,15 +1074,14 @@ async function viewSettings(v) {
   gen.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
     const on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, sw.dataset.k === 'quick' ? { quickPanel: on } : { launchAtLogin: on }); if (!cfg) return
-    setSnapshotConfig({ ...state.snapshot.config, ...cfg })
+    setSnapshotConfig(cfg)
   })
   gen.querySelectorAll('#theme button').forEach(b => b.onclick = async () => {
     const buttons = gen.querySelectorAll('#theme button')
     buttons.forEach(x => { x.disabled = true; x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b) })
     applyTheme(b.dataset.t)
     try {
-      const saved = await api.setOptions({ theme: b.dataset.t })
-      setSnapshotConfig({ ...state.snapshot.config, theme: saved.theme })
+      setSnapshotConfig(await api.setOptions({ theme: b.dataset.t }))
     }
     catch {
       applyTheme(state.snapshot.config.theme)
@@ -1094,7 +1092,7 @@ async function viewSettings(v) {
   feats.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
     const on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, { content: { contentSearch: on }, ocr: { ocr: on }, semantic: { semantic: on }, icloud: { includeIcloud: on }, cloudstorage: { includeCloudStorage: on }, external: { includeExternal: on } }[sw.dataset.k]); if (!cfg) return
-    setSnapshotConfig({ ...state.snapshot.config, ...cfg }); await syncStatus()
+    setSnapshotConfig(cfg); await syncStatus()
   })
   const hk = h(`<div class="field"><h3>${T.set_hotkey_title}</h3><p>${T.set_shortcuts_p}</p>
     <button class="hotkey" id="hk" aria-label="${esc(T.set_hotkey_title)}">${keycaps(snap.config.hotkey || 'Alt+Space')}</button></div>`)
@@ -1108,7 +1106,7 @@ async function viewSettings(v) {
   $('.switch', upd).onclick = async e => {
     const sw = e.currentTarget, on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, { autoUpdate: on }); if (!cfg) return
-    setSnapshotConfig({ ...state.snapshot.config, ...cfg })
+    setSnapshotConfig(cfg)
   }
   $('#upd-check', upd).onclick = () => checkForUpdate(true)
   form.append(h(`<div class="field"><h3>${T.set_privacy}</h3><p>${T.set_privacy_p}</p><button class="btn primary" id="set-rescan">${T.set_rescan}</button></div>`))
@@ -1140,7 +1138,7 @@ function bgField(snap) {
   $('.switch', f).onclick = async e => {
     const sw = e.currentTarget, on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, { pauseOnBattery: on }); if (!cfg) return
-    setSnapshotConfig({ ...state.snapshot.config, ...cfg })
+    setSnapshotConfig(cfg)
   }
   setTimeout(drawBg)
   return f
@@ -1268,7 +1266,7 @@ function recordHotkey(btn) {
       pending = true
       try {
         const cfg = await api.setHotkey(acc)
-        setSnapshotConfig({ ...state.snapshot.config, ...cfg })
+        setSnapshotConfig(cfg)
         toast(T.set_hotkey_ok(acc.split('+').map(k => KEYNAMES[k] || k).join(' ')))
         done(acc)
       } catch (error) {
@@ -1493,15 +1491,18 @@ function setLive(snap) {
   if ($('#dn-status')) $('#dn-status').textContent = view.line
 }
 
-// Command replies and events have no snapshot revision. Ask for the full
-// settings on the next refresh, even if an earlier request is still in flight.
-let settingsEdits = 0
-function setSnapshotConfig(config) {
+// A command covers only its own edit. After a gap or an unversioned event,
+// remember the newest revision to reject late replies, but request the full
+// settings until a snapshot fills in any missing fields.
+let settingsEdits = 0, settingsDirty = false
+function setSnapshotConfig({ settingsRevision, ...patch }) {
+  const snap = state.snapshot
+  const versioned = Number.isSafeInteger(settingsRevision)
+  if (versioned && settingsRevision <= snap.settingsRevision) return
   settingsEdits++
-  // Settings commands return only their changed fields. Merge the patch so a
-  // path edit cannot discard unrelated preferences already on screen.
-  state.snapshot.config = { ...state.snapshot.config, ...config }
-  state.snapshot.settingsRevision = undefined
+  snap.config = { ...snap.config, ...patch }
+  if (!versioned || settingsRevision !== snap.settingsRevision + 1) settingsDirty = true
+  if (versioned) snap.settingsRevision = settingsRevision
 }
 
 let snapshotRequest = 0, snapshotApplied = 0, holdRevision = 0
@@ -1510,20 +1511,21 @@ async function refreshSnapshot() {
   // Even a refresh that overtakes boot must carry the initial preset lists.
   const edits = settingsEdits
   const previous = state.ready ? state.snapshot : null
-  const s = await api.snapshot(previous ? 'settings' : undefined, previous?.settingsRevision)
+  const known = settingsDirty ? undefined : previous?.settingsRevision
+  const s = await api.snapshot(previous ? 'settings' : undefined, known)
   // Only a newer successful response supersedes this one. Its task
   // revision is independent of the order in which snapshots were requested.
   if (request < snapshotApplied) {
     receiveTasks(s.tasks)
     return state.snapshot
   }
-  // A concurrent response or local edit may already have replaced the
-  // settings this request named. Keep the newest config and revision together.
+  // A request started during boot may finish after the first edit. Check
+  // the snapshot we have now, even when there was none at request time.
   const current = state.snapshot
-  if (previous && (edits !== settingsEdits || s.config === null || s.settingsRevision < current.settingsRevision)) {
+  if (current && (edits !== settingsEdits || s.config === null || s.settingsRevision < current.settingsRevision)) {
     s.config = current.config
     s.settingsRevision = current.settingsRevision
-  }
+  } else settingsDirty = false
   snapshotApplied = request
   state.snapshot = s; state.home = s.home
   if (hold === holdRevision) state.hold = s.hold || null
@@ -1862,7 +1864,7 @@ async function boot() {
   await api.on('app://content-search', enabled => {
     state.seq++
     state.hits = []; state.total = 0; state.counts = {}; state.more = false
-    if (state.snapshot) setSnapshotConfig({ ...state.snapshot.config, content_search: enabled })
+    if (state.snapshot) setSnapshotConfig({ content_search: enabled })
     if (state.view === 'search' || state.view === 'collections') render()
   })
   await api.on('app://presets', event => presets.refresh(event).catch(() => toast(T.action_error)))
@@ -1892,6 +1894,9 @@ async function boot() {
   await api.on('update-available', updateBanner)
   if (!isApp && location.hash.includes('update')) setTimeout(() => checkForUpdate(false), 600)
   const snap = await presets.initialize(refreshSnapshot())
+  // Presets now own these lists. The boot settings can survive many refreshes.
+  const { saved_searches, user_collections, ...config } = state.snapshot.config
+  state.snapshot.config = config
   applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   state.ready = true

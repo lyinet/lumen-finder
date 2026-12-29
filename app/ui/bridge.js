@@ -215,10 +215,11 @@ function mockBridge() {
     settingsRevision++
     for (const [key, value] of Object.entries(values)) {
       if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey(key), Array.isArray(value) ? JSON.stringify(value) : String(value))
-      opts[key] = value
+      opts[key] = Array.isArray(value) ? [...value] : value
     }
+    // Capture the revision before any event handler can save another edit.
+    return { ...values, settingsRevision }
   }
-  const patch = values => Object.fromEntries(Object.keys(values).map(key => [key, opts[key]]))
   const presetKey = kind => storageKey(kind)
   const readPresets = kind => {
     try {
@@ -246,6 +247,7 @@ function mockBridge() {
     for (const [key, event] of [['language', 'language'], ['content_search', 'content-search'], ['theme', 'theme'], ['semantic', 'semantic']]) {
       if (e.key === storageKey(key)) {
         restore(key, e.newValue)
+        settingsRevision++
         emit('app://' + event, opts[key])
       }
     }
@@ -460,7 +462,7 @@ function mockBridge() {
         content_files: opts.content_search ? tasks.content.status === 'done' ? indexed : tasks.content.progress?.done || 0 : 0,
         last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0,
       },
-      ...(view === 'settings' ? { settingsRevision } : {}),
+      ...(view === 'quick' ? {} : { settingsRevision }),
       config: view === 'settings' && knownSettings === settingsRevision ? null : snapshotConfig(view),
       tasks: snapshotTasks(),
       scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: location.hash.includes('update') ? '0.9.1' : '0.9.2',
@@ -520,7 +522,7 @@ function mockBridge() {
         values[map[k]] = v
       }
       if (opts.scope_needs_review && ['contentSearch', 'ocr', 'semantic', 'includeExternal', 'includeIcloud', 'includeCloudStorage'].some(k => o[k] === true)) throw 'scope_needs_review'
-      save(values)
+      const patch = save(values)
       if (o.theme !== undefined) emit('app://theme', opts.theme)
       if (o.language !== undefined) emit('app://language', opts.language)
       if (o.contentSearch !== undefined) emit('app://content-search', opts.content_search)
@@ -535,7 +537,7 @@ function mockBridge() {
         clearInterval(timer); finish('semantic', { cancelled: true })
       }
       if (['contentSearch', 'ocr', 'includeExternal', 'includeIcloud', 'includeCloudStorage'].some(k => o[k] !== undefined) || o.semantic === true) startScan()
-      return patch(values)
+      return patch
     },
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
@@ -555,22 +557,27 @@ function mockBridge() {
     quickResize: async () => {}, quickHide: async () => {}, showInMain: async () => {},
     // #link=ask:北海道 previews a lumen:// link arriving.
     takeLink: async () => { const m = location.hash.match(/^#link=(search|ask):(.*)$/); return m ? { mode: m[1], query: decodeURIComponent(m[2]) } : null },
-    setHotkey: async k => { if (!validHotkey(k)) throw 'invalid'; if (k === 'Cmd+Space') throw 'taken'; const values = { hotkey: k }; save(values); return patch(values) },
+    setHotkey: async k => { if (!validHotkey(k)) throw 'invalid'; if (k === 'Cmd+Space') throw 'taken'; return save({ hotkey: k }) },
     openFdaSettings: async () => {},
     setRoots: async (roots, only = false) => {
       const next = normalizeScopePaths(roots)
       next.sort()
       const values = only ? { roots: next, scope_needs_review: false, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots: next, scope_needs_review: false }
-      save(values)
+      const patch = save(values)
       startScan()
-      return patch(values)
+      return patch
     },
     setExcluded: async p => {
       if (!Array.isArray(p) || p.some(v => !validScopePath(v))) throw 'invalid_scope'
-      const values = { excluded_paths: [...new Set(p)] }
-      save(values); startScan(); return patch(values)
+      const patch = save({ excluded_paths: [...new Set(p)] })
+      startScan()
+      return patch
     },
-    setExcludedNames: async names => { const values = { excluded_names: normalizeSkipRules(names) }; save(values); startScan(); return patch(values) },
+    setExcludedNames: async names => {
+      const patch = save({ excluded_names: normalizeSkipRules(names) })
+      startScan()
+      return patch
+    },
     setPaused: async on => { if (typeof on !== 'boolean') throw 'invalid_option'; save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
     recentlyOpened: async n => files.slice(0, n || 20),

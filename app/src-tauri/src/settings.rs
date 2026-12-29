@@ -215,25 +215,30 @@ impl RunningConfig {
         Ok(())
     }
 
-    // Only a settings reply can be reused. Boot needs both preset lists,
-    // and the quick panel always receives its five independent fields.
+    // Boot seeds the main window's revision but always includes both preset
+    // lists. Only a later settings request may omit the configuration.
     pub(crate) fn snapshot(
         &self,
         view: Option<SnapshotView>,
         known_settings: Option<u64>,
     ) -> (Option<SnapshotConfig>, Option<u64>) {
-        let revision = matches!(view, Some(SnapshotView::Settings)).then_some(self.revision);
-        if revision.is_some() && revision == known_settings {
-            return (None, revision);
+        match view {
+            None => (
+                Some(SnapshotConfig::Full(Arc::clone(&self.config))),
+                Some(self.revision),
+            ),
+            Some(SnapshotView::Quick) => (
+                Some(SnapshotConfig::Quick(QuickSettings::from(
+                    self.config.as_ref(),
+                ))),
+                None,
+            ),
+            Some(SnapshotView::Settings) => (
+                (known_settings != Some(self.revision))
+                    .then(|| SnapshotConfig::Settings(self.settings())),
+                Some(self.revision),
+            ),
         }
-        let payload = match view {
-            None => SnapshotConfig::Full(Arc::clone(&self.config)),
-            Some(SnapshotView::Quick) => {
-                SnapshotConfig::Quick(QuickSettings::from(self.config.as_ref()))
-            }
-            Some(SnapshotView::Settings) => SnapshotConfig::Settings(self.settings()),
-        };
-        (Some(payload), revision)
     }
 }
 
@@ -313,6 +318,10 @@ impl SettingsEdit {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) struct SettingsPatch {
+    // The same lock covers apply and patch. Each successful apply advances
+    // this once, including same-value writes and rollbacks.
+    #[serde(rename = "settingsRevision")]
+    settings_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope_needs_review: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -362,6 +371,7 @@ impl RunningConfig {
             };
         }
         SettingsPatch {
+            settings_revision: self.revision,
             scope_needs_review: value!(scope_needs_review),
             roots: value!(roots),
             excluded_paths: value!(excluded_paths),
