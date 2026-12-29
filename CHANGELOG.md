@@ -276,6 +276,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 索引图片和扫描版 PDF 时，每个工作线程复用随应用提供的 Vision 助手，减少文件之间的启动等待。每个文件仍可取消，超时上限为 60 秒。自定义单文件助手的调用方式不变。
   **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
+- **OCR after index changes / 索引变更后的 OCR / 索引變更後的 OCR**
+  **EN** On large indexes, full OCR scans can use SQLite memory mapping to recheck the queue faster after another connection updates the index.
+  **简** 索引较大时，全库 OCR 扫描可使用 SQLite 内存映射，加快其他连接更新索引后的队列复查。
+  **繁** 索引較大時，全庫 OCR 掃描可使用 SQLite 記憶體映射，加快其他連線更新索引後的佇列複查。
+
 - **OCR queue rechecks / OCR 队列复查 / OCR 佇列複查**
   **EN** Once a full OCR pass has saved all pending results, another pass can report an empty queue immediately if the index is unchanged. New or changed files and incomplete writes still trigger a fresh check. Turning off OCR or content search releases the idle connection.
   **简** 全库 OCR 已写入所有待处理结果且索引未变时，再次扫描可直接报告队列为空。新增或修改文件、上轮写入未完成时，仍会重新检查。关闭 OCR 或正文搜索会释放空闲连接。

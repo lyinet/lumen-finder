@@ -86,6 +86,10 @@ remain in the document count because they are identified during extraction.
 - **简** 启用 OCR 且已注册助手时，每个索引可保留一个空闲的 SQLite 写连接，页缓存目标为 8 MiB。全库扫描先取出连接并释放锁，再操作数据库或调用进度回调。重叠的扫描可自行打开连接。取消或出错时丢弃本轮连接。重置索引、关闭 OCR 或正文搜索会释放空闲连接。目录扫描和文件监听各用独立连接。
 - **繁** 啟用 OCR 且已註冊輔助程式時，每個索引可保留一個閒置的 SQLite 寫入連線，頁面快取目標為 8 MiB。全庫掃描先取出連線並釋放鎖，再操作資料庫或呼叫進度回呼。重疊的掃描可自行開啟連線。取消或發生錯誤時會捨棄該輪連線。重設索引、關閉 OCR 或內文搜尋會釋放閒置連線。資料夾掃描與監看器各用獨立連線。
 
+- **EN** When the highest and lowest file IDs differ by at least 2,047, the full OCR writer asks SQLite to map up to 8 MiB of the main database file. This can reduce page reads after another connection commits. The limit applies only to `main` on this writer. Attached databases, other connections and the page cache keep their own settings. Sparse IDs can trigger the request early. SQLite still checks the WAL for newer pages and can use ordinary reads if mapping is unavailable.
+- **简** 当文件 ID 的最大值与最小值相差至少 2,047 时，全库 OCR 写连接请求 SQLite 映射主数据库文件开头最多 8 MiB，以减少其他连接提交后的页面读取。映射上限仅对该写连接的 `main` 生效，附加数据库、其他连接及页缓存的设置保持不变。ID 稀疏时可能提前请求映射。SQLite 仍会检查 WAL 中的更新页，映射不可用时可按常规方式读取。
+- **繁** 當檔案 ID 的最大值與最小值相差至少 2,047 時，全庫 OCR 寫入連線會請求 SQLite 映射主資料庫檔案開頭最多 8 MiB，以減少其他連線提交後的頁面讀取。映射上限僅對該寫入連線的 `main` 生效，附加資料庫、其他連線及頁面快取的設定保持不變。ID 稀疏時可能提早請求映射。SQLite 仍會檢查 WAL 中較新的頁面，無法映射時可按一般方式讀取。
+
 - **EN** A full OCR pass records SQLite `data_version` before selecting jobs and the same writer’s `total_changes` after migrations and writes. This preserves invalidation by other connections even during progress callbacks. Only an empty queue or a commit for every selected job qualifies. If both counters still match, the next full pass sends one finished progress event with zero jobs and skips the scan. Otherwise it rebuilds the queue from current file and content versions using prepared statements. The writer retains no jobs or read transaction.
 - **简** 全库 OCR 在筛选任务前记录 SQLite 的 `data_version`，迁移和写入完成后再记录同一连接的 `total_changes`。即使其他连接在进度回调期间提交更改，也会使记录失效。只有队列本来就为空或所有入选任务均已提交，才保留这两个值。下次全库扫描时两者仍一致，就只发送一次任务数为零的完成进度。否则用预编译语句按当前文件与正文版本重建队列。连接不保留任务或读事务。
 - **繁** 全庫 OCR 在篩選工作前記錄 SQLite 的 `data_version`，移轉與寫入完成後再記錄同一連線的 `total_changes`。即使其他連線在進度回呼期間提交變更，也會使記錄失效。只有佇列原本就為空或所有選取的工作均已提交，才保留這兩個值。下次全庫掃描時兩者仍一致，就只傳送一次工作數為零的完成進度。否則以預先編譯的陳述式依目前檔案與內文版本重建佇列。連線不保留工作或讀取交易。
@@ -101,6 +105,10 @@ remain in the document count because they are identified during extraction.
 - **EN** In `ocr_queue_throughput`, set `LUMEN_OCR_FILES=8` and `LUMEN_OCR_CACHED=10000` to time eight additions and a second pass with no pending files. Set `LUMEN_OCR_ARCHIVES` to add a chosen number of ZIP entries without cached text. Both seed counts default to zero.
 - **简** 运行 `ocr_queue_throughput` 时，设置 `LUMEN_OCR_FILES=8` 和 `LUMEN_OCR_CACHED=10000`，可测量新增 8 张图片和无待处理文件时的复查耗时。设置 `LUMEN_OCR_ARCHIVES` 可加入指定数量的无正文缓存 ZIP 记录。两种预填数量均默认为零。
 - **繁** 執行 `ocr_queue_throughput` 時，設定 `LUMEN_OCR_FILES=8` 和 `LUMEN_OCR_CACHED=10000`，可測量新增 8 張圖片和無待處理檔案時的複查耗時。設定 `LUMEN_OCR_ARCHIVES` 可加入指定數量的無內文快取 ZIP 記錄。兩種預填數量均預設為零。
+
+- **EN** The benchmark reports an unchanged pass (`recheck_ms`), a pass after a separate connection updates one `seen_gen` value (`refresh_ms`), and a pass after a WAL checkpoint and another such update (`post_checkpoint_ms`). Timers exclude the updates and checkpoint. Each pass must finish with zero jobs and one progress event.
+- **简** 基准分别报告索引未变时的复查（`recheck_ms`）、另一连接更新一行 `seen_gen` 后的复查（`refresh_ms`），以及完成 WAL 检查点并再次更新一行后的复查（`post_checkpoint_ms`）。更新和检查点不计时。每次复查均须有零个任务，且仅上报一次完成进度。
+- **繁** 基準分別回報索引未變時的複查（`recheck_ms`）、另一連線更新一列 `seen_gen` 後的複查（`refresh_ms`），以及完成 WAL 檢查點並再次更新一列後的複查（`post_checkpoint_ms`）。更新和檢查點不計時。每次複查均須有零個工作，且僅回報一次完成進度。
 
 **Live indexing / 增量索引 / 即時索引**
 

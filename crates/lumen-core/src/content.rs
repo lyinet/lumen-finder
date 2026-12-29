@@ -564,7 +564,17 @@ fn mostly_indexed(conn: &Connection) -> rusqlite::Result<bool> {
                 coalesce((SELECT max(id) FROM files), 0)",
     )?;
     let (first, last): (i64, i64) = bounds.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let step = last.saturating_sub(first) / (REGIONS + 1);
+    let span = last.saturating_sub(first);
+    // External commits invalidate the pager cache. For roughly 2,048 files
+    // or more, let SQLite map up to 8 MiB of the main file on this full OCR
+    // writer. Small scans can cost more to map than to read. ID gaps only
+    // affect this hint, and SQLite still checks the WAL for newer pages.
+    if span >= 2_047 {
+        // An unqualified pragma would also change every attached database.
+        let main = Some(rusqlite::DatabaseName::Main);
+        let _ = conn.pragma_update(main, "mmap_size", 8 * 1024 * 1024);
+    }
+    let step = span / (REGIONS + 1);
     if step < 64 {
         return Ok(false);
     }
@@ -2319,6 +2329,83 @@ mod tests {
         assert_eq!(ids(true, None), [5, 7, 1, 2]);
         assert_eq!(ids(true, Some(1)), [7, 1]);
         assert_eq!(ids(true, Some(2)), [2]);
+    }
+
+    #[test]
+    fn only_large_full_ocr_scans_request_a_bounded_mapping() {
+        use rusqlite::OptionalExtension;
+
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let conn = index.writer().unwrap();
+        let other = index.writer().unwrap();
+        let limit = |db: &Connection, sql: &str| {
+            db.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .optional()
+                .unwrap()
+        };
+        let main_limit = |db: &Connection| limit(db, "PRAGMA main.mmap_size");
+        let default = main_limit(&other);
+        conn.execute(
+            "ATTACH ?1 AS aux",
+            [dir.path().join("aux.db").to_str().unwrap()],
+        )
+        .unwrap();
+        conn.pragma_update(None, "mmap_size", 0).unwrap();
+        let unmapped = main_limit(&conn);
+        let aux_limit = limit(&conn, "PRAGMA aux.mmap_size");
+        other
+            .execute_batch(
+                "INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                                   first_gen, seen_gen, changed_gen, stamp) VALUES
+                 (1, '/a.zip', 'a.zip', '/', 'zip', 1, 24576, 3, 1, 1, 1, 1, x'01'),
+                 (2047, '/b.zip', 'b.zip', '/', 'zip', 1, 24576, 3, 1, 1, 1, 1, x'01');",
+            )
+            .unwrap();
+        let pending = || pending_jobs(&conn, true, true, None).unwrap().len();
+        assert_eq!(pending(), 0);
+        assert_eq!(main_limit(&conn), unmapped);
+        other
+            .execute(
+                "INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                                   first_gen, seen_gen, changed_gen, stamp)
+                 VALUES (2048, '/c.jpg', 'c.jpg', '/', 'jpg', 1, 24576, 3, 1, 1, 1, 1, x'01')",
+                [],
+            )
+            .unwrap();
+        let busy: i64 = other
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, 0);
+        conn.execute_batch(
+            "CREATE TEMP TABLE lumen_scope(id INTEGER PRIMARY KEY);
+             INSERT INTO lumen_scope VALUES (2048);",
+        )
+        .unwrap();
+        assert_eq!(pending_jobs(&conn, true, true, Some(1)).unwrap().len(), 1);
+        assert!(pending_jobs(&conn, false, true, None).unwrap().is_empty());
+        pending_jobs(&conn, true, false, None).unwrap();
+        assert_eq!(main_limit(&conn), unmapped);
+        assert_eq!(pending(), 1);
+        assert_eq!(main_limit(&other), default);
+        assert_eq!(limit(&conn, "PRAGMA aux.mmap_size"), aux_limit);
+        // SQLite can clamp the request or omit the pragma altogether.
+        let bytes = 8 * 1024 * 1024;
+        other
+            .pragma_update(Some(rusqlite::DatabaseName::Main), "mmap_size", bytes)
+            .unwrap();
+        assert_eq!(main_limit(&conn), main_limit(&other));
+        assert!((0..=bytes).contains(&main_limit(&conn).unwrap_or(0)));
+
+        other
+            .execute(
+                "INSERT INTO content(id, mtime, size) VALUES (2048, 3, 24576)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(pending(), 0);
+        other.execute("UPDATE content SET size = -1", []).unwrap();
+        assert_eq!(pending(), 1);
     }
 
     #[test]

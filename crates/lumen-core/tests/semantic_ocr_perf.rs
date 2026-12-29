@@ -423,24 +423,36 @@ done
     let recheck = recheck_empty();
     // Change only scan metadata on the main connection. The queue must
     // be checked again even though no file needs another extraction.
-    assert_eq!(
-        index
-            .conn()
-            .execute(
-                "UPDATE files SET seen_gen = seen_gen + 1 WHERE id = (SELECT max(id) FROM files)",
-                [],
-            )
-            .unwrap(),
-        1
-    );
-    let refresh = recheck_empty();
+    let refresh_empty = || {
+        assert_eq!(
+            index
+                .conn()
+                .execute(
+                    "UPDATE files SET seen_gen = seen_gen + 1 WHERE id = (SELECT max(id) FROM files)",
+                    [],
+                )
+                .unwrap(),
+            1
+        );
+        recheck_empty()
+    };
+    let refresh = refresh_empty();
+    // Measure another invalidation with the bulk of the index in the
+    // database file. The checkpoint and both writes are outside the timer.
+    let busy: i64 = index
+        .conn()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(busy, 0);
+    let post_checkpoint = refresh_empty();
     println!(
-        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives} refresh_ms={:.3}",
+        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives} refresh_ms={:.3} post_checkpoint_ms={:.3}",
         elapsed.as_secs_f64() * 1000.0,
         count as f64 / elapsed.as_secs_f64(),
         report.elapsed_ms,
         recheck.as_secs_f64() * 1000.0,
-        refresh.as_secs_f64() * 1000.0
+        refresh.as_secs_f64() * 1000.0,
+        post_checkpoint.as_secs_f64() * 1000.0
     );
     set_ocr_helper(None);
 }
