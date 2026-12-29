@@ -258,25 +258,40 @@ fn incremental_root_latency() {
 }
 
 /// Replay accented names with a fresh directory listing per batch. Compare
-/// exact disk spellings with mixed events. Include the lookup after 64
-/// exact hits and a full live batch. File creation and checks are untimed.
+/// exact disk spellings with mixed events and one or two aliases after
+/// 64 exact hits. File creation and checks are untimed.
 /// cargo test --release -p lumen-core --lib incremental_spelling_latency -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore]
 fn incremental_spelling_latency() {
+    use unicode_normalization::UnicodeNormalization;
+
+    enum Spelling {
+        Mixed,
+        Exact,
+        Late(usize),
+    }
+    use Spelling::*;
+
     let short = &[1, 64][..];
     let burst = &[64, 65, 256][..];
-    for (label, prefix, extra, exact, sizes) in [
-        ("small", "", 0, false, short),
-        ("ascii", "note", 2048, false, short),
-        ("cjk", "笔记", 2048, false, short),
-        ("accent", "Résumé", 2048, false, short),
-        ("exact", "", 0, true, short),
-        ("exact_extra", "Re\u{301}sume\u{301}", 1, true, short),
-        ("exact_large", "Re\u{301}sume\u{301}", 2048, true, short),
-        ("burst", "", 0, true, burst),
-        ("burst_large", "Note\u{301}", 2048, true, burst),
-        ("burst_composed", "Noté", 2048, true, burst),
+    let late = &[65, 256][..];
+    let pair = &[66, 256][..];
+    for (label, prefix, extra, spelling, sizes) in [
+        ("small", "", 0, Mixed, short),
+        ("ascii", "note", 2048, Mixed, short),
+        ("cjk", "笔记", 2048, Mixed, short),
+        ("accent", "Résumé", 2048, Mixed, short),
+        ("exact", "", 0, Exact, short),
+        ("exact_extra", "Re\u{301}sume\u{301}", 1, Exact, short),
+        ("exact_large", "Re\u{301}sume\u{301}", 2048, Exact, short),
+        ("burst", "", 0, Exact, burst),
+        ("burst_large", "Note\u{301}", 2048, Exact, burst),
+        ("burst_composed", "Noté", 2048, Exact, burst),
+        ("late", "Note\u{301}", 2048, Late(1), late),
+        ("late_shared", "Cafe\u{301}-extra", 2048, Late(1), late),
+        ("late_pair", "Note\u{301}", 2048, Late(2), pair),
+        ("pair_shared", "Cafe\u{301}-extra", 2048, Late(2), pair),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("docs");
@@ -292,13 +307,26 @@ fn incremental_spelling_latency() {
             let name = if i % 2 == 0 { "Café" } else { "Cafe\u{301}" };
             events.push(root.join(format!("{name}-{i}.txt")));
         }
-        if exact {
+        if !matches!(spelling, Mixed) {
             events = fs::read_dir(&root)
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
                 .collect();
             events.sort();
             assert_eq!(events.len(), count);
+            if let Late(aliases) = spelling {
+                for event in &mut events[64..64 + aliases] {
+                    let name = event.file_name().unwrap().to_str().unwrap();
+                    let nfc: String = name.nfc().collect();
+                    let alias = if nfc == name {
+                        name.nfd().collect()
+                    } else {
+                        nfc
+                    };
+                    assert_ne!(alias, name);
+                    *event = root.join(alias);
+                }
+            }
         }
         for i in 0..extra {
             fs::write(root.join(format!("{prefix}-{i}.txt")), b"x").unwrap();

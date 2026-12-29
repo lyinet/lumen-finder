@@ -243,7 +243,7 @@ fn listing_keeps_the_first_equivalent_as_fallback_in_either_order() {
 }
 
 #[test]
-fn long_exact_bursts_index_raw_names_until_the_first_miss() {
+fn long_exact_bursts_keep_raw_names_through_one_miss() {
     use std::ffi::OsStr;
 
     for (first, second) in [("Å.txt", "A\u{30a}.txt"), ("A\u{30a}.txt", "Å.txt")] {
@@ -265,14 +265,106 @@ fn long_exact_bursts_index_raw_names_until_the_first_miss() {
         assert!(listing.by_form.is_empty());
 
         assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
-        assert!(listing.exact.is_empty());
-        assert_eq!(listing.by_form.len(), 2);
+        assert_eq!(listing.exact.len(), 3);
+        assert!(listing.by_form.is_empty());
         assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
         assert_eq!(
             listing.find("e\u{301}.txt".as_ref()),
             Some(OsStr::new("é.txt"))
         );
+        assert!(listing.exact.is_empty());
+        assert_eq!(listing.by_form.len(), 2);
+        assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
+        assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
         assert_eq!(listing.find("Ä.txt".as_ref()), None);
+    }
+}
+
+#[test]
+fn first_miss_preserves_disk_order_and_the_scan_limit() {
+    use std::ffi::OsStr;
+
+    for (query, expected) in [
+        ("A\u{30a}.txt", Some("Å.txt")),
+        ("É.txt", Some("E\u{301}.txt")),
+        ("가.txt", Some("가.txt")),
+        ("B\u{30a}.txt", None),
+    ] {
+        for hits in [0, Listing::MAX_EXACT_SCANS - 1, Listing::MAX_EXACT_SCANS] {
+            let mut listing = Listing {
+                pending: ["Né.txt", "Å.txt", "Å.txt", "E\u{301}.txt", "가.txt"]
+                    .map(String::from)
+                    .into(),
+                ..Listing::default()
+            };
+            for _ in 0..hits {
+                assert!(listing.find("Å.txt".as_ref()).is_some());
+            }
+            assert_eq!(listing.find(query.as_ref()), expected.map(OsStr::new));
+            assert!(listing.by_form.is_empty());
+            assert_eq!(listing.exact.is_empty(), hits < Listing::MAX_EXACT_SCANS);
+            for _ in hits..=Listing::MAX_EXACT_SCANS {
+                assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new("Å.txt")));
+            }
+            assert_eq!(listing.exact.len(), 5);
+            assert!(listing.by_form.is_empty());
+            assert_eq!(listing.find(query.as_ref()), expected.map(OsStr::new));
+            assert_eq!(listing.by_form.len(), 4);
+            assert!(listing.exact.is_empty());
+            assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new("Å.txt")));
+        }
+    }
+}
+
+#[test]
+fn broad_fallbacks_build_the_index_without_a_second_scan() {
+    use std::ffi::OsStr;
+
+    for total in [
+        Listing::MAX_FORM_CANDIDATES,
+        Listing::MAX_FORM_CANDIDATES + 1,
+    ] {
+        for hits in [0, Listing::MAX_EXACT_SCANS] {
+            let mut listing = Listing::default();
+            listing.pending.push("Å.txt".into());
+            listing
+                .pending
+                .extend((1..total).map(|i| format!("A{i}é.txt")));
+            // Neither a different ASCII initial nor a different ASCII suffix
+            // should count toward the limit.
+            listing.pending.extend(["Bé.txt".into(), "Aé.csv".into()]);
+            for _ in 0..hits {
+                assert!(listing.find("Bé.txt".as_ref()).is_some());
+            }
+            assert_eq!(
+                listing.find("A\u{30a}.txt".as_ref()),
+                Some(OsStr::new("Å.txt"))
+            );
+            assert_eq!(
+                listing.by_form.is_empty(),
+                total == Listing::MAX_FORM_CANDIDATES
+            );
+            assert_eq!(
+                listing.find("Ae\u{301}.csv".as_ref()),
+                Some(OsStr::new("Aé.csv"))
+            );
+            assert_eq!(listing.by_form.len(), total + 2);
+        }
+    }
+}
+
+#[test]
+fn ascii_suffix_can_have_a_non_ascii_equivalent() {
+    for (disk, query) in [("ÅK", "A\u{30a}K"), ("A\u{30a}K", "ÅK")] {
+        let mut listing = Listing {
+            pending: vec!["ÅX".into(), disk.into()],
+            ..Listing::default()
+        };
+        assert_eq!(
+            listing.find(query.as_ref()),
+            Some(std::ffi::OsStr::new(disk))
+        );
+        assert!(listing.by_form.is_empty());
     }
 }
 

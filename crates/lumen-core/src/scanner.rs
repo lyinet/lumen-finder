@@ -905,6 +905,8 @@ struct Listing {
     exact_hits: usize,
     /// For long runs of exact hits, keep each spelling's directory position.
     exact: std::collections::HashMap<String, usize>,
+    /// Allow one fallback scan per directory before building the NFC index.
+    probed_form: bool,
     /// NFC → first listed spelling. None means the key itself was listed.
     by_form: std::collections::HashMap<String, Option<String>>,
     /// Additional spellings on disks where equivalent names can coexist.
@@ -916,6 +918,8 @@ struct Listing {
 impl Listing {
     // Bound full scans per directory without normalizing unrelated names.
     const MAX_EXACT_SCANS: usize = 64;
+    // Avoid normalizing a large cohort twice if a second alias follows.
+    const MAX_FORM_CANDIDATES: usize = 64;
 
     fn read(dir: &Path) -> Listing {
         let mut l = Listing {
@@ -968,6 +972,31 @@ impl Listing {
         }
     }
 
+    // ASCII starters at either end survive canonical decomposition. Compare
+    // only while both sides are ASCII: e.g. a final Kelvin sign can become K.
+    fn form_candidates<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (usize, &'a String)> {
+        self.pending
+            .iter()
+            .enumerate()
+            .chain(self.exact.iter().map(|(s, &pos)| (pos, s)))
+            .filter(move |(_, other)| {
+                if let ([a, ..], [b, ..]) = (name.as_bytes(), other.as_bytes()) {
+                    if a != b && a.is_ascii() && b.is_ascii() {
+                        return false;
+                    }
+                }
+                for (a, b) in name.bytes().rev().zip(other.bytes().rev()) {
+                    if !a.is_ascii() || !b.is_ascii() {
+                        break;
+                    }
+                    if a != b {
+                        return false;
+                    }
+                }
+                true
+            })
+    }
+
     fn index_forms(&mut self) {
         if !self.exact.is_empty() {
             // Hash iteration order must not decide which equivalent wins.
@@ -988,15 +1017,28 @@ impl Listing {
         if !self.pending.is_empty() && self.exact_hits == Self::MAX_EXACT_SCANS {
             self.index_exact();
         }
-        if !self.pending.is_empty() {
-            if self.pending.iter().any(|s| s == name) {
-                self.exact_hits += 1;
-                return Some(name.as_ref());
-            }
-            self.index_forms();
-        } else if !self.exact.is_empty() {
-            if self.exact.contains_key(name) {
-                return Some(name.as_ref());
+        if self.pending.iter().any(|s| s == name) {
+            self.exact_hits += 1;
+            return Some(name.as_ref());
+        }
+        if self.exact.contains_key(name) {
+            return Some(name.as_ref());
+        }
+        if !self.pending.is_empty() || !self.exact.is_empty() {
+            if !self.probed_form
+                && self
+                    .form_candidates(name)
+                    .nth(Self::MAX_FORM_CANDIDATES)
+                    .is_none()
+            {
+                self.probed_form = true;
+                let key = crate::nfc(name);
+                // Hash iteration order must not decide which equivalent wins.
+                return self
+                    .form_candidates(name)
+                    .filter(|(_, s)| crate::nfc(s) == key)
+                    .min_by_key(|(pos, _)| *pos)
+                    .map(|(_, s)| s.as_ref());
             }
             self.index_forms();
         }
