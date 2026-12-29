@@ -87,6 +87,62 @@ fn string_fragments_match_serde_across_block_boundaries() {
 }
 
 #[test]
+fn every_short_escape_pattern_matches_serde() {
+    // Check each short string both on its own and after a fully escaped
+    // block. The overlapping tail scan must ignore all earlier matches.
+    let escapes = b"\"\\\n\t\r\x08\x0c\0\x1f";
+    let mut bytes = [b'"'; 2 * BLOCK_BYTES];
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for len in 0..=BLOCK_BYTES {
+        let sample = &mut bytes[..BLOCK_BYTES + len];
+        for mask in 0..(1usize << len) {
+            for (i, byte) in sample[BLOCK_BYTES..].iter_mut().enumerate() {
+                *byte = if mask & (1 << i) == 0 {
+                    b'a'
+                } else {
+                    escapes[i % escapes.len()]
+                };
+            }
+            for start in [BLOCK_BYTES, 0] {
+                let text = std::str::from_utf8(&sample[start..]).unwrap();
+                actual.clear();
+                write_fragment(&mut actual, text).unwrap();
+                expected.clear();
+                serde_json::to_writer(&mut expected, text).unwrap();
+                assert_eq!(actual, expected[1..expected.len() - 1], "{text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn overlapping_blocks_escape_each_byte_once() {
+    // Cover every pair of escape positions in short names and partial blocks.
+    let mut encoded = Vec::new();
+    for len in 2..=3 * BLOCK_BYTES {
+        let mut bytes = vec![b'a'; len];
+        for left in 0..len {
+            bytes[left] = b'"';
+            for right in left + 1..len {
+                bytes[right] = [b'\\', b'\n', b'\x08', b'\x0c', b'\x1f'][right % 5];
+                let text = std::str::from_utf8(&bytes).unwrap();
+                let expected = serde_json::to_vec(text).unwrap();
+                encoded.clear();
+                write_fragment(&mut encoded, text).unwrap();
+                assert_eq!(
+                    encoded,
+                    expected[1..expected.len() - 1],
+                    "{len} {left} {right}"
+                );
+                bytes[right] = b'a';
+            }
+            bytes[left] = b'a';
+        }
+    }
+}
+
+#[test]
 fn sparse_escapes_preserve_multibyte_text_on_both_sides() {
     // Shift two-, three- and four-byte characters through both cut points.
     // A fragment can begin in a buffer already containing part of a subtitle.
@@ -368,5 +424,40 @@ fn protocol_throughput() {
             HOME,
         )
         .unwrap()
+    });
+
+    for f in &mut excerpts.hits {
+        f.snippet = Some(format!(
+            "{}\t{}\n{}\r{}",
+            "file".repeat(45),
+            "💡".repeat(61),
+            "文件".repeat(24),
+            "chapter".repeat(27),
+        ));
+    }
+    assert_eq!(search_line(&excerpts).unwrap(), compact_line(&excerpts));
+    measure("multi-json", || search_line(&excerpts).unwrap());
+    measure("multi-alfred", || {
+        alfred_line(
+            excerpts.hits.iter().map(|f| (f, f.snippet.as_deref())),
+            HOME,
+        )
+        .unwrap()
+    });
+
+    let mut plain = keyword();
+    for f in &mut plain.hits {
+        f.name = format!("plan-{}.txt", f.id);
+        f.parent = format!("{HOME}/Documents");
+        f.path = format!("{}/{}", f.parent, f.name);
+        f.snippet = None;
+        f.ocr = false;
+        f.cloud = false;
+        f.provider = None;
+    }
+    assert_eq!(search_line(&plain).unwrap(), compact_line(&plain));
+    measure("plain-json", || search_line(&plain).unwrap());
+    measure("plain-alfred", || {
+        alfred_line(plain.hits.iter().map(|f| (f, None)), HOME).unwrap()
     });
 }

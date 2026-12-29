@@ -222,9 +222,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 個別偏好損壞時，Lumen 分別復原已儲存的搜尋和合集，驗證時省去兩份清單的複製。暫停或恢復背景工作時，只保留開關原值供寫入失敗時回復。實際修改仍會先同步暫存檔，再原子取代原檔。
 
 - **CLI query responses**
-  **EN** `search`, `s` and `ask` write compact, single-line JSON with `--json` and emit fixed field names directly. Both output formats reserve space per page and reuse the escaped file name when it exactly matches the end of the path. Both formats directly copy long stretches of text that need no escaping, including text between line breaks in excerpts. Alfred shares each encoded path across four fields and writes subtitles directly into the response. Result order and output fields are unchanged.
-  **简** `search`、`s` 和 `ask` 使用 `--json` 时输出紧凑的单行 JSON，直接写入固定字段名。两种格式都按页预留空间，文件名与路径末尾完全一致时复用已转义的文件名。两种格式都会直接复制无需转义的长文本片段，包括摘要中两处换行之间的文字。Alfred 的四个字段共用同一份已编码的路径，副标题直接写入响应。结果顺序和输出字段保持不变。
-  **繁** `search`、`s` 和 `ask` 使用 `--json` 時輸出精簡的單行 JSON，直接寫入固定欄位名稱。兩種格式都按頁預留空間，檔名與路徑尾端完全一致時重用已跳脫的檔名。兩種格式都會直接複製無需跳脫的長文段，包括摘要中兩處換行之間的文字。Alfred 的四個欄位共用同一份已編碼的路徑，副標題直接寫入回應。結果順序和輸出欄位維持不變。
+  **EN** `search`, `s` and `ask` write compact, single-line JSON with `--json` and emit fixed field names directly. Both output formats reserve space per page and reuse the escaped file name when it exactly matches the end of the path. Both formats mark bytes that need escaping in each block and copy the text between them directly, even across multiple lines of an excerpt. Alfred shares each encoded path across four fields and writes subtitles directly into the response. Result order and output fields are unchanged.
+  **简** `search`、`s` 和 `ask` 使用 `--json` 时输出紧凑的单行 JSON，直接写入固定字段名。两种格式都按页预留空间，文件名与路径末尾完全一致时复用已转义的文件名。两种格式都分块标记需要转义的字节，直接复制其间的文字，多行摘要也按此处理。Alfred 的四个字段共用同一份已编码的路径，副标题直接写入响应。结果顺序和输出字段保持不变。
+  **繁** `search`、`s` 和 `ask` 使用 `--json` 時輸出精簡的單行 JSON，直接寫入固定欄位名稱。兩種格式都按頁預留空間，檔名與路徑尾端完全一致時重用已跳脫的檔名。兩種格式都分區塊標記需要跳脫的位元組，直接複製其間的文字，多行摘要也以相同方式處理。Alfred 的四個欄位共用同一份已編碼的路徑，副標題直接寫入回應。結果順序和輸出欄位維持不變。
 
 - **Office files and templates / Office 文件与模板 / Office 檔案與範本**
   **EN** Search text in 14 more file extensions, including XLSM, DOCM, PPSX and OpenDocument templates. Excel search now includes inline cell text alongside shared strings. Small archives need fewer disk seeks, especially for slide decks. Checking every worksheet adds work for shared-string-only files. Lumen never runs macros.
