@@ -3,7 +3,9 @@
 //! Each sample reopens an on-disk fixture in a fresh process so building
 //! the fixture contributes neither time nor peak resident memory. On Linux,
 //! append `--exact cold_startup_to_search` for verified cold file pages or
-//! `--exact startup_to_search` for the original warm run.
+//! `--exact startup_to_search` for the original warm run. On Linux,
+//! `--exact cold_startup_with_scattered_schema` also exercises schema
+//! pages allocated after the index has grown.
 
 mod common;
 use common::peak_kib;
@@ -14,7 +16,7 @@ use std::time::Instant;
 const FILES: i64 = 10_000;
 const NEEDLE: &str = "firstsearchneedle.txt";
 
-fn seed(path: &Path, rich: bool) {
+fn seed(path: &Path, rich: bool, scattered_schema: bool) {
     let index = Index::open(path).unwrap();
     index.set_ocr_enabled(true).unwrap();
     let files: Vec<_> = (1..=FILES)
@@ -52,6 +54,22 @@ fn seed(path: &Path, rich: bool) {
              COMMIT;",
             )
             .unwrap();
+    }
+    if scattered_schema {
+        // Model tables added in stages. Long definitions fill sqlite_schema
+        // pages, with 1 MiB of unrelated data between successive additions.
+        // These tables do not participate in the search or status snapshots.
+        let conn = index.conn();
+        conn.execute_batch("BEGIN").unwrap();
+        let value = "x".repeat(3300);
+        for i in 0..6 {
+            conn.execute_batch(&format!(
+                "CREATE TABLE gap_{i}(x BLOB DEFAULT '{value}');
+                 INSERT INTO gap_{i} VALUES(zeroblob(1048576));"
+            ))
+            .unwrap();
+        }
+        conn.execute_batch("COMMIT").unwrap();
     }
 }
 
@@ -99,7 +117,7 @@ fn startup_to_search() {
         assert!(path.is_file());
         return measure(path, mode == "rich");
     }
-    samples("warm", |_| {});
+    samples("warm", false, |_| {});
 }
 
 // Evict only our temporary fixture. DONTNEED is advisory, so refuse to
@@ -109,9 +127,21 @@ fn startup_to_search() {
 #[test]
 #[ignore]
 fn cold_startup_to_search() {
+    cold_samples("cold", false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn cold_startup_with_scattered_schema() {
+    cold_samples("cold-scattered", true);
+}
+
+#[cfg(target_os = "linux")]
+fn cold_samples(cache: &str, scattered_schema: bool) {
     use std::os::fd::AsRawFd;
 
-    samples("cold", |path| {
+    samples(cache, scattered_schema, |path| {
         let file = std::fs::File::open(path).unwrap();
         file.sync_all().unwrap();
         let fd = file.as_raw_fd();
@@ -152,11 +182,11 @@ fn cold_startup_to_search() {
     });
 }
 
-fn samples(cache: &str, prepare: impl Fn(&Path)) {
+fn samples(cache: &str, scattered_schema: bool, prepare: impl Fn(&Path)) {
     for mode in ["names", "rich"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("startup-fixture.db");
-        seed(&path, mode == "rich");
+        seed(&path, mode == "rich", scattered_schema);
         for _ in 0..3 {
             prepare(&path);
             let sample = std::process::Command::new(std::env::current_exe().unwrap())
