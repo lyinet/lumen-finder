@@ -236,6 +236,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** Keyboard movement now reuses the focused field or row already carried by the key event, avoiding a duplicate active-element lookup while preserving focus repair for mouse and programmatic moves.
+  **简** 键盘移动现在会复用按键事件已携带的搜索框或结果行，避免重复读取活动元素，同时保留鼠标和程序化移动的焦点修复。
+  **繁** 鍵盤移動現在會重用按鍵事件已帶上的搜尋欄或結果列，避免重複讀取活動元素，同時保留滑鼠和程式化移動的焦點修復。
+
   **EN** When you hold Down or Ctrl+N in the main window, Lumen skips repeated loading work while the next page is on its way. New results are appended without copying the entire list each time.
   **简** 在主窗口长按下方向键或 Ctrl+N 时，Lumen 会在等待下一页期间跳过重复的加载操作。追加新结果时也无需每次复制整个列表。
   **繁** 在主視窗長按向下鍵或 Ctrl+N 時，Lumen 會在等候下一頁期間略過重複的載入作業。加入新結果時也無須每次複製整份清單。

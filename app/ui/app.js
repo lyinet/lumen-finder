@@ -554,7 +554,7 @@ function markerTransform(index) {
   if (index < 1024) transforms[index] = transform
   return transform
 }
-function moveSel(next, scroll = true) {
+function moveSel(next, scroll = true, eventTarget = null) {
   if (!searchSelection) return
   const { input, marker, row: previous } = searchSelection
   const unchanged = next === state.sel
@@ -564,7 +564,10 @@ function moveSel(next, scroll = true) {
   // changing styles, and leave the marker alone on repeated boundary keys.
   if (scroll) row.scrollIntoView({ block: 'nearest' })
   if (unchanged) return
-  const active = document.activeElement
+  // Keyboard events already identify the focused field or row. Avoid reading
+  // activeElement again on the movement hot path, while retaining the DOM
+  // fallback for mouse and programmatic focus changes.
+  const active = eventTarget === input || eventTarget === previous ? eventTarget : document.activeElement
   selectOption(input, row, previous)
   searchSelection.row = row
   state.sel = next
@@ -1444,7 +1447,7 @@ addEventListener('keydown', e => {
   if (action === 'next' || action === 'previous') {
     e.preventDefault()
     const delta = action === 'next' ? 1 : -1
-    moveSel(moveSelection(state.sel, state.hits.length, delta))
+    moveSel(moveSelection(state.sel, state.hits.length, delta), true, e.target)
     // Down at the last loaded row must still request the next page.
     if (delta > 0 && canLoadMore() && state.sel > state.hits.length - 10) loadMore()
   } else if (action === 'first' || action === 'last') {

@@ -153,13 +153,15 @@ async function openSel(reveal, preview = false) {
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
-function setSelection(next, keyboard = true) {
+function setSelection(next, keyboard = true, eventTarget = null) {
   // The panel has no next page to fetch or scroll position to restore.
   if (next < 0 || next >= hits.length || next === sel || !selection) return
   const previous = selection.row
   const target = optionAt(selection, sel, next, hits.length)
   if (!target) return
-  const active = keyboard && document.activeElement
+  // Keyboard events already identify the focused field or row. Keep the DOM
+  // fallback for mouse and programmatic calls.
+  const active = keyboard && (eventTarget === q || eventTarget === previous ? eventTarget : document.activeElement)
   selectOption(q, target, previous)
   selection.row = target
   sel = next
@@ -171,12 +173,12 @@ q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(tim
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
   const action = searchKeyAction(e, q, hits.length > 0, true, selection)
-  if (action === 'next') { e.preventDefault(); setSelection(sel + 1) }
-  else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1) }
+  if (action === 'next') { e.preventDefault(); setSelection(sel + 1, true, e.target) }
+  else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1, true, e.target) }
   else if (action === 'close') { e.preventDefault(); hide() }
   else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
-  else if (action === 'first') { e.preventDefault(); setSelection(0) }
-  else if (action === 'last') { e.preventDefault(); setSelection(hits.length - 1) }
+  else if (action === 'first') { e.preventDefault(); setSelection(0, true, e.target) }
+  else if (action === 'last') { e.preventDefault(); setSelection(hits.length - 1, true, e.target) }
   else if (action === 'preview') { e.preventDefault(); openSel(false, true) }
   else if (action === 'open' || action === 'reveal') { e.preventDefault(); openSel(action === 'reveal') }
   else if (action === 'show-all') { e.preventDefault(); showAll() }
