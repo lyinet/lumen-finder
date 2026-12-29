@@ -1,6 +1,7 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
 //! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse, pending
-//! (one queued rename) or pending_batch (10% of files queued).
+//! (one queued rename), pending_batch (10% queued), pending_quarter or
+//! pending_cjk (25% scattered updates with mixed or all non-ASCII names).
 use lumen_core::{index::NewFile, Index, Kind};
 use std::time::Instant;
 
@@ -29,7 +30,8 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
                 Kind::Audio => "mp3",
                 _ => "txt",
             };
-            let name = format!("{prefix}-{i:05}.{ext}");
+            let suffix = if case == "pending_cjk" { "-資料" } else { "" };
+            let name = format!("{prefix}-{i:05}{suffix}.{ext}");
             NewFile {
                 path: format!("/synthetic/{name}"),
                 parent: "/synthetic".into(),
@@ -49,7 +51,15 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
         "INSERT INTO content(id,mtime,size,body) SELECT id,mtime,size,'invoice number' FROM files WHERE id%25=1;
          INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;"
     ).unwrap();
-    if matches!(case, "pending" | "pending_batch") {
+    if matches!(case, "pending_quarter" | "pending_cjk") {
+        index
+            .conn()
+            .execute_batch(
+                "UPDATE files SET name=CASE WHEN size=7 THEN '合同.txt' ELSE name END
+                 WHERE size%4=3;",
+            )
+            .unwrap();
+    } else if matches!(case, "pending" | "pending_batch") {
         index
             .conn()
             .execute("UPDATE files SET name='合同.txt' WHERE id=7", [])
@@ -258,29 +268,43 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         )
         .unwrap();
     check(3);
-    // Check both sides of the 10% cutoff, at 204 and 205 pending IDs.
-    for end in [203, 204] {
+    // The trigram index must pick up new ASCII hits even if a large queue
+    // skips their IDs. The short-only rename above still needs its queued ID.
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET name='NDA-new' WHERE size=6;
+             UPDATE files SET name='cv-new' WHERE size=16;",
+        )
+        .unwrap();
+    // Include the last row when counting both sides of 10% and 25%.
+    for end in [203, 204, 511, 512] {
         index
             .conn()
             .execute("UPDATE files SET parent=parent WHERE size<=?", [end])
             .unwrap();
-        check(3);
+        let queued: i64 = index
+            .conn()
+            .query_row("SELECT count(*) FROM cjk_pending", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(queued, end + 1);
+        check(4);
     }
     index.insert_files(&[]).unwrap();
-    check(3);
+    check(4);
     // A pre-backfill database can have an empty queue and no short tokens.
     index
         .conn()
         .execute_batch("DELETE FROM meta WHERE key='cjk_v1'; DELETE FROM files_cjk;")
         .unwrap();
-    check(3);
+    check(4);
     // An incomplete initial backfill can also have a small, nonempty
     // queue. The unqueued short-only match must still be found.
     index
         .conn()
         .execute("UPDATE files SET parent=parent WHERE size=1", [])
         .unwrap();
-    check(3);
+    check(4);
 }
 
 #[test]
@@ -324,15 +348,58 @@ fn detail_pages_preserve_order_for_tied_name_and_text_matches() {
 }
 
 #[test]
+fn large_queue_keeps_dense_names_and_body_only_hits_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("dense.db")).unwrap();
+    seed(&index, 1024, "dense", true);
+    // Dense invoice and screenshot probes must drop their bindings before
+    // falling back. The other rules still need the queued short-only hit.
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET name=CASE WHEN size=1 THEN '合約' ELSE name END
+             WHERE size%4=1;",
+        )
+        .unwrap();
+    for enabled in [true, false] {
+        index.set_content_search(enabled);
+        let expected = pages(&index);
+        assert_eq!(expected[1].1, 1);
+        assert_eq!(stats(&index), expected);
+        for id in COLLECTIONS {
+            let all = index.collection(id, usize::MAX, 0).unwrap();
+            for offset in [0, PAGE_SIZE] {
+                let page = index.collection(id, PAGE_SIZE, offset).unwrap();
+                assert_eq!(
+                    page,
+                    &all[offset.min(all.len())..(offset + PAGE_SIZE).min(all.len())]
+                );
+            }
+        }
+    }
+}
+
+fn benchmark_case() -> String {
+    let case = std::env::var("LUMEN_COLLECTION_CASE").unwrap_or_else(|_| "mixed".into());
+    assert!(matches!(
+        case.as_str(),
+        "mixed"
+            | "dense"
+            | "sparse"
+            | "pending"
+            | "pending_batch"
+            | "pending_quarter"
+            | "pending_cjk"
+    ));
+    case
+}
+
+#[test]
 #[ignore = "short smart collection benchmark on a synthetic index"]
 fn smart_collection_latency() {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("smart.db")).unwrap();
-    let case = std::env::var("LUMEN_COLLECTION_CASE").unwrap_or_else(|_| "mixed".into());
-    assert!(matches!(
-        case.as_str(),
-        "mixed" | "dense" | "sparse" | "pending" | "pending_batch"
-    ));
+    let case = benchmark_case();
     seed(&index, 10_000, &case, false);
     for enabled in [true, false] {
         index.set_content_search(enabled);
@@ -367,11 +434,7 @@ fn smart_collection_latency() {
 fn collection_page_latency() {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("smart-pages.db")).unwrap();
-    let case = std::env::var("LUMEN_COLLECTION_CASE").unwrap_or_else(|_| "mixed".into());
-    assert!(matches!(
-        case.as_str(),
-        "mixed" | "dense" | "sparse" | "pending" | "pending_batch"
-    ));
+    let case = benchmark_case();
     seed(&index, 10_000, &case, false);
     for enabled in [true, false] {
         index.set_content_search(enabled);

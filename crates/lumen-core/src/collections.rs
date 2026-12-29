@@ -63,13 +63,16 @@ pub struct CollectionStat {
 const MIN_INDEXED_FILES: i64 = 1024;
 
 #[derive(Clone, Copy)]
-enum NameIndex {
-    Complete,
-    WithPending,
+struct NameIndex {
+    pending: i64,
+    // Ten percent of the files in this snapshot.
+    threshold: i64,
 }
 
 // Only after the initial backfill does cjk_pending cover every gap in
 // files_cjk. Read the marker and queue in the same snapshot as the hits.
+// Beyond a quarter of the table, repeated pending-name lookups can cost
+// more than a scan, especially when most names contain CJK characters.
 fn name_index(conn: &Connection, total: i64) -> Result<Option<NameIndex>> {
     if total < MIN_INDEXED_FILES {
         return Ok(None);
@@ -81,11 +84,12 @@ fn name_index(conn: &Connection, total: i64) -> Result<Option<NameIndex>> {
         )?
         .query_row([], |row| row.get(0))
         .optional()?;
-    Ok(match pending {
-        Some(0) => Some(NameIndex::Complete),
-        Some(n) if n <= total / 10 => Some(NameIndex::WithPending),
-        _ => None,
-    })
+    Ok(pending
+        .filter(|&n| n <= total / 4)
+        .map(|pending| NameIndex {
+            pending,
+            threshold: total / 10,
+        }))
 }
 
 // FTS5 builds a combined posting list for prefix matches. Look up a
@@ -184,9 +188,17 @@ impl Rule {
     }
 
     fn candidate_files(mut sources: Vec<String>, index: NameIndex) -> String {
-        // Pending IDs are bounded separately. Add them after the density
-        // probe because they still need kind and LIKE checks to be hits.
-        if matches!(index, NameIndex::WithPending) {
+        if index.pending > index.threshold {
+            // Only short CJK tokens can lag behind a rename. Trigrams and
+            // literal scans already cover ASCII names. For a large queue,
+            // skip those names before merging and rechecking candidates.
+            sources.push(
+                "SELECT p.id FROM cjk_pending p CROSS JOIN files q ON q.id = p.id
+                 WHERE octet_length(q.name) != length(q.name)"
+                    .to_owned(),
+            );
+        } else if index.pending > 0 {
+            // Small queues can merge rowids without a second file lookup.
             sources.push("SELECT id FROM cjk_pending".to_owned());
         }
         // A file may appear in several sources. Merge sorted rowids once. LIMIT -1
@@ -271,8 +283,37 @@ impl Rule {
         sql
     }
 
-    // Test the same size and kind thresholds as the summary, stopping
-    // as soon as the covering kind index has enough rows.
+    // Probe raw hits without sorting or joining. Overlaps affect only
+    // the plan. Pending names still need checking, so add them afterwards.
+    fn sparse_candidates(
+        &self,
+        conn: &Connection,
+        index: NameIndex,
+        body: Option<&str>,
+        args: &mut Vec<Value>,
+    ) -> Result<Option<String>> {
+        let sources = self.name_sources(args);
+        let mut probe = sources.join(" UNION ALL ");
+        let name_params = args.len();
+        if let Some(expr) = body {
+            probe.push_str(" UNION ALL SELECT rowid FROM content_fts WHERE content_fts MATCH ?");
+            args.push(Value::Text(expr.to_owned()));
+        }
+        probe.push_str(" LIMIT 1 OFFSET ?");
+        args.push(Value::Integer(index.threshold));
+        let dense = conn
+            .prepare_cached(&probe)?
+            .exists(rusqlite::params_from_iter(args.iter()))?;
+        if dense {
+            args.clear();
+            return Ok(None);
+        }
+        args.truncate(name_params);
+        Ok(Some(Self::candidate_files(sources, index)))
+    }
+
+    // Stop as soon as the covering kind index has enough rows. A page
+    // can use that index directly if the queue covers as many or more rows.
     fn page_candidates(
         &self,
         conn: &Connection,
@@ -285,33 +326,13 @@ impl Rule {
         let Some(index) = name_index(conn, total)? else {
             return Ok(None);
         };
-        let threshold = total / 10;
+        let kind_limit = index.threshold.max(index.pending);
         let kinds = self.kind_filter();
         let sql = format!("SELECT 1 FROM files f WHERE {kinds} LIMIT 1 OFFSET ?");
-        if !conn.prepare_cached(&sql)?.exists([threshold])? {
+        if !conn.prepare_cached(&sql)?.exists([kind_limit])? {
             return Ok(None);
         }
-
-        // For dense hits the kind index can stop when the page fills. Probe
-        // raw hits without sorting or joining. Overlaps affect only the plan.
-        let sources = self.name_sources(args);
-        let mut probe = sources.join(" UNION ALL ");
-        let name_params = args.len();
-        if let Some(expr) = body {
-            probe.push_str(" UNION ALL SELECT rowid FROM content_fts WHERE content_fts MATCH ?");
-            args.push(Value::Text(expr.to_owned()));
-        }
-        probe.push_str(" LIMIT 1 OFFSET ?");
-        args.push(Value::Integer(threshold));
-        let dense = conn
-            .prepare_cached(&probe)?
-            .exists(rusqlite::params_from_iter(args.iter()))?;
-        if dense {
-            args.clear();
-            return Ok(None);
-        }
-        args.truncate(name_params);
-        Ok(Some(Self::candidate_files(sources, index)))
+        self.sparse_candidates(conn, index, body, args)
     }
 }
 
@@ -323,7 +344,12 @@ impl Index {
     /// How many files each collection holds right now.
     pub fn collections(&self) -> Result<Vec<CollectionStat>> {
         let content = self.content_search_enabled();
-        self.memo(if content { "collections" } else { "collections_names" }, |conn| {
+        let key = if content {
+            "collections"
+        } else {
+            "collections_names"
+        };
+        self.memo(key, |conn| {
             // The covering kind index gives cheap counts. For common kinds
             // following it in mtime order evicts the small reader's pages.
             let mut counts = [0i64; Kind::ALL.len()];
@@ -345,7 +371,10 @@ impl Index {
             // A contentless FTS table still exposes rowids. Avoid opening
             // matching cursors and a vocabulary on an empty text index.
             let content = content
-                && (!large || conn.prepare("SELECT 1 FROM content_fts LIMIT 1")?.exists([])?);
+                && (!large
+                    || conn
+                        .prepare("SELECT 1 FROM content_fts LIMIT 1")?
+                        .exists([])?);
             let mut vocab = if content && large {
                 summary_vocab(conn).ok()
             } else {
@@ -354,15 +383,27 @@ impl Index {
             for r in RULES {
                 let candidates: i64 = r.kinds.iter().map(|&k| counts[k as usize]).sum();
                 if candidates == 0 {
-                    out.push(CollectionStat { id: r.id, files: 0, bytes: 0, latest: 0 });
+                    out.push(CollectionStat {
+                        id: r.id,
+                        files: 0,
+                        bytes: 0,
+                        latest: 0,
+                    });
                     continue;
                 }
                 let body = r.content_match(content, vocab.as_mut());
                 let mut args = Vec::new();
                 let from = if candidates <= total / 10 {
                     "files f".to_owned()
-                } else if let Some(index) = indexed {
-                    Rule::candidate_files(r.name_sources(&mut args), index)
+                } else if let Some(index) = indexed.filter(|i| i.pending < candidates) {
+                    if index.pending <= index.threshold {
+                        Rule::candidate_files(r.name_sources(&mut args), index)
+                    } else {
+                        // With a larger queue, avoid merging dense postings
+                        // as well. The body is streamed separately either way.
+                        r.sparse_candidates(conn, index, None, &mut args)?
+                            .unwrap_or_else(|| "files f NOT INDEXED".to_owned())
+                    }
                 } else {
                     "files f NOT INDEXED".to_owned()
                 };
@@ -375,7 +416,12 @@ impl Index {
                     rusqlite::params_from_iter(args),
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
-                out.push(CollectionStat { id: r.id, files, bytes, latest });
+                out.push(CollectionStat {
+                    id: r.id,
+                    files,
+                    bytes,
+                    latest,
+                });
             }
             Ok(out)
         })
