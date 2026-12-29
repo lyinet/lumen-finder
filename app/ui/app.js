@@ -1487,7 +1487,9 @@ function setLive(snap) {
 let settingsEdits = 0
 function setSnapshotConfig(config) {
   settingsEdits++
-  state.snapshot.config = config
+  // Settings commands return only their changed fields. Merge the patch so a
+  // path edit cannot discard unrelated preferences already on screen.
+  state.snapshot.config = { ...state.snapshot.config, ...config }
   state.snapshot.settingsRevision = undefined
 }
 

@@ -307,6 +307,83 @@ impl SettingsEdit {
     }
 }
 
+/// A settings command only needs to return fields touched by that command.
+/// Keeping this separate from `Settings` avoids serializing scope lists for a
+/// language, theme or feature toggle edit.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) struct SettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_needs_review: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Vec<PathBuf>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_paths: Option<Vec<PathBuf>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_names: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_search: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_external: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_panel: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_at_login: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<UiLanguage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_icloud: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_cloud_storage: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_on_battery: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_paused: Option<bool>,
+}
+
+impl RunningConfig {
+    /// Read the current values for exactly the fields present in an applied
+    /// edit. `previous` is the edit returned by `apply`, so its presence is
+    /// independent of whether a value changed.
+    pub(crate) fn patch(&self, previous: &SettingsEdit) -> SettingsPatch {
+        macro_rules! value {
+            ($field:ident) => {
+                previous.$field.as_ref().map(|_| self.$field.clone())
+            };
+        }
+        SettingsPatch {
+            scope_needs_review: value!(scope_needs_review),
+            roots: value!(roots),
+            excluded_paths: value!(excluded_paths),
+            excluded_names: value!(excluded_names),
+            hotkey: value!(hotkey),
+            content_search: value!(content_search),
+            ocr: value!(ocr),
+            include_external: value!(include_external),
+            quick_panel: value!(quick_panel),
+            launch_at_login: value!(launch_at_login),
+            theme: value!(theme),
+            language: value!(language),
+            auto_update: value!(auto_update),
+            semantic: value!(semantic),
+            include_icloud: value!(include_icloud),
+            include_cloud_storage: value!(include_cloud_storage),
+            pause_on_battery: value!(pause_on_battery),
+            background_paused: value!(background_paused),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SnapshotView {

@@ -38,12 +38,19 @@ assert.equal(initial.config.scope_needs_review, false)
 const changes = []
 await api.on('app://theme', value => changes.push(['theme', value]))
 await api.on('app://content-search', value => changes.push(['content', value]))
-await api.setRoots(['/Users/lin/Documents/Work'], true)
+const rootsPatch = await api.setRoots(['/Users/lin/Documents/Work'], true)
+assert.deepEqual(Object.keys(rootsPatch).sort(), [
+  'include_cloud_storage', 'include_external', 'include_icloud', 'roots', 'scope_needs_review',
+].sort())
 assert.deepEqual((await api.snapshot()).config.roots, ['/Users/lin/Documents/Work'])
 await assert.rejects(api.setRoots([], true), error => error === 'invalid_scope')
 await assert.rejects(api.setRoots(['/Users/lin/../unsafe'], true), error => error === 'invalid_scope')
-await api.setExcluded(['/Users/lin/Documents/Work/Private'])
-await api.setExcludedNames(['*.log', 'Cache', '.git'])
+assert.deepEqual(await api.setExcluded(['/Users/lin/Documents/Work/Private']), {
+  excluded_paths: ['/Users/lin/Documents/Work/Private'],
+})
+assert.deepEqual(await api.setExcludedNames(['*.log', 'Cache', '.git']), {
+  excluded_names: ['*.log', 'Cache', '.git'],
+})
 assert.deepEqual((await api.snapshot()).config.excluded_names, ['*.log', 'Cache', '.git'])
 await assert.rejects(api.setExcludedNames(['/Private']), error => error === 'invalid_exclusion')
 await assert.rejects(api.setOptions({ language: 'missing' }), error => error === 'invalid_language')
@@ -53,7 +60,7 @@ await assert.rejects(api.setHotkey('Ctrl+'), error => error === 'invalid')
 await assert.rejects(api.setHotkey('Cmd+Space'), error => error === 'taken')
 assert.equal((await api.snapshot()).config.hotkey, 'Ctrl+Space')
 await api.setPaused(true)
-const saved = await api.setOptions({
+const savedPatch = await api.setOptions({
   language: 'zh-TW',
   theme: 'dark',
   contentSearch: false,
@@ -66,11 +73,15 @@ const saved = await api.setOptions({
   includeCloudStorage: false,
   includeExternal: false,
 })
-assert.equal(saved.language, 'zh-TW')
-assert.equal(saved.theme, 'dark')
-assert.equal(saved.hotkey, 'Ctrl+Space')
-assert.equal(saved.content_search, false)
-assert.equal(saved.semantic, false)
+assert.deepEqual(Object.keys(savedPatch).sort(), [
+  'auto_update', 'content_search', 'include_cloud_storage', 'include_external',
+  'include_icloud', 'language', 'launch_at_login', 'ocr', 'quick_panel',
+  'semantic', 'theme',
+].sort())
+assert.equal(savedPatch.language, 'zh-TW')
+assert.equal(savedPatch.theme, 'dark')
+assert.equal(savedPatch.content_search, false)
+assert.equal(savedPatch.semantic, false)
 assert.deepEqual(changes, [['theme', 'dark'], ['content', false]])
 
 // Status-only refreshes still reflect saved preferences, but never repeat
@@ -81,7 +92,7 @@ const full = await api.snapshot()
 const { saved_searches, user_collections, ...settings } = full.config
 assert.equal(saved_searches.length, 1)
 assert.equal(user_collections.length, 1)
-assert.deepEqual(settings, saved)
+for (const [key, value] of Object.entries(savedPatch)) assert.deepEqual(settings[key], value)
 const refresh = await api.snapshot('settings')
 assert.ok(Number.isSafeInteger(refresh.settingsRevision))
 assert.deepEqual(refresh, { ...full, config: settings, settingsRevision: refresh.settingsRevision })
@@ -96,9 +107,7 @@ const quick = await api.snapshot('quick', refresh.settingsRevision)
 assert.deepEqual(quick, { ...full, config: {
   language: 'zh-TW', theme: 'dark', scope_needs_review: false, content_search: false, semantic: false,
 } })
-for (const result of [saved, refresh.config]) {
-  for (const key of ['roots', 'excluded_paths', 'excluded_names']) result[key].push('changed')
-}
+for (const key of ['roots', 'excluded_paths', 'excluded_names']) refresh.config[key].push('changed')
 quick.config.language = 'en'
 assert.deepEqual((await api.snapshot()).config, full.config)
 
@@ -134,7 +143,8 @@ assert.equal((await scopeReview.snapshot('settings', guarded.settingsRevision)).
 await assert.rejects(scopeReview.setOptions({ includeExternal: true }), error => error === 'scope_needs_review')
 const recovered = await scopeReview.setRoots(['/Users/lin/Recovered'], true)
 assert.equal(recovered.scope_needs_review, false)
-assert.deepEqual((await scopeReview.snapshot('settings', guarded.settingsRevision)).config, recovered)
+const recoveredFull = (await scopeReview.snapshot('settings', guarded.settingsRevision)).config
+for (const [key, value] of Object.entries(recovered)) assert.deepEqual(recoveredFull[key], value)
 assert.equal(recovered.include_external, false)
 assert.equal((await scopeReview.snapshot('quick')).config.scope_needs_review, false)
 

@@ -38,6 +38,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** The main window reuses unchanged settings during status updates. The quick panel still requests only the settings it uses. Startup and saved search or collection replies now share a snapshot, so large lists can be sent without copying each entry. Edits made while a reply is in progress leave that reply unchanged.
   **简** 主窗口刷新状态时复用未变的设置，快捷面板仍只请求所需的设置。启动时和返回已保存搜索或自定义合集时，应用可共享同一份配置快照，省去逐条复制大列表的开销。此时修改设置也不会改变正在发送的内容。
   **繁** 主視窗重新整理狀態時沿用未變更的設定，快速搜尋面板仍只要求所需的設定。啟動時和傳回已儲存的搜尋或自訂合集時，應用程式可共用同一份設定快照，省去逐筆複製大型清單的開銷。此時修改設定也不會改變正在傳送的內容。
+  **EN** Settings commands now return only the fields they changed, so toggling a preference does not serialize the root and exclusion lists again.
+  **简** 设置命令现在只返回本次修改的字段，切换偏好设置时不会再次序列化根目录和排除列表。
+  **繁** 設定命令現在只傳回本次修改的欄位，切換偏好設定時不會再次序列化根目錄和排除清單。
 
 - **Repeated settings saves / 重复保存设置 / 重複儲存設定**
   **EN** Changing a preference such as the theme now reuses the folder and exclusion lists. Saving unchanged settings reuses the last encoded configuration and still checks the file on disk. Editing a saved search or collection now keeps only the affected entries for rollback.

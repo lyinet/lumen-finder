@@ -218,6 +218,7 @@ function mockBridge() {
       opts[key] = value
     }
   }
+  const patch = values => Object.fromEntries(Object.keys(values).map(key => [key, opts[key]]))
   const presetKey = kind => storageKey(kind)
   const readPresets = kind => {
     try {
@@ -534,7 +535,7 @@ function mockBridge() {
         clearInterval(timer); finish('semantic', { cancelled: true })
       }
       if (['contentSearch', 'ocr', 'includeExternal', 'includeIcloud', 'includeCloudStorage'].some(k => o[k] !== undefined) || o.semantic === true) startScan()
-      return config()
+      return patch(values)
     },
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
@@ -554,20 +555,22 @@ function mockBridge() {
     quickResize: async () => {}, quickHide: async () => {}, showInMain: async () => {},
     // #link=ask:北海道 previews a lumen:// link arriving.
     takeLink: async () => { const m = location.hash.match(/^#link=(search|ask):(.*)$/); return m ? { mode: m[1], query: decodeURIComponent(m[2]) } : null },
-    setHotkey: async k => { if (!validHotkey(k)) throw 'invalid'; if (k === 'Cmd+Space') throw 'taken'; save({ hotkey: k }); return config() },
+    setHotkey: async k => { if (!validHotkey(k)) throw 'invalid'; if (k === 'Cmd+Space') throw 'taken'; const values = { hotkey: k }; save(values); return patch(values) },
     openFdaSettings: async () => {},
     setRoots: async (roots, only = false) => {
       const next = normalizeScopePaths(roots)
       next.sort()
-      save(only ? { roots: next, scope_needs_review: false, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots: next, scope_needs_review: false })
+      const values = only ? { roots: next, scope_needs_review: false, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots: next, scope_needs_review: false }
+      save(values)
       startScan()
-      return config()
+      return patch(values)
     },
     setExcluded: async p => {
       if (!Array.isArray(p) || p.some(v => !validScopePath(v))) throw 'invalid_scope'
-      save({ excluded_paths: [...new Set(p)] }); startScan(); return config()
+      const values = { excluded_paths: [...new Set(p)] }
+      save(values); startScan(); return patch(values)
     },
-    setExcludedNames: async names => { save({ excluded_names: normalizeSkipRules(names) }); startScan(); return config() },
+    setExcludedNames: async names => { const values = { excluded_names: normalizeSkipRules(names) }; save(values); startScan(); return patch(values) },
     setPaused: async on => { if (typeof on !== 'boolean') throw 'invalid_option'; save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
     recentlyOpened: async n => files.slice(0, n || 20),

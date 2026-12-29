@@ -90,6 +90,46 @@ fn only_matching_settings_can_skip_the_payload() {
     assert_eq!(to_value(full).unwrap(), to_value(&*running).unwrap());
 }
 
+#[test]
+fn command_patches_only_include_fields_touched_by_the_edit() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(64));
+
+    let previous = running
+        .apply(
+            &path,
+            SettingsEdit {
+                theme: Some("light".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        to_value(running.patch(&previous)).unwrap(),
+        json!({ "theme": "light" })
+    );
+
+    let roots = vec![PathBuf::from("/Documents/selected")];
+    let previous = running
+        .apply(
+            &path,
+            SettingsEdit {
+                roots: Some(roots.clone()),
+                scope_needs_review: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        to_value(running.patch(&previous)).unwrap(),
+        json!({ "roots": roots, "scope_needs_review": false })
+    );
+
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 fn test_dir() -> PathBuf {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -420,6 +460,7 @@ fn settings_sync_latency() {
         for name in [
             "reused",
             "settings",
+            "patch",
             "quick",
             "full",
             "searches",
@@ -431,6 +472,7 @@ fn settings_sync_latency() {
                 match name {
                     "searches" => to_vec(&config.saved_searches.clone()),
                     "collections" => to_vec(&config.user_collections.clone()),
+                    "patch" => to_vec(&uncached_settings(config)),
                     "full" => to_vec(&Reply {
                         config: Some(config.clone()),
                         settings_revision: None,
@@ -451,6 +493,13 @@ fn settings_sync_latency() {
                 let view = match name {
                     "searches" => return to_vec(&running.presets::<SavedSearch>()).unwrap(),
                     "collections" => return to_vec(&running.presets::<UserCollection>()).unwrap(),
+                    "patch" => {
+                        let edit = SettingsEdit {
+                            theme: Some("light".into()),
+                            ..Default::default()
+                        };
+                        return to_vec(&running.patch(&edit)).unwrap();
+                    }
                     "full" => None,
                     "quick" => Some(SnapshotView::Quick),
                     _ => Some(SnapshotView::Settings),
@@ -462,7 +511,7 @@ fn settings_sync_latency() {
                 })
                 .unwrap()
             };
-            if !matches!(name, "reused" | "settings") {
+            if !matches!(name, "reused" | "settings" | "patch") {
                 assert_eq!(baseline(), current());
             }
             let mut old = Vec::new();

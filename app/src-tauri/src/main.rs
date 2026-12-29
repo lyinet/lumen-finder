@@ -8,7 +8,7 @@
 
 mod settings;
 mod tasks;
-use settings::{PresetList, RunningConfig, Settings, SettingsEdit, SnapshotConfig, SnapshotView};
+use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotConfig, SnapshotView};
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
@@ -443,14 +443,14 @@ fn restart_watcher(app: &AppHandle) {
     change_tasks(app, |tasks| tasks.watch_failed = slot.is_none());
 }
 
-fn save_settings(state: &AppState, edit: SettingsEdit) -> Res<Settings> {
+fn save_settings(state: &AppState, edit: SettingsEdit) -> Res<SettingsPatch> {
     let mut running = state.config.lock().unwrap();
-    running.apply(&state.config_path, edit)?;
-    Ok(running.settings())
+    let previous = running.apply(&state.config_path, edit)?;
+    Ok(running.patch(&previous))
 }
 
 #[tauri::command(async)]
-fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: Option<bool>) -> Res<Settings> {
+fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: Option<bool>) -> Res<SettingsPatch> {
     let mut roots: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
     if roots.is_empty() {
         return Err("scope_empty".into());
@@ -474,7 +474,7 @@ fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: O
 }
 
 #[tauri::command(async)]
-fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Res<Settings> {
+fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Res<SettingsPatch> {
     let mut paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     if paths.iter().any(|p| !CoreConfig::valid_scope_path(p)) {
         return Err("invalid_scope".into());
@@ -490,7 +490,7 @@ fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> R
 }
 
 #[tauri::command(async)]
-fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<Settings> {
+fn set_excluded_names(app: AppHandle, state: State<AppState>, names: Vec<String>) -> Res<SettingsPatch> {
     let normalized = prepare_excluded_names(names).ok_or("invalid_exclusion")?;
     let cfg = save_settings(&state, SettingsEdit {
         excluded_names: Some(normalized),
@@ -875,7 +875,7 @@ fn set_options(
     include_icloud: Option<bool>,
     include_cloud_storage: Option<bool>,
     pause_on_battery: Option<bool>,
-) -> Res<Settings> {
+) -> Res<SettingsPatch> {
     let (settings, previous) = {
         let mut running = state.config.lock().unwrap();
         if running.scope_needs_review
@@ -932,7 +932,7 @@ fn set_options(
             });
             let _ = app.emit("app://content-search", running.content_search);
         }
-        (running.settings(), previous)
+        (running.patch(&previous), previous)
     };
     // Saved: now the changes take effect.
     if let Some(v) = ocr {
@@ -1129,7 +1129,7 @@ fn take_link() -> Option<Link> {
 
 /// Change the summon shortcut. The old one stays if the new one is taken.
 #[tauri::command]
-fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Settings> {
+fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<SettingsPatch> {
     let new: Shortcut = hotkey.parse().map_err(|_| "invalid".to_string())?;
     let mut running = state.config.lock().unwrap();
     let gs = app.global_shortcut();
@@ -1145,12 +1145,15 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Set
         return Err("taken".into());
     }
     let edit = SettingsEdit { hotkey: Some(hotkey), ..Default::default() };
-    if let Err(e) = running.apply(&state.config_path, edit) {
-        let _ = gs.unregister_all();
-        restore();
-        return Err(e);
-    }
-    Ok(running.settings())
+    let previous = match running.apply(&state.config_path, edit) {
+        Ok(previous) => previous,
+        Err(e) => {
+            let _ = gs.unregister_all();
+            restore();
+            return Err(e);
+        }
+    };
+    Ok(running.patch(&previous))
 }
 
 /// Serialize verification and Trash moves across all windows. The webview
