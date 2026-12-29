@@ -59,6 +59,10 @@ changes, so rescans don't churn the full-text index.
 - **简** 批量扫描在追加新路径后仍可局部更新已有路径。文件类型不变时，仅大小变化可保留两个时间索引，仅修改时间变化可保留大小索引，仅指纹或云端状态变化可保留这三个索引。更新时一并清除哈希，触发器使正文和两种向量缓存失效。各条局部更新语句独立计数，连续未命中八次后，先隔 64 条、再隔 128 条、之后每 256 条符合条件的记录重试一次，命中后恢复逐条尝试。常规更新和 UPSERT 仍会比较版本。
 - **繁** 批次掃描在新增路徑後仍可局部更新既有路徑。檔案類型不變時，僅大小變動可保留兩個時間索引，僅修改時間變動可保留大小索引，僅指紋或雲端狀態變動可保留這三個索引。更新時一併清除雜湊，觸發器使內文和兩種向量快取失效。各條局部更新陳述式獨立計數，連續未命中八次後，先隔 64 筆、再隔 128 筆、之後每 256 筆符合條件的記錄重試一次，命中後恢復逐筆嘗試。一般更新和 UPSERT 仍會比較版本。
 
+- **EN** The general version update only matches changes to size, modification time, cloud state or stamp. It clears the hash in the same write. If it misses while the lightweight update is paused, the writer retries that update immediately. A hit resets the wait. A type-only change writes just `kind`, `ctime` and `seen_gen`. An already prepared insert can handle a new path before these two checks.
+- **简** 通用版本更新只匹配大小、修改时间、云端状态或指纹有变化的行，并在同一次写入中清空哈希。若未命中且轻量更新处于退避期，写入器会立即重试轻量更新，命中即结束退避。仅类型变化时只写入 `kind`、`ctime` 和 `seen_gen`。已有的插入语句可在这两项检查前处理新路径。
+- **繁** 一般版本更新只比對大小、修改時間、雲端狀態或指紋有變化的資料列，並在同一次寫入中清空雜湊。若未命中且輕量更新處於退避期，寫入器會立即重試輕量更新，命中即結束退避。僅類型變更時只寫入 `kind`、`ctime` 和 `seen_gen`。已準備的插入陳述式可在這兩項檢查前處理新路徑。
+
 **First search and progress.** The walker counts discoveries in `files_found`.
 The writer increments `files_indexed` only after SQLite commits. The first
 batch flushes at 256 rows or roughly 300 ms and later batches at 4,000 rows

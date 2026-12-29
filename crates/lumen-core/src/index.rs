@@ -1911,12 +1911,7 @@ impl<'a> RescanProbe<'a> {
             self.skip -= 1;
             return Ok(false);
         }
-        let stmt = match &mut self.stmt {
-            Some(stmt) => stmt,
-            None => self.stmt.insert(conn.prepare_cached(self.sql)?),
-        };
-        if stmt.execute(metadata)? != 0 {
-            self.misses = 0;
+        if self.try_now(conn, metadata)? {
             Ok(true)
         } else {
             // A run of new paths can precede a whole unchanged folder.
@@ -1932,6 +1927,24 @@ impl<'a> RescanProbe<'a> {
             }
             Ok(false)
         }
+    }
+
+    // An early retry can end backoff, but a missing path shouldn't extend it.
+    fn try_now(
+        &mut self,
+        conn: &'a Connection,
+        metadata: &[&dyn rusqlite::ToSql],
+    ) -> rusqlite::Result<bool> {
+        let stmt = match &mut self.stmt {
+            Some(stmt) => stmt,
+            None => self.stmt.insert(conn.prepare_cached(self.sql)?),
+        };
+        if stmt.execute(metadata)? == 0 {
+            return Ok(false);
+        }
+        self.misses = 0;
+        self.skip = 0;
+        Ok(true)
     }
 }
 
@@ -1974,7 +1987,8 @@ pub(crate) struct FileBatch<'a> {
     revision: RescanProbe<'a>,
     resized: RescanProbe<'a>,
     retimed: RescanProbe<'a>,
-    refresh: Option<rusqlite::CachedStatement<'a>>,
+    refresh: RescanProbe<'a>,
+    reclassified: RescanProbe<'a>,
     insert: Option<rusqlite::CachedStatement<'a>>,
 }
 
@@ -2022,7 +2036,20 @@ impl<'a> FileBatch<'a> {
                  mtime = ?4, cloud = ?7, stamp = ?8, hash = NULL
                  WHERE path = ?2 AND size = ?3 AND mtime <> ?4 AND kind = ?6",
             ),
-            refresh: None,
+            // These two fallbacks never back off. Only changed versions
+            // clear the hash and fire the version triggers. Leave matching
+            // rows for the lightweight retry even during its backoff.
+            refresh: RescanProbe::new(
+                "UPDATE files SET seen_gen = ?1, changed_gen = ?1, hash = NULL,
+                 size = ?3, mtime = ?4, ctime = ?5, kind = ?6, cloud = ?7, stamp = ?8
+                 WHERE path = ?2 AND (size <> ?3 OR mtime <> ?4
+                     OR cloud <> ?7 OR stamp IS NOT ?8)",
+            ),
+            reclassified: RescanProbe::new(
+                "UPDATE files SET seen_gen = ?1, ctime = ?5, kind = ?6
+                 WHERE path = ?2 AND kind <> ?6 AND size = ?3 AND mtime = ?4
+                 AND cloud = ?7 AND stamp IS ?8",
+            ),
             insert: if scan_len.is_none() {
                 Some(tx.prepare_cached(&LIVE_UPSERT)?)
             } else {
@@ -2064,6 +2091,7 @@ impl<'a> FileBatch<'a> {
             file.cloud as i64,
             stamp
         ];
+        let skipped_seen = self.seen.skip != 0;
         if self.seen.update(self.conn, metadata)? {
             self.append_run = 0;
             return Ok(1);
@@ -2072,60 +2100,57 @@ impl<'a> FileBatch<'a> {
         // Only reuse a prepared insert, so update-only rescans keep their
         // triggers. Without a consistent pattern, follow the seen probe's
         // backoff. A conflict still needs the ordinary version checks.
-        let insert_next = !insert_first
-            && self.insert.is_some()
+        let reuse_insert = !insert_first && self.insert.is_some();
+        let insert_next = reuse_insert
             && self
                 .order
                 .prefer_insert()
                 .unwrap_or(self.seen.misses < PROBE_MISS_LIMIT);
-        if insert_next {
-            let inserted = self.insert_row(file, gen, stamp)?;
-            if inserted != 0 {
-                self.append_run += 1;
-                return Ok(inserted);
-            }
+        if insert_next && self.insert_row(file, gen, stamp)? != 0 {
+            return Ok(1);
         }
 
-        let updated = self.update_changed(metadata, stamp.is_some())?;
-        if updated != 0 {
+        if self.update_version(metadata, stamp.is_some())? {
             self.order.record(false);
-        }
-        if updated != 0 || insert_first || insert_next {
             self.append_run = 0;
-            return Ok(updated);
+            return Ok(1);
+        }
+
+        // After a version miss, an already prepared insert can rule out
+        // new paths before we retry the unchanged-version updates.
+        if reuse_insert && !insert_next && self.insert_row(file, gen, stamp)? != 0 {
+            return Ok(1);
+        }
+        // The run of changes may have ended during backoff. Resume lightweight
+        // updates without counting a matching row as a metadata change.
+        if skipped_seen && self.seen.try_now(self.conn, metadata)? {
+            self.append_run = 0;
+            return Ok(1);
+        }
+        if self.reclassified.try_now(self.conn, metadata)? {
+            self.order.record(false);
+            self.append_run = 0;
+            return Ok(1);
+        }
+        if insert_first || reuse_insert {
+            self.append_run = 0;
+            return Ok(0);
         }
 
         // The immediate transaction excludes other writers between the
         // failed path update and the insert.
-        let inserted = self.insert_row(file, gen, stamp)?;
-        if inserted != 0 {
-            self.append_run += 1;
-        }
-        Ok(inserted)
+        self.insert_row(file, gen, stamp)
     }
 
-    fn update_changed(
+    fn update_version(
         &mut self,
         metadata: &[&dyn rusqlite::ToSql],
         has_stamp: bool,
-    ) -> Result<usize> {
-        if (has_stamp && self.revision.update(self.conn, metadata)?)
+    ) -> rusqlite::Result<bool> {
+        Ok((has_stamp && self.revision.update(self.conn, metadata)?)
             || self.resized.update(self.conn, metadata)?
             || self.retimed.update(self.conn, metadata)?
-        {
-            return Ok(1);
-        }
-        let refresh = match &mut self.refresh {
-            Some(stmt) => stmt,
-            None => self.refresh.insert(self.conn.prepare_cached(
-                "UPDATE files SET seen_gen = ?1,
-                 changed_gen = CASE WHEN size <> ?3 OR mtime <> ?4
-                     OR stamp IS NOT ?8 OR cloud <> ?7 THEN ?1 ELSE changed_gen END,
-                 size = ?3, mtime = ?4, ctime = ?5, kind = ?6, cloud = ?7, stamp = ?8
-                 WHERE path = ?2",
-            )?),
-        };
-        Ok(refresh.execute(metadata)?)
+            || self.refresh.try_now(self.conn, metadata)?)
     }
 
     fn insert_row(&mut self, file: &NewFile, gen: i64, stamp: Option<&[u8]>) -> Result<usize> {
@@ -2146,6 +2171,7 @@ impl<'a> FileBatch<'a> {
         let written = file.upsert(stmt, gen, stamp)?;
         if written != 0 && self.bulk_after.is_some() {
             self.order.record(true);
+            self.append_run = self.append_run.saturating_add(1);
         }
         Ok(written)
     }
@@ -3516,7 +3542,9 @@ mod cjk_tests {
              CREATE TRIGGER protect_time BEFORE UPDATE OF mtime, kind ON files WHEN old.id=1
              BEGIN SELECT raise(ABORT, 'rewrote time indexes'); END;
              CREATE TRIGGER protect_size BEFORE UPDATE OF size, kind ON files WHEN old.id=2
-             BEGIN SELECT raise(ABORT, 'rewrote size index'); END;",
+             BEGIN SELECT raise(ABORT, 'rewrote size index'); END;
+             CREATE TRIGGER protect_version BEFORE UPDATE OF size,mtime,cloud,stamp ON files WHEN old.id=3
+             BEGIN SELECT raise(ABORT, 'rewrote version on a kind change'); END;",
         )
         .unwrap();
         files[0].size = 7;
@@ -3589,6 +3617,7 @@ mod cjk_tests {
             assert!(!probe.update(&conn, params![false]).unwrap());
         }
         for (interval, hit) in [(64, false), (128, false), (256, false), (256, true)] {
+            assert!(!probe.try_now(&conn, params![false]).unwrap());
             for _ in 1..interval {
                 assert!(!probe.update(&conn, params![true]).unwrap());
             }
@@ -3597,6 +3626,67 @@ mod cjk_tests {
         assert!(probe.update(&conn, params![true]).unwrap());
         assert!(!probe.update(&conn, params![false]).unwrap());
         assert!(probe.update(&conn, params![true]).unwrap());
+    }
+
+    #[test]
+    fn unchanged_rows_after_a_run_of_changes_keep_their_secondary_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("clusters.db")).unwrap();
+        let mut files: Vec<_> = (0..PROBE_MISS_LIMIT + 3)
+            .map(|i| pdf(&format!("合同 report-{i}.pdf")))
+            .collect();
+        index.insert_files(&files).unwrap();
+        let mut conn = index.writer().unwrap();
+        conn.execute_batch(
+            "UPDATE files SET stamp=x'01';
+             UPDATE files SET hash='cached';
+             INSERT INTO content(id,mtime,size) SELECT id,mtime,size FROM files;
+             INSERT INTO vectors SELECT id,mtime,size,1,x'01' FROM files;
+             INSERT INTO name_vectors SELECT id,mtime,size,1,x'01' FROM files;
+             CREATE TRIGGER protect_unchanged BEFORE UPDATE OF size,mtime,kind,stamp,cloud ON files
+             WHEN old.size=new.size AND old.mtime=new.mtime AND old.kind=new.kind
+              AND old.stamp IS new.stamp AND old.cloud=new.cloud
+             BEGIN SELECT raise(ABORT, 'rewrote unchanged keys during backoff'); END;",
+        )
+        .unwrap();
+        for file in &mut files[..PROBE_MISS_LIMIT] {
+            file.size += 1;
+            file.mtime += 1;
+        }
+        // A type change during backoff still needs a write but keeps its version.
+        files[PROBE_MISS_LIMIT].kind = Kind::Document;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let mut batch = FileBatch::new(&tx, Some(files.len())).unwrap();
+        for file in &mut files {
+            file.ctime += 1;
+            assert_eq!(batch.upsert(file, 2, Some(&[1])).unwrap(), 1);
+        }
+        assert_eq!(batch.seen.misses, 0);
+        assert_eq!(batch.seen.skip, 0);
+        batch.finish().unwrap();
+        tx.commit().unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count("SELECT count(*) FROM files WHERE seen_gen=2 AND ctime=2"),
+            files.len() as i64
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM files WHERE hash='cached' AND changed_gen=1"),
+            3
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM files WHERE hash IS NULL AND changed_gen=2"),
+            PROBE_MISS_LIMIT as i64
+        );
+        assert_eq!(count("SELECT count(DISTINCT kind) FROM files"), 2);
+        for table in ["content", "vectors", "name_vectors"] {
+            assert_eq!(count(&format!("SELECT count(*) FROM {table}")), 3);
+        }
+        for (table, term) in [("files_fts", "report"), ("files_cjk", "合同")] {
+            assert_eq!(matches(&conn, table, term), files.len() as i64);
+        }
     }
 
     #[test]

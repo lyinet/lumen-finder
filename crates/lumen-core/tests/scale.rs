@@ -333,7 +333,7 @@ fn benchmark_replacements(label: &str, extra_bytes: u64, extra_seconds: u64) {
 #[test]
 #[ignore]
 fn index_append_then_rescan() {
-    benchmark_mixed_rescan(4_000, 16, false);
+    benchmark_mixed_rescan(4_000, 16, 0);
 }
 
 /// Short runs of new files among unchanged siblings, then alternating
@@ -341,19 +341,29 @@ fn index_append_then_rescan() {
 #[test]
 #[ignore]
 fn index_interleaved_rescan() {
-    benchmark_mixed_rescan(64, 8, false);
-    benchmark_mixed_rescan(2, 1, false);
+    benchmark_mixed_rescan(64, 8, 0);
+    benchmark_mixed_rescan(2, 1, 0);
 }
 
 /// Mix additions with size changes, with and without unchanged siblings.
 #[test]
 #[ignore]
 fn index_interleaved_refresh() {
-    benchmark_mixed_rescan(4, 1, true);
-    benchmark_mixed_rescan(2, 1, true);
+    benchmark_mixed_rescan(4, 1, 1);
+    benchmark_mixed_rescan(2, 1, 1);
 }
 
-fn benchmark_mixed_rescan(group: usize, prefix: usize, resize_last: bool) {
+/// The same 800 size changes spaced out, in short runs, and in long runs.
+/// Only the clustered cases should push the lightweight update into backoff.
+#[test]
+#[ignore]
+fn index_clustered_refresh() {
+    benchmark_mixed_rescan(5, 0, 1);
+    benchmark_mixed_rescan(80, 0, 16);
+    benchmark_mixed_rescan(1_000, 0, 200);
+}
+
+fn benchmark_mixed_rescan(group: usize, prefix: usize, resize_last: usize) {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("mixed.db")).unwrap();
     let mut files = synth(4_000);
@@ -363,10 +373,11 @@ fn benchmark_mixed_rescan(group: usize, prefix: usize, resize_last: bool) {
         .cloned()
         .collect();
     index.insert_files(&existing).unwrap();
+    assert!(prefix + resize_last <= group);
     let mut resized = 0;
-    if resize_last {
-        for chunk in files.chunks_exact_mut(group) {
-            chunk[group - 1].size += 1;
+    for chunk in files.chunks_exact_mut(group) {
+        for file in &mut chunk[group - resize_last..] {
+            file.size += 1;
             resized += 1;
         }
     }

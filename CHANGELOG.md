@@ -311,6 +311,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 启动时直接读取上次完成的扫描记录，省去重复统计。主窗口和快捷面板共享统计结果，索引或正文搜索设置变更后重新统计。启动统计和后台完整性复检各用独立的小型页面缓存。迁移前仍执行 SQLite 的 `PRAGMA quick_check`。重建索引时保留 OCR 设置。
   **繁** 啟動時直接讀取上次完成的掃描記錄，省去重複統計。主視窗和快捷面板共用統計結果，索引或內文搜尋設定變更後重新統計。啟動統計和背景完整性複查各用獨立的小型頁面快取。移轉前仍執行 SQLite 的 `PRAGMA quick_check`。重建索引時保留 OCR 設定。
 
+- **Rescans after a run of changes / 连续变更后的重扫 / 連續變更後的重新掃描**
+  **EN** When a run of changed files ends, the indexer resumes lightweight updates on the first unchanged file. It keeps the size and time indexes intact for that file. A file type change alone also preserves the cached hash, text and vectors. The `index_clustered_refresh` benchmark compares three ways of distributing 800 size changes across 4,000 files.
+  **简** 批量重扫时，连续变更后的首个未改动文件即可恢复轻量更新，保留原有的大小和时间索引项。仅改变文件类型时，也会保留缓存的哈希、正文和向量。`index_clustered_refresh` 短基准比较 4,000 个文件中 800 次大小变化的三种分布。
+  **繁** 批次重新掃描時，連續變更後的第一個未變動檔案即可恢復輕量更新，保留原有的大小和時間索引項目。僅變更檔案類型時，也會保留快取的雜湊、內文和向量。`index_clustered_refresh` 短基準比較 4,000 個檔案中 800 次大小變化的三種分布。
+
 - **Mixed index batches / 新旧路径混合写入 / 新舊路徑混合寫入**
   **EN** When new and changed files alternate, Lumen uses recent writes in the same batch to decide whether to try an insert or a metadata update first. This saves SQLite calls and keeps version checks for existing paths. The `index_interleaved_rescan` and `index_interleaved_refresh` benchmarks cover batches with unchanged and resized files.
   **简** 批量扫描时，如果新增文件和有改动的文件交替出现，Lumen 会根据本批最近的写入结果决定先尝试插入还是更新元数据，减少 SQLite 调用。已有路径仍会核对版本。`index_interleaved_rescan` 和 `index_interleaved_refresh` 短基准覆盖混有未改动文件和大小变化文件的批次。
