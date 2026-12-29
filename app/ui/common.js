@@ -191,6 +191,7 @@ export function highlight(name, terms) {
   return highlighter(normalizedTerms(terms))(name)
 }
 function highlighter(terms) {
+  if (terms.length > 3) terms = [...new Set(terms)]
   const { words, mapText } = prepareTerms(terms)
   if (!words.length) return esc
   if (words.length === 1) return name => markSingleWord(String(name), words[0], mapText)

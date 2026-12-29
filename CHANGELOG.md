@@ -86,6 +86,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 主窗口和快捷面板每次生成结果列表时，只检查一次查询词中是否有未配对的 UTF-16 代理项。像“Café”这样的词，去掉重音后字符位置不变，就能省去位置表。搜索一两个词时，两个窗口都按原文顺序合并高亮区域，即使同一个词反复出现也无需分配位图。
   **繁** 主視窗和快速搜尋面板每次產生結果清單時，只檢查一次查詢詞中是否有未配對的 UTF-16 代理碼元。像「Café」這樣的詞，去掉重音後字元位置不變，就能省去位置表。搜尋一兩個詞時，兩個視窗都會依原文順序合併醒目標示區域，即使同一個詞反覆出現也無須配置點陣圖。
 
+  **EN** Repeated identical search terms are removed before the highlighter is compiled, while the public term list and rendered HTML stay unchanged.
+  **简** 高亮器编译前会移除重复的搜索词，同时保持公开词列表和渲染出的 HTML 不变。
+  **繁** 醒目標示器編譯前會移除重複的搜尋詞，同時保持公開詞清單和算繪出的 HTML 不變。
+
 - **Semantic ranking / 语义排序 / 語意排序**
   **EN** Semantic search reuses each word’s matches for keyword scoring and title tie-breaking. On a single thread, it scores cached vectors in groups of eight or, on x86-64 with AVX2, in full batches of 16. With AVX-512F, it reads the same dimension across all 16 vectors at once. Each score keeps its original addition order. Consecutive identical vectors within a model share storage and a dot product. Cached files keep the name, pinyin key and folder together. When none of the query terms or CJK pairs can occur in those fields, semantic search skips keyword matching and still ranks the file by meaning.
   **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。单线程按每组 8 条计算缓存向量，支持 AVX2 的 x86-64 处理器可一次计算满批的 16 条。支持 AVX-512F 时，一次计算这 16 条向量的同一维度。每个分数的累加顺序不变。同一模型中连续相同的向量共用一份存储和一次点积结果。缓存将文件名、拼音键和目录一并存储。当这些字段中不可能出现任何查询词或中日韩双字片段时，语义搜索跳过关键词匹配，文件仍按语义参与排序。
