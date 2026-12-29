@@ -1549,8 +1549,7 @@ fn move_aside(from: &Path, to: &Path) -> std::io::Result<Publication> {
     Ok(Publication::HardLink)
 }
 
-/// Claim the name even when SQLite must initialize the file normally.
-/// A zero-length file is retryable after an interruption.
+/// Claim a name without following a link or truncating an existing file.
 fn reserve_empty(path: &Path) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -1563,7 +1562,59 @@ fn reserve_empty(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Return false only when we should use ordinary SQLite creation.
+fn write_empty_header(conn: Connection) -> Result<()> {
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // A journal_mode PRAGMA returns its mode before the header commit
+    // finishes. Step through SQLITE_DONE to surface a late sync error.
+    for sql in ["PRAGMA journal_mode=MEMORY", "PRAGMA journal_mode=WAL"] {
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        while rows.next()?.is_some() {}
+    }
+    conn.close().map_err(|(_, e)| e)?;
+    Ok(())
+}
+
+/// A volume may allow creating files but not publishing a staged header.
+fn seed_in_place(path: &Path) -> Result<()> {
+    reserve_empty(path)?;
+    seed_reserved(path)
+}
+
+/// Another opener could have populated the file after reservation.
+/// EXCLUSIVE locking mode retains the read lock from page_count until
+/// SQLite upgrades it to write the header. Close this connection before
+/// opening the regular WAL reader so it does not inherit exclusive locking.
+fn seed_reserved(path: &Path) -> Result<()> {
+    use rusqlite::OpenFlags;
+
+    // SQLite's NOFOLLOW also rejects symlinks in parent directories.
+    // Resolve the directory only. Never resolve a swapped leaf.
+    #[cfg(unix)]
+    let path = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) if !dir.as_os_str().is_empty() => dir.canonicalize()?.join(name),
+        _ => path.to_owned(),
+    };
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    let mode: String = conn.query_row("PRAGMA locking_mode=EXCLUSIVE", [], |r| r.get(0))?;
+    if mode != "exclusive" {
+        // Without a retained lock, leave initialization to ordinary open.
+        return Ok(());
+    }
+    if conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? != 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+    }
+    write_empty_header(conn)
+}
+
+/// Return false only when links are unavailable.
 fn try_link(seed: &Path, to: &Path) -> std::io::Result<bool> {
     match std::fs::hard_link(seed, to) {
         Ok(()) => Ok(true),
@@ -1600,8 +1651,8 @@ fn staging_directory(path: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
-/// Let SQLite write just the empty WAL-mode header in a private directory.
-/// There is no old page to roll back there. Never publish a live connection.
+/// Prefer a closed WAL-mode header prepared in a private directory.
+/// If staging or publication is unavailable, reserve the name first.
 fn seed_replacement(path: &Path, publication: Publication) -> Result<()> {
     use std::io::ErrorKind;
 
@@ -1612,8 +1663,7 @@ fn seed_replacement(path: &Path, publication: Publication) -> Result<()> {
         return Err(std::io::Error::from(ErrorKind::AlreadyExists).into());
     }
     let Some(dir) = staging_directory(path) else {
-        reserve_empty(path)?;
-        return Ok(());
+        return seed_in_place(path);
     };
     let seed = dir.join("empty.db");
     let moved = (|| -> Result<bool> {
@@ -1624,18 +1674,12 @@ fn seed_replacement(path: &Path, publication: Publication) -> Result<()> {
             reserve_empty(&seed)?;
             let probe = dir.join("probe");
             if !try_link(&seed, &probe)? {
-                reserve_empty(path)?;
+                seed_in_place(path)?;
                 return Ok(false);
             }
             std::fs::remove_file(probe)?;
         }
-        let conn = Connection::open(&seed)?;
-        conn.execute_batch(
-            "PRAGMA synchronous=NORMAL;
-             PRAGMA journal_mode=MEMORY;
-             PRAGMA journal_mode=WAL;",
-        )?;
-        conn.close().map_err(|(_, e)| e)?;
+        write_empty_header(Connection::open(&seed)?)?;
         if publication == Publication::Rename {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             match rename_exclusive(&seed, path) {
@@ -1645,7 +1689,7 @@ fn seed_replacement(path: &Path, publication: Publication) -> Result<()> {
             }
         }
         if !try_link(&seed, path)? {
-            reserve_empty(path)?;
+            seed_in_place(path)?;
         }
         Ok(false)
     })();
@@ -2250,6 +2294,119 @@ mod startup_tests {
         let err = reserve_empty(&path).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(std::fs::read(&path).unwrap() == bytes);
+    }
+
+    #[test]
+    fn rejected_header_commit_is_reported_and_retryable() {
+        unsafe extern "C" fn reject(_: *mut std::ffi::c_void) -> std::ffi::c_int {
+            1
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let conn = Connection::open(&path).unwrap();
+        // SAFETY: the callback has no state, outlives the connection and
+        // neither accesses SQLite nor unwinds through C.
+        unsafe {
+            rusqlite::ffi::sqlite3_commit_hook(conn.handle(), Some(reject), std::ptr::null_mut());
+        }
+        let err = write_empty_header(conn).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+        let (index, recovery) = Index::open_or_recover(&path).unwrap();
+        assert!(recovery.is_none());
+        assert!(index.check_integrity().unwrap());
+    }
+
+    #[test]
+    fn in_place_header_is_retryable_and_releases_exclusive_locking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        seed_in_place(&path).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let conn = Connection::open(&path).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        assert!(!conn
+            .prepare("SELECT 1 FROM sqlite_schema")
+            .unwrap()
+            .exists([])
+            .unwrap());
+        let (index, recovery) = Index::open_or_recover(&path).unwrap();
+        assert!(recovery.is_none());
+        assert!(index.check_integrity().unwrap());
+        conn.busy_timeout(Duration::ZERO).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+        assert_eq!(index.file_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn reserved_header_refuses_a_database_populated_by_another_opener() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        reserve_empty(&path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE existing(x); INSERT INTO existing VALUES(42);")
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let err = seed_reserved(&path).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(std::fs::read(&path).unwrap() == bytes);
+        assert_eq!(
+            conn.query_row("SELECT x FROM existing", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+    }
+
+    #[test]
+    fn reserved_header_leaves_an_uncheckpointed_wal_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        reserve_empty(&path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE existing(x);")
+            .unwrap();
+        drop(conn);
+        let [wal, _] = sqlite_sidecars(&path);
+        let bytes = std::fs::read(&path).unwrap();
+        let pending = std::fs::read(&wal).unwrap();
+        assert!(!pending.is_empty());
+        assert!(seed_reserved(&path).is_err());
+        assert!(std::fs::read(&path).unwrap() == bytes);
+        assert!(std::fs::read(&wal).unwrap() == pending);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_place_header_accepts_a_linked_parent_but_never_a_linked_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("alias");
+        symlink(".", &alias).unwrap();
+        seed_in_place(&alias.join("index.db")).unwrap();
+        let target = dir.path().join("target.db");
+        reserve_empty(&target).unwrap();
+        let path = dir.path().join("swapped.db");
+        symlink(&target, &path).unwrap();
+        assert!(seed_in_place(&path).is_err());
+        assert!(seed_reserved(&path).is_err());
+        assert_eq!(target.metadata().unwrap().len(), 0);
     }
 
     #[test]

@@ -76,10 +76,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 预览和清理重复文件时，Lumen 会优先让系统一次检查整条父目录路径中是否有符号链接，否则逐层检查。预览时，路径或文件标识没有重复就跳过对应的二次查表。每批清理共用一个按 4 KiB 对齐的读取缓冲区，按需初始化最多 256 KiB 的读取区域。每次移入废纸篓前，Lumen 都会完整读取保留文件和待移副本，在读取前后核对已打开文件的元数据，最后复查两条路径。有效快照会复用预览时的校验结果，打开前无需重复遍历完整路径元数据。
   **繁** 預覽和清理重複檔案時，Lumen 會優先讓系統一次檢查整條上層資料夾路徑中是否有符號連結，否則逐層檢查。預覽時，路徑或檔案識別碼沒有重複就略過對應的第二次查表。每批清理共用一個按 4 KiB 對齊的讀取緩衝區，按需初始化最多 256 KiB 的讀取區域。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。有效快照會沿用預覽時的驗證結果，開啟前無需重複遍歷完整路徑中繼資料。
 
-- **Faster recovery from a damaged index**
-  **EN** Lumen backs up a damaged index with its WAL and SHM files. On macOS and Linux, recovery can still use a prepared database header when old temporary directories are in the way or hard links are unavailable. If the volume supports neither exclusive rename nor hard links, Lumen skips writing the temporary header.
-  **简** Lumen 会将损坏的索引与 WAL、SHM 文件一同备份。在 macOS 和 Linux 上，即使旧临时目录重名或卷不支持硬链接，恢复时也能尝试使用预先准备的空库页头。如果卷既不支持排他改名也不支持硬链接，Lumen 会跳过临时页头写入。
-  **繁** Lumen 會將損壞的索引與 WAL、SHM 檔案一併備份。在 macOS 和 Linux 上，即使舊暫存目錄同名或卷宗不支援硬連結，復原時也能嘗試使用預先準備的空資料庫頁首。如果卷宗既不支援排他重新命名也不支援硬連結，Lumen 會略過暫存頁首的寫入。
+- **Faster recovery from a damaged index / 加快索引损坏恢复 / 加快索引損壞復原**
+  **EN** Lumen backs up the damaged index and its WAL and SHM files. When a temporary directory cannot be created or the volume supports neither exclusive rename nor hard links, SQLite can now prepare the new index header in place. This saves two disk syncs on the tested Linux filesystem.
+  **简** Lumen 会将损坏的索引与 WAL、SHM 文件一同备份。无法创建临时目录，或卷既不支持排他改名也不支持硬链接时，SQLite 现在可以直接在新索引文件中准备页头。在测试所用的 Linux 文件系统上，这能减少两次磁盘同步。
+  **繁** Lumen 會將損壞的索引與 WAL、SHM 檔案一併備份。無法建立暫存目錄，或卷宗既不支援排他重新命名也不支援硬連結時，SQLite 現在可以直接在新索引檔案中準備頁首。在測試所用的 Linux 檔案系統上，這能減少兩次磁碟同步。
 
 - **Collections and saved searches**
   **EN** Custom collections with the same search terms can share one scan for counts and latest modification times. Adding, editing or deleting a saved search updates only the affected row and keeps the current results and selection in place.

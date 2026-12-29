@@ -237,18 +237,25 @@ fn failed_unversioned_initialization_rolls_back_and_can_retry() {
 #[test]
 #[ignore = "short on-disk recovery benchmark"]
 fn recovery_latency() {
-    for (case, occupied) in [
-        (Damage::Header, 0),
-        (Damage::Tree, 0),
-        (Damage::Wal, 0),
-        (Damage::FutureWal, 0),
-        (Damage::Header, 1),
-        (Damage::Header, 2),
+    // With a 255-byte component limit the backup and the first staging
+    // name fit, but the timestamped retry does not. Exercise the fallback
+    // without disabling filesystem operations or timing fixture creation.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let long_name = format!("{}.db", "x".repeat(226));
+    for (case, occupied, name) in [
+        (Damage::Header, 0, "index.db"),
+        (Damage::Tree, 0, "index.db"),
+        (Damage::Wal, 0, "index.db"),
+        (Damage::FutureWal, 0, "index.db"),
+        (Damage::Header, 1, "index.db"),
+        (Damage::Header, 2, "index.db"),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        (Damage::Header, 1, long_name.as_str()),
     ] {
         // Build the large trees once. Each trial gets a pristine copy and
         // times open_or_recover and the first insert independently.
         let fixture = tempfile::tempdir().unwrap();
-        let source = fixture.path().join("index.db");
+        let source = fixture.path().join(name);
         damage(&source, case);
         let trial = || {
             let dir = tempfile::tempdir().unwrap();
@@ -256,7 +263,7 @@ fn recovery_latency() {
                 let entry = entry.unwrap();
                 fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
             }
-            let path = dir.path().join("index.db");
+            let path = dir.path().join(name);
             let pid = std::process::id();
             if occupied >= 1 {
                 fs::create_dir(path.with_extension(format!("building-{pid}"))).unwrap();
@@ -277,7 +284,8 @@ fn recovery_latency() {
         samples.sort_unstable();
         with_write.sort_unstable();
         println!(
-            "recovery {case:?} occupied={occupied} n=9 p50_us={} with_first_insert_p50_us={}",
+            "recovery {case:?} occupied={occupied} name_bytes={} n=9 p50_us={} with_first_insert_p50_us={}",
+            name.len(),
             samples[4].as_micros(),
             with_write[4].as_micros()
         );
