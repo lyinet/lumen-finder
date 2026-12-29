@@ -878,6 +878,28 @@ fn worksheet_keeps_spaces_and_entities_across_formatted_runs() {
 }
 
 #[test]
+fn short_inline_runs_keep_utf8_entities_and_cell_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("labels.xlsx");
+    let labels = concat!(
+        "<is><r><t>Q</t></r><r><t>4</t></r><r><t>年</t></r>",
+        "<r><t>&amp;</t></r><r><t>A</t></r><rPh><t>X</t></rPh></is>",
+        "<is><r><t>R</t></r><r><t></t></r><r><t>&#43;</t></r><r><t>D</t></r></is>",
+        "<is><r><t xml:space=\"preserve\"> </t></r><r><t>é</t></r><r><t>!</t></r></is>",
+    );
+    let sheet = format!("{labels}<is><r><t>Z</t></r><r><t>?");
+    let bytes = archive(&[
+        ("xl/worksheets/sheet1.xml", &sheet),
+        ("xl/worksheets/sheet2.xml", "<is><t>next</t></is>"),
+    ]);
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        extract(&path, "xlsx").unwrap().as_deref(),
+        Some("Q4年&A R+D é! Z next")
+    );
+}
+
+#[test]
 fn inline_values_resume_at_entities_runs_and_incomplete_cells() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.xlsx");
@@ -1104,6 +1126,15 @@ fn mixed_worksheet_throughput() {
         ("rich_shared", shared.repeat(1500), String::new()),
         ("rich_plain", plain.repeat(1500), "預算 ".repeat(1500)),
         ("rich_dense", header.repeat(1500), "Q1 ".repeat(1500)),
+        (
+            "rich_labels",
+            concat!(
+                "<row><c t='inlineStr'><is><r><t>年報</t></r><r><t>-</t></r>",
+                "<r><t>Q</t></r><r><t>4</t></r><r><t>&amp;</t></r><r><t>A</t></r></is></c></row>",
+            )
+            .repeat(1500),
+            "年報-Q4&A ".repeat(1500),
+        ),
         (
             "inline_mixed",
             r#"<row><c r="A1" t="inlineStr" s="3"><is><t>January</t></is></c><c t="inlineStr"><is><t>R&amp;D</t></is></c><c><is><t>年</t><r><t>報</t></r></is></c></row>"#.repeat(500),

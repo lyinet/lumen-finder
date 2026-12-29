@@ -245,8 +245,9 @@ fn plain_inline_cell(tag: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((value, rest.strip_prefix(b"</t></is>")?))
 }
 
-// A bare <r> groups text without changing its value or spacing. Commit
-// nothing until the entire text element is known to be plain.
+// A bare <r> groups text without changing its value or spacing. Only
+// commit a value once its closing tag is present.
+#[inline]
 fn append_plain_text<'a>(tag: &'a [u8], out: &mut String) -> Option<&'a [u8]> {
     let tag = tag.strip_prefix(b"<r>").unwrap_or(tag);
     let text = tag
@@ -270,6 +271,10 @@ fn append_plain_text<'a>(tag: &'a [u8], out: &mut String) -> Option<&'a [u8]> {
     let tail = rest.strip_prefix(b"</t>")?;
     if escaped {
         append_markup(&decode(value), out);
+    } else if let [byte @ 0..=0x7f] = value {
+        // Excel can split a label into individually formatted characters.
+        // A single ASCII byte is already a complete UTF-8 character.
+        out.push(char::from(*byte));
     } else {
         out.push_str(&decode(value));
     }
@@ -404,6 +409,24 @@ fn parse_worksheet<'a, const PARTIAL: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_runs_only_commit_complete_text() {
+        for byte in 0..=u8::MAX {
+            if matches!(byte, b'<' | b'&') {
+                continue;
+            }
+            let mut run = *b"<r><t>?</t></r>";
+            run[6] = byte;
+            let mut out = String::from("lead");
+            for end in 0..11 {
+                assert_eq!(append_plain_text(&run[..end], &mut out), None);
+                assert_eq!(out, "lead");
+            }
+            assert_eq!(append_plain_text(&run, &mut out), Some(&b""[..]));
+            assert_eq!(out, format!("lead{}", String::from_utf8_lossy(&[byte])));
+        }
+    }
 
     #[test]
     fn sparse_scan_keeps_the_first_marker_across_block_boundaries() {

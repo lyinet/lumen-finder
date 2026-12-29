@@ -247,6 +247,12 @@ watcher.
 
 **繁** 工作表讀取器遇到完整的 `<is><t>…</t></is>`，且文字中沒有 `<` 或 `&` 時，一次複製整個值。其他情況由片段解析器從原標籤開始處理。共用字串表中的 `</t></si><si><t>` 產生一個換行。標記解析器檢查註解中每個 `>` 前是否有兩個連字號。略過隱藏內容後，解析器會忽略大小寫，直接略過完整的 `</script>` 和 `</style>`，其他形式的結束標籤仍按一般規則處理。
 
+**EN** For inline Excel runs, the reader checks for a closing `</t>` before appending a single unescaped ASCII byte directly. It still decodes entities and uses lossy UTF-8 decoding for invalid bytes. Adjacent runs share the same word boundary rules.
+
+**简** 读取 Excel 内联文本段时，抽取器确认 `</t>` 闭合后，直接写入仅含一个未转义 ASCII 字符的值。实体仍需解码，无效的 UTF-8 字节仍按原规则替换。相邻文本段的分词边界规则不变。
+
+**繁** 讀取 Excel 行內文字片段時，擷取器確認 `</t>` 閉合後，直接寫入僅含一個未跳脫 ASCII 字元的值。實體仍需解碼，無效的 UTF-8 位元組仍按原規則替換。相鄰文字片段的斷詞邊界規則不變。
+
 **EN** For worksheet XML larger than 256 KiB after decompression, the reader processes 32 KiB windows. It appends complete inline cells and keeps the last possible tag prefix, including its namespace. If a cell, comment or CDATA section crosses a window boundary, the reader rolls back any text from that unfinished item and retries it with more bytes. When more than half a window must be retained, it buffers the remainder. All reads share the 32 MiB limit for that part. The regular parser handles the final bytes, including truncated input.
 
 **简** 解压后超过 256 KiB 的工作表 XML 按 32 KiB 分窗读取。读取器写入完整内联单元格的文字，并保留末尾可能跨窗的标签及其命名空间前缀。单元格、注释或 CDATA 段跨窗时，读取器撤回该未完成项已经写入的文字，补齐数据后从该项起点重新解析。需要保留的内容超过半窗时，读取器改为缓冲余下内容。所有读取共用该部件的 32 MiB 上限，末段及截断内容由常规解析器处理。
