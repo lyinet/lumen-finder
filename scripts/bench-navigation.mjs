@@ -124,12 +124,16 @@ async function fixture(dir, quick) {
     preventDefault() { assert.fail('caret movement intercepted') },
   })
   const space = () => keydown({
-    key: ' ', target: input,
+    key: ' ', target: input, isTrusted: true,
     preventDefault() { assert.fail('space inside the query intercepted') },
   })
+  const fieldJump = i => keydown({
+    key: i % 2 ? 'Home' : 'End', target: input, isTrusted: true,
+    preventDefault() { assert.fail('field Home/End intercepted') },
+  })
   const edge = () => keydown({ key: 'ArrowUp', repeat: true, target: input, preventDefault() {} })
-  function focused(key, target = doc.activeElement) {
-    const event = { key, target, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
+  function focused(key, target = doc.activeElement, isTrusted = true) {
+    const event = { key, target, isTrusted, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
     results.handlers.keydown?.(event)
     keydown(event)
     return event.defaultPrevented
@@ -175,6 +179,53 @@ async function fixture(dir, quick) {
     assert.equal(input.writes, before)
     assert.equal(doc.activeElement, input)
     return list.html
+  }
+  // Count only handler lookups. Supplying the target explicitly avoids
+  // charging the fixture's own focus inspection to the application.
+  function checkFocusReads() {
+    seed(files.slice(0, quick ? 8 : 80))
+    input.selectionStart = 1
+    let active = input, reads = 0
+    Object.defineProperty(doc, 'activeElement', {
+      configurable: true,
+      get() { reads++; return active },
+      set(value) { active = value },
+    })
+    try {
+      fieldJump(0)
+      fieldJump(1)
+      space()
+      assert.ok(!focused('a', input))
+      assert.equal(active, input)
+      const field = reads
+      doc.rows[0].focus()
+      reads = 0
+      assert.ok(focused('End', active))
+      assert.equal(active, doc.rows.at(-1))
+      assert.ok(focused('Home', active))
+      assert.equal(active, doc.rows[0])
+      const jumps = reads
+      if (dir === dirs.at(-1)) assert.deepEqual([field, jumps], [0, 0])
+      // A scripted row event must not take Home/End away from the field.
+      input.focus()
+      assert.ok(!focused('End', doc.rows[0], false))
+      assert.equal(active, input)
+      assert.equal(input.getAttribute('aria-activedescendant'), doc.rows[0].id)
+      // A descendant still needs the DOM fallback to move row focus.
+      const child = new Element('child')
+      child.closest = selector => selector === doc.rows[0].rowSelector ? doc.rows[0] : null
+      child.focus()
+      assert.ok(focused('End', child))
+      assert.equal(active, doc.rows.at(-1))
+      assert.equal(input.getAttribute('aria-activedescendant'), active.id)
+      if (!quick) {
+        assert.ok(!focused('a', active))
+        assert.equal(active, input)
+      }
+      return [field, jumps].join('/')
+    } finally {
+      Object.defineProperty(doc, 'activeElement', { configurable: true, writable: true, value: active })
+    }
   }
   function jump(key, index) {
     assert.ok(focused(key))
@@ -343,7 +394,7 @@ async function fixture(dir, quick) {
     assert.equal(calls, 5)
   }
   return {
-    doc, input, seed, press, ctrl, caret, edge, focused, draw, progress, checkEmpty, checkJumps, recent: ui.recent,
+    doc, input, seed, press, ctrl, caret, edge, focused, fieldJump, checkFocusReads, draw, progress, checkEmpty, checkJumps, recent: ui.recent,
     space, command, prepareCommands, checkCommands, pendingPage, get calls() { return calls },
   }
 }
@@ -394,6 +445,7 @@ for (const quick of [false, true]) {
     if (n !== 800) {
       measure(label + ' Ctrl+N/P', fixtures, 4096, (f, i) => f.ctrl(i))
       measure(label + ' caret / 左右键 / 左右鍵', fixtures, 4096, (f, i) => f.caret(i))
+      measure(label + ' field Home/End / 搜索框 / 搜尋欄', fixtures, 4096, (f, i) => f.fieldJump(i))
       measure(label + ' edge / 首行长按 / 首列長按', fixtures, 4096, f => f.edge())
     }
     for (const { doc, focused } of fixtures) {
@@ -452,9 +504,11 @@ for (const f of main.fixtures) pending.push(await f.pendingPage())
 measure(main.prefix + '80 pending / 翻页等待 / 翻頁等待', pending, 4096, f => f.repeat(), -1)
 for (const page of pending) await page.finish()
 // Keep the large redraws out of the interval between the two windows' timings.
-for (const { fixtures, quick } of windows) {
+for (const { fixtures, quick, prefix } of windows) {
   for (const f of fixtures) {
     if (!quick) f.checkCommands()
     f.checkJumps()
   }
+  console.log(prefix + 'activeElement reads (field/row) / 焦点读取（框/行） / 焦點讀取（欄/列）',
+    fixtures.map(f => f.checkFocusReads()).join(' → '))
 }

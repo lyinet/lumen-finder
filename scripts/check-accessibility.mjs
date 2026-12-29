@@ -136,9 +136,22 @@ for (const quick of [false, true]) {
   assert.equal(press('Home'), null)
   assert.equal(press('End'), null)
   for (const [key, action] of [['Home', 'first'], ['End', 'last']]) {
-    const jump = { key, target: selected, get metaKey() { assert.fail('jump checked a command modifier') } }
+    const jump = {
+      key, target: selected,
+      get metaKey() { assert.fail('jump checked a command modifier') },
+      get ctrlKey() { assert.fail('jump checked a movement modifier') },
+    }
+    // Native field and current-row events need no DOM lookup. With no
+    // results, even a synthetic jump must leave the caret alone.
+    assert.equal(searchKeyAction({ key, target: input, isTrusted: true }, input, true, quick, selection), null)
+    assert.equal(searchKeyAction({ key, target: selected, isTrusted: true }, input, true, quick, selection), action)
+    assert.equal(searchKeyAction({ key, target: input }, input, false, quick), null)
+    assert.equal(searchKeyAction({ key, target: button, isTrusted: true }, input, true, quick, selection), null)
+    // An inner element or a synthetic event may not identify the focus.
+    assert.equal(searchKeyAction({ key, target: row, isTrusted: true }, field, true, quick, selection), null)
     assert.equal(searchKeyAction(jump, field, true, quick, selection), null)
     field.ownerDocument.activeElement = selected
+    assert.equal(searchKeyAction({ key, target: row, isTrusted: true }, field, true, quick, selection), action)
     assert.equal(searchKeyAction(jump, field, true, quick, selection), action)
     assert.equal(searchKeyAction(jump, field, false, quick, selection), null)
     assert.equal(searchKeyAction({ key, target: button }, field, true, quick, selection), null)
@@ -148,6 +161,12 @@ for (const quick of [false, true]) {
   field.value = 'invoice'
   assert.equal(press(' '), null)
   assert.equal(press(' ', { shiftKey: true }), 'preview')
+  const typing = { value: 'invoice', selectionStart: 1, get ownerDocument() { assert.fail('unexpected focus lookup') } }
+  const nativeSpace = { key: ' ', isTrusted: true, target: typing }
+  assert.equal(searchKeyAction(nativeSpace, typing, true, quick, selection), null)
+  typing.selectionStart = 0
+  assert.equal(searchKeyAction(nativeSpace, typing, true, quick, selection), 'preview')
+  assert.equal(searchKeyAction({ ...nativeSpace, target: selected }, input, true, quick, selection), 'preview')
   assert.equal(press('o', { metaKey: true }), quick ? 'show-all' : null)
   field.selectionStart = 0
   assert.equal(press(' '), 'preview')

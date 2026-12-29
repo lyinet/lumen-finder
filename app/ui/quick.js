@@ -173,13 +173,15 @@ q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(tim
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
   const action = searchKeyAction(e, q, hits.length > 0, true, selection)
+  if (!action) return
   if (action === 'next') { e.preventDefault(); setSelection(sel + 1, true, e.target) }
   else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1, true, e.target) }
   else if (action === 'close') { e.preventDefault(); hide() }
   else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
-  else if (action === 'first') { e.preventDefault(); setSelection(0, true, e.target) }
-  else if (action === 'last') { e.preventDefault(); setSelection(hits.length - 1, true, e.target) }
-  else if (action === 'preview') { e.preventDefault(); openSel(false, true) }
+  else if (action === 'first' || action === 'last') {
+    e.preventDefault()
+    setSelection(action === 'first' ? 0 : hits.length - 1, true, e.isTrusted ? e.target : null)
+  } else if (action === 'preview') { e.preventDefault(); openSel(false, true) }
   else if (action === 'open' || action === 'reveal') { e.preventDefault(); openSel(action === 'reveal') }
   else if (action === 'show-all') { e.preventDefault(); showAll() }
   else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); navigator.clipboard.writeText(hits[sel].path).catch(actionFailed) }

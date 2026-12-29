@@ -14,10 +14,8 @@ export function rovingTabIndex(count, selected) {
 function movementAction(key, event) {
   if (key === 'ArrowDown') return 'next'
   if (key === 'ArrowUp') return 'previous'
-  if (event.ctrlKey) {
-    if (key === 'n' || key === 'N') return 'next'
-    if (key === 'p' || key === 'P') return 'previous'
-  }
+  if (key === 'n' || key === 'N') return event.ctrlKey ? 'next' : null
+  if (key === 'p' || key === 'P') return event.ctrlKey ? 'previous' : null
   return null
 }
 
@@ -28,6 +26,17 @@ function jumpAction(key, hasSelection, targetIsSearch) {
   return key === 'Home' ? 'first' : 'last'
 }
 
+// A native keydown identifies the focused field or option. Synthetic events
+// can be dispatched on a row while the caret is still in the field.
+export function searchHasFocus(event, input, selection) {
+  if (event.isTrusted) {
+    const target = event.target
+    if (target === input) return true
+    if (target && target === selection?.row) return false
+  }
+  return input.ownerDocument.activeElement === input
+}
+
 // Only text editing and query-dependent commands need the input's DOM state.
 export function searchKeyAction(event, input, hasSelection, quick = false, selection = null) {
   const { key, target } = event
@@ -36,11 +45,13 @@ export function searchKeyAction(event, input, hasSelection, quick = false, selec
       target?.closest?.('button, a, select, textarea, [contenteditable="true"]')) return null
   const move = movementAction(key, event)
   if (move) return move
-  if (key === 'Home' || key === 'End') return jumpAction(key, hasSelection, input.ownerDocument.activeElement === input)
+  if (key === 'Home' || key === 'End') {
+    return jumpAction(key, hasSelection, hasSelection && searchHasFocus(event, input, selection))
+  }
   // Leave caret movement, Tab and ordinary typing to the focused control.
   if (key !== ' ' && key !== 'Escape' && key !== 'Enter' && !event.metaKey) return null
   // Only ordinary Space inside the field depends on the query text.
-  const targetIsSearch = key === ' ' && hasSelection && !event.shiftKey && input.ownerDocument.activeElement === input
+  const targetIsSearch = key === ' ' && hasSelection && !event.shiftKey && searchHasFocus(event, input, selection)
   const cursorAtStart = targetIsSearch && input.selectionStart === 0
   const checkQuery = key === 'Escape' || (targetIsSearch && !cursorAtStart) || (quick && event.metaKey && key.toLowerCase() === 'o')
   return commandAction(event, {

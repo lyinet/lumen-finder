@@ -269,6 +269,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** Both windows now use the focused search field or selected row from native Home, End and Space events to avoid extra focus checks. Home and End still move the caret in the search field and jump to the first or last result when a row has focus.
+  **简** 两个窗口处理 Home、End 和空格键时，会从原生按键事件识别已聚焦的搜索框或选中行，减少重复焦点查询。Home 和 End 在搜索框中仍移动光标，在结果行上仍跳到首条或末条。
+  **繁** 兩個視窗處理 Home、End 和空白鍵時，會從原生按鍵事件辨識已聚焦的搜尋欄或選取列，減少重複焦點查詢。Home 和 End 在搜尋欄中仍移動游標，在結果列上仍跳到第一筆或最後一筆。
+
   **EN** Keyboard movement now reuses the focused field or row already carried by the key event, avoiding a duplicate active-element lookup while preserving focus repair for mouse and programmatic moves.
   **简** 键盘移动现在会复用按键事件已携带的搜索框或结果行，避免重复读取活动元素，同时保留鼠标和程序化移动的焦点修复。
   **繁** 鍵盤移動現在會重用按鍵事件已帶上的搜尋欄或結果列，避免重複讀取活動元素，同時保留滑鼠和程式化移動的焦點修復。

@@ -7,7 +7,7 @@ import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
-import { searchKeyAction, moveSelection } from './keyboard.js'
+import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -1450,15 +1450,17 @@ addEventListener('keydown', e => {
     moveSel(moveSelection(state.sel, state.hits.length, delta), true, e.target)
     // Down at the last loaded row must still request the next page.
     if (delta > 0 && canLoadMore() && state.sel > state.hits.length - 10) loadMore()
+  } else if (!action) {
+    // Let the field handle edits. Typing from a result returns to search.
+    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !searchHasFocus(e, q, searchSelection)) q.focus()
   } else if (action === 'first' || action === 'last') {
     e.preventDefault()
-    moveSel(action === 'first' ? 0 : state.hits.length - 1)
+    moveSel(action === 'first' ? 0 : state.hits.length - 1, true, e.isTrusted ? e.target : null)
   } else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, selected().path) }
   else if (action === 'preview') { e.preventDefault(); act('ql', selected().path) }
   else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', selected().path) }
   else if (action === 'clear-query') { e.preventDefault(); q.value = ''; q.dispatchEvent(new Event('input')) }
   else if (action === 'close' && isApp) { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().hide() }
-  else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && document.activeElement !== q) q.focus()
 })
 
 // ------------------------------------------------------------ live status
