@@ -488,6 +488,28 @@ struct SnapshotReader {
 }
 
 impl SnapshotReader {
+    fn open(path: &Path) -> Result<Self> {
+        use rusqlite::ffi;
+
+        let conn = open_read_only(path, SNAPSHOT_CACHE_KIB)?;
+        // Counts prepare one short statement at a time. Request a smaller
+        // lookaside pool only on this connection. SQLite can use its heap
+        // when the pool is full or keep the default if the request fails.
+        // SAFETY: this fresh connection is exclusively owned. The arguments
+        // are a null void* (SQLite owns the buffer) and two C ints giving
+        // the aligned slot size and count.
+        unsafe {
+            ffi::sqlite3_db_config(
+                conn.handle(),
+                ffi::SQLITE_DBCONFIG_LOOKASIDE,
+                std::ptr::null_mut::<std::ffi::c_void>(),
+                1_200_i32,
+                10_i32,
+            );
+        }
+        Ok(Self { conn, cached: None })
+    }
+
     /// Resetting the cache can advance data_version even without a write.
     /// Read the private pager's counter directly after the reset. A second
     /// PRAGMA would start a new read and could tag old counts with a newer
@@ -1100,10 +1122,7 @@ impl Index {
             .unwrap_or_else(|e| e.into_inner());
         let reader = match slot.as_mut() {
             Some(reader) => reader,
-            None => slot.insert(SnapshotReader {
-                conn: open_read_only(&self.path, SNAPSHOT_CACHE_KIB)?,
-                cached: None,
-            }),
+            None => slot.insert(SnapshotReader::open(&self.path)?),
         };
         let content = self.content_search_enabled();
         let tx = reader.conn.transaction()?;
@@ -3644,6 +3663,48 @@ mod startup_tests {
     }
 
     #[test]
+    #[ignore = "run alone because SQLite memory counters are process-wide"]
+    fn snapshot_sqlite_memory() {
+        use rusqlite::ffi;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snapshot.db");
+        // Close the writer before measuring so its cache cannot be reclaimed
+        // during the scan and counted as negative reader allocations.
+        Index::open(&path).unwrap().conn().execute_batch(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<10000)
+             INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+             SELECT '/'||i, i, '/', 'txt', 0, i, 1, 1, 1, 1, 1 FROM ids;
+             INSERT INTO content(id,mtime,size,body)
+             SELECT id,mtime,size,printf('%-2048s','text') FROM files WHERE id%5=0;
+             INSERT INTO vectors(id,mtime,size,model,vec)
+             SELECT id,mtime,size,1,zeroblob(516) FROM files WHERE id%2=0",
+        ).unwrap();
+        for startup in [false, true] {
+            let index = Index::open(&path).unwrap();
+            index.set_content_search(true);
+            // SAFETY: these SQLite counters take no pointers. Reset the
+            // high-water mark only in this isolated benchmark.
+            let base = unsafe {
+                ffi::sqlite3_memory_highwater(1);
+                ffi::sqlite3_memory_used()
+            };
+            let counts = if startup {
+                let (s, vectors) = index.snapshot_status().unwrap();
+                assert_eq!(vectors, 5_000);
+                (s.files, s.bytes, s.content_files)
+            } else {
+                let d = index.diagnostics().unwrap();
+                (d.files, d.bytes, d.content_files)
+            };
+            assert_eq!(counts, (10_000, 50_005_000, 2_000));
+            // SAFETY: only read the process counters.
+            let retained = unsafe { ffi::sqlite3_memory_used() } - base;
+            let peak = unsafe { ffi::sqlite3_memory_highwater(0) } - base;
+            println!("startup={startup} sqlite_retained_bytes={retained} sqlite_peak_bytes={peak}");
+        }
+    }
+
+    #[test]
     fn snapshot_scans_release_idle_pages_after_success_and_error() {
         use rusqlite::ffi;
         let dir = tempfile::tempdir().unwrap();
@@ -3690,6 +3751,20 @@ mod startup_tests {
         set_meta(&writer, "generation", 2).unwrap();
         on_reader("CREATE TEMP TABLE content(x)");
         assert!(index.diagnostics().is_err());
+        // TEMP can retain its own allocations. Repeated failures must
+        // release their statement storage even with this smaller pool.
+        let pool_used = || {
+            let slot = index.snapshot_reader.lock().unwrap();
+            db_status(
+                &slot.as_ref().unwrap().conn,
+                ffi::SQLITE_DBSTATUS_LOOKASIDE_USED,
+            )
+        };
+        let after_error = pool_used();
+        for _ in 0..3 {
+            assert!(index.diagnostics().is_err());
+            assert_eq!(pool_used(), after_error);
+        }
         let rolled_back = idle_bytes();
         on_reader("DROP TABLE temp.content");
         let (status, vectors) = index.snapshot_status().unwrap();

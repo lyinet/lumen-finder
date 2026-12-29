@@ -97,6 +97,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 启动和诊断扫描的 SQLite 页缓存目标从 256 KiB 降至 64 KiB。扫描结束后，Lumen 释放该只读连接的缓存页。索引版本和正文搜索设置未变时，后续请求仍可复用统计结果。
   **繁** 啟動和診斷掃描的 SQLite 頁面快取目標從 256 KiB 降至 64 KiB。掃描結束後，Lumen 釋放該唯讀連線的快取頁面。索引版本和內文搜尋設定未變時，後續請求仍可沿用統計結果。
 
+  **EN** Startup snapshots and diagnostics now request 12,000 bytes for small SQLite allocations on their shared reader, down from the bundled default of 48,000 bytes.
+  **简** 启动快照与诊断共用的只读连接现在为 SQLite 小额分配申请 12,000 字节，原先使用内置默认值 48,000 字节。
+  **繁** 啟動快照與診斷共用的唯讀連線現在為 SQLite 小額配置申請 12,000 位元組，原先使用內建預設值 48,000 位元組。
+
 - **HTML and Excel text extraction / HTML 与 Excel 正文抽取 / HTML 與 Excel 內文擷取**
   **EN** Lumen extracts text faster from saved web pages with comments, scripts or styles and from Excel worksheets with many plain inline cells. Formatting changes within a cell still keep words together.
   **简** 对于含有注释、脚本或样式的网页文件，以及包含大量普通内联文本单元格的 Excel 工作表，Lumen 能更快地抽取正文。单元格内的格式变化仍不会拆开单词。
