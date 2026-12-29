@@ -1469,41 +1469,63 @@ pub(crate) fn normalize(s: &str) -> String {
     out
 }
 
-// Each discarded ASCII separator extends the input budget by one byte.
-// Copy ordinary spaces along with the text on either side of them.
+// Replace ASCII separators eight bytes at a time. Only repeated separators
+// shorten a block, so single tabs and newlines need no individual copies.
 fn normalize_ascii(s: &str) -> String {
-    let s = s.trim_ascii_start();
-    let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS));
-    let mut start = 0;
-    let mut end = MAX_TEXT_CHARS;
-    let mut space = true;
-    for (i, b) in s.bytes().enumerate() {
-        if i == end {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x80 * ONES;
+    // Allow the last full block to straddle the character limit.
+    let mut out = vec![0; s.len().min(MAX_TEXT_CHARS + 7)];
+    let mut written = 0;
+    let mut previous = 0x80; // Discard leading separators.
+    let (blocks, tail) = s.as_bytes().as_chunks::<8>();
+    for &bytes in blocks {
+        if written >= MAX_TEXT_CHARS {
+            break;
+        }
+        // ASCII bytes are at most 127. Adding 95 sets the high bit for
+        // bytes above space, adding 1 for DEL. Neither carries across bytes.
+        let word = u64::from_le_bytes(bytes);
+        let separators = (!(word + 95 * ONES) | (word + ONES)) & HIGH;
+        let repeated = separators & ((separators << 8) | previous);
+        previous = separators >> 56;
+        if repeated == HIGH {
+            continue;
+        }
+        // Expand each separator bit to a byte mask and replace it with 0x20.
+        let mask = (separators >> 7) * 255;
+        let mut clean = (word & !mask) | (separators >> 2);
+
+        // Delete runs from right to left so earlier byte positions stay
+        // valid. A full block of repeats was skipped above, so each shift
+        // is at most 56 bits. The next write overwrites any unused bytes.
+        let mut first = repeated & !(repeated << 8);
+        let mut last = repeated & !(repeated >> 8);
+        let mut len = 8;
+        while first != 0 {
+            let shift = first.leading_zeros() - last.leading_zeros() + 8;
+            let keep = (1u64 << (56 - first.leading_zeros())) - 1;
+            clean = (clean & keep) | ((clean >> shift) & !keep);
+            first &= keep;
+            last &= keep;
+            len -= shift as usize / 8;
+        }
+        out[written..written + 8].copy_from_slice(&clean.to_le_bytes());
+        written += len;
+    }
+
+    out.truncate(written.min(MAX_TEXT_CHARS));
+    for &b in tail {
+        if out.len() == MAX_TEXT_CHARS {
             break;
         }
         if b.is_ascii_graphic() {
-            space = false;
-            continue;
+            out.push(b);
+        } else if out.last().is_some_and(|&c| c != b' ') {
+            out.push(b' ');
         }
-        // Consecutive separators have no pending text to copy.
-        if i == start {
-            start += 1;
-            end += 1;
-            continue;
-        }
-        if space || b != b' ' {
-            out.push_str(&s[start..i]);
-            start = i + 1;
-            if space {
-                end += 1;
-            } else {
-                out.push(' ');
-            }
-        }
-        space = true;
     }
-    out.push_str(&s[start..s.len().min(end)]);
-    out
+    String::from_utf8(out).expect("folding ASCII separators preserves ASCII")
 }
 
 fn normalize_unicode(mut s: &str) -> String {
@@ -1838,6 +1860,42 @@ pub fn snippet(body: &str, terms: &[String], radius: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_separator_pairs_at_every_block_offset() {
+        let mut bytes = [b'x'; 18];
+        for a in 0..=127 {
+            bytes[8] = a;
+            for b in 0..=127 {
+                bytes[9] = b;
+                let text = std::str::from_utf8(&bytes).unwrap();
+                for skip in 0..8 {
+                    let input = &text[skip..];
+                    let expected = input
+                        .split(|c: char| c.is_ascii_control() || c == ' ')
+                        .filter(|word| !word.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    assert_eq!(normalize(input), expected, "{input:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_separator_runs_compact_in_every_order() {
+        // Include the preceding block's last byte and a partial tail.
+        let mut bytes = [b'x'; 17];
+        for mut pattern in 0..3usize.pow(10) {
+            for b in &mut bytes[7..] {
+                *b = b"z \t"[pattern % 3];
+                pattern /= 3;
+            }
+            let input = std::str::from_utf8(&bytes).unwrap();
+            let expected = input.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(normalize(input), expected, "{input:?}");
+        }
+    }
 
     #[test]
     fn plain_character_ranges_preserve_nfc_and_separator_rules() {

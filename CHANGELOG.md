@@ -204,6 +204,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Performance · 性能
 
+- **ASCII text extraction / ASCII 正文抽取 / ASCII 內文擷取**
+  **EN** Lumen checks eight ASCII bytes at a time when folding whitespace and control characters. Single spaces between words stay in place, and the text limit remains 120,000 characters.
+  **简** 抽取纯 ASCII 正文时，Lumen 每次检查 8 个字节，合并连续的空白和控制符。词间的单个空格原样保留，正文上限仍为 12 万字符。
+  **繁** 擷取純 ASCII 內文時，Lumen 每次檢查 8 個位元組，合併連續的空白和控制字元。詞間的單一空格原樣保留，內文上限仍為 12 萬字元。
+
 - **Memory after index summaries refresh / 索引统计刷新后的内存占用 / 索引統計重新整理後的記憶體用量**
   **EN** After refreshing the overview, smart collections or timeline, Lumen asks SQLite to release idle pages while keeping the results ready to reopen.
   **简** 刷新概览、智能合集或时间线后，Lumen 会请求 SQLite 释放闲置页，并保留统计结果供下次打开时使用。

@@ -208,6 +208,26 @@ fn normalization_preserves_ascii_and_unicode_boundaries() {
 }
 
 #[test]
+fn ascii_runs_across_blocks_and_the_character_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    for padding in 0..8 {
+        let leading = "\x7f".repeat(padding);
+        let gap = " \r\n\0\t\x7f".repeat(4);
+        let body = "x".repeat(MAX_TEXT_CHARS - 4);
+        for (tail, expected) in [("Y\tZ", "Y"), ("\r\nYZ", ""), (" YZ", "")] {
+            fs::write(&path, format!("{leading}AB{gap}{body}{tail}")).unwrap();
+            assert_eq!(
+                extract(&path, "txt").unwrap().unwrap(),
+                format!("AB {body}{expected}")
+            );
+        }
+    }
+    fs::write(&path, "\0 \x7f\t".repeat(MAX_TEXT_CHARS)).unwrap();
+    assert_eq!(extract(&path, "txt").unwrap(), None);
+}
+
+#[test]
 fn text_reads_require_a_local_file_and_still_stop_at_the_byte_limit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("file.txt");
@@ -257,6 +277,30 @@ fn extraction_throughput() {
             2400,
             "Quarterly report 2026\t approved.\r\n",
             "Quarterly report 2026 approved. ",
+        ),
+        (
+            "ascii_prose",
+            "md",
+            16,
+            1600,
+            "The last draft of the annual report is ready for review. ",
+            "The last draft of the annual report is ready for review. ",
+        ),
+        (
+            "ascii_tsv",
+            "tsv",
+            16,
+            3600,
+            "2026\tQ4\twest\t42\tpaid\r\n",
+            "2026 Q4 west 42 paid ",
+        ),
+        (
+            "ascii_padded",
+            "txt",
+            16,
+            2400,
+            "Budget                  42     \t \r\n",
+            "Budget 42 ",
         ),
         (
             "cjk",

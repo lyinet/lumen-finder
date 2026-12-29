@@ -192,6 +192,12 @@ watcher.
 
 ### Text normalization · 正文规范化 · 內文正規化
 
+**EN** For ASCII input, the reader checks eight bytes at a time. It records whether the previous block ended with a separator so a run spanning two blocks produces only one space. It replaces separators with spaces and removes repeated spaces from right to left before counting the output bytes. A space in the last slot still counts toward the limit even when trimmed.
+
+**简** 对纯 ASCII 输入，读取器每次检查 8 个字节。它会记住上一块是否以分隔符结尾，让跨块的连续分隔符只产生一个空格。读取器将分隔符替换为空格，在块内从右向左删除重复空格，再统计输出字节数。最后一位的空格即使被去掉，也计入字符上限。
+
+**繁** 對純 ASCII 輸入，讀取器每次檢查 8 個位元組。它會記住上一區塊是否以分隔符號結尾，讓跨區塊的連續分隔符號只產生一個空格。讀取器將分隔符號替換為空格，在區塊內從右向左刪除重複空格，再統計輸出位元組數。最後一位的空格即使被移除，也計入字元上限。
+
 **EN** The reader copies runs of characters that are already in NFC and cannot combine with a preceding character. When it encounters a combining mark, it keeps the previous starter available, even in the last slot of the 120,000-character budget. It can compose a pair directly or normalize a short sequence and resume copying at a known starter. If no suitable run follows, it normalizes the remaining text in one streaming pass. The limit counts characters after composition and separator folding, before trimming a final space.
 
 **简** 读取器成段复制已符合 NFC 且不会与前一个字符组合的文本。遇到组合标记时，即使前一个起始字符已经占用 12 万字符额度的最后一位，也会保留它参与组合。读取器可以直接合并一对字符，或规范化短片段后从确定的起始字符继续复制。若紧接着没有适合复制的连续文本，就流式处理剩余部分。字符数在组合字符、折叠分隔符之后计算，最后才去掉末尾空格。
