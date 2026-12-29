@@ -1526,13 +1526,7 @@ fn ranked(
     // "See all" inherits the panel's ID window. Size it for main-window
     // scrolling, but only load the requested records.
     let panel = cacheable && sort == Sort::Relevance && offset == 0 && limit <= 8;
-    let span = if !cacheable || limit > cache::MAIN_PAGE {
-        limit
-    } else if panel {
-        cache::PANEL_ROWS
-    } else {
-        limit * cache::RANK_PAGES
-    };
+    let span = ranking_span(cacheable, panel, offset, limit);
     let size = if collect { ", f.size" } else { "" };
     let sql = format!(
         "SELECT f.id, f.kind, {fields}{extra}{size} {}",
@@ -1649,6 +1643,21 @@ fn ranked(
         cache::Ranking::None
     };
     Ok(((hits, total, kind_map(counts)), ordering))
+}
+
+fn ranking_span(cacheable: bool, panel: bool, offset: usize, limit: usize) -> usize {
+    if !cacheable || limit > cache::MAIN_PAGE {
+        return limit;
+    }
+    if panel {
+        return cache::PANEL_ROWS;
+    }
+    let pages = if limit > 0 && offset / limit >= cache::RANK_PAGES {
+        cache::DEEP_RANK_PAGES
+    } else {
+        cache::RANK_PAGES
+    };
+    limit * pages
 }
 
 /// Filters without words (`kind:pdf >10mb`, or nothing at all): the indexes
@@ -1774,6 +1783,17 @@ fn add_snippets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_ranking_keeps_a_short_reuse_window() {
+        assert_eq!(ranking_span(false, false, 4_000, 80), 80);
+        assert_eq!(ranking_span(true, false, 0, 80), 80 * cache::RANK_PAGES);
+        assert_eq!(
+            ranking_span(true, false, 4_000, 80),
+            80 * cache::DEEP_RANK_PAGES
+        );
+        assert_eq!(ranking_span(true, true, 0, 8), cache::PANEL_ROWS);
+    }
 
     #[test]
     fn history_sampling_keeps_the_join_for_dense_and_uncached_searches() {

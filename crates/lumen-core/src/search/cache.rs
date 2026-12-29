@@ -14,6 +14,10 @@ pub(super) const PAGES: usize = 16;
 // records still use the smaller queue, while the IDs share the same 64 KiB
 // budget and can cover longer forward scrolls.
 pub(super) const RANK_PAGES: usize = 32;
+// Deep offsets are usually opened as a bounded detail view. Keep enough
+// following pages for a short scroll without ranking an unnecessarily large
+// heap on the first request.
+pub(super) const DEEP_RANK_PAGES: usize = 8;
 const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RANKED: usize = 1024;
