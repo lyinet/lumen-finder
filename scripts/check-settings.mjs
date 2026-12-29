@@ -135,6 +135,13 @@ await api.setPaused(false)
 const resumed = await api.snapshot('settings', beforePause.settingsRevision)
 assert.equal(resumed.config.background_paused, false)
 assert.notEqual(resumed.settingsRevision, beforePause.settingsRevision)
+const { roots, excluded_paths, excluded_names, ...preferences } = resumed.config
+const onlyPreferences = { ...resumed, config: preferences }
+assert.deepEqual(await api.snapshot({ knownSettings: beforePause.settingsRevision }), onlyPreferences)
+assert.deepEqual(await api.snapshot({ knownScope: resumed.settingsRevision }), onlyPreferences)
+assert.deepEqual(await api.snapshot({ knownScope: resumed.settingsRevision + 1 }), resumed)
+assert.deepEqual(await api.snapshot({ knownSettings: resumed.settingsRevision + 1 }), resumed)
+assert.deepEqual(await api.snapshot({ knownSettings: resumed.settingsRevision }), { ...resumed, config: null })
 await api.setPaused(true)
 
 // A different preview tab can change a setting between local commands.
@@ -143,6 +150,8 @@ onStorage({ key: 'lumen.preview.theme', newValue: 'light' })
 const fromStorage = await api.snapshot('settings', beforeStorage.settingsRevision)
 assert.equal(fromStorage.settingsRevision, beforeStorage.settingsRevision + 1)
 assert.equal(fromStorage.config.theme, 'light')
+assert.deepEqual((await api.snapshot({ knownScope: beforeStorage.settingsRevision })).config,
+  { ...preferences, background_paused: true, theme: 'light' })
 onStorage({ key: 'lumen.preview.theme', newValue: beforeStorage.config.theme })
 
 const expected = await api.snapshot()
@@ -163,9 +172,20 @@ const { settingsRevision: recoveredRevision, ...recovered } = await scopeReview.
 assert.equal(recoveredRevision, guarded.settingsRevision + 1)
 assert.equal(recovered.scope_needs_review, false)
 const recoveredFull = (await scopeReview.snapshot('settings', guarded.settingsRevision)).config
+assert.deepEqual((await scopeReview.snapshot({ knownScope: guarded.settingsRevision })).config, recoveredFull)
 for (const [key, value] of Object.entries(recovered)) assert.deepEqual(recoveredFull[key], value)
 assert.equal(recovered.include_external, false)
 assert.equal((await scopeReview.snapshot('quick')).config.scope_needs_review, false)
+for (const change of [() => scopeReview.setExcluded([]), () => scopeReview.setExcludedNames(['*.tmp'])]) {
+  const prior = await scopeReview.snapshot('settings')
+  const { settingsRevision: changedScope } = await change()
+  await scopeReview.setPaused(false)
+  const latest = await scopeReview.snapshot('settings')
+  assert.deepEqual(await scopeReview.snapshot({ knownScope: prior.settingsRevision }), latest)
+  const reuse = await scopeReview.snapshot({ knownScope: changedScope })
+  assert.equal(reuse.config.background_paused, false)
+  for (const key of ['roots', 'excluded_paths', 'excluded_names']) assert.ok(!(key in reuse.config))
+}
 
 // Invalid local values keep safe defaults or the last independent setting.
 storage.set('lumen.preview.theme', 'neon')
@@ -243,10 +263,13 @@ const { edit, refreshStatus } = new Function('api', 'state', 'receiveTasks', 'se
 )({
   snapshot: (view, known) => new Promise(resolve => requests.push({ view, known, resolve })),
 }, mainWindow, tasks => taskEvents.push(tasks), () => {})
-function pending(known) {
+function pending(known, scope) {
   const done = refreshStatus()
   const request = requests.shift()
-  assert.deepEqual([request.view, request.known], [mainWindow.ready ? 'settings' : undefined, known])
+  const expected = known !== undefined ? { knownSettings: known }
+    : scope !== undefined ? { knownScope: scope } : mainWindow.ready ? 'settings' : undefined
+  assert.deepEqual(request.view, expected)
+  assert.equal(request.known, undefined)
   return (settingsRevision, config) => {
     request.resolve({ config, settingsRevision, tasks: settingsRevision })
     return done
@@ -282,9 +305,9 @@ edit({ settingsRevision: 4, theme: 'light' })
 edit({ settingsRevision: 3, theme: 'dark' })
 edit({ settingsRevision: 5, hotkey: 'Ctrl+Space' })
 assert.equal(mainWindow.snapshot.config.theme, 'light')
-const older = pending(undefined)
+const older = pending(undefined, 2)
 const restored = { ...mainWindow.snapshot.config, language: 'zh-TW' }
-await pending(undefined)(5, restored)
+await pending(undefined, 2)(5, restored)
 await older(4, beforeEdit)
 assert.equal(mainWindow.snapshot.config, restored)
 assert.deepEqual(taskEvents.slice(-2), [5, 4])
@@ -292,9 +315,36 @@ const eventRace = pending(5)
 edit({ content_search: false })
 await eventRace(5, null)
 assert.equal(mainWindow.snapshot.config.content_search, false)
-await pending(undefined)(6, { ...restored, content_search: false })
+await pending(undefined, 5)(6, { ...preferences, content_search: false })
+for (const key of ['roots', 'excluded_paths', 'excluded_names']) assert.equal(mainWindow.snapshot.config[key], restored[key])
 await pending(6)(6, null)
 assert.equal(mainWindow.snapshot.config.language, 'zh-TW')
+assert.ok(!('saved_searches' in mainWindow.snapshot.config))
+assert.ok(!('user_collections' in mainWindow.snapshot.config))
+
+// A late preferences-only reply cannot overwrite an intervening list edit.
+const late = pending(6)
+edit({ settingsRevision: 7, excluded_names: ['*.log'] })
+await late(6, { language: 'en' })
+assert.deepEqual(mainWindow.snapshot.config.excluded_names, ['*.log'])
+assert.equal(mainWindow.snapshot.config.language, 'zh-TW')
+edit({ settingsRevision: 9, roots: ['/New'] })
+const corrected = { ...restored, roots: ['/New'], excluded_names: ['*.tmp'], scope_needs_review: true }
+await pending(undefined)(9, corrected)
+const { scope_needs_review, ...cleared } = preferences
+await pending(9)(10, { ...cleared, background_paused: true })
+assert.ok(!('scope_needs_review' in mainWindow.snapshot.config))
+assert.equal(mainWindow.snapshot.config.roots, corrected.roots)
+assert.equal(mainWindow.snapshot.config.excluded_names, corrected.excluded_names)
+assert.equal(mainWindow.snapshot.config.background_paused, true)
+await pending(10)(10, null)
+// A skipped list edit followed by a scalar patch must recover every list
+// from the full reply, even if the current arrays are non-empty.
+edit({ settingsRevision: 12, theme: 'dark' })
+const repaired = { ...cleared, theme: 'dark', roots: ['/Updated'], excluded_paths: [], excluded_names: [] }
+await pending(undefined, 10)(12, repaired)
+assert.equal(mainWindow.snapshot.config, repaired)
+await pending(12)(12, null)
 
 assert.match(appSource, /pathList\(T\.set_roots,[\s\S]*true\)/)
 assert.match(appSource, /set_skip_invalid/)
@@ -326,8 +376,12 @@ await native.snapshot()
 await native.snapshot('settings')
 await native.snapshot('quick')
 await native.snapshot('settings', 0)
+await native.snapshot({ knownScope: 0 })
+await native.snapshot({ knownSettings: 2 })
 assert.deepEqual(calls, [
   ['snapshot', {}], ['snapshot', { view: 'settings' }], ['snapshot', { view: 'quick' }],
   ['snapshot', { view: 'settings', knownSettings: 0 }],
+  ['snapshot', { view: { knownScope: 0 } }],
+  ['snapshot', { view: { knownSettings: 2 } }],
 ])
 console.log('Settings snapshots, persistence, corruption fallback, immediate events, update states and check/install boundary OK')

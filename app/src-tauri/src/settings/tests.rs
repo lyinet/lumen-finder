@@ -91,6 +91,95 @@ fn only_matching_settings_can_skip_the_payload() {
 }
 
 #[test]
+fn preferences_reuse_only_confirmed_scope_lists() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(2));
+    let refresh = |r: &RunningConfig, view| {
+        let view = serde_json::from_value(view).unwrap();
+        let (config, revision) = r.snapshot(Some(view), None);
+        assert_eq!(revision, Some(r.revision));
+        to_value(config).unwrap()
+    };
+    let preferences = |r: &RunningConfig| {
+        let mut fields = to_value(uncached_settings(r)).unwrap();
+        for key in ["roots", "excluded_paths", "excluded_names"] {
+            fields.as_object_mut().unwrap().remove(key);
+        }
+        fields
+    };
+    running.save_paused(&path, true).unwrap();
+    assert_eq!(
+        refresh(&running, json!({"knownSettings": 0})),
+        preferences(&running)
+    );
+    assert_eq!(
+        refresh(&running, json!({"knownScope": 1})),
+        preferences(&running)
+    );
+    assert_eq!(refresh(&running, json!({"knownSettings": 1})), json!(null));
+    assert!(running.scope.get().is_none());
+    for unknown in [
+        json!("settings"),
+        json!({"knownScope": 2}),
+        json!({"knownSettings": 2}),
+    ] {
+        assert_eq!(
+            refresh(&running, unknown),
+            to_value(uncached_settings(&running)).unwrap()
+        );
+    }
+
+    // A failed save leaves the same lists usable. Successful writes and
+    // rollbacks each invalidate older clients, even after another pause.
+    for edit in [
+        SettingsEdit {
+            roots: Some(vec!["/Documents//example".into()]),
+            ..Default::default()
+        },
+        SettingsEdit {
+            excluded_paths: Some(vec![]),
+            ..Default::default()
+        },
+        SettingsEdit {
+            excluded_names: Some(vec!["Cache".into()]),
+            ..Default::default()
+        },
+    ] {
+        let old = running.revision;
+        let failed = SettingsEdit {
+            excluded_names: Some(vec!["Temp".into()]),
+            ..Default::default()
+        };
+        assert!(running.apply(&path.join("invalid"), failed).is_err());
+        assert_eq!(
+            refresh(&running, json!({"knownScope": old})),
+            preferences(&running)
+        );
+        let undo = running.apply(&path, edit).unwrap();
+        let updated = running.revision;
+        running
+            .save_paused(&path, !running.background_paused)
+            .unwrap();
+        assert_eq!(
+            refresh(&running, json!({"knownSettings": old})),
+            to_value(uncached_settings(&running)).unwrap()
+        );
+        assert_eq!(
+            refresh(&running, json!({"knownScope": updated})),
+            preferences(&running)
+        );
+        running.apply(&path, undo).unwrap();
+        assert_eq!(
+            refresh(&running, json!({"knownScope": updated})),
+            to_value(uncached_settings(&running)).unwrap()
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn command_patches_only_include_fields_touched_by_the_edit() {
     let dir = test_dir();
     let path = dir.join("config.json");
@@ -188,7 +277,10 @@ fn repeated_saves_recheck_disk_and_only_reuse_successful_edits() {
     running.save_paused(&path, !c.background_paused).unwrap();
     let paused = running.settings();
     assert!(Arc::ptr_eq(&first.scope, &paused.scope));
-    assert_ne!(first.background_paused, paused.background_paused);
+    assert_ne!(
+        first.preferences.background_paused,
+        paused.preferences.background_paused
+    );
     running.save_paused(&path, c.background_paused).unwrap();
     let revision = running.revision;
     assert!(running.apply(&path.join("invalid"), theme()).is_err());

@@ -210,9 +210,10 @@ function mockBridge() {
   for (const key of Object.keys(opts)) {
     try { restore(key, localStorage.getItem(storageKey(key))) } catch {}
   }
-  let settingsRevision = 0
+  let settingsRevision = 0, scopeRevision = 0
   function save(values) {
     settingsRevision++
+    if ('roots' in values || 'excluded_paths' in values || 'excluded_names' in values) scopeRevision = settingsRevision
     for (const [key, value] of Object.entries(values)) {
       if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey(key), Array.isArray(value) ? JSON.stringify(value) : String(value))
       opts[key] = Array.isArray(value) ? [...value] : value
@@ -271,18 +272,25 @@ function mockBridge() {
   }
   let timer, indexed = scanned ? files.length : 0
   const visible = () => files.slice(0, indexed)
-  // Only the three lists of strings need independent copies in a settings reply.
-  const config = () => ({
-    min_size: 1, include_hidden: false, ...opts, background_paused: paused,
-    roots: [...opts.roots], excluded_paths: [...opts.excluded_paths], excluded_names: [...opts.excluded_names],
-  })
-  function snapshotConfig(view) {
+  function snapshotConfig(view, knownSettings) {
     if (view === 'quick') {
       const { language, theme, scope_needs_review, content_search, semantic } = opts
       return { language, theme, scope_needs_review, content_search, semantic }
     }
-    if (view === 'settings') return config()
-    return { ...config(), saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections) }
+    const revision = view === 'settings' ? knownSettings : view?.knownSettings
+    if (revision === settingsRevision) return null
+    const knownScope = view?.knownScope ?? view?.knownSettings
+    const config = { min_size: 1, include_hidden: false, ...opts, background_paused: paused }
+    if (Number.isSafeInteger(knownScope) && knownScope >= scopeRevision && knownScope <= settingsRevision) {
+      const { roots, excluded_paths, excluded_names, ...preferences } = config
+      return preferences
+    }
+    // Only the three lists of strings need independent copies in a settings reply.
+    config.roots = [...opts.roots]
+    config.excluded_paths = [...opts.excluded_paths]
+    config.excluded_names = [...opts.excluded_names]
+    if (view === 'settings' || knownScope !== undefined) return config
+    return { ...config, saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections) }
   }
 
   function background(key) {
@@ -463,7 +471,7 @@ function mockBridge() {
         last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0,
       },
       ...(view === 'quick' ? {} : { settingsRevision }),
-      config: view === 'settings' && knownSettings === settingsRevision ? null : snapshotConfig(view),
+      config: snapshotConfig(view, knownSettings),
       tasks: snapshotTasks(),
       scanning, firstRun: !scanned, home: HOME, reading: tasks.content.status === 'running', fullDiskAccess: !location.hash.includes('nofda'), version: location.hash.includes('update') ? '0.9.1' : '0.9.2',
       semanticReady: opts.semantic, semanticFiles: opts.semantic ? tasks.semantic.status === 'done' ? indexed : tasks.semantic.progress?.done || 0 : 0,

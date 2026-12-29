@@ -1494,17 +1494,24 @@ function setLive(snap) {
   if ($('#dn-status')) $('#dn-status').textContent = view.line
 }
 
-// A command covers only its own edit. After a gap or an unversioned event,
-// remember the newest revision to reject late replies, but request the full
-// settings until a snapshot fills in any missing fields.
-let settingsEdits = 0, settingsDirty = false
+// The latest edit rejects stale replies. Only a continuous sequence proves
+// that all settings are current. After a gap the server can still check the
+// lists against the last complete revision.
+let settingsEdits = 0, settingsView
 function setSnapshotConfig({ settingsRevision, ...patch }) {
   const snap = state.snapshot
   const versioned = Number.isSafeInteger(settingsRevision)
   if (versioned && settingsRevision <= snap.settingsRevision) return
   settingsEdits++
   snap.config = { ...snap.config, ...patch }
-  if (!versioned || settingsRevision !== snap.settingsRevision + 1) settingsDirty = true
+  const known = settingsView?.knownSettings
+  if (versioned && known !== undefined && settingsRevision === known + 1) {
+    settingsView = { knownSettings: settingsRevision }
+  } else if ('roots' in patch || 'excluded_paths' in patch || 'excluded_names' in patch) {
+    settingsView = undefined
+  } else if (known !== undefined) {
+    settingsView = { knownScope: known }
+  }
   if (versioned) snap.settingsRevision = settingsRevision
 }
 
@@ -1514,8 +1521,7 @@ async function refreshSnapshot() {
   // Even a refresh that overtakes boot must carry the initial preset lists.
   const edits = settingsEdits
   const previous = state.ready ? state.snapshot : null
-  const known = settingsDirty ? undefined : previous?.settingsRevision
-  const s = await api.snapshot(previous ? 'settings' : undefined, known)
+  const s = await api.snapshot(previous ? settingsView ?? 'settings' : undefined)
   // Only a newer successful response supersedes this one. Its task
   // revision is independent of the order in which snapshots were requested.
   if (request < snapshotApplied) {
@@ -1528,7 +1534,15 @@ async function refreshSnapshot() {
   if (current && (edits !== settingsEdits || s.config === null || s.settingsRevision < current.settingsRevision)) {
     s.config = current.config
     s.settingsRevision = current.settingsRevision
-  } else settingsDirty = false
+  } else {
+    if (previous && !('roots' in s.config)) {
+      // Only the three lists survive. An omitted false scope_needs_review
+      // must clear an old warning just like a complete settings reply.
+      const { roots, excluded_paths, excluded_names } = previous.config
+      Object.assign(s.config, { roots, excluded_paths, excluded_names })
+    }
+    settingsView = Number.isSafeInteger(s.settingsRevision) ? { knownSettings: s.settingsRevision } : undefined
+  }
   snapshotApplied = request
   state.snapshot = s; state.home = s.home
   if (hold === holdRevision) state.hold = s.hold || null

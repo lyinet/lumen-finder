@@ -16,6 +16,8 @@ pub(crate) struct RunningConfig {
     // until a write overlaps an outstanding reply.
     config: Arc<Config>,
     revision: u64,
+    // Last settings revision that invalidated the three scope lists.
+    scope_revision: u64,
     scope: OnceLock<Arc<Scope>>,
     saved: Option<PreparedConfig>,
 }
@@ -80,6 +82,7 @@ impl RunningConfig {
         Self {
             config: Arc::new(config),
             revision: 0,
+            scope_revision: 0,
             scope: OnceLock::new(),
             saved: None,
         }
@@ -186,14 +189,15 @@ impl RunningConfig {
             edit.swap(&mut self.config);
             return Err(error);
         }
+        self.revision += 1;
         if changed
             && (edit.roots.is_some()
                 || edit.excluded_paths.is_some()
                 || edit.excluded_names.is_some())
         {
             self.scope.take();
+            self.scope_revision = self.revision;
         }
-        self.revision += 1;
         Ok(edit)
     }
 
@@ -233,11 +237,22 @@ impl RunningConfig {
                 ))),
                 None,
             ),
-            Some(SnapshotView::Settings) => (
-                (known_settings != Some(self.revision))
-                    .then(|| SnapshotConfig::Settings(self.settings())),
-                Some(self.revision),
-            ),
+            Some(view) => {
+                let config = match view {
+                    // A plain "settings" caller expects all fields on a miss.
+                    SnapshotView::Settings if known_settings == Some(self.revision) => None,
+                    SnapshotView::KnownSettings(r) if r == self.revision => None,
+                    SnapshotView::KnownSettings(r) | SnapshotView::KnownScope(r)
+                        if (self.scope_revision..=self.revision).contains(&r) =>
+                    {
+                        Some(SnapshotConfig::Preferences(Preferences::from(
+                            self.config.as_ref(),
+                        )))
+                    }
+                    _ => Some(SnapshotConfig::Settings(self.settings())),
+                };
+                (config, Some(self.revision))
+            }
         }
     }
 }
@@ -395,10 +410,14 @@ impl RunningConfig {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum SnapshotView {
     Quick,
     Settings,
+    // These callers can reattach the three lists to a preferences reply.
+    KnownSettings(u64),
+    // After a missed edit, even an exact match must refresh preferences.
+    KnownScope(u64),
 }
 
 #[derive(Serialize)]
@@ -406,6 +425,7 @@ pub(crate) enum SnapshotView {
 pub(crate) enum SnapshotConfig {
     Full(#[serde(serialize_with = "Config::serialize")] Arc<Config>),
     Quick(QuickSettings),
+    Preferences(Preferences),
     Settings(Settings),
 }
 
@@ -457,9 +477,24 @@ impl From<&Config> for Scope {
 #[derive(Debug, Serialize)]
 pub(crate) struct Settings {
     #[serde(flatten)]
-    quick: QuickSettings,
+    preferences: Preferences,
     #[serde(flatten, serialize_with = "Scope::serialize")]
     scope: Arc<Scope>,
+}
+
+impl Settings {
+    fn new(c: &Config, scope: Arc<Scope>) -> Self {
+        Self {
+            preferences: Preferences::from(c),
+            scope,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Preferences {
+    #[serde(flatten)]
+    quick: QuickSettings,
     min_size: u64,
     include_hidden: bool,
     ocr: bool,
@@ -474,11 +509,10 @@ pub(crate) struct Settings {
     background_paused: bool,
 }
 
-impl Settings {
-    fn new(c: &Config, scope: Arc<Scope>) -> Self {
+impl From<&Config> for Preferences {
+    fn from(c: &Config) -> Self {
         Self {
             quick: QuickSettings::from(c),
-            scope,
             min_size: c.min_size,
             include_hidden: c.include_hidden,
             ocr: c.ocr,

@@ -26,8 +26,11 @@ const full = (await api.snapshot('settings')).config
 const patch = await api.setOptions({ theme: 'dark' })
 assert.deepEqual(patch, { theme: 'dark', settingsRevision: boot.settingsRevision + 1 })
 const missed = await api.snapshot('settings', boot.settingsRevision)
-const reused = await api.snapshot('settings', patch.settingsRevision)
+const scoped = await api.snapshot({ knownSettings: boot.settingsRevision })
+const reused = await api.snapshot({ knownSettings: patch.settingsRevision })
 assert.deepEqual(missed.config, { ...full, theme: 'dark' })
+const { roots, excluded_paths, excluded_names, ...preferences } = missed.config
+assert.deepEqual(scoped, { ...missed, config: preferences })
 assert.deepEqual(reused, { ...missed, config: null })
 const fullBytes = Buffer.byteLength(JSON.stringify({ ...full, theme: 'dark' }))
 const patchBytes = Buffer.byteLength(JSON.stringify(patch))
@@ -38,22 +41,17 @@ const measure = value => {
   for (let i = 0; i < batch; i++) JSON.stringify(value)
   return (performance.now() - start) * 1000 / batch
 }
-const fullTimes = [], patchTimes = [], missedTimes = [], reusedTimes = []
-for (let round = 0; round < 9; round++) {
-  if (round % 2 === 0) {
-    fullTimes.push(measure({ ...full, theme: 'dark' }))
-    patchTimes.push(measure(patch))
-    missedTimes.push(measure(missed))
-    reusedTimes.push(measure(reused))
-  } else {
-    reusedTimes.push(measure(reused))
-    missedTimes.push(measure(missed))
-    patchTimes.push(measure(patch))
-    fullTimes.push(measure({ ...full, theme: 'dark' }))
+const cases = [missed.config, patch, missed, scoped, reused].map(value => ({ value, times: [] }))
+const reverse = [...cases].reverse()
+for (let round = -2; round < 9; round++) {
+  for (const { value, times } of round % 2 === 0 ? cases : reverse) {
+    const us = measure(value)
+    if (round >= 0) times.push(us)
   }
 }
-const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
+const [fullUs, patchUs, missedUs, scopedUs, reusedUs] = cases.map(({ times }) => times.sort((a, b) => a - b)[Math.floor(times.length / 2)])
 console.log(`settings sync JSON (full vs patch) n=128 bytes ${fullBytes} -> ${patchBytes} (${(fullBytes / patchBytes).toFixed(1)}x smaller) `
-  + `encode ${median(fullTimes).toFixed(3)} -> ${median(patchTimes).toFixed(3)} us (${(median(fullTimes) / median(patchTimes)).toFixed(2)}x)`)
-console.log(`settings refresh JSON (miss vs hit) n=128 bytes ${Buffer.byteLength(JSON.stringify(missed))} -> ${Buffer.byteLength(JSON.stringify(reused))} `
-  + `encode ${median(missedTimes).toFixed(3)} -> ${median(reusedTimes).toFixed(3)} us`)
+  + `encode ${fullUs.toFixed(3)} -> ${patchUs.toFixed(3)} us (${(fullUs / patchUs).toFixed(2)}x)`)
+console.log(`settings refresh JSON (full / reuse lists / reuse all) n=128 bytes `
+  + [missed, scoped, reused].map(v => Buffer.byteLength(JSON.stringify(v))).join(' / ')
+  + ` encode ${[missedUs, scopedUs, reusedUs].map(us => us.toFixed(3)).join(' / ')} us`)

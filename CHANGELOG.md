@@ -54,9 +54,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** Settings commands now return only the fields they changed, so toggling a preference does not serialize the root and exclusion lists again.
   **简** 设置命令现在只返回本次修改的字段，切换偏好设置时不会再次序列化根目录和排除列表。
   **繁** 設定命令現在只傳回本次修改的欄位，切換偏好設定時不會再次序列化根目錄和排除清單。
-  **EN** The first status refresh after startup or a settings edit can now reuse the main window’s settings. If the window misses an edit, the next refresh fetches the full settings again.
-  **简** 启动或修改设置后的首次状态刷新可复用主窗口已有的设置。若主窗口漏收了修改，下次刷新会重新获取完整设置。
-  **繁** 啟動或修改設定後首次重新整理狀態時，可沿用主視窗現有的設定。若主視窗漏收了變更，下次重新整理時會再次取得完整設定。
+  **EN** The first status refresh after startup or a settings edit can reuse the main window’s settings. After a pause or a missed edit, the window can still reuse the scan folders and exclusion lists if it confirms they’re up to date. Otherwise it fetches all settings again.
+  **简** 启动或修改设置后的首次状态刷新可复用主窗口已有的设置。暂停后台任务或漏收修改后，主窗口仍可复用经确认未变的扫描目录和排除列表。无法确认时会重新获取完整设置。
+  **繁** 啟動或修改設定後首次重新整理狀態時，可沿用主視窗現有的設定。暫停背景工作或漏收變更後，主視窗仍可沿用經確認未變更的掃描目錄和排除清單。無法確認時會重新取得完整設定。
 
 - **Repeated settings saves / 重复保存设置 / 重複儲存設定**
   **EN** Changing a preference such as the theme now reuses the folder and exclusion lists. Saving unchanged settings reuses the last encoded configuration and still checks the file on disk. Editing a saved search or collection now keeps only the affected entries for rollback.
