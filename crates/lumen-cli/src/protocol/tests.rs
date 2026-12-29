@@ -227,6 +227,7 @@ fn query_json_matches_serde_for_sparse_records_and_numeric_limits() {
         f.size = i64::MAX;
         f.mtime = i64::MIN;
         f.offline = i % 2 == 0;
+        f.cloud = i % 4 < 2;
         f.snippet = (i % 2 == 0).then(String::new);
         f.ocr = i % 3 == 1;
         search.hits.push(f.clone());
@@ -270,6 +271,37 @@ fn display_name_and_literal_disk_path_remain_independent() {
         assert_eq!(item["title"], f.name);
         assert_eq!(item["quicklookurl"], f.path);
     }
+}
+
+#[test]
+fn json_parent_reuse_requires_exact_path_components() {
+    let long = "/文檔\n\"draft\"\\\u{1f}🗂️".repeat(100);
+    let cases = [
+        (long.as_str(), format!("{long}/a\"\n.txt"), "a\"\n.txt"),
+        ("/work", "/work/sub/a".into(), "a"),
+        ("/work", "/work-a".into(), "a"),
+        ("/work", "/Work/a".into(), "a"),
+        ("/Café", "/Cafe\u{301}/a".into(), "a"),
+        ("/work", "/work/.a.icloud".into(), "a"),
+        ("/work", "/work/".into(), ""),
+        ("/", "/a".into(), "a"),
+        ("", "/a".into(), "a"),
+        ("", "a".into(), "a"),
+        ("", "".into(), ""),
+    ];
+    let mut search = keyword();
+    let mut ask = meaning();
+    search.hits.truncate(cases.len());
+    ask.hits.truncate(cases.len());
+    for (i, (parent, path, name)) in cases.into_iter().enumerate() {
+        let record = &mut search.hits[i];
+        record.parent = parent.into();
+        record.path = path;
+        record.name = name.into();
+        ask.hits[i].file = record.clone();
+    }
+    assert_eq!(search_line(&search).unwrap(), compact_line(&search));
+    assert_eq!(ask_line(&ask).unwrap(), compact_line(&ask));
 }
 
 #[test]
@@ -460,4 +492,11 @@ fn protocol_throughput() {
     measure("plain-alfred", || {
         alfred_line(plain.hits.iter().map(|f| (f, None)), HOME).unwrap()
     });
+
+    for f in &mut plain.hits {
+        f.parent = format!("{HOME}/{}{}", "簡報\n\"2026\"/draft/".repeat(8), f.id);
+        f.path = format!("{}/{}", f.parent, f.name);
+    }
+    assert_eq!(search_line(&plain).unwrap(), compact_line(&plain));
+    measure("escaped-parent-json", || search_line(&plain).unwrap());
 }

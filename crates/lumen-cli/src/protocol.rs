@@ -116,21 +116,21 @@ fn write_path(
     Ok(Some(start..out.len()))
 }
 
-fn write_name(
+fn write_or_copy(
     out: &mut Vec<u8>,
-    name: &str,
-    title: Option<Range<usize>>,
+    text: &str,
+    encoded: Option<Range<usize>>,
 ) -> serde_json::Result<()> {
-    if let Some(range) = title {
+    if let Some(range) = encoded {
         out.extend_from_within(range);
         Ok(())
     } else {
-        write_fragment(out, name)
+        write_fragment(out, text)
     }
 }
 
-// Keep the fixed key bytes out of Serde's string scanner. Values still use
-// the core types' serialization, including float formatting and map order.
+// Keep fixed keys out of Serde's string scanner. Use the core types'
+// serialization for values such as floats and ordered maps.
 #[inline]
 fn field(out: &mut Vec<u8>, key: &[u8], value: &impl Serialize) -> serde_json::Result<()> {
     out.extend_from_slice(key);
@@ -157,18 +157,38 @@ fn file_fields(out: &mut Vec<u8>, file: &FileRecord) -> serde_json::Result<()> {
     } = file;
     field(out, br#""id":"#, id)?;
     out.extend_from_slice(br#","path":""#);
+    let start = out.len();
     let title = write_path(out, path, name)?;
+    let directory = title.as_ref().and_then(|title| {
+        // write_path matched the exact name suffix. The separator is one
+        // byte in both strings, but escapes can change the directory length.
+        let prefix = &path[..path.len() - name.len()];
+        (prefix.strip_suffix('/') == Some(parent.as_str())).then(|| start..title.start - 1)
+    });
     out.extend_from_slice(br#"","name":""#);
-    write_name(out, name, title)?;
+    write_or_copy(out, name, title)?;
     out.extend_from_slice(br#"","parent":""#);
-    write_fragment(out, parent)?;
+    write_or_copy(out, parent, directory)?;
     out.extend_from_slice(br#"","ext":""#);
-    write_fragment(out, ext)?;
-    field(out, br#"","kind":"#, kind)?;
-    field(out, br#","size":"#, size)?;
+    // Short extensions rarely need escaping. Keep longer ones on the block scanner.
+    if ext.len() < BLOCK_BYTES / 2 && !ext.bytes().any(needs_escape) {
+        out.extend_from_slice(ext.as_bytes());
+    } else {
+        write_fragment(out, ext)?;
+    }
+    // Kind's lowercase wire names are fixed ASCII slugs.
+    let slug = kind.slug();
+    debug_assert!(slug.bytes().all(|b| b.is_ascii_lowercase()));
+    out.extend_from_slice(br#"","kind":""#);
+    out.extend_from_slice(slug.as_bytes());
+    field(out, br#"","size":"#, size)?;
     field(out, br#","mtime":"#, mtime)?;
-    field(out, br#","offline":"#, offline)?;
-    field(out, br#","cloud":"#, cloud)?;
+    if !offline && !cloud {
+        out.extend_from_slice(br#","offline":false,"cloud":false"#);
+    } else {
+        field(out, br#","offline":"#, offline)?;
+        field(out, br#","cloud":"#, cloud)?;
+    }
     if let Some(p) = provider {
         field(out, br#","provider":"#, p)?;
     }
@@ -328,7 +348,7 @@ fn alfred_line<'a>(
             out.extend_from_slice(br#"","subtitle":""#);
             write_subtitle(&mut out, file, home, snippet)?;
             out.extend_from_slice(br#"","title":""#);
-            write_name(&mut out, &file.name, title)?;
+            write_or_copy(&mut out, &file.name, title)?;
             out.extend_from_slice(br#"","type":"file"}"#);
         }
     }
