@@ -124,9 +124,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 預覽和清理重複檔案時，每次檢查路徑只解析一次外接卷宗的掛載點。系統支援時，Linux 版會檢查整條路徑中的符號連結，並透過同一檔案控制代碼讀取中繼資料。macOS 版仍會優先一次檢查整條上層資料夾路徑。兩者均可退回逐層檢查。預覽時，路徑或檔案識別碼沒有重複就略過對應的第二次查表。每批清理共用一個按 4 KiB 對齊的讀取緩衝區，按需初始化最多 256 KiB 的讀取區域。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。有效快照會沿用預覽時的驗證結果，開啟前無需重複遍歷完整路徑中繼資料。
 
 - **Faster recovery from a damaged index / 加快索引损坏恢复 / 加快索引損壞復原**
-  **EN** When many low-numbered backups share a timestamp, Lumen also checks high numbers to find a free name sooner. An existing WAL or SHM file still reserves the entire backup name.
-  **简** 同一时间戳下有许多低编号备份时，Lumen 也会从高编号查找，更快找到空闲名称。已有的 WAL 或 SHM 文件仍会占用整组备份名。
-  **繁** 同一時間戳記下有許多低編號備份時，Lumen 也會從高編號尋找，更快找到可用名稱。現有的 WAL 或 SHM 檔案仍會占用整組備份名稱。
+  **EN** When both low and high backup numbers are taken for the same second, Lumen can skip occupied names after a single, limited directory scan. It still checks the database, WAL and SHM paths before choosing a name.
+  **简** 同一秒的备份名在低编号和高编号两端都被占用时，Lumen 可通过一次有限的目录读取跳过已占用的名称。选定名称前仍会逐一检查主库、WAL 和 SHM 路径。
+  **繁** 同一秒的備份名稱在低編號與高編號兩端都被占用時，Lumen 可透過一次有限的目錄讀取略過已占用的名稱。選定名稱前仍會逐一檢查主資料庫、WAL 與 SHM 路徑。
 
   **EN** Lumen backs up the damaged index and its WAL and SHM files. When a temporary directory cannot be created or the volume supports neither exclusive rename nor hard links, SQLite can now prepare the new index header in place. This saves two disk syncs on the tested Linux filesystem.
   **简** Lumen 会将损坏的索引与 WAL、SHM 文件一同备份。无法创建临时目录，或卷既不支持排他改名也不支持硬链接时，SQLite 现在可以直接在新索引文件中准备页头。在测试所用的 Linux 文件系统上，这能减少两次磁盘同步。

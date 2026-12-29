@@ -1826,8 +1826,55 @@ fn sqlite_sidecars(path: &Path) -> [PathBuf; 2] {
     })
 }
 
+const BACKUP_SLOTS: usize = 1000;
+
+// A directory entry can rule out a slot, never prove that one is free.
+// Only parse the suffix so the index stem need not be UTF-8.
+fn occupied_backup_slots(path: &Path, stamp: i64) -> Option<[bool; BACKUP_SLOTS]> {
+    let prefix = path.with_extension(format!("damaged-{stamp}-"));
+    let prefix = prefix.file_name()?.as_encoded_bytes();
+    let slot = |name: &std::ffi::OsStr| {
+        let suffix = name.as_encoded_bytes().strip_prefix(prefix)?;
+        let (number, ext) = std::str::from_utf8(suffix).ok()?.split_once('.')?;
+        if !matches!(ext, "db" | "db-wal" | "db-shm") || number.starts_with(['0', '+']) {
+            return None;
+        }
+        number.parse::<usize>().ok().filter(|&n| n < BACKUP_SLOTS)
+    };
+
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut occupied = [false; BACKUP_SLOTS];
+    let mut unrelated = 0;
+    for entry in std::fs::read_dir(dir).ok()?.take(3 * BACKUP_SLOTS) {
+        if let Some(n) = slot(&entry.ok()?.file_name()) {
+            occupied[n] = true;
+        } else {
+            // Avoid scanning a large shared directory for a few backups.
+            unrelated += 1;
+            if unrelated == 32 {
+                break;
+            }
+        }
+    }
+    Some(occupied)
+}
+
 fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2])> {
-    let candidate = |n| -> std::io::Result<Option<_>> {
+    let mut occupied = None;
+    let mut checked = 0;
+    let mut candidate = |n: usize| -> std::io::Result<Option<_>> {
+        // Repeated recoveries fill both ends. List the directory only
+        // after eight misses. If listing fails, keep probing as usual.
+        if checked == 8 {
+            occupied = occupied_backup_slots(path, stamp);
+        }
+        checked += 1;
+        if occupied.as_ref().is_some_and(|taken| taken[n]) {
+            return Ok(None);
+        }
         let suffix = if n == 0 {
             format!("damaged-{stamp}.db")
         } else {
@@ -1846,7 +1893,7 @@ fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2]
     // Keep the usual unsuffixed and -1 names. Older backups fill the low
     // numbers first, so alternate ends of the remaining range. A hole at
     // either end is cheap to find and each number is checked at most once.
-    let mut slots = 0..1000;
+    let mut slots = 0..BACKUP_SLOTS;
     let mut probe_high = true;
     while let Some(low) = slots.next() {
         if let Some(paths) = candidate(low)? {
@@ -2526,6 +2573,37 @@ mod startup_tests {
     }
 
     #[test]
+    fn backup_search_preserves_order_with_both_ends_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.one.db");
+        for n in (0..32).chain(969..1000) {
+            occupy_backup_slot(&path, n);
+        }
+        // Similar names must not hide the first free slot.
+        for ext in [
+            "damaged-42-032.db",
+            "damaged-42-+32.db-wal",
+            "damaged-42-32.db-shm.old",
+            "damaged-420-32.db",
+            "damaged-42-1000.db",
+        ] {
+            std::fs::write(path.with_extension(ext), b"unrelated").unwrap();
+        }
+        let taken = occupied_backup_slots(&path, 42).unwrap();
+        for (n, &busy) in taken.iter().enumerate().skip(1) {
+            assert_eq!(busy, !(32..969).contains(&n), "slot {n}");
+        }
+        let low = path.with_extension("damaged-42-32.db");
+        let high = path.with_extension("damaged-42-968.db");
+        assert_eq!(unique_backup_paths(&path, 42).unwrap().0, low);
+        for sidecar in sqlite_sidecars(&low) {
+            std::fs::write(&sidecar, b"keep").unwrap();
+            assert_eq!(unique_backup_paths(&path, 42).unwrap().0, high);
+            std::fs::remove_file(sidecar).unwrap();
+        }
+    }
+
+    #[test]
     fn backup_search_covers_all_slots_and_finds_the_last_hole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.db");
@@ -2566,27 +2644,42 @@ mod startup_tests {
     #[test]
     #[ignore = "short backup name selection benchmark"]
     fn backup_selection_latency() {
+        for both_ends in [false, true] {
+            measure_backup_selection(both_ends);
+        }
+    }
+
+    fn measure_backup_selection(both_ends: bool) {
+        let layout = if both_ends { "both" } else { "prefix" };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.db");
-        let mut filled = 0;
-        for occupied in [0, 1, 2, 16, 256, 999] {
+        let mut filled: usize = 0;
+        for occupied in [0, 1, 2, 8, 16, 256, 999] {
             while filled < occupied {
-                occupy_backup_slot(&path, filled);
+                let slot = if !both_ends || filled == 0 {
+                    filled
+                } else if filled % 2 == 0 {
+                    1000 - filled / 2
+                } else {
+                    filled.div_ceil(2)
+                };
+                occupy_backup_slot(&path, slot);
                 filled += 1;
             }
             let (main, sidecars) = unique_backup_paths(&path, 42).unwrap();
             assert!(vacant(&main).unwrap() && sidecars.iter().all(|p| vacant(p).unwrap()));
+            let batch = if both_ends && occupied >= 256 { 2 } else { 16 };
             let mut samples = [Duration::ZERO; 9];
             for sample in &mut samples {
                 let start = std::time::Instant::now();
-                for _ in 0..16 {
+                for _ in 0..batch {
                     std::hint::black_box(unique_backup_paths(&path, 42).unwrap());
                 }
-                *sample = start.elapsed() / 16;
+                *sample = start.elapsed() / batch;
             }
             samples.sort_unstable();
             println!(
-                "backup selection occupied={occupied} p50_ns={}",
+                "backup selection layout={layout} occupied={occupied} p50_ns={}",
                 samples[4].as_nanos()
             );
         }
@@ -2744,6 +2837,9 @@ mod startup_tests {
         symlink("missing", sqlite_sidecars(&taken)[1].as_path()).unwrap();
         let (free, _) = unique_backup_paths(&path, 42).unwrap();
         assert_eq!(free, path.with_extension("damaged-42-1.db"));
+        let high = path.with_extension("damaged-42-999.db-wal");
+        symlink("missing", &high).unwrap();
+        assert!(occupied_backup_slots(&path, 42).unwrap()[999]);
         let wal = dir
             .path()
             .join(std::ffi::OsStr::from_bytes(b"raw-\xff.db-wal"));
