@@ -24,18 +24,23 @@ fn block_needs_escape(block: &[u8; BLOCK_BYTES]) -> bool {
 #[inline]
 fn write_fragment(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
     let bytes = text.as_bytes();
-    let (blocks, tail) = bytes.as_chunks::<BLOCK_BYTES>();
-    if let Some(i) = blocks.iter().position(block_needs_escape) {
-        return write_escaped_region(out, text, i * BLOCK_BYTES);
-    }
-    // A final overlapping block covers the tail. Only shorter strings
-    // need a byte-at-a-time check.
-    if !tail.is_empty() {
-        let escaped = match bytes.last_chunk::<BLOCK_BYTES>() {
-            Some(last) => block_needs_escape(last),
-            None => tail.iter().copied().any(needs_escape),
+    // Two overlapping blocks cover a short string without a search for
+    // the first escape. Serde handles the entire string if needed.
+    if bytes.len() <= 2 * BLOCK_BYTES {
+        let escaped = match (bytes.first_chunk(), bytes.last_chunk()) {
+            (Some(first), Some(last)) => block_needs_escape(first) | block_needs_escape(last),
+            _ => bytes.iter().copied().any(needs_escape),
         };
         if escaped {
+            return serde_escape(out, text);
+        }
+    } else {
+        let (blocks, tail) = bytes.as_chunks::<BLOCK_BYTES>();
+        if let Some(i) = blocks.iter().position(block_needs_escape) {
+            return write_escaped_region(out, text, i * BLOCK_BYTES);
+        }
+        // The last block overlaps bytes already checked by the forward scan.
+        if !tail.is_empty() && bytes.last_chunk().is_some_and(block_needs_escape) {
             return write_escaped_region(out, text, bytes.len() - tail.len());
         }
     }
@@ -43,17 +48,13 @@ fn write_fragment(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
     Ok(())
 }
 
-// Serde only needs the region between the first and last dirty blocks.
-// Widen it to whole characters when a block cuts through a UTF-8 sequence.
+// Trim the clean ends, then let Serde escape the remaining runs.
 #[inline(never)]
 fn write_escaped_region(
     out: &mut Vec<u8>,
     text: &str,
     clean_prefix: usize,
 ) -> serde_json::Result<()> {
-    if text.len() <= 2 * BLOCK_BYTES {
-        return serde_escape(out, text);
-    }
     let (prefix, text) = text.split_at(text.floor_char_boundary(clean_prefix));
     out.extend_from_slice(prefix.as_bytes());
 
@@ -64,11 +65,37 @@ fn write_escaped_region(
         .take_while(|b| !block_needs_escape(b))
         .count()
         * BLOCK_BYTES;
-    let (text, suffix) = text.split_at(text.ceil_char_boundary(text.len() - clean_tail));
+    let (mut text, suffix) = text.split_at(text.ceil_char_boundary(text.len() - clean_tail));
 
+    while let Some(Range { start, end }) = clean_gap(text) {
+        serde_escape(out, &text[..start])?;
+        out.extend_from_slice(&text.as_bytes()[start..end]);
+        text = &text[end..];
+    }
     serde_escape(out, text)?;
     out.extend_from_slice(suffix.as_bytes());
     Ok(())
+}
+
+// Look just past the first dirty block. Stop early on dense escapes, and
+// only split a run when at least three clean blocks amortize another call.
+fn clean_gap(text: &str) -> Option<Range<usize>> {
+    let (blocks, _) = text.as_bytes().as_chunks::<BLOCK_BYTES>();
+    let first = 1 + blocks
+        .get(1..4)?
+        .iter()
+        .position(|b| !block_needs_escape(b))?;
+    let clean = 1 + blocks[first + 1..]
+        .iter()
+        .take_while(|b| !block_needs_escape(b))
+        .count();
+    if clean < 3 {
+        return None;
+    }
+    // Shrink the copied range so Serde receives whole UTF-8 characters on both sides.
+    let start = text.ceil_char_boundary(first * BLOCK_BYTES);
+    let end = text.floor_char_boundary((first + clean) * BLOCK_BYTES);
+    Some(start..end)
 }
 
 // Keep Serde's exact escaping, suppressing only the outer quotes.

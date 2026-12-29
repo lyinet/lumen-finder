@@ -113,6 +113,30 @@ fn sparse_escapes_preserve_multibyte_text_on_both_sides() {
 }
 
 #[test]
+fn separated_escapes_match_serde_across_utf8_boundaries() {
+    // Vary the alignment and spacing of three escapes independently of
+    // the clean prefix and suffix. Both gaps may split multibyte characters.
+    for left in 0..BLOCK_BYTES {
+        for right in 0..BLOCK_BYTES {
+            for repeats in [4, 6, 8, 12] {
+                let first = "é简🔎".repeat(repeats);
+                let second = "🔎繁é".repeat(10);
+                let text = format!(
+                    "前缀{}\"{first}{}\n{second}\\\u{1f}{}",
+                    "a".repeat(left),
+                    "b".repeat(right),
+                    "後綴".repeat(6)
+                );
+                let mut actual = Vec::new();
+                write_fragment(&mut actual, &text).unwrap();
+                let expected = serde_json::to_vec(&text).unwrap();
+                assert_eq!(actual, expected[1..expected.len() - 1], "{text:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn query_json_preserves_both_response_shapes() {
     fn check(response: &impl Serialize, bytes: Vec<u8>) {
         let pretty = serde_json::to_vec_pretty(response).unwrap();
@@ -326,6 +350,19 @@ fn protocol_throughput() {
     assert_eq!(search_line(&excerpts).unwrap(), compact_line(&excerpts));
     measure("excerpts-json", || search_line(&excerpts).unwrap());
     measure("excerpts-alfred", || {
+        alfred_line(
+            excerpts.hits.iter().map(|f| (f, f.snippet.as_deref())),
+            HOME,
+        )
+        .unwrap()
+    });
+
+    for f in &mut excerpts.hits {
+        f.snippet = Some(format!("開始：\n{}\n完。", "正文與預算數字📁".repeat(9)));
+    }
+    assert_eq!(search_line(&excerpts).unwrap(), compact_line(&excerpts));
+    measure("gaps-json", || search_line(&excerpts).unwrap());
+    measure("gaps-alfred", || {
         alfred_line(
             excerpts.hits.iter().map(|f| (f, f.snippet.as_deref())),
             HOME,
