@@ -10,6 +10,7 @@ use zip::ZipArchive;
 
 const PART_LIMIT: u64 = 32 * 1024 * 1024;
 const SMALL_ARCHIVE: u64 = 256 * 1024;
+const SHEET_WINDOW: usize = 32 * 1024;
 
 pub(super) enum Package {
     Word,
@@ -78,14 +79,19 @@ impl Package {
         let mut xml = Vec::new();
         for index in parts {
             let mut part = zip.by_index(index)?;
+            let worksheet = matches!(self, Self::Workbook) && part.name() != "xl/sharedStrings.xml";
+            let size = part.size();
+            let mut reader = (&mut part).take(PART_LIMIT);
             xml.clear();
-            xml.reserve(part.size().min(SMALL_ARCHIVE) as usize + 1);
-            (&mut part).take(PART_LIMIT).read_to_end(&mut xml)?;
+            if worksheet && size > SMALL_ARCHIVE {
+                read_large_worksheet(reader, &mut xml)?;
+            } else {
+                xml.reserve(size.min(SMALL_ARCHIVE) as usize + 1);
+                reader.read_to_end(&mut xml)?;
+            }
             match self {
-                Self::Workbook if part.name() == "xl/sharedStrings.xml" => {
-                    append_shared_strings(&decode(&xml), &mut out);
-                }
-                Self::Workbook => append_worksheet(&xml, &mut out),
+                Self::Workbook if worksheet => append_worksheet(&xml, &mut out),
+                Self::Workbook => append_shared_strings(&decode(&xml), &mut out),
                 _ => append_markup(&decode(&xml), &mut out),
             }
             out.push('\n');
@@ -95,6 +101,41 @@ impl Package {
         }
         Ok(out)
     }
+}
+
+// Discard worksheet prefixes that cannot contribute text. Keep one limit
+// across all windows, including the bytes that the parser never sees.
+fn read_large_worksheet(mut reader: impl Read, xml: &mut Vec<u8>) -> std::io::Result<()> {
+    xml.reserve(SHEET_WINDOW + 1);
+    loop {
+        let need = SHEET_WINDOW - xml.len();
+        let read = reader.by_ref().take(need as u64).read_to_end(xml)?;
+        if read < need {
+            return Ok(());
+        }
+        // A formula can contain many '!' references and attributes often
+        // contain 'i'. Only these markers can start an inline string,
+        // comment or CDATA section. Leave them to the normal parser.
+        if let Some(first) = memchr2(b'i', b'!', xml) {
+            let tail = &xml[first.saturating_sub(1)..];
+            if memmem::find(tail, b"<is").is_some()
+                || memmem::find(tail, b":is").is_some()
+                || memmem::find(tail, b"<!").is_some()
+            {
+                break;
+            }
+        }
+        // The last tag (including an arbitrary namespace prefix) may
+        // cross the boundary. Fall back if we can't free half a window.
+        let Some(start) = memrchr(b'<', xml).filter(|&i| i >= SHEET_WINDOW / 2) else {
+            break;
+        };
+        xml.copy_within(start.., 0);
+        xml.truncate(SHEET_WINDOW - start);
+    }
+    xml.reserve(SMALL_ARCHIVE as usize + 1 - xml.len());
+    reader.read_to_end(xml)?;
+    Ok(())
 }
 
 // Lossy decoding also handles a character split by the byte cap.

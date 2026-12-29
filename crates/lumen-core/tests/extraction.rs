@@ -597,7 +597,8 @@ fn shared_strings_keep_item_boundaries_and_resume_after_markup() {
 fn sparse_workbooks_keep_late_inline_text_and_skip_markup_decoys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sparse.xlsx");
-    let rows = "<row><c t='s'><v>0</v></c><c><v>19</v></c></row>".repeat(1500);
+    // Both the shared-only sheet and the late inline value span many windows.
+    let rows = "<row><c t='s'><v>0</v></c><c><v>19</v></c></row>".repeat(8000);
     let late = format!("<worksheet>{rows}<x:is><x:t>預算 &amp; sales</x:t></x:is></worksheet>");
     let decoys = r#"<worksheet>
         <!-- <is><t>comment</t></is> -->
@@ -623,6 +624,49 @@ fn sparse_workbooks_keep_late_inline_text_and_skip_markup_decoys() {
         extract(&path, "xlsx").unwrap().as_deref(),
         Some("Budget 預算 & sales 年报 <ok>")
     );
+}
+
+#[test]
+fn worksheet_keeps_split_inline_tags_and_ignores_split_decoys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("split.xlsm");
+    let window = 32 * 1024;
+    let row = r#"<row hidden="1"><c><f>Sales!A1</f><v>2</v></c></row>"#;
+    let rows = row.repeat((window - 64) / row.len());
+    // Keep the worksheet above the 256 KiB threshold for windowed reads.
+    let suffix = rows.repeat(8);
+    for (start, rest, expected) in [
+        ("<is>", "<t>Q1</t></is>", "Budget Q1 end"),
+        (
+            "<sheet:is>",
+            "<sheet:t>年報</sheet:t></sheet:is>",
+            "Budget 年報 end",
+        ),
+        ("<!--", "<is><t>wrong</t></is> -->", "Budget end"),
+        ("<![CDATA[", "<x:is><t>wrong</t></x:is>]]>", "Budget end"),
+    ] {
+        for split in 0..=start.len() {
+            let mut xml = format!("<worksheet>{rows}");
+            xml.push_str(&" ".repeat(window - split - xml.len()));
+            xml.push_str(start);
+            xml.push_str(rest);
+            xml.push_str(&suffix);
+            xml.push_str("<is><t>end</t></is></worksheet>");
+            fs::write(
+                &path,
+                archive(&[
+                    ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+                    ("xl/worksheets/sheet1.xml", &xml),
+                ]),
+            )
+            .unwrap();
+            assert_eq!(
+                extract(&path, "xlsm").unwrap().as_deref(),
+                Some(expected),
+                "{start} split at {split}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -768,6 +812,25 @@ fn package_throughput() {
         &mixed,
         "Budget 預算 & sales",
     );
+
+    // Cross-sheet formulas and row attributes contain many '!' and 'i'
+    // bytes. A late inline string must still be found after many windows.
+    let mut formulas = String::from("<worksheet><sheetData>");
+    for i in 1..=10_000 {
+        use std::fmt::Write;
+        write!(
+            formulas,
+            r#"<row r="{i}" customHeight="1"><c r="A{i}"><f>Sales!A{i}+Costs!B{i}</f><v>347</v></c></row>"#
+        )
+        .unwrap();
+    }
+    formulas
+        .push_str("<row><c t='inlineStr'><is><t>年報</t></is></c></row></sheetData></worksheet>");
+    let formulas = archive(&[
+        ("xl/sharedStrings.xml", "<sst><si><t>Budget</t></si></sst>"),
+        ("xl/worksheets/sheet1.xml", &formulas),
+    ]);
+    measure(dir.path(), "formulas", "xlsx", 4, &formulas, "Budget 年報");
 }
 
 #[test]

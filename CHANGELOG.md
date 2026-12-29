@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Large Excel worksheets / 大型 Excel 工作表 / 大型 Excel 工作表**
+  **EN** Lumen uses less memory when long stretches of shared references, numbers or formulas precede the first inline text. Search still finds text near the end of the sheet within the existing read limit.
+  **简** 如果大型工作表开头有大量共享字符串引用、数字或公式，Lumen 抽取正文时占用的内存更少。原读取上限内靠近表尾的内联文字仍可搜索。
+  **繁** 如果大型工作表開頭有大量共用字串參照、數字或公式，Lumen 擷取內文時佔用的記憶體更少。原讀取上限內靠近表尾的內嵌文字仍可搜尋。
+
 - **Cold startup / 冷启动 / 冷啟動**
   **EN** After the synchronous SQLite integrity gate succeeds, Lumen reuses that validated connection for schema setup instead of reopening the index. Startup also skips the OCR preference query when the persisted index value already matches the settings file, while still applying a changed preference before background workers start.
   **简** SQLite 完整性同步检查通过后，Lumen 会复用已经验证的连接完成架构初始化，不再重复打开索引。若索引中保存的 OCR 偏好已与设置文件一致，启动时也会跳过重复查询，但在后台任务启动前仍会应用发生变化的偏好。
