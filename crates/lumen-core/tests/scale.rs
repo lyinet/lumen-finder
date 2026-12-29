@@ -734,6 +734,8 @@ fn search_cache_latency() {
         ("panel_eighth", after_panel(7, words), 0, Some(8)),
         ("panel_thirteenth", after_panel(12, &digits), 0, Some(8)),
         ("panel_fourteenth", after_panel(13, &digits), 0, Some(8)),
+        ("panel_sixteenth", after_panel(15, &digits), 0, Some(8)),
+        ("panel_seventeenth", after_panel(16, &digits), 0, Some(8)),
         (
             "overlap",
             WORDS[..24]

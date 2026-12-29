@@ -1634,19 +1634,19 @@ fn ranked(
     }
     // Partition away previous pages and sort only the retained IDs.
     let mut rows = top.map(TopRows::into_vec).unwrap_or_default();
-    // Sort enough for "See all" now. Later pages can finish the remaining
-    // relevance keys without re-reading the matching files.
-    let pending = panel && rows.len() > cache::MAIN_PAGE;
+    let end = if panel {
+        cache::panel_prefix(rows.len())
+    } else {
+        rows.len()
+    };
     let ids = if offset < rows.len() {
         if offset != 0 {
             rows.select_nth_unstable(offset);
         }
-        let page = if pending {
-            rows.select_nth_unstable(cache::MAIN_PAGE);
-            &mut rows[..cache::MAIN_PAGE]
-        } else {
-            &mut rows[offset..]
-        };
+        if end < rows.len() {
+            rows.select_nth_unstable(end);
+        }
+        let page = &mut rows[offset..end];
         page.sort_unstable();
         page.iter().map(|&(_, id)| id).collect::<Vec<_>>()
     } else {
@@ -1659,8 +1659,8 @@ fn ranked(
         &mut hits,
         FileRecord::from_row,
     )?;
-    let ordering = if pending {
-        cache::Ranking::panel(ids, &mut rows[cache::MAIN_PAGE..])
+    let ordering = if end < rows.len() {
+        cache::Ranking::panel(ids, &mut rows[end..])
     } else if ids.len() > limit {
         cache::Ranking::Window(ids.into_boxed_slice())
     } else {

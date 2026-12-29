@@ -22,10 +22,18 @@ const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
 pub(super) const MAX_RANKED: usize = 1024;
 pub(super) const MAIN_PAGE: usize = 80;
-// Leave half the budget for the records loaded by "See all". Only the
-// unsorted tail still needs comparison keys.
-pub(super) const PANEL_ROWS: usize =
-    MAIN_PAGE + (MAX_ROW_BYTES / 2 - MAIN_PAGE * size_of::<i64>()) / size_of::<PanelRow>();
+// Cover as many full pages as the LRU can hold after "See all".
+pub(super) const PANEL_ROWS: usize = PAGES * MAIN_PAGE;
+
+// Replacing a comparison key with a sorted ID saves the difference in
+// their sizes. Sort just enough full pages to leave half the page budget
+// for records, always including the first main-window page.
+pub(super) fn panel_prefix(rows: usize) -> usize {
+    let excess = (rows * size_of::<PanelRow>()).saturating_sub(MAX_ROW_BYTES / 2);
+    let savings = size_of::<PanelRow>() - size_of::<i64>();
+    let pages = excess.div_ceil(savings * MAIN_PAGE).max(1);
+    (pages * MAIN_PAGE).min(rows)
+}
 
 // A mount can change without an index write. Share its status across the
 // cached prefix and newly read suffix, then discard it with this request.
@@ -104,7 +112,7 @@ impl Key {
 
 // Same ordering as (RankKey::Relevance, id). Keep timestamps and IDs at
 // full width, and narrow the counters only when every value fits.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct PanelRow {
     title: (u8, u16, Reverse<u16>),
     opened: Reverse<u16>,
@@ -158,16 +166,32 @@ impl Ranking {
         Self::Window(prefix.into_iter().chain(tail.iter().map(|r| r.1)).collect())
     }
 
-    fn finish_panel(&mut self) {
+    // Double the sorted prefix on sequential scrolls, or cover a jump in
+    // one partition. Discard the comparison keys as their IDs become final.
+    fn extend_panel(&mut self, end: usize) {
         if let Self::Pending { prefix, tail } = self {
-            tail.sort_unstable();
-            *self = Self::Window(
-                prefix
-                    .iter()
-                    .copied()
-                    .chain(tail.iter().map(|r| r.id))
-                    .collect(),
-            );
+            if end <= prefix.len() {
+                return;
+            }
+            let take = (end - prefix.len()).max(prefix.len()).min(tail.len());
+            if take < tail.len() {
+                tail.select_nth_unstable(take);
+            }
+            let (next, rest) = tail.split_at_mut(take);
+            next.sort_unstable();
+            let ids = prefix
+                .iter()
+                .copied()
+                .chain(next.iter().map(|r| r.id))
+                .collect();
+            *self = if rest.is_empty() {
+                Self::Window(ids)
+            } else {
+                Self::Pending {
+                    prefix: ids,
+                    tail: Box::from(&*rest),
+                }
+            };
         }
     }
 
@@ -176,7 +200,7 @@ impl Ranking {
     fn fit(mut self, budget: usize, loaded: usize) -> Self {
         // Long paths or snippets may leave room only for the sorted IDs.
         if matches!(self, Self::Pending { .. }) && self.bytes() > budget {
-            self.finish_panel();
+            self.extend_panel(PANEL_ROWS);
         }
         if self.bytes() <= budget {
             return self;
@@ -382,16 +406,13 @@ impl SearchCache {
                     if range.end > prefix.len() + tail.len() {
                         return None;
                     }
-                    if range.end <= prefix.len() {
-                        self.select_exact(page, offset, prefix[range].iter().copied())
-                    } else {
-                        self.pages[i].ranked.finish_panel();
-                        let page = &self.pages[i];
-                        let Ranking::Window(ids) = &page.ranked else {
-                            unreachable!()
-                        };
-                        self.select_exact(page, offset, ids[range].iter().copied())
-                    }
+                    self.pages[i].ranked.extend_panel(range.end);
+                    let page = &self.pages[i];
+                    let ids = match &page.ranked {
+                        Ranking::Window(ids) | Ranking::Pending { prefix: ids, .. } => ids,
+                        _ => unreachable!(),
+                    };
+                    self.select_exact(page, offset, ids[range].iter().copied())
                 }
                 Ranking::Complete(rows) if page.key == *key => {
                     let rows = rows.get(range()?)?;
@@ -913,6 +934,49 @@ mod tests {
     }
 
     #[test]
+    fn panel_prefix_uses_the_fewest_full_pages_that_fit() {
+        for rows in 0..=PANEL_ROWS {
+            let prefix = panel_prefix(rows);
+            let bytes = |n| n * size_of::<i64>() + (rows - n) * size_of::<PanelRow>();
+            assert!((rows.min(MAIN_PAGE)..=rows).contains(&prefix));
+            assert!(prefix == rows || prefix % MAIN_PAGE == 0);
+            assert!(bytes(prefix) <= MAX_ROW_BYTES / 2);
+            if prefix > MAIN_PAGE {
+                assert!(bytes(prefix - MAIN_PAGE) > MAX_ROW_BYTES / 2);
+            }
+        }
+    }
+
+    #[test]
+    fn panel_scroll_sorts_in_stages_and_keeps_ties_in_id_order() {
+        use super::super::RankKey::Relevance;
+        let mut rows: Vec<_> = (1..=977)
+            .rev()
+            .map(|id| {
+                let key = Relevance((1, 0, Reverse(1)), Reverse(0), Reverse(0), Reverse(id % 13));
+                (key, id)
+            })
+            .collect();
+        rows.sort_unstable();
+        let expected: Vec<_> = rows.iter().map(|r| r.1).collect();
+        let tail = &mut rows[MAIN_PAGE..];
+        tail.reverse();
+        let mut ranking = Ranking::panel(expected[..MAIN_PAGE].to_vec(), tail);
+        // Overlap the first page, jump past a doubling, then go back.
+        for (end, sorted) in [(81, 160), (401, 401), (160, 401), (402, 802)] {
+            ranking.extend_panel(end);
+            let Ranking::Pending { prefix, tail } = &ranking else {
+                panic!("expected more deferred keys");
+            };
+            assert_eq!(&**prefix, &expected[..sorted]);
+            assert_eq!(tail.len(), expected.len() - sorted);
+            assert!(ranking.bytes() <= MAX_ROW_BYTES / 2);
+        }
+        ranking.extend_panel(expected.len());
+        assert!(matches!(ranking, Ranking::Window(ids) if *ids == expected));
+    }
+
+    #[test]
     fn panel_ids_cover_scrolling_after_expansion_but_cannot_refine() {
         let dir = tempfile::tempdir().unwrap();
         let count = PANEL_ROWS + 1;
@@ -940,9 +1004,11 @@ mod tests {
             assert!(cache
                 .select(version, &key, PANEL_ROWS - MAIN_PAGE + 1, MAIN_PAGE, now)
                 .is_none());
-            assert!(
-                matches!(&cache.pages[0].ranked, Ranking::Pending { prefix, tail } if prefix.len() + tail.len() == PANEL_ROWS)
-            );
+            let Ranking::Pending { prefix, tail } = &cache.pages[0].ranked else {
+                panic!("a disjoint page must leave the ranking alone");
+            };
+            assert_eq!(prefix.len(), panel_prefix(PANEL_ROWS));
+            assert_eq!(prefix.len() + tail.len(), PANEL_ROWS);
         }
         req.limit = MAIN_PAGE;
         assert_eq!(index.search(&req).unwrap().hits.len(), MAIN_PAGE);
@@ -954,21 +1020,22 @@ mod tests {
             let overlap = cache.select(version, &key, 8, MAIN_PAGE, now).unwrap();
             assert_eq!(overlap.prefix, cache.pages[0].response.hits[8..]);
             assert_eq!(overlap.missing, expected[80..88]);
-            assert!(
-                matches!(&cache.pages[0].ranked, Ranking::Window(ids) if ids.len() == PANEL_ROWS)
-            );
             let next = cache
                 .select(version, &key, MAIN_PAGE, MAIN_PAGE, now)
                 .unwrap();
             assert!(next.prefix.is_empty());
             assert_eq!(next.missing, expected[80..160]);
-            // A seventh full page used to trigger a second ranking pass.
             let seventh = cache.select(version, &key, 480, 80, now).unwrap();
             assert_eq!(seventh.missing, expected[480..560]);
+            let fourteenth = cache.select(version, &key, 1040, 80, now).unwrap();
+            assert_eq!(fourteenth.missing, expected[1040..1120]);
             let last = cache
                 .select(version, &key, PANEL_ROWS - MAIN_PAGE, MAIN_PAGE, now)
                 .unwrap();
             assert_eq!(last.missing, expected[PANEL_ROWS - MAIN_PAGE..PANEL_ROWS]);
+            assert!(
+                matches!(&cache.pages[0].ranked, Ranking::Window(ids) if ids.len() == PANEL_ROWS)
+            );
             // The panel retained only IDs, not a complete range ranking.
             let narrower = Key {
                 parsed: super::super::parse("report >=1"),
@@ -1012,7 +1079,7 @@ mod tests {
             ];
             let mut ranking = Ranking::panel(vec![1, 2], &mut tail);
             assert_eq!(matches!(ranking, Ranking::Pending { .. }), fits);
-            ranking.finish_panel();
+            ranking.extend_panel(PANEL_ROWS);
             let Ranking::Window(ids) = ranking else {
                 panic!("expected exact IDs");
             };

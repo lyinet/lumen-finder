@@ -307,9 +307,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 搜尋重用結果頁或排名時，Lumen 對這一頁中的每個外接磁碟只檢查一次。即使索引沒有變化，下次搜尋也會重新檢查。縮小大小或日期範圍時，更新檔案類型計數的負擔也更低。
 
 - **Expanding and refining searches / 展开与细化查询 / 展開與細化查詢**
-  **EN** The quick panel ranks the first 80 results for “See all”. It now keeps more candidates in the same space, so you can scroll farther before Lumen ranks the matches again. When a size or date filter narrows, Lumen can reuse a complete ranking of up to 1,024 matches and recount each file type. Both use the existing page memory budget. As you scroll, Lumen can reuse records and snippets from earlier pages even after the first page has scrolled out of view. It rechecks drive availability and loads only the missing rows.
-  **简** 快捷面板会为“查看全部”排好前 80 条结果。现在同样的缓存空间可以保留更多候选，连续翻页时能多看几页再重新排名。收窄大小或日期范围时，Lumen 可复用最多 1,024 条匹配记录的完整排名，并重新统计各文件类型的数量。两者均计入原有的页面缓存内存上限。连续滚动时，即使首屏已移出视野，Lumen 仍可复用之前页面里的文件记录和片段，重新检查磁盘是否在线，只补读缺少的记录。
-  **繁** 快捷面板會為「檢視全部」排好前 80 筆結果。現在相同的快取空間可以保留更多候選項目，連續翻頁時能多看幾頁再重新排名。縮小大小或日期範圍時，Lumen 可重用最多 1,024 筆相符記錄的完整排名，並重新統計各檔案類型的數量。兩者均計入原有的頁面快取記憶體上限。連續捲動時，即使第一頁已捲出畫面，Lumen 仍可重用先前頁面中的檔案記錄與片段，重新檢查磁碟是否在線，僅補讀缺少的記錄。
+  **EN** When you choose “See all” in the quick panel, Lumen can reuse up to 16 pages of 80 results within the same cache budget. It sorts more results as you scroll. When a size or date filter narrows, Lumen can reuse a complete ranking of up to 1,024 matches and recount each file type. Both use the existing page memory budget. As you scroll, Lumen can reuse records and snippets from earlier pages even after the first page has scrolled out of view. It rechecks drive availability and loads only the missing rows.
+  **简** 在快捷面板选择“查看全部”后，Lumen 可用原有的缓存空间复用最多 16 页结果，每页 80 条，随滚动分批排序。收窄大小或日期范围时，Lumen 可复用最多 1,024 条匹配记录的完整排名，并重新统计各文件类型的数量。两者均计入原有的页面缓存内存上限。连续滚动时，即使首屏已移出视野，Lumen 仍可复用之前页面里的文件记录和片段，重新检查磁盘是否在线，只补读缺少的记录。
+  **繁** 在快捷面板選擇「檢視全部」後，Lumen 可用原有的快取空間重用最多 16 頁結果，每頁 80 筆，隨捲動分批排序。縮小大小或日期範圍時，Lumen 可重用最多 1,024 筆相符記錄的完整排名，並重新統計各檔案類型的數量。兩者均計入原有的頁面快取記憶體上限。連續捲動時，即使第一頁已捲出畫面，Lumen 仍可重用先前頁面中的檔案記錄與片段，重新檢查磁碟是否在線，僅補讀缺少的記錄。
 
 - **Repeated searches / 重复查询 / 重複查詢**
   **EN** Lumen keeps up to 16 recent result pages in memory per index. The quick panel can reuse a matching page from the main window. Searches refresh after index changes, changes to content search or expiration of a file's 30-day ranking boost. Each lookup rechecks external drive availability.

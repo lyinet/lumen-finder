@@ -176,7 +176,7 @@ fn broad_panel_queries_fall_back_without_losing_late_candidates() {
 fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
     let dir = tempfile::tempdir().unwrap();
     // Include a partial last page beyond the panel's retained window.
-    const ROWS: usize = 1103;
+    const ROWS: usize = 1303;
     let index = fixture(dir.path(), ROWS);
     index.set_ocr_enabled(true).unwrap();
     index.conn().execute_batch(
