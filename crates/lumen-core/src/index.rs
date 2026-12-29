@@ -484,11 +484,13 @@ struct SnapshotReader {
     cached: Option<SnapshotCounts>,
 }
 
+#[derive(Clone)]
 struct SnapshotCounts {
     version: i64,
     content: bool,
     status: IndexStatus,
-    vectors: i64,
+    // Diagnostics skip this scan. A failed count also stays retryable.
+    vectors: Option<i64>,
 }
 
 impl Index {
@@ -1047,6 +1049,11 @@ impl Index {
     /// Both webviews request these counts at launch. Read one consistent
     /// snapshot without filling the interactive reader with document pages.
     pub fn snapshot_status(&self) -> Result<(IndexStatus, i64)> {
+        let counts = self.snapshot_counts(true)?;
+        Ok((counts.status, counts.vectors.unwrap_or(0)))
+    }
+
+    fn snapshot_counts(&self, with_vectors: bool) -> Result<SnapshotCounts> {
         let mut slot = self
             .snapshot_reader
             .lock()
@@ -1061,37 +1068,41 @@ impl Index {
         let content = self.content_search_enabled();
         let tx = reader.conn.transaction()?;
         let version = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        if let Some(cached) = &reader.cached {
-            if cached.version == version && cached.content == content {
-                tx.commit()?;
-                return Ok((cached.status.clone(), cached.vectors));
-            }
-        }
-        let result = (|| {
-            let status = Self::read_status(&tx, content)?;
-            // Preserve a successful status when the optional vector count
-            // fails. The next snapshot will retry that count.
-            let vectors = crate::semantic::vector_count(&tx, content);
+        let cached = reader
+            .cached
+            .as_ref()
+            .filter(|c| c.version == version && c.content == content);
+        if let Some(hit) = cached.filter(|c| !with_vectors || c.vectors.is_some()) {
             tx.commit()?;
-            Ok::<_, anyhow::Error>((status, vectors))
-        })();
-        // The status and vector totals are retained above, so the pages read
-        // for a cache miss are no longer useful after the snapshot closes.
-        // Release them on both commit and rollback without making this hint
-        // part of the result.
-        let _ = reader.conn.execute_batch("PRAGMA shrink_memory");
-        let (status, vectors) = result?;
-        // Preserve the UI fallback on a vector count error, but retry it
-        // next time instead of caching a transient failure as zero.
-        if let Ok(vectors) = vectors {
-            reader.cached = Some(SnapshotCounts {
+            return Ok(hit.clone());
+        }
+        let result: Result<_> = (|| {
+            let status = match cached {
+                Some(c) => c.status.clone(),
+                None => Self::read_status(&tx, content)?,
+            };
+            let vectors = if with_vectors {
+                crate::semantic::vector_count(&tx, content).ok()
+            } else {
+                None
+            };
+            tx.commit()?;
+            Ok(SnapshotCounts {
                 version,
                 content,
-                status: status.clone(),
+                status,
                 vectors,
-            });
+            })
+        })();
+        // Keep the startup trim after commit or rollback. Diagnostics alone
+        // must not request it: with SQLITE_ENABLE_MEMORY_MANAGEMENT the hint
+        // can also discard hot pages belonging to unrelated connections.
+        if with_vectors {
+            let _ = reader.conn.execute_batch("PRAGMA shrink_memory");
         }
-        Ok((status, vectors.unwrap_or(0)))
+        let counts = result?;
+        reader.cached = Some(counts.clone());
+        Ok(counts)
     }
 
     pub fn status(&self) -> Result<IndexStatus> {
@@ -1201,7 +1212,14 @@ pub struct IndexDiagnostics {
 
 impl Index {
     pub fn diagnostics(&self) -> Result<IndexDiagnostics> {
-        let status = self.status()?;
+        // Only the counts follow data_version. A checkpoint can resize the
+        // database and its sidecars without changing the logical contents.
+        let status = if self.path.is_file() {
+            self.snapshot_counts(false)?.status
+        } else {
+            // Temporary and in-memory databases are private to their connection.
+            self.status()?
+        };
         let sidecars = sqlite_sidecars(&self.path);
         let database_bytes = std::iter::once(&self.path)
             .chain(&sidecars)
@@ -3035,26 +3053,22 @@ mod startup_tests {
         check_cache();
     }
 
+    fn db_status(conn: &Connection, op: i32) -> i32 {
+        use rusqlite::ffi;
+        let (mut used, mut high) = (0, 0);
+        // SAFETY: The connection is borrowed for this call and both
+        // outputs point to live integers.
+        let rc = unsafe { ffi::sqlite3_db_status(conn.handle(), op, &mut used, &mut high, 0) };
+        assert_eq!(rc, ffi::SQLITE_OK);
+        used
+    }
+
+    fn cache_bytes(conn: &Connection) -> i32 {
+        db_status(conn, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED)
+    }
+
     #[test]
     fn summary_scans_release_idle_pages_after_success_and_error() {
-        fn cache_bytes(conn: &Connection) -> i32 {
-            use rusqlite::ffi;
-            let (mut used, mut high) = (0, 0);
-            // SAFETY: The summary reader is locked, both outputs are live,
-            // and this only inspects the cache of the borrowed connection.
-            let rc = unsafe {
-                ffi::sqlite3_db_status(
-                    conn.handle(),
-                    ffi::SQLITE_DBSTATUS_CACHE_USED,
-                    &mut used,
-                    &mut high,
-                    0,
-                )
-            };
-            assert_eq!(rc, ffi::SQLITE_OK);
-            used
-        }
-
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("scan.db")).unwrap();
         index
@@ -3172,29 +3186,62 @@ mod startup_tests {
     }
 
     #[test]
-    fn snapshot_scans_release_idle_pages_after_success() {
-        fn cache_bytes(conn: &Connection) -> i32 {
-            use rusqlite::ffi;
-            let (mut used, mut high) = (0, 0);
-            // SAFETY: The snapshot reader is locked, both outputs are live,
-            // and this only inspects the cache of the borrowed connection.
-            let rc = unsafe {
-                ffi::sqlite3_db_status(
-                    conn.handle(),
-                    ffi::SQLITE_DBSTATUS_CACHE_USED,
-                    &mut used,
-                    &mut high,
-                    0,
-                )
-            };
-            assert_eq!(rc, ffi::SQLITE_OK);
-            used
+    fn diagnostics_can_read_connection_private_databases() {
+        for path in [":memory:", ""] {
+            let index = Index::open(path).unwrap();
+            set_meta(&index.conn(), "generation", 7).unwrap();
+            assert_eq!(index.diagnostics().unwrap().generation, 7);
         }
+    }
 
+    #[test]
+    fn diagnostics_share_status_and_leave_missing_vector_counts_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("diagnostics.db")).unwrap();
+        index.conn().execute_batch(
+            "INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+             VALUES (1,'/a','a','/','txt',0,9,1,1,4,4,4);
+             INSERT INTO content(id,mtime,size,body) VALUES (1,1,9,'sample');
+             INSERT INTO vectors VALUES (1,1,9,1,x'01');",
+        ).unwrap();
+        let d = index.diagnostics().unwrap();
+        assert_eq!((d.files, d.bytes, d.content_files), (1, 9, 1));
+        let slot = index.snapshot_reader.lock().unwrap();
+        let cached = slot.as_ref().unwrap().cached.as_ref().unwrap();
+        assert_eq!(cached.vectors, None);
+        drop(slot);
+        let on_reader = |sql: &str| {
+            let slot = index.snapshot_reader.lock().unwrap();
+            slot.as_ref().unwrap().conn.execute_batch(sql).unwrap();
+        };
+        // Shadow the tables on this connection only. With an unchanged main
+        // revision, only the missing vector count should need a query.
+        on_reader("CREATE TEMP TABLE files(x); CREATE TEMP TABLE vectors(x);");
+        assert_eq!(index.snapshot_status().unwrap().1, 0);
+        on_reader("DROP TABLE temp.vectors;");
+        assert_eq!(index.snapshot_status().unwrap().1, 1);
+        assert_eq!(index.diagnostics().unwrap().bytes, 9);
+        on_reader("CREATE TEMP TABLE vectors(x);");
+        assert_eq!(index.snapshot_status().unwrap().1, 1);
+
+        // Changing modes must bypass the old status. A failed read rolls
+        // back and the next call can try the same revision again.
+        index.set_content_search(false);
+        assert!(index.diagnostics().is_err());
+        on_reader("DROP TABLE temp.files; DROP TABLE temp.vectors;");
+        assert_eq!(index.diagnostics().unwrap().content_files, 0);
+        assert_eq!(index.snapshot_status().unwrap().1, 0);
+        index.conn().execute("DELETE FROM files", []).unwrap();
+        assert_eq!(index.diagnostics().unwrap().files, 0);
+    }
+
+    #[test]
+    fn snapshot_scans_release_idle_pages_after_success() {
+        use rusqlite::ffi;
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("snapshot-memory.db")).unwrap();
-        index
-            .conn()
+        let writer = index.writer().unwrap();
+        writer
             .execute_batch(
                 "WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids WHERE i<511)
                  INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
@@ -3202,9 +3249,24 @@ mod startup_tests {
                  FROM ids",
             )
             .unwrap();
-        let (_, vectors) = index.snapshot_status().unwrap();
+        // Shared SQLite cache pools can recycle pages from idle connections.
+        // Count actual page requests instead of assuming a fixed cache size.
+        let search_reads = || {
+            let conn = index.conn();
+            (
+                db_status(&conn, ffi::SQLITE_DBSTATUS_CACHE_HIT),
+                db_status(&conn, ffi::SQLITE_DBSTATUS_CACHE_MISS),
+            )
+        };
+        let before = search_reads();
+        assert_eq!(index.diagnostics().unwrap().files, 512);
+        assert_eq!(search_reads(), before);
+        // Force a full status scan again for the startup path.
+        set_meta(&writer, "generation", 2).unwrap();
+        let (status, vectors) = index.snapshot_status().unwrap();
+        assert_eq!(status.generation, 2);
         assert_eq!(vectors, 0);
-        let mut raw = open_bulk_reader(index.path()).unwrap();
+        let raw = open_bulk_reader(index.path()).unwrap();
         let tx = raw.unchecked_transaction().unwrap();
         Index::read_status(&tx, true).unwrap();
         crate::semantic::vector_count(&tx, true).unwrap();

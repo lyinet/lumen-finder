@@ -66,6 +66,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
 - **Index status snapshots / 索引状态快照 / 索引狀態快照**
+  **EN** Diagnostic exports reuse file and content counts from the startup snapshot. When the index changes, exports refresh those counts on a small read-only connection and skip vector counting. Each export still checks the current size of the database and its sidecar files.
+  **简** 导出诊断信息时复用启动快照中的文件数和正文数。索引变化后，导出操作通过小缓存只读连接刷新统计，跳过向量计数。每次导出仍会核对数据库及其附属文件的当前大小。
+  **繁** 匯出診斷資訊時沿用啟動快照中的檔案數和內文數。索引變更後，匯出作業透過小快取唯讀連線更新統計，略過向量計數。每次匯出仍會核對資料庫及其附屬檔案的目前大小。
+
   **EN** The startup status snapshot keeps its cached counts and releases SQLite pages read by a changed snapshot after the transaction closes. Repeated reads at the same index revision still use the cached values without another scan.
   **简** 启动状态快照保留已缓存的统计结果，并在事务结束后释放读取新快照所占用的 SQLite 页面。索引版本不变时的重复读取仍直接使用缓存，不会再次扫描。
   **繁** 啟動狀態快照保留已快取的統計結果，並在交易結束後釋放讀取新快照所使用的 SQLite 頁面。索引版本不變時的重複讀取仍直接使用快取，不會再次掃描。
