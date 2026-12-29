@@ -170,6 +170,12 @@ watcher.
 
 **繁** 讀取器成段複製已符合 NFC 且不會與前一個字元組合的文字。遇到組合標記時，即使前一個起始字元已經占用 12 萬字元額度的最後一位，也會保留它參與組合。讀取器可以直接合併一對字元，或正規化短片段後從確定的起始字元繼續複製。若緊接著沒有適合複製的連續文字，就以串流方式處理剩餘部分。字元數在組合字元、合併分隔符號之後計算，最後才去掉末尾空格。
 
+**EN** When an ASCII letter carries two marks in U+0300–U+033F, the reader checks for the end of the sequence before writing. It orders the marks by canonical combining class, preserving ties. If the first mark joins the letter, the reader tries the second and counts any remaining mark separately toward the limit. If the first cannot join or another mark follows, the full sequence stays available for NFC normalization. The reader also checks Hiragana and its voicing marks together, keeping the marks out of the plain text it copies.
+
+**简** 当一个 ASCII 字母带有两个 U+0300–U+033F 范围内的标记时，读取器先确认序列结束，再按规范组合类排序。同类标记保持原顺序。若第一个标记能与字母合成，读取器会尝试继续合成第二个标记，未能合成的第二个标记单独占用一个字符额度。若第一个标记不能合成，或后面还有标记，就保留完整序列交给 NFC 规范化。读取器还将平假名与浊点、半浊点一起判断，避免把组合标记当作普通文本直接复制。
+
+**繁** 當一個 ASCII 字母帶有兩個 U+0300–U+033F 範圍內的標記時，讀取器先確認序列結束，再依正規組合類別排序。同類標記維持原順序。若第一個標記能與字母合成，讀取器會嘗試繼續合成第二個標記，未能合成的第二個標記單獨占用一個字元額度。若第一個標記不能合成，或後面還有標記，就保留完整序列交給 NFC 正規化。讀取器也將平假名與濁點、半濁點一起判斷，避免把組合標記當成一般文字直接複製。
+
 **EN** For decomposed Korean, the reader combines a leading consonant and a vowel, then checks for a final consonant. It commits the syllable only at the end of the input or before a known starter. If another mark follows, the full sequence goes through NFC normalization. A test checks this path for all 11,172 modern Hangul syllables.
 
 **简** 读取分解形式的韩文时，读取器先合并初声和元音，再检查是否有收音。只有到达文末或确认下一个字符是新的起始字符时，才写入合成的音节。若后面还有组合标记，就对整个序列做 NFC 规范化。测试覆盖全部 11,172 个现代韩文音节。

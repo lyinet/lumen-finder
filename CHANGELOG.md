@@ -163,9 +163,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 增量索引在同一批次中重用共用上層資料夾和所選根目錄的祖先規則判斷。只有事件路徑不在設定根目錄下時才解析連結根，並在預篩選時重用根目錄可用性檢查。寫入前仍會重新核對中繼資料、符號連結和離線狀態。
 
 - **Document text extraction / 正文抽取 / 正文擷取**
-  **EN** Lumen now combines Korean letters into syllables as it reads, including syllables with a final consonant. It can copy longer runs of text containing Chinese characters, Japanese kana, extended Latin letters, Greek, Cyrillic and emoji. It still preserves single spaces between words, combines common Latin accents directly and applies the 120,000-character limit after normalization and whitespace cleanup.
-  **简** Lumen 现在可以直接把韩文字母合成音节，包括带收音的音节。除了汉字、日文假名和表情符号，整段复制也支持更多扩展拉丁字母、希腊字母和西里尔字母。仍保留词间的单个空格，直接合成常见的拉丁字母和重音符号，并在规范化和合并空白后按 12 万个字符截断。
-  **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。
+  **EN** Lumen now combines Korean letters into syllables as it reads, including syllables with a final consonant. It can copy longer runs of text containing Chinese characters, Japanese kana, extended Latin letters, Greek, Cyrillic and emoji. It still preserves single spaces between words, combines common Latin accents directly and applies the 120,000-character limit after normalization and whitespace cleanup. It now processes decomposed Japanese kana and Latin letters with two combining marks faster, including the accents in Vietnamese words such as “Việt”.
+  **简** Lumen 现在可以直接把韩文字母合成音节，包括带收音的音节。除了汉字、日文假名和表情符号，整段复制也支持更多扩展拉丁字母、希腊字母和西里尔字母。仍保留词间的单个空格，直接合成常见的拉丁字母和重音符号，并在规范化和合并空白后按 12 万个字符截断。读取分解形式的日文假名和带两个组合标记的拉丁字母（如越南语“Việt”中的“ệ”）时，处理速度也有所提升。
+  **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
   **EN** The main window reuses the selection marker's position when you revisit a result in the first 1,024 rows. Both windows do less work when you move the text cursor with the left and right arrow keys.

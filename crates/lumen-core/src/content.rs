@@ -1400,6 +1400,14 @@ fn normalize_unicode(mut s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(MAX_TEXT_CHARS * 3));
     let mut left = MAX_TEXT_CHARS;
     while let Some((rest, budget)) = copy_plain_prefix(&mut out, s, left) {
+        if let Some((tail, remaining)) = copy_two_accents(&mut out, rest, budget) {
+            if remaining == 0 {
+                break;
+            }
+            s = tail;
+            left = remaining;
+            continue;
+        }
         // Resume only at a plain starter. Look for one near the first
         // mark and check a few more characters so densely marked text
         // goes through the streaming normalizer just once.
@@ -1494,6 +1502,54 @@ fn copy_plain_prefix<'a>(
     None
 }
 
+// Non-starters with no canonical decomposition. Test both properties for
+// the whole range so ordering the two marks is enough to obtain NFD.
+const SIMPLE_ACCENTS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{33f}';
+
+// The copy loop returns the uncommitted starter with at least one slot.
+// Leave the entire sequence untouched if it needs the general NFC path.
+fn copy_two_accents<'a>(
+    out: &mut String,
+    rest: &'a str,
+    budget: usize,
+) -> Option<(&'a str, usize)> {
+    use unicode_normalization::char::{canonical_combining_class, compose};
+
+    let mut chars = rest.chars();
+    let base = chars.next()?;
+    if !base.is_ascii_alphabetic() {
+        return None;
+    }
+    let a = chars.next()?;
+    let b = chars.next()?;
+    let tail = chars.as_str();
+    if !SIMPLE_ACCENTS.contains(&a)
+        || !SIMPLE_ACCENTS.contains(&b)
+        || !chars.next().is_none_or(plain_char)
+    {
+        return None;
+    }
+
+    // Equal classes retain their input order. An uncomposed first mark
+    // can block the second, so only proceed when the first one joins.
+    let (first, second) = if canonical_combining_class(a) > canonical_combining_class(b) {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let starter = compose(base, first)?;
+    if let Some(joined) = compose(starter, second) {
+        out.push(joined);
+        return Some((tail, budget - 1));
+    }
+    out.push(starter);
+    if budget == 1 {
+        return Some((tail, 0));
+    }
+    out.push(second);
+    Some((tail, budget - 2))
+}
+
 fn append_normalized(out: &mut String, rest: &str, left: usize) {
     use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
     let clean = |c: char| {
@@ -1528,20 +1584,28 @@ fn plain_separator(c: char) -> Option<bool> {
     if c < '\u{388}' {
         return (c <= '\u{2ff}').then_some(clean_latin1(c) == ' ');
     }
-    // Kana and Han (excluding U+3099 and U+309A), then Hangul syllables.
+    // Katakana and Han, then Hangul syllables.
     if ('\u{309b}'..='\u{9fff}').contains(&c) || ('\u{ac00}'..='\u{d7a3}').contains(&c) {
         return Some(false);
     }
+    // Greek and Cyrillic from U+0388, plus leading Hangul consonants.
+    if c <= '\u{482}' || ('\u{1100}'..='\u{1112}').contains(&c) {
+        return Some(false);
+    }
+    // Ideographic punctuation starts with a space. Skip tone marks
+    // before Hiragana and leave combining voicing marks for composition.
+    if ('\u{3000}'..='\u{3029}').contains(&c) {
+        return Some(c == '\u{3000}');
+    }
+    if ('\u{3030}'..='\u{309a}').contains(&c) {
+        return (c <= '\u{3096}').then_some(false);
+    }
     match c {
         '\u{2002}'..='\u{200a}' | '\u{2028}'..='\u{2029}' | '\u{202f}' | '\u{205f}'
-        | '\u{3000}' | '\u{fffd}' => Some(true),
-        '\u{388}'..='\u{482}' // Greek and Cyrillic
-        | '\u{1100}'..='\u{1112}' // Leading Hangul consonants
-        | '\u{1e00}'..='\u{1eff}' // Latin Extended Additional
+        | '\u{fffd}' => Some(true),
+        '\u{1e00}'..='\u{1eff}' // Latin Extended Additional
         | '\u{200b}'..='\u{2027}' // Join controls, direction marks, dashes and quotes
         | '\u{2600}'..='\u{27bf}' // Symbols and dingbats
-        | '\u{3001}'..='\u{3029}' // Ideographic punctuation
-        | '\u{3030}'..='\u{3096}' // Kana, excluding combining marks
         | '\u{fe00}'..='\u{fe0f}' // Variation selectors
         | '\u{ff01}'..='\u{ff5e}' // Fullwidth ASCII
         | '\u{1f300}'..='\u{1faff}' => Some(false), // Pictographs
@@ -1625,6 +1689,54 @@ mod tests {
         let mut out = String::new();
         assert_eq!(copy_plain_prefix(&mut out, &input, MAX_TEXT_CHARS), None);
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn two_accents_match_full_nfc_for_each_class_and_order() {
+        use unicode_normalization::{char::canonical_combining_class, UnicodeNormalization};
+
+        for a in SIMPLE_ACCENTS {
+            assert_ne!(canonical_combining_class(a), 0);
+            assert!(std::iter::once(a).nfd().eq([a]));
+            for b in SIMPLE_ACCENTS {
+                for base in ['A', 'a', 'e', 'o'] {
+                    let input = format!("{base}{a}{b}中{base}{b}{a}");
+                    assert_eq!(
+                        normalize(&input),
+                        input.nfc().collect::<String>(),
+                        "{input:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_accents_commit_only_a_complete_sequence_within_budget() {
+        for (input, budget, expected, tail, remaining) in [
+            ("A\u{30a}\u{301}", 1, "Ǻ", "", 0),
+            ("e\u{302}\u{323}中", 2, "ệ", "中", 1),
+            ("a\u{301}\u{323}\t", 1, "ạ", "\t", 0),
+            ("a\u{301}\u{323}か", 3, "ạ\u{301}", "か", 1),
+        ] {
+            let mut out = String::from("文 ");
+            assert_eq!(
+                copy_two_accents(&mut out, input, budget),
+                Some((tail, remaining))
+            );
+            assert_eq!(out, format!("文 {expected}"));
+        }
+        for input in [
+            "á\u{323}\u{315}",        // precomposed starter
+            "a\u{301}\u{315}\u{323}", // third mark changes the order
+            "a\u{327}\u{301}",        // first mark doesn't compose
+            "A\u{344}\u{323}",        // decomposable mark
+            "a\u{301}\u{34f}",        // combining grapheme joiner
+        ] {
+            let mut out = String::from("文 ");
+            assert_eq!(copy_two_accents(&mut out, input, 1), None);
+            assert_eq!(out, "文 ");
+        }
     }
 
     #[test]
