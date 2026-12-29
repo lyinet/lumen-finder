@@ -214,6 +214,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** When you hold Down or Ctrl+N in the main window, Lumen skips repeated loading work while the next page is on its way. New results are appended without copying the entire list each time.
+  **简** 在主窗口长按下方向键或 Ctrl+N 时，Lumen 会在等待下一页期间跳过重复的加载操作。追加新结果时也无需每次复制整个列表。
+  **繁** 在主視窗長按向下鍵或 Ctrl+N 時，Lumen 會在等候下一頁期間略過重複的載入作業。加入新結果時也無須每次複製整份清單。
+
   **EN** When you use the keyboard to open a file, show it in Finder, preview it or copy its path, the main window reads the offline status directly from the selected result. Both windows skip reading the query when Shift+Space or Space at the start of the search field triggers a preview.
   **简** 在主窗口用键盘打开文件、在访达中显示、预览或复制路径时，会直接使用选中文件的离线状态。两个窗口用 Shift+空格或在搜索框开头按空格预览时，都会跳过读取查询文本。
   **繁** 在主視窗用鍵盤打開檔案、在 Finder 中顯示、預覽或複製路徑時，會直接使用所選檔案的離線狀態。兩個視窗用 Shift+空白鍵或在搜尋欄開頭按空白鍵預覽時，都會略過讀取查詢文字。

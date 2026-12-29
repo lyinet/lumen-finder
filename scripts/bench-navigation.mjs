@@ -73,17 +73,11 @@ async function loadUI(dir, quick) {
              hits = rows; sel = 0; total = rows.length; home = "/Home"
              snapshot = { status: { files: 0, content_files: 0 } }
            }`
-        : `export { api, T, renderRows as draw, bindRows }
+        : `export { api, T, state, runSearch, renderRows as draw, bindRows }
            export const notices = []
            toast = text => notices.push(text)
            export function seed(rows) {
              Object.assign(state, { view: "search", sel: 0, hits: rows, total: rows.length, home: "/Home", query: document.activeElement.value })
-           }
-           export function append(file) {
-             const from = state.hits.length
-             state.hits = state.hits.concat(file)
-             state.total = state.hits.length
-             renderRows(from)
            }
            export function recent(rows) {
              state.view = "recent"
@@ -182,19 +176,63 @@ async function fixture(dir, quick) {
     assert.equal(doc.activeElement, input)
     return list.html
   }
+  function jump(key, index) {
+    assert.ok(focused(key))
+    const row = doc.rows[index]
+    assert.equal(doc.activeElement, row)
+    assert.equal(input.getAttribute('aria-activedescendant'), row.id)
+    if (!quick && dir === dirs.at(-1)) assert.equal(ids.get('sel').style.transform, `translateY(${index * 100}%)`)
+    assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0), [row])
+    assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true'), [row])
+  }
+  // Hold Down while the real pagination handler waits for a short final page.
+  async function pendingPage() {
+    const n = 80, total = n + 2
+    const page = hits => ({ hits: Object.freeze(hits), total, kind_counts: { pdf: total }, took_us: 10 })
+    seed(files.slice(0, n))
+    ui.api.search = async () => page(files.slice(0, n))
+    await ui.runSearch(true)
+    const previous = ui.state.hits, replacements = list.replacements
+    doc.rows[0].focus()
+    jump('End', n - 1)
+    input.focus()
+    const pending = Promise.withResolvers(), requests = []
+    ui.api.search = ({ offset, limit }) => {
+      requests.push([offset, limit])
+      return pending.promise
+    }
+    const repeat = () => keydown({ key: 'ArrowDown', repeat: true, target: input, preventDefault() {} })
+    repeat()
+    assert.deepEqual(requests, [[n, 80]])
+    async function finish() {
+      globalThis.document = doc
+      assert.deepEqual(requests, [[n, 80]])
+      for (let i = n; i < total; i++) {
+        const row = makeRow(i)
+        row.previousElementSibling = doc.rows.at(-1)
+        row.previousElementSibling.nextElementSibling = row
+        doc.rows.push(row)
+      }
+      pending.resolve(page(files.slice(n, total)))
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(ui.state.loading, false)
+      assert.equal(ui.state.more, false)
+      assert.equal(ui.state.sel, n - 1)
+      assert.equal(doc.activeElement, input)
+      assert.equal(list.replacements, replacements)
+      assert.equal(list.html.match(/role="option"/g).length, total)
+      assert.deepEqual(ui.state.hits, files.slice(0, total))
+      if (dir === dirs.at(-1)) assert.ok(ui.state.hits === previous, 'copied earlier pages')
+      doc.rows[n - 1].focus()
+      jump('End', total - 1)
+      jump('Home', 0)
+    }
+    return { doc, input, repeat, finish }
+  }
   // Check cold and repeated jumps outside the timing loop. A redraw reuses
   // IDs with different elements, whereas an append keeps the original rows.
   function checkJumps() {
     const n = quick ? 8 : 80
-    const jump = (key, index) => {
-      assert.ok(focused(key))
-      const row = doc.rows[index]
-      assert.equal(doc.activeElement, row)
-      assert.equal(input.getAttribute('aria-activedescendant'), row.id)
-      if (!quick && dir === dirs.at(-1)) assert.equal(ids.get('sel').style.transform, `translateY(${index * 100}%)`)
-      assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0), [row])
-      assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true'), [row])
-    }
     for (let redraw = 0; redraw < 2; redraw++) {
       seed(files.slice(0, n))
       doc.rows[0].focus()
@@ -210,13 +248,6 @@ async function fixture(dir, quick) {
       if (dir === dirs.at(-1)) assert.deepEqual(lookups, [doc.rows[n - 1].id])
     }
     if (!quick) {
-      const row = makeRow(n)
-      row.previousElementSibling = doc.rows[n - 1]
-      row.previousElementSibling.nextElementSibling = row
-      doc.rows.push(row)
-      ui.append(files[n])
-      jump('End', n)
-      jump('Home', 0)
       // Cross the marker cache limit in both directions, then replace the list.
       seed(files.concat(files))
       doc.rows[1023].focus()
@@ -313,7 +344,7 @@ async function fixture(dir, quick) {
   }
   return {
     doc, input, seed, press, ctrl, caret, edge, focused, draw, progress, checkEmpty, checkJumps, recent: ui.recent,
-    space, command, prepareCommands, checkCommands, get calls() { return calls },
+    space, command, prepareCommands, checkCommands, pendingPage, get calls() { return calls },
   }
 }
 
@@ -416,6 +447,10 @@ for (const { fixtures, prefix, quick } of windows) {
     }
   }
 }
+const main = windows.find(w => !w.quick), pending = []
+for (const f of main.fixtures) pending.push(await f.pendingPage())
+measure(main.prefix + '80 pending / 翻页等待 / 翻頁等待', pending, 4096, f => f.repeat(), -1)
+for (const page of pending) await page.finish()
 // Keep the large redraws out of the interval between the two windows' timings.
 for (const { fixtures, quick } of windows) {
   for (const f of fixtures) {

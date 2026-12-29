@@ -76,7 +76,7 @@ function tween(el, to, { dur = 900, format = fmt } = {}) {
 const state = {
   view: 'search', home: '', snapshot: null, scanning: false,
   query: '', kinds: new Set(), sort: 'relevance',
-  hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, seq: 0,
+  hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
   savedSearches: [], userCollections: [],
@@ -364,7 +364,7 @@ function viewSearch(v) {
   const sem = $('#sem'); if (sem) sem.onclick = () => toggleSemantic()
   const sx = $('#syntax'); if (sx) sx.onclick = () => ($('#menu.syntax') ? closeMenu() : syntaxMenu(sx))
   $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.sort = b.dataset.s; moveSeg(); runSearch(true) })
-  res.addEventListener('scroll', () => { if (state.more && res.scrollTop + res.clientHeight > res.scrollHeight - 300) loadMore() })
+  res.addEventListener('scroll', () => { if (canLoadMore() && res.scrollTop + res.clientHeight > res.scrollHeight - 300) loadMore() })
   bindRows(res)
   renderSyntaxWarning(); renderChips(); moveSeg(); runSearch(true)
 }
@@ -441,11 +441,21 @@ async function fetchResults(reset, seq) {
   const res = await api.search(keywordRequest(state.query, 80, state))
   if (seq !== state.seq || state.view !== 'search') return
   state.counts = res.kind_counts; state.total = res.total; state.took = res.took_us
-  state.hits = reset ? res.hits : state.hits.concat(res.hits)
+  // Own the initial array so appending a page never mutates an API response.
+  const from = reset ? 0 : state.hits.length
+  if (reset) state.hits = res.hits.slice()
+  else state.hits.push(...res.hits)
   state.more = state.hits.length < res.total
-  renderChips(); renderRows(reset ? 0 : state.hits.length - res.hits.length)
+  renderChips(); renderRows(from)
 }
-async function loadMore() { if (state.loading) return; state.loading = true; state.offset = state.hits.length; await runSearch(false); state.loading = false }
+// Check before reading scroll geometry or starting another async call on repeat.
+function canLoadMore() { return state.more && !state.loading }
+async function loadMore() {
+  state.loading = true
+  state.offset = state.hits.length
+  try { await runSearch(false) }
+  finally { state.loading = false }
+}
 
 function renderRows(from) {
   const rows = $('#rows'), total = fmt(state.total)
@@ -471,8 +481,9 @@ function renderRows(from) {
     $('#sel').style.opacity = 0; return
   }
   const format = { mark: state.semantic ? esc : highlighterForQuery(state.query), age: ageFormatter() }
-  const page = from ? state.hits.slice(from) : state.hits
-  const html = page.map((f, i) => rowHTML(f, from + i, format)).join('')
+  const markup = []
+  for (let i = from; i < state.hits.length; i++) markup.push(rowHTML(state.hits[i], i, format))
+  const html = markup.join('')
   if (from) {
     rows.insertAdjacentHTML('beforeend', html)
     // The first and focused rows remain mounted, but End now has a new target.
@@ -1437,7 +1448,7 @@ addEventListener('keydown', e => {
     const delta = action === 'next' ? 1 : -1
     moveSel(moveSelection(state.sel, state.hits.length, delta))
     // Down at the last loaded row must still request the next page.
-    if (delta > 0 && state.more && state.sel > state.hits.length - 10) loadMore()
+    if (delta > 0 && canLoadMore() && state.sel > state.hits.length - 10) loadMore()
   } else if (action === 'first' || action === 'last') {
     e.preventDefault()
     moveSel(action === 'first' ? 0 : state.hits.length - 1)
