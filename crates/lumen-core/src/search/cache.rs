@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
 
-pub(super) const PAGES: usize = 16;
+const PAGES: usize = 16;
 // Keep more IDs in one exact-key window than the LRU page count. The page
 // records still use the smaller queue, while the IDs share the same 64 KiB
 // budget and can cover longer forward scrolls.
 pub(super) const RANK_PAGES: usize = 32;
 // Base window for deep offsets, including the requested page. Batched
-// selection can extend it up to PAGES without growing a heap.
+// selection can extend it up to RANK_PAGES without growing a heap.
 pub(super) const DEEP_RANK_PAGES: usize = 8;
 const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
@@ -860,32 +860,40 @@ mod tests {
     }
 
     #[test]
-    fn deep_scroll_reuses_the_ninth_through_sixteenth_pages() {
+    fn deep_scroll_keeps_the_original_ranking_beyond_the_page_lru() {
         let dir = tempfile::tempdir().unwrap();
-        let index = ranked_index(dir.path());
-        let req = SearchRequest {
+        let index = ranked_index_with_rows(dir.path(), 1025);
+        let mut req = SearchRequest {
             query: "report".into(),
             offset: 512,
             limit: 16,
             ..Default::default()
         };
-        index.search(&req).unwrap();
+        let start = req.offset;
+        // The seventeenth insertion evicts a page. The original ranking
+        // should survive because each selection promotes it.
+        for i in 0..=PAGES {
+            req.offset = start + i * req.limit;
+            index.search(&req).unwrap();
+        }
         let key = Key {
             parsed: super::super::parse(&req.query),
             sort: req.sort,
             content: index.content_search_enabled(),
         };
         let mut cache = index.lock_search_cache();
+        assert_eq!(cache.pages.len(), PAGES);
         let version = cache.version.unwrap();
         let now = cache.pages[0].window.since;
         let mut select = |offset| cache.select(version, &key, offset, req.limit, now);
-        for i in 8..16 {
-            let offset = req.offset + i * req.limit;
-            let ids = (1..=1024).rev().skip(offset).take(req.limit);
+        for i in PAGES + 1..RANK_PAGES {
+            let offset = start + i * req.limit;
+            let ids = (1..=1025).rev().skip(offset).take(req.limit);
             assert_eq!(select(offset).unwrap().missing, ids.collect::<Vec<i64>>());
         }
         // One ID beyond the window requires a new ranking.
-        assert!(select(req.offset + 15 * req.limit + 1).is_none());
+        assert!(select(start + (RANK_PAGES - 1) * req.limit + 1).is_none());
+        assert_eq!(cache.pages[0].offset, start);
     }
 
     #[test]

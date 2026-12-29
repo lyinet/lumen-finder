@@ -1688,10 +1688,10 @@ fn ranking_span(cacheable: bool, panel: bool, sort: Sort, offset: usize, limit: 
     if offset / limit < cache::RANK_PAGES {
         return limit * cache::RANK_PAGES;
     }
-    // Extend a deep scroll up to the LRU's page count, but never switch
-    // from batched selection to a heap just to prefetch more IDs.
+    // Reusing a ranking promotes its page in the LRU, so the ID window
+    // can outlive the other pages. Never switch to a heap to extend it.
     let room = TopRows::batch_limit(sort).saturating_sub(offset) / limit;
-    limit * room.clamp(cache::DEEP_RANK_PAGES, cache::PAGES)
+    limit * room.clamp(cache::DEEP_RANK_PAGES, cache::RANK_PAGES)
 }
 
 /// Filters without words (`kind:pdf >10mb`, or nothing at all): the indexes
@@ -1822,14 +1822,18 @@ mod tests {
     fn deep_ranking_extends_only_within_the_batch_limit() {
         let span = |offset| ranking_span(true, false, Sort::Relevance, offset, 80);
         assert_eq!(span(2_559), 32 * 80);
-        assert_eq!(span(2_560), 16 * 80);
+        assert_eq!(span(2_560), 32 * 80);
+        assert_eq!(span(5_632), 32 * 80);
+        assert_eq!(span(5_633), 31 * 80);
+        assert_eq!(span(6_832), 17 * 80);
+        assert_eq!(span(6_833), 16 * 80);
         assert_eq!(span(6_912), 16 * 80);
         assert_eq!(span(6_913), 15 * 80);
         assert_eq!(span(7_552), 8 * 80);
         assert_eq!(span(7_553), 8 * 80);
         assert_eq!(span(usize::MAX), 8 * 80);
         assert_eq!(ranking_span(true, false, Sort::Name, 4_000, 80), 8 * 80);
-        assert_eq!(ranking_span(true, false, Sort::Largest, 4_000, 60), 16 * 60);
+        assert_eq!(ranking_span(true, false, Sort::Largest, 4_000, 60), 32 * 60);
         assert_eq!(ranking_span(true, false, Sort::Recent, 4_000, 81), 81);
         assert_eq!(ranking_span(false, false, Sort::Relevance, 4_000, 80), 80);
         assert_eq!(

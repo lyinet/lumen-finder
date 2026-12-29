@@ -540,7 +540,9 @@ fn ranked_expansion_keeps_the_prefix_and_skips_unreadable_rows_in_order() {
 #[test]
 fn ranked_windows_match_uncached_heap_across_partitions_and_deep_offsets() {
     let dir = tempfile::tempdir().unwrap();
-    let index = fixture(dir.path(), 9001);
+    // Force a partition even with 32 pages retained after the first 32.
+    let count = 2 * (32 + 32) * 80 + 1;
+    let index = fixture(dir.path(), count);
     index
         .conn()
         .execute_batch("UPDATE files SET mtime=(id*37)%13, size=(id*41)%17+1")
@@ -552,28 +554,29 @@ fn ranked_windows_match_uncached_heap_across_partitions_and_deep_offsets() {
             // More than 1,024 rows forces the range collector to fall back.
             ..request("report >=1")
         };
-        // Visit the ninth and sixteenth deep pages before a one-row miss
-        // of the shallow window. Probe the heap side of the cutoff first.
+        // Visit both halves of the deep window before missing it by one ID.
+        // Probe the heap side of the cutoff first.
         let span = 32 * req.limit;
         let last = span - req.limit;
-        let ninth = span + 8 * req.limit;
-        let sixteenth = span + 15 * req.limit;
         let cutoff = 8192 - 8 * req.limit;
         for offset in [
             0,
             last,
             span,
-            ninth,
-            sixteenth,
+            span + 8 * req.limit,
+            span + 15 * req.limit,
+            span + 16 * req.limit,
+            span + last,
+            span + last + 1,
             last + 1,
             cutoff + 1,
             cutoff,
-            8990,
+            count - 11,
         ] {
             req.offset = offset;
             let page = check(&index, &req, false);
-            assert_eq!(page.total, 9001);
-            assert_eq!(page.hits.len(), (9001 - offset).min(80));
+            assert_eq!(page.total, count as i64);
+            assert_eq!(page.hits.len(), (count - offset).min(req.limit));
         }
     }
 }
@@ -690,6 +693,7 @@ fn ranked_paging_latency() {
         ("scroll", Sort::Relevance, 0, 24),
         ("deep", Sort::Relevance, 4000, 5),
         ("deep_scroll", Sort::Relevance, 4000, 16),
+        ("deep_long", Sort::Relevance, 4000, 32),
         ("size", Sort::Largest, 0, 5),
         ("long_path", Sort::Relevance, 0, 5),
     ] {
@@ -718,6 +722,7 @@ fn ranked_paging_latency() {
         let mut next = Vec::new();
         let mut fifth = Vec::new();
         let mut ninth = Vec::new();
+        let mut seventeenth = Vec::new();
         let mut rest = Vec::new();
         let mut trace = Vec::new();
         for round in 0..=11 {
@@ -747,6 +752,9 @@ fn ranked_paging_latency() {
                 if let Some(&time) = elapsed.get(8) {
                     ninth.push(time);
                 }
+                if let Some(&time) = elapsed.get(16) {
+                    seventeenth.push(time);
+                }
                 rest.extend_from_slice(&elapsed[1..]);
                 trace.push(elapsed.iter().sum::<u128>());
             }
@@ -756,6 +764,7 @@ fn ranked_paging_latency() {
             ("next", next),
             ("fifth", fifth),
             ("ninth", ninth),
+            ("seventeenth", seventeenth),
             ("follow", rest),
             ("trace", trace),
         ] {
