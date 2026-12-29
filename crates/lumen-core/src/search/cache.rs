@@ -14,9 +14,8 @@ pub(super) const PAGES: usize = 16;
 // records still use the smaller queue, while the IDs share the same 64 KiB
 // budget and can cover longer forward scrolls.
 pub(super) const RANK_PAGES: usize = 32;
-// Deep offsets are usually opened as a bounded detail view. Keep enough
-// following pages for a short scroll without ranking an unnecessarily large
-// heap on the first request.
+// Base window for deep offsets, including the requested page. Batched
+// selection can extend it up to PAGES without growing a heap.
 pub(super) const DEEP_RANK_PAGES: usize = 8;
 const SUMMARIES: usize = 64;
 const MAX_ROW_BYTES: usize = 64 * 1024;
@@ -787,6 +786,35 @@ mod tests {
         assert!(cache
             .select(version, &key("report kind:pdf"), 640, 80, 105)
             .is_none());
+    }
+
+    #[test]
+    fn deep_scroll_reuses_the_ninth_through_sixteenth_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index(dir.path());
+        let req = SearchRequest {
+            query: "report".into(),
+            offset: 512,
+            limit: 16,
+            ..Default::default()
+        };
+        index.search(&req).unwrap();
+        let key = Key {
+            parsed: super::super::parse(&req.query),
+            sort: req.sort,
+            content: index.content_search_enabled(),
+        };
+        let mut cache = index.lock_search_cache();
+        let version = cache.version.unwrap();
+        let now = cache.pages[0].window.since;
+        let mut select = |offset| cache.select(version, &key, offset, req.limit, now);
+        for i in 8..16 {
+            let offset = req.offset + i * req.limit;
+            let ids = (1..=1024).rev().skip(offset).take(req.limit);
+            assert_eq!(select(offset).unwrap().missing, ids.collect::<Vec<i64>>());
+        }
+        // One ID beyond the window requires a new ranking.
+        assert!(select(req.offset + 15 * req.limit + 1).is_none());
     }
 
     #[test]

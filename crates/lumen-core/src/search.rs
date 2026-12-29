@@ -1334,11 +1334,17 @@ enum TopRows {
 }
 
 impl TopRows {
+    // A second window lets us partition in batches. Bound the extra
+    // storage to 8,192 keys and avoid buffering extra owned names.
+    fn batch_limit(sort: Sort) -> usize {
+        match sort {
+            Sort::Name => 0,
+            _ => 8192,
+        }
+    }
+
     fn new(end: usize, sort: Sort, cacheable: bool) -> Self {
-        // A second window lets us partition in batches. Bound the extra
-        // storage to 8,192 keys and avoid buffering extra owned names.
-        const MAX_BATCH_WINDOW: usize = 8192;
-        if cacheable && end <= MAX_BATCH_WINDOW && sort != Sort::Name {
+        if cacheable && end <= Self::batch_limit(sort) {
             Self::Batch {
                 end,
                 rows: Vec::new(),
@@ -1550,7 +1556,7 @@ fn ranked(
     // "See all" inherits the panel's ID window. Size it for main-window
     // scrolling, but only load the requested records.
     let panel = cacheable && sort == Sort::Relevance && offset == 0 && limit <= 8;
-    let span = ranking_span(cacheable, panel, offset, limit);
+    let span = ranking_span(cacheable, panel, sort, offset, limit);
     let size = if collect { ", f.size" } else { "" };
     let sql = format!(
         "SELECT f.id, f.kind, {fields}{extra}{size} {}",
@@ -1669,19 +1675,20 @@ fn ranked(
     Ok(((hits, total, kind_map(counts)), ordering))
 }
 
-fn ranking_span(cacheable: bool, panel: bool, offset: usize, limit: usize) -> usize {
-    if !cacheable || limit > cache::MAIN_PAGE {
+fn ranking_span(cacheable: bool, panel: bool, sort: Sort, offset: usize, limit: usize) -> usize {
+    if !cacheable || limit == 0 || limit > cache::MAIN_PAGE {
         return limit;
     }
     if panel {
         return cache::PANEL_ROWS;
     }
-    let pages = if limit > 0 && offset / limit >= cache::RANK_PAGES {
-        cache::DEEP_RANK_PAGES
-    } else {
-        cache::RANK_PAGES
-    };
-    limit * pages
+    if offset / limit < cache::RANK_PAGES {
+        return limit * cache::RANK_PAGES;
+    }
+    // Extend a deep scroll up to the LRU's page count, but never switch
+    // from batched selection to a heap just to prefetch more IDs.
+    let room = TopRows::batch_limit(sort).saturating_sub(offset) / limit;
+    limit * room.clamp(cache::DEEP_RANK_PAGES, cache::PAGES)
 }
 
 /// Filters without words (`kind:pdf >10mb`, or nothing at all): the indexes
@@ -1809,14 +1816,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deep_ranking_keeps_a_short_reuse_window() {
-        assert_eq!(ranking_span(false, false, 4_000, 80), 80);
-        assert_eq!(ranking_span(true, false, 0, 80), 80 * cache::RANK_PAGES);
+    fn deep_ranking_extends_only_within_the_batch_limit() {
+        let span = |offset| ranking_span(true, false, Sort::Relevance, offset, 80);
+        assert_eq!(span(2_559), 32 * 80);
+        assert_eq!(span(2_560), 16 * 80);
+        assert_eq!(span(6_912), 16 * 80);
+        assert_eq!(span(6_913), 15 * 80);
+        assert_eq!(span(7_552), 8 * 80);
+        assert_eq!(span(7_553), 8 * 80);
+        assert_eq!(span(usize::MAX), 8 * 80);
+        assert_eq!(ranking_span(true, false, Sort::Name, 4_000, 80), 8 * 80);
+        assert_eq!(ranking_span(true, false, Sort::Largest, 4_000, 60), 16 * 60);
+        assert_eq!(ranking_span(true, false, Sort::Recent, 4_000, 81), 81);
+        assert_eq!(ranking_span(false, false, Sort::Relevance, 4_000, 80), 80);
         assert_eq!(
-            ranking_span(true, false, 4_000, 80),
-            80 * cache::DEEP_RANK_PAGES
+            ranking_span(true, true, Sort::Relevance, 0, 8),
+            cache::PANEL_ROWS
         );
-        assert_eq!(ranking_span(true, true, 0, 8), cache::PANEL_ROWS);
     }
 
     #[test]
