@@ -5,8 +5,9 @@
 //! append `--exact cold_startup_to_search` for verified cold file pages or
 //! `--exact startup_to_search` for the original warm run. On Linux,
 //! `--exact cold_startup_with_scattered_schema` also exercises schema
-//! pages allocated after the index has grown. Use
-//! `--exact startup_with_cached_probes` for warm samples with cold gaps.
+//! pages allocated after the index has grown. Use `--exact startup_with_cached_header`
+//! for a warm first 128 KiB only, or `--exact startup_with_cached_probes`
+//! for warm sample offsets with cold gaps.
 
 mod common;
 use common::peak_kib;
@@ -127,25 +128,45 @@ fn startup_to_search() {
 #[test]
 #[ignore]
 fn cold_startup_to_search() {
-    samples("cold", false, |path| prepare_pages(path, false));
+    samples("cold", false, |path| prepare_pages(path, Layout::Cold));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore]
 fn cold_startup_with_scattered_schema() {
-    samples("cold-scattered", true, |path| prepare_pages(path, false));
+    samples("cold-scattered", true, |path| {
+        prepare_pages(path, Layout::Cold)
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn startup_with_cached_header() {
+    samples("cached-header", false, |path| {
+        prepare_pages(path, Layout::Header)
+    });
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore]
 fn startup_with_cached_probes() {
-    samples("cached-probes", false, |path| prepare_pages(path, true));
+    samples("cached-probes", false, |path| {
+        prepare_pages(path, Layout::Probes)
+    });
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_pages(path: &Path, cached_probes: bool) {
+enum Layout {
+    Cold,
+    Header,
+    Probes,
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_pages(path: &Path, layout: Layout) {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::FileExt;
 
@@ -159,18 +180,25 @@ fn prepare_pages(path: &Path, cached_probes: bool) {
     let page = page as usize;
     let mut expected = vec![0u8; len.div_ceil(page)];
     let mut ranges = Vec::new();
-    if cached_probes {
-        // Warm only the header block and 128 KiB around each timed read.
+    if !matches!(layout, Layout::Cold) {
+        // Both partial layouts warm the header block. Only the second
+        // also warms 128 KiB at each potential sample offset.
         // Suppress adjacent read-ahead on this preparation handle only.
         const BLOCK: usize = 128 * 1024;
         assert_eq!(BLOCK % page, 0);
         // SAFETY: the temporary fixture stays open throughout preparation.
         let rc = unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_RANDOM) };
         assert_eq!(rc, 0, "{}", std::io::Error::from_raw_os_error(rc));
-        for start in std::iter::once(0).chain((256 * 1024..len).step_by(1024 * 1024)) {
+        let mut warm = |start: usize| {
             let end = (start + BLOCK).min(len);
             expected[start / page..end.div_ceil(page)].fill(1);
             ranges.push((start, end));
+        };
+        warm(0);
+        if matches!(layout, Layout::Probes) {
+            for start in (256 * 1024..len).step_by(1024 * 1024) {
+                warm(start);
+            }
         }
         assert!(expected.contains(&0));
     }

@@ -1497,10 +1497,9 @@ fn mark_resident_blocks(resident: &mut [bool], pages: &[u8], pages_per_block: us
     }
 }
 
-// A slow open already suggests a cold header. Avoid a second random
-// disk wait in that case. Otherwise sample beyond the header in case
-// only the first pages are cached. Timing and read errors affect this
-// hint alone. SQLite still checks the database and any committed WAL.
+// A slow open already suggests a cold header. With a warm header, check
+// residency before risking a blocking random read. Neither signal replaces
+// SQLite's check of the database and any committed WAL.
 fn cold_prefetch_end(
     len: i64,
     open_time: Duration,
@@ -1519,6 +1518,16 @@ fn cold_prefetch_end(
     if open_time >= Duration::from_millis(2) {
         return Some(end);
     }
+
+    // Only complete blocks are reported. A missing page is enough to
+    // start read-ahead, even if it falls between the sample offsets.
+    let mut resident = [true; PREFETCH_LIMIT / PREFETCH_BLOCK];
+    if check_residency(end, &mut resident) && resident.contains(&false) {
+        return Some(end);
+    }
+
+    // Keep sampling when the snapshot fails or shows no gaps. It may
+    // omit the final sample or report pages that have since been evicted.
     let mut sample = [0u8; SAMPLE];
     for offset in (FIRST_PROBE..=end - SAMPLE).step_by(MIB) {
         if probe(offset as i64, &mut sample)? >= Duration::from_micros(100) {
@@ -1526,11 +1535,7 @@ fn cold_prefetch_end(
         }
     }
 
-    // Fast samples can miss cold regions between them. Confirm with a
-    // non-faulting snapshot before skipping read-ahead. Only complete blocks
-    // are reported, so treat the uncovered tail as warm for this decision.
-    let mut resident = [true; PREFETCH_LIMIT / PREFETCH_BLOCK];
-    (check_residency(end, &mut resident) && resident.contains(&false)).then_some(end)
+    None
 }
 
 fn sweep_cold_pages(
@@ -2860,7 +2865,7 @@ mod startup_tests {
     }
 
     fn unexpected_residency(_: usize, _: &mut [bool]) -> bool {
-        panic!("a short file, slow open, slow sample or read error should skip the snapshot")
+        panic!("a short file or slow open should skip the snapshot")
     }
 
     #[test]
@@ -2896,13 +2901,26 @@ mod startup_tests {
     }
 
     #[test]
-    fn fast_samples_check_for_cold_blocks_between_probes() {
+    fn a_cold_block_after_a_fast_open_skips_random_reads() {
+        for (len, missing) in [(260 * 1024, 1), (3 * 1024 * 1024, 5), (i64::MAX, 254)] {
+            let end = cold_prefetch_end(
+                len,
+                Duration::ZERO,
+                |end, flags| {
+                    assert_eq!(end as i64, len.min(PREFETCH_LIMIT as i64));
+                    flags[missing] = false;
+                    true
+                },
+                |_, _| panic!("a known cold block should trigger read-ahead immediately"),
+            );
+            assert_eq!(end.unwrap() as i64, len.min(PREFETCH_LIMIT as i64));
+        }
+    }
+
+    #[test]
+    fn warm_or_failed_snapshots_keep_the_timed_probes() {
         let len = 3 * 1024 * 1024;
-        for (success, missing, expected) in [
-            (true, true, Some(len)),
-            (true, false, None),
-            (false, true, None),
-        ] {
+        for success in [true, false] {
             let mut offsets = Vec::new();
             let end = cold_prefetch_end(
                 len as i64,
@@ -2912,7 +2930,7 @@ mod startup_tests {
                     // The VFS padding excludes the last block. A failed
                     // snapshot must not turn partial results into a sweep.
                     flags[..len / PREFETCH_BLOCK - 1].fill(true);
-                    flags[5] = !missing;
+                    flags[5] = success;
                     success
                 },
                 |offset, _| {
@@ -2921,7 +2939,7 @@ mod startup_tests {
                 },
             );
             assert_eq!(offsets, [256 * 1024, 1280 * 1024, 2304 * 1024]);
-            assert_eq!(end, expected);
+            assert_eq!(end, None);
         }
     }
 
@@ -2930,14 +2948,18 @@ mod startup_tests {
         let uncached = [false; PREFETCH_LIMIT / PREFETCH_BLOCK];
         for len in [1_500_000, i64::MAX] {
             let mut sampled = false;
-            let end =
-                cold_prefetch_end(len, Duration::ZERO, unexpected_residency, |offset, buf| {
+            let end = cold_prefetch_end(
+                len,
+                Duration::ZERO,
+                |_, _| false,
+                |offset, buf| {
                     assert!(!sampled);
                     assert_eq!((offset, buf.len()), (256 * 1024, 4096));
                     sampled = true;
                     Some(Duration::from_millis(1))
-                })
-                .unwrap();
+                },
+            )
+            .unwrap();
             assert!(sampled);
             assert_eq!(end as i64, len.min(32 * 1024 * 1024));
             let mut next = 0;
@@ -2950,7 +2972,7 @@ mod startup_tests {
             assert_eq!(next, end as i64);
         }
         assert_eq!(
-            cold_prefetch_end(i64::MAX, Duration::ZERO, unexpected_residency, |_, _| None),
+            cold_prefetch_end(i64::MAX, Duration::ZERO, |_, _| false, |_, _| None),
             None
         );
         let mut reads = 0;
@@ -3022,12 +3044,16 @@ mod startup_tests {
     }
 
     #[test]
-    fn fast_open_still_detects_a_partially_cached_file() {
+    fn timed_probe_still_detects_a_cold_uncovered_tail() {
         let mut offsets = Vec::new();
+        let len = 1280 * 1024 + 4096;
         let end = cold_prefetch_end(
-            3 * 1024 * 1024,
+            len,
             Duration::ZERO,
-            unexpected_residency,
+            |_, flags| {
+                flags[..10].fill(true);
+                true
+            },
             |offset, _| {
                 offsets.push(offset);
                 match offsets.len() {
@@ -3037,7 +3063,7 @@ mod startup_tests {
                 }
             },
         );
-        assert_eq!(end, Some(3 * 1024 * 1024));
+        assert_eq!(end, Some(len as usize));
         assert_eq!(offsets, [256 * 1024, 1280 * 1024]);
     }
 
