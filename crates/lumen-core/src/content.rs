@@ -1702,12 +1702,14 @@ fn plain_char(c: char) -> bool {
 // marks on a direct path, and look up the remaining BMP characters.
 #[inline]
 fn plain_separator(c: char) -> Option<bool> {
-    if c < '\u{388}' {
+    if c < '\u{380}' {
         return (c <= '\u{2ff}').then_some(clean_latin1(c) == ' ');
     }
     let i = c as usize;
     let Some(&block) = PLAIN_BMP.index.get(i / BLOCK_LEN) else {
-        return ('\u{1f300}'..='\u{1faff}').contains(&c).then_some(false);
+        // Pictographs through CJK Extension B form one continuous run of
+        // NFC starters. Recheck the entire range on Unicode updates.
+        return ('\u{1f300}'..='\u{2a6df}').contains(&c).then_some(false);
     };
     PLAIN_BMP.blocks[usize::from(block & 0xf)][i % BLOCK_LEN]
 }
@@ -1758,9 +1760,11 @@ const fn bmp_separator(c: char) -> Option<bool> {
     match c {
         '\u{2002}'..='\u{200a}' | '\u{2028}'..='\u{2029}' | '\u{202f}' | '\u{205f}'
         | '\u{3000}' | '\u{fffd}' => Some(true),
-        '\u{388}'..='\u{482}' // Greek and Cyrillic
+        '\u{386}' | '\u{388}'..='\u{482}' // U+0387 normalizes to a middle dot
+        | '\u{48a}'..='\u{52f}' // Cyrillic after the combining marks
         | '\u{1100}'..='\u{1112}' // Leading Hangul consonants
         | '\u{1e00}'..='\u{1eff}' // Latin Extended Additional
+        | '\u{1f00}'..='\u{1f70}' | '\u{1f80}'..='\u{1fba}' // Greek Extended, skipping oxia forms
         | '\u{200b}'..='\u{2027}' // Join controls, direction marks, dashes and quotes
         | '\u{2600}'..='\u{27bf}' // Symbols and dingbats
         | '\u{3001}'..='\u{3029}' // Ideographic punctuation, excluding tone marks
@@ -1768,7 +1772,8 @@ const fn bmp_separator(c: char) -> Option<bool> {
         | '\u{309b}'..='\u{9fff}' // Katakana and Han
         | '\u{ac00}'..='\u{d7a3}' // Hangul syllables
         | '\u{fe00}'..='\u{fe0f}' // Variation selectors
-        | '\u{ff01}'..='\u{ff5e}' => Some(false), // Fullwidth ASCII
+        | '\u{ff01}'..='\u{ff5e}' // Fullwidth ASCII
+        | '\u{ff61}'..='\u{ff9f}' => Some(false), // Halfwidth kana stay halfwidth in NFC
         _ => None,
     }
 }
@@ -1827,7 +1832,7 @@ mod tests {
     #[test]
     fn plain_character_ranges_preserve_nfc_and_separator_rules() {
         use unicode_normalization::{char::canonical_combining_class, is_nfc_quick, IsNormalized};
-        for c in '\u{388}'..='\u{ffff}' {
+        for c in '\u{380}'..='\u{ffff}' {
             assert_eq!(plain_separator(c), bmp_separator(c), "{c:?}");
         }
         let plain: String = ('\0'..=char::MAX).filter(|&c| plain_char(c)).collect();
@@ -1839,6 +1844,32 @@ mod tests {
                 Some(c.is_whitespace() || c.is_control() || c == '\u{fffd}'),
                 "{c:?}"
             );
+        }
+    }
+
+    #[test]
+    fn mixed_scripts_copy_only_nfc_starters() {
+        let text = "Άρθρο Ἀθήνα ᾠδή Қазақ тілі 𠮷田 ﾌﾟﾛｼﾞｪｸﾄ";
+        let mut out = String::new();
+        assert_eq!(
+            copy_plain_prefix(&mut out, text, text.chars().count()),
+            None
+        );
+        assert_eq!(out, text);
+
+        for c in ['\u{1f300}', '\u{1fb00}', '\u{20000}', '\u{2a6df}'] {
+            assert_eq!(plain_separator(c), Some(false), "{c:?}");
+        }
+        for c in [
+            '\u{387}',
+            '\u{483}',
+            '\u{1f71}',
+            '\u{1fbb}',
+            '\u{3099}',
+            '\u{2a6e0}',
+            '\u{2f800}',
+        ] {
+            assert_eq!(plain_separator(c), None, "{c:?}");
         }
     }
 
