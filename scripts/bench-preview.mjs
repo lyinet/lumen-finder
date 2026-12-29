@@ -23,6 +23,11 @@ const cases = [
   ['Many hits / 多处命中 / 多處命中', 'log', 'Log — log — log — log', 'LOG: read log, write log, rotate log, keep log.'],
   ['Folded runs / 折叠后连续命中 / 折疊後連續命中', 's', 'Straße & Maße', 'ßs/SS/ẞ/s\u0301s/ß <sample>'],
   ['Spaced / 间隔命中 / 間隔命中', 'invoice', 'Invoice — invoice', 'Invoice ' + 'order details & dates '.repeat(4) + 'invoice.'],
+  ['Han / 单个汉字词 / 單個漢字詞', '合同', '合同评审 & 问题', '…关于《合同》修订的意见，技术服务合同已签署。'],
+  ['Han pair / 两个汉字词 / 兩個漢字詞', '報價 單據', 'Résumé 報價單據 🗂️', '已簽署的報價 <單據> 和款項。'],
+  ['Han miss / 汉字未命中 / 漢字未命中', '简报', '📁 Plan & Résumé', 'Résumé – Noël 2025, Straße, coûts & notes.'],
+  ['Date / 数字日期 / 數字日期', '2026-12', 'Invoice 2026-12', 'Budget for 2026-12 — Révision 2026-12.'],
+  ['Combining / 组合符号 / 組合符號', '合同', 'Cafe\u0301 & 合同', '…已签署合\u0301同\u0300 <原件>。'],
 ]
 
 function render(api, query, rows) {

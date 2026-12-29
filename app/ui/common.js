@@ -168,6 +168,21 @@ function foldedWords(terms) {
   return terms.map(t => foldMap(t).text).filter(Boolean)
 }
 
+// Digits, common filename separators, Han and these pictographs are
+// unchanged by fold(), and folding other characters cannot produce them.
+const literalTerm = /^[0-9._ \p{Script=Han}\u{1f300}-\u{1faff}\u200d\ufe0f-]+$/u
+function literalMap(s) {
+  // Dropping a combining mark can join a word or extend a match.
+  // Lone surrogates also require the usual source boundary checks.
+  if (/[\u0300-\u036f]/.test(s) || hasLoneSurrogate(s)) return foldMap(s)
+  return { text: s }
+}
+function prepareTerms(terms) {
+  if (terms.every(t => literalTerm.test(t))) return { words: terms, mapText: literalMap }
+  const words = foldedWords(terms)
+  return { words, mapText: words.some(hasLoneSurrogate) ? s => foldMap(s, true) : foldMap }
+}
+
 // Compile once per result list. Never retain a query or file across renders.
 export function highlighterForQuery(query) {
   return query === '' ? esc : highlighter(termsForHighlight(query))
@@ -176,15 +191,14 @@ export function highlight(name, terms) {
   return highlighter(normalizedTerms(terms))(name)
 }
 function highlighter(terms) {
-  const words = foldedWords(terms)
+  const { words, mapText } = prepareTerms(terms)
   if (!words.length) return esc
-  const partialQuery = words.some(hasLoneSurrogate)
-  if (words.length === 1) return name => markSingleWord(String(name), words[0], partialQuery)
-  if (words.length === 2) return name => markPair(String(name), words[0], words[1], partialQuery)
-  return name => markWords(String(name), words, partialQuery)
+  if (words.length === 1) return name => markSingleWord(String(name), words[0], mapText)
+  if (words.length === 2) return name => markPair(String(name), words[0], words[1], mapText)
+  return name => markWords(String(name), words, mapText)
 }
-function markWords(name, words, partialQuery) {
-  const { text, from } = foldMap(name, partialQuery)
+function markWords(name, words, mapText) {
+  const { text, from } = mapText(name)
   // Keep up to two disjoint ranges in source order, even if the query
   // lists the later word first. A third range switches to a bitmap.
   let start = -1, end = 0, nextStart = -1, nextEnd = 0, on
@@ -251,8 +265,8 @@ function markedRun(name, escape, last, start, end) {
   return encodePiece(name.slice(last, start), escape)
     + '<mark>' + encodePiece(name.slice(start, end), escape) + '</mark>'
 }
-function markSingleWord(name, word, partialQuery) {
-  const { text, from } = foldMap(name, partialQuery)
+function markSingleWord(name, word, mapText) {
+  const { text, from } = mapText(name)
   let at = text.indexOf(word)
   const escape = needsEscape.test(name)
   if (at === -1) return encodePiece(name, escape)
@@ -275,8 +289,8 @@ function markSingleWord(name, word, partialQuery) {
 }
 // Advance only the earlier hit. The other word may overlap it or start
 // at the same offset and extend it. A gap closes the current run.
-function markPair(name, first, second, partialQuery) {
-  const { text, from } = foldMap(name, partialQuery)
+function markPair(name, first, second, mapText) {
+  const { text, from } = mapText(name)
   let a = text.indexOf(first), b = text.indexOf(second)
   const escape = needsEscape.test(name)
   if (a === -1 && b === -1) return encodePiece(name, escape)
