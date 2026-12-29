@@ -172,10 +172,23 @@ function foldedWords(terms) {
 // unchanged by fold(), and folding other characters cannot produce them.
 const literalTerm = /^[0-9._ \p{Script=Han}\u{1f300}-\u{1faff}\u200d\ufe0f-]+$/u
 function literalMap(s) {
-  // Dropping a combining mark can join a word or extend a match.
-  // Lone surrogates also require the usual source boundary checks.
-  if (/[\u0300-\u036f]/.test(s) || hasLoneSurrogate(s)) return foldMap(s)
+  if (/[\u0300-\u036f]/.test(s) || hasLoneSurrogate(s)) return literalWithOffsets(s)
   return { text: s }
+}
+function literalWithOffsets(s) {
+  // Only dropped marks can join literal characters. Keep UTF-16 offsets
+  // for extendMark, even when a lone surrogate is the only exception.
+  const from = new Array(s.length)
+  let text = '', start = 0, offset = 0
+  for (let i = 0; i < s.length; i++) {
+    if (combiningMarkAt(s, i)) {
+      text += s.slice(start, i)
+      start = i + 1
+    } else {
+      from[offset++] = i
+    }
+  }
+  return { text: text + s.slice(start), from }
 }
 function prepareTerms(terms) {
   if (terms.every(t => literalTerm.test(t))) return { words: terms, mapText: literalMap }

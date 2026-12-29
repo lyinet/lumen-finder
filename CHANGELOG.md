@@ -97,6 +97,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 搜索“合同”“2026-12”或“📄”等内容时，主窗口和快捷面板可以直接高亮匹配项，省去将每个文件名和片段转为小写的步骤。遇到组合重音符号或未配对的 UTF-16 代理项时，仍会完整检查字符边界。
   **繁** 搜尋「合同」、「2026-12」或「📄」等內容時，主視窗和快速搜尋面板可以直接醒目標示相符文字，省去將每個檔名和片段轉為小寫的步驟。遇到組合重音符號或未配對的 UTF-16 代理碼元時，仍會完整檢查字元邊界。
 
+  **EN** For these searches, both windows now skip case conversion even in filenames and snippets with combining accents. Matching ignores the accents and highlighting preserves the original text.
+  **简** 这类搜索遇到带组合重音符号的文件名和片段时，两个窗口也无需转换大小写。匹配时会忽略这些符号，高亮时保留原文。
+  **繁** 這類搜尋遇到帶組合重音符號的檔名和片段時，兩個視窗也無須轉換大小寫。比對時會忽略這些符號，醒目標示時保留原文。
+
   **EN** The main window and quick panel now check the query for unpaired UTF-16 surrogates once per result list. Words like “Café” need no position map when removing accents preserves character positions. For one or two search terms, both views now merge matches in text order without allocating a bitmap, even when a word appears many times.
   **简** 主窗口和快捷面板每次生成结果列表时，只检查一次查询词中是否有未配对的 UTF-16 代理项。像“Café”这样的词，去掉重音后字符位置不变，就能省去位置表。搜索一两个词时，两个窗口都按原文顺序合并高亮区域，即使同一个词反复出现也无需分配位图。
   **繁** 主視窗和快速搜尋面板每次產生結果清單時，只檢查一次查詢詞中是否有未配對的 UTF-16 代理碼元。像「Café」這樣的詞，去掉重音後字元位置不變，就能省去位置表。搜尋一兩個詞時，兩個視窗都會依原文順序合併醒目標示區域，即使同一個詞反覆出現也無須配置點陣圖。

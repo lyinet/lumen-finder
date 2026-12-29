@@ -56,6 +56,17 @@ const contract = highlighterForQuery('合同')
 assert.equal(contract('ßÆ 📁 合\u0301同\u0300 <合同>'), 'ßÆ 📁 <mark>合\u0301同\u0300</mark> &lt;<mark>合同</mark>&gt;')
 assert.equal(contract('合\udca1同/合同\udca1 <&>'), '合\udca1同/<mark>合同\udca1</mark> &lt;&amp;&gt;')
 assert.equal(contract('Straße & 合同'), 'Straße &amp; <mark>合同</mark>')
+// Literal terms can span dropped marks. Keep the original spelling and
+// escape gaps even when a match ends on a supplementary character.
+assert.equal(contract('合\u02ff同 合\u0370同 合\u0300\u036f同\u0301\u0300'),
+  '合\u02ff同 合\u0370同 <mark>合\u0300\u036f同\u0301\u0300</mark>')
+assert.equal(contract('\u0300\u036f<&\u0301'), '\u0300\u036f&lt;&amp;\u0301')
+assert.equal(highlighterForQuery('📄 2026-12')('\u0300ß📄\u0301\u030020\u036f26-12\u0301 & 𠮷'),
+  '\u0300ß<mark>📄\u0301\u030020\u036f26-12\u0301</mark> &amp; 𠮷')
+assert.equal(highlighterForQuery('𠮷 📄 合同')('Æ𠮷\u0301<&📄\u0300/合\u0301同\u036f!'),
+  'Æ<mark>𠮷\u0301</mark>&lt;&amp;<mark>📄\u0300</mark>/<mark>合\u0301同\u036f</mark>!')
+assert.equal(highlight('\ud83d\u0301\udcc4\u0300 \ud83d📄\udca1<&', '📄'),
+  '<mark>\ud83d\u0301\udcc4\u0300</mark> \ud83d<mark>📄\udca1</mark>&lt;&amp;')
 assert.equal(highlighterForQuery('𠮷 📁')('Æ𠮷📁 & 📁𠮷'), 'Æ<mark>𠮷📁</mark> &amp; <mark>📁𠮷</mark>')
 assert.equal(highlighterForQuery('檔名："12 月"')('Plan 12 月報價'), 'Plan <mark>12 月</mark>報價')
 assert.equal(highlight('ß👩‍💻 <👩‍💻>', ['👩‍💻']), 'ß<mark>👩‍💻</mark> &lt;<mark>👩‍💻</mark>&gt;')

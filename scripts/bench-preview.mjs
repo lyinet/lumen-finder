@@ -30,6 +30,8 @@ const cases = [
   ['Han miss / 汉字未命中 / 漢字未命中', '简报', '📁 Plan & Résumé', 'Résumé – Noël 2025, Straße, coûts & notes.'],
   ['Date / 数字日期 / 數字日期', '2026-12', 'Invoice 2026-12', 'Budget for 2026-12 — Révision 2026-12.'],
   ['Combining / 组合符号 / 組合符號', '合同', 'Cafe\u0301 & 合同', '…已签署合\u0301同\u0300 <原件>。'],
+  ['NFD pair / 分解重音双词 / 分解重音雙詞', '📄 2026-12', 'Re\u0301sume\u0301 📄 2026-12', 'E\u0301dition re\u0301vise\u0301e du 2026-12 — 📄 <copie>'],
+  ['NFD miss / 分解重音未命中 / 分解重音未命中', '條款', 'Cafe\u0301 de Montre\u0301al', '…Re\u0301union & budget de de\u0301cembre 📁'],
 ]
 
 function render(api, query, rows) {
