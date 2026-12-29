@@ -502,11 +502,17 @@ fn pending_jobs(
     let pending = format!("{needs_read} AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}");
     let eligible = if ocr_active {
         const _: () = assert!(OCR_MAX_BYTES <= MAX_FILE_BYTES);
-        // Keep both IN lists in WHEN conditions. SQLite can branch on a
-        // miss without computing a three-valued IN result for every file.
+        // On full passes, files in the image size range need just one
+        // extension lookup. Outside it, reject images first so thumbnails
+        // never probe the longer list. Keep IN in WHEN for a direct branch.
+        let by_type = if full_ocr {
+            let readable = readable_extension_filter();
+            format!("WHEN NOT ({image_size}) AND {image} THEN 0 WHEN {readable} THEN 1 ELSE 0")
+        } else {
+            format!("WHEN {image} THEN {image_size} WHEN {document} THEN 1 ELSE 0")
+        };
         // Avoid a files_size range scan but reject oversized files before
         // probing content, even when the version check comes first.
-        let by_type = format!("WHEN {image} THEN {image_size} WHEN {document} THEN 1 ELSE 0");
         if version_first {
             format!("NOT (f.size > ?1) AND CASE WHEN NOT ({pending}) THEN 0 {by_type} END")
         } else {
@@ -600,29 +606,22 @@ fn mostly_indexed(conn: &Connection) -> rusqlite::Result<bool> {
 
 fn document_extension_filter() -> &'static str {
     static FILTER: OnceLock<String> = OnceLock::new();
-    FILTER.get_or_init(|| {
-        format!(
-            "f.ext IN ({})",
-            EXTS.iter()
-                .map(|ext| format!("'{ext}'"))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-    })
+    FILTER.get_or_init(|| extension_filter(EXTS))
 }
 
 fn image_extension_filter() -> &'static str {
     static FILTER: OnceLock<String> = OnceLock::new();
-    FILTER.get_or_init(|| {
-        format!(
-            "f.ext IN ({})",
-            OCR_EXTS
-                .iter()
-                .map(|ext| format!("'{ext}'"))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-    })
+    FILTER.get_or_init(|| extension_filter(OCR_EXTS))
+}
+
+fn readable_extension_filter() -> &'static str {
+    static FILTER: OnceLock<String> = OnceLock::new();
+    FILTER.get_or_init(|| extension_filter(&[EXTS, OCR_EXTS].concat()))
+}
+
+// Only called with the extension constants above, never with file names.
+fn extension_filter(extensions: &[&str]) -> String {
+    format!("f.ext IN ('{}')", extensions.join("','"))
 }
 
 /// The second result is true only for a full OCR pass with every job
@@ -2387,6 +2386,56 @@ mod tests {
         assert_eq!(ids(true, None), [5, 7, 1, 2]);
         assert_eq!(ids(true, Some(1)), [7, 1]);
         assert_eq!(ids(true, Some(2)), [2]);
+    }
+
+    #[test]
+    fn full_ocr_filters_every_extension_on_both_sides_of_the_image_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("index.db")).unwrap();
+        let conn = index.conn();
+        let mut insert = conn
+            .prepare(
+                "INSERT INTO files(id, path, name, parent, ext, kind, size, mtime, ctime,
+                                   first_gen, seen_gen, changed_gen, stamp)
+                 VALUES (?1, '/' || ?1, ?1, '/', ?2, 1, ?3, 1, 1, 1, 1, 1, x'01')",
+            )
+            .unwrap();
+        let mut expected = Vec::new();
+        let mut id = 0i64;
+        for &ext in EXTS.iter().chain(OCR_EXTS).chain(["zip", "JPG", ""].iter()) {
+            for size in [
+                OCR_MIN_BYTES - 1,
+                OCR_MIN_BYTES,
+                OCR_MAX_BYTES,
+                OCR_MAX_BYTES + 1,
+                MAX_FILE_BYTES,
+                MAX_FILE_BYTES + 1,
+            ] {
+                id += 1;
+                insert.execute(params![id, ext, size]).unwrap();
+                if (EXTS.contains(&ext) && size <= MAX_FILE_BYTES)
+                    || (OCR_EXTS.contains(&ext) && (OCR_MIN_BYTES..=OCR_MAX_BYTES).contains(&size))
+                {
+                    expected.push(id);
+                }
+            }
+        }
+        // All three sampling points land in the gap before the last row.
+        // Giving only that row current content flips the plan, not the jobs.
+        insert.execute(params![4097, "zip", 1]).unwrap();
+        for version_first in [false, true] {
+            if version_first {
+                conn.execute(
+                    "INSERT INTO content(id, mtime, size) VALUES (4097, 1, 1)",
+                    [],
+                )
+                .unwrap();
+            }
+            assert_eq!(mostly_indexed(&conn).unwrap(), version_first);
+            let jobs = pending_jobs(&conn, true, true, None).unwrap();
+            let ids: Vec<_> = jobs.iter().map(|job| job.version.id).collect();
+            assert_eq!(ids, expected);
+        }
     }
 
     #[test]

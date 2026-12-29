@@ -6,6 +6,7 @@
 //! Set `LUMEN_OCR_SINGLE=1` to compare one process per image on the same build.
 //! Set `LUMEN_OCR_CACHED=10000` to queue new images in an existing library.
 //! Set `LUMEN_OCR_ARCHIVES=10000` to include files outside the text queue.
+//! Set `LUMEN_OCR_THUMBNAILS=10000` to include PNGs below the OCR size limit.
 //! Equal vectors deliberately stress tie-breaking. This measures retrieval
 //! and queue overhead, not NaturalLanguage or Vision inference.
 //! Set LUMEN_SEMANTIC_MIXED=1 for different signed vectors per file.
@@ -370,14 +371,19 @@ done
         .ok()
         .map(|v| v.parse::<usize>().unwrap())
         .unwrap_or(0);
-    if cached > 0 || archives > 0 {
+    let thumbnails = std::env::var("LUMEN_OCR_THUMBNAILS")
+        .ok()
+        .map(|v| v.parse::<usize>().unwrap())
+        .unwrap_or(0);
+    if cached > 0 || archives > 0 || thumbnails > 0 {
         // Finish migrations and seed varied file sizes outside the timed
-        // pass. Only images have successful empty reads in content.
+        // pass. Only the full-size JPEGs have cached empty reads.
         index_content(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
         let conn = index.conn();
-        for (rows, ext, kind) in [
-            (cached, "jpg", Kind::Image),
-            (archives, "zip", Kind::Archive),
+        for (rows, ext, kind, min_bytes, spread) in [
+            (cached, "jpg", Kind::Image, 24576, 10000000),
+            (archives, "zip", Kind::Archive, 24576, 10000000),
+            (thumbnails, "png", Kind::Image, 512, 19 * 1024),
         ] {
             if rows == 0 {
                 continue;
@@ -388,8 +394,8 @@ done
                      INSERT INTO files(path, name, parent, ext, kind, size, mtime, ctime,
                                        first_gen, seen_gen, changed_gen, stamp)
                      SELECT ?2 || '/cached-' || i || '.' || ?3, 'cached-' || i || '.' || ?3, ?2, ?3,
-                            ?4, 24576 + (i * 104729) % 10000000, i, i, 1, 1, 1, zeroblob(56) FROM ids",
-                    rusqlite::params![rows, files[0].parent, ext, kind as i64],
+                            ?4, ?5 + (i * 104729) % ?6, i, i, 1, 1, 1, zeroblob(56) FROM ids",
+                    rusqlite::params![rows, files[0].parent, ext, kind as i64, min_bytes, spread],
                 )
                 .unwrap();
             assert_eq!(inserted, rows);
@@ -468,7 +474,7 @@ done
     assert_eq!(busy, 0);
     let post_checkpoint = refresh_empty();
     println!(
-        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives} refresh_ms={:.3} post_checkpoint_ms={:.3}",
+        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives} refresh_ms={:.3} post_checkpoint_ms={:.3} thumbnails={thumbnails}",
         elapsed.as_secs_f64() * 1000.0,
         count as f64 / elapsed.as_secs_f64(),
         report.elapsed_ms,

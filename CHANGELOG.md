@@ -309,6 +309,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 索引图片和扫描版 PDF 时，每个工作线程复用随应用提供的 Vision 助手，减少文件之间的启动等待。每个文件仍可取消，超时上限为 60 秒。自定义单文件助手的调用方式不变。
   **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
+- **OCR file filtering / OCR 文件筛选 / OCR 檔案篩選**
+  **EN** Full OCR scans now check one combined list of document and image extensions for files from 20 KiB through 40 MiB. This reduces work when skipping unsupported files such as ZIP archives.
+  **简** 全库 OCR 扫描对 20 KiB 至 40 MiB 的文件只需查一次文档和图片扩展名合并列表，减少跳过 ZIP 等不支持文件时的开销。
+  **繁** 全庫 OCR 掃描對 20 KiB 至 40 MiB 的檔案只需查一次文件和圖片副檔名合併清單，減少略過 ZIP 等不支援檔案時的開銷。
+
 - **OCR after index changes / 索引变更后的 OCR / 索引變更後的 OCR**
   **EN** On large indexes, full OCR scans can use SQLite memory mapping to recheck the queue faster after another connection updates the index.
   **简** 索引较大时，全库 OCR 扫描可使用 SQLite 内存映射，加快其他连接更新索引后的队列复查。
