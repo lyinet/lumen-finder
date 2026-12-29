@@ -798,7 +798,7 @@ struct CachedCandidate<'a> {
 
 impl CachedRows {
     fn for_model(&self, model: Model) -> impl Iterator<Item = (CachedCandidate<'_>, &[u8])> {
-        let mut keyword_group = 0;
+        let mut groups = [0; crate::search::KEYWORD_SLOTS];
         let mut start = 0;
         let mut blob = &[][..];
         self.files.iter().filter_map(move |file| {
@@ -812,13 +812,15 @@ impl CachedRows {
             if begin != end {
                 blob = &self.vectors[begin..end];
             }
-            // The first file ID identifies this run even if filters skip it.
+            // Update each slot before filtering, even when the file that
+            // replaced a previous group in this slot will be skipped.
+            let group = &mut groups[file.keyword_slot as usize];
             if !file.same_keywords {
-                keyword_group = file.id;
+                *group = file.id;
             }
             let candidate = CachedCandidate {
                 file,
-                keyword_group,
+                keyword_group: *group,
             };
             Some((candidate, blob))
         })
@@ -832,7 +834,8 @@ struct CachedFile {
     // End of the packed buffer after this file. An unchanged offset
     // reuses the last blob of this model.
     end: u32,
-    // Same fields as the preceding file of this model except for ASCII digits.
+    keyword_slot: u8,
+    // Matches the previous file in this model and slot up to ASCII digits.
     same_keywords: bool,
     keywords: crate::search::CachedKeywords,
 }
@@ -857,7 +860,7 @@ fn load_rows(
     }
     let mut vectors = Vec::with_capacity(vector_bytes as usize);
     let mut files: Vec<CachedFile> = Vec::with_capacity(indexed as usize);
-    let mut last_file: [Option<usize>; 2] = [None, None];
+    let mut last_file = [[None; crate::search::KEYWORD_SLOTS]; 2];
     let mut last = [0..0, 0..0];
     let mut stmt = conn.prepare(&select_vectors(table))?;
     let mut rows = stmt.query([])?;
@@ -879,7 +882,8 @@ fn load_rows(
             vectors.extend_from_slice(blob);
         }
         let keywords = crate::search::CachedKeywords::new(name, name_py, parent);
-        let same_keywords = last_file[model as usize]
+        let keyword_slot = keywords.slot();
+        let same_keywords = last_file[model as usize][keyword_slot]
             .replace(files.len())
             .is_some_and(|i| keywords.same_except_digits(&files[i].keywords));
         files.push(CachedFile {
@@ -887,6 +891,7 @@ fn load_rows(
             mtime: r.get(6)?,
             model,
             end: vectors.len() as u32,
+            keyword_slot: keyword_slot as u8,
             same_keywords,
             keywords,
         });
@@ -1007,7 +1012,11 @@ impl<'a> Scorer<'a> {
     ) {
         let file = candidate.file;
         if let Some(semantic) = self.adjusted(file.model, dot) {
-            let (rank, keyword) = ranker.rank_group(candidate.keyword_group, &file.keywords);
+            let (rank, keyword) = ranker.rank_group(
+                file.keyword_slot as usize,
+                candidate.keyword_group,
+                &file.keywords,
+            );
             self.offer(file.id, semantic, rank, keyword, file.mtime);
         }
     }
@@ -1393,6 +1402,13 @@ mod tests {
             db.execute("INSERT INTO files VALUES (?1,'b','','/docs',?1)", [id])
                 .unwrap();
         }
+        // Interleave a second series. "slow" and "snow" have the same
+        // initial and lengths, so they replace each other in one slot.
+        db.execute_batch(
+            "UPDATE files SET name = 'note-' || id || '.txt' WHERE id IN (15, 23);
+             UPDATE files SET name = 'slow-' || id || '.txt' WHERE id IN (17, 19);",
+        )
+        .unwrap();
         let bytes = db
             .query_row("SELECT sum(length(vec)) FROM vectors", [], |r| r.get(0))
             .unwrap();
@@ -1405,15 +1421,26 @@ mod tests {
         // share a vector and text, while ID 9 shares only the vector.
         let groups: Vec<_> = cached
             .for_model(Model::En)
-            .filter(|(c, _)| matches!(c.file.id, 3 | 8 | 9 | 13 | 83))
+            .filter(|(c, _)| matches!(c.file.id, 3 | 8 | 9 | 13 | 19 | 23 | 83))
             .map(|(c, _)| (c.file.id, c.keyword_group))
             .collect();
-        assert_eq!(groups, [(3, 1), (8, 1), (9, 9), (13, 11), (83, 11)]);
+        assert_eq!(
+            groups,
+            [
+                (3, 1),
+                (8, 1),
+                (9, 9),
+                (13, 11),
+                (19, 17),
+                (23, 15),
+                (83, 21)
+            ]
+        );
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
         let numbered = crate::search::Relevance::new(&crate::search::parse("snow-79"));
         // Exclude first occurrences of vectors and numbered titles.
         let subset = (3..=120)
-            .filter(|&id| !matches!(id, 8 | 11 | 12) && id % 5 != 0)
+            .filter(|&id| !matches!(id, 8 | 11 | 12 | 17 | 21) && id % 5 != 0)
             .collect();
         for zh in [
             Some(vec![0.0, 1.0]),

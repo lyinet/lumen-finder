@@ -107,9 +107,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每組計算 8 筆快取向量，支援 AVX2 的 x86-64 處理器可一次計算滿批的 16 筆。支援 AVX-512F 時，一次計算這 16 筆向量的同一維度。每個分數的累加順序不變。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。快取將檔名、拼音鍵和資料夾一併儲存。當這些欄位中不可能出現任何查詢詞或中日韓雙字片段時，語意搜尋會略過關鍵字比對，檔案仍依語意參與排序。
 
 - **Numbered files in semantic search / 语义搜索中的编号文件 / 語意搜尋中的編號檔案**
-  **EN** Semantic search can reuse text scores for consecutive cached files such as `report-01.pdf` and `report-02.pdf` when the search terms contain no ASCII digits. Searching for a specific number still scores each file separately.
-  **简** 当查询词不含 ASCII 数字时，语义搜索可为缓存中连续的 `report-01.pdf`、`report-02.pdf` 等文件复用文本评分。搜索具体编号时仍逐个文件评分。
-  **繁** 當查詢詞不含 ASCII 數字時，語意搜尋可為快取中連續的 `report-01.pdf`、`report-02.pdf` 等檔案重用文字評分。搜尋特定編號時仍會逐一評分。
+  **EN** When search terms contain no ASCII digits, semantic search can reuse text scores for cached files such as `report-01.pdf` and `report-02.pdf` even when another series appears between them. Searching for a specific number still scores each file separately.
+  **简** 当查询词不含 ASCII 数字时，即使缓存中的 `report-01.pdf` 和 `report-02.pdf` 之间夹着另一系列文件，语义搜索也可复用文本评分。搜索具体编号时仍逐个文件评分。
+  **繁** 當查詢詞不含 ASCII 數字時，即使快取中的 `report-01.pdf` 和 `report-02.pdf` 之間夾著另一系列檔案，語意搜尋也可重用文字評分。搜尋特定編號時仍會逐一評分。
 
 - **Duplicate cleanup**
   **EN** Duplicate previews and cleanup now resolve external drive roots once per path check. On Linux, when supported, Lumen checks the entire path for symbolic links and reads metadata from the same file handle. On macOS, it checks the parent path in one operation when possible. Both systems can fall back to checking each folder separately. The preview skips a second lookup for paths or file identities when all their keys are unique. Each cleanup batch reuses one 4 KiB-aligned read buffer and initializes up to 256 KiB of it as needed. Before each move to the Trash, Lumen reads both files in full, checks each open file’s metadata before and after reading, then rechecks both paths. Files with valid snapshots reuse the preview-time validation result without repeating the full path metadata walk before opening.

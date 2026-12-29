@@ -10,6 +10,7 @@
 //! and queue overhead, not NaturalLanguage or Vision inference.
 //! Set LUMEN_SEMANTIC_MIXED=1 for different signed vectors per file.
 //! Set LUMEN_SEMANTIC_NO_TITLE=1 for a query unrelated to the fixture names.
+//! Set LUMEN_SEMANTIC_INTERLEAVED=1 to alternate plain and zero-padded IDs.
 
 mod common;
 use lumen_core::{
@@ -21,6 +22,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
+fn interleaved_names() -> bool {
+    std::env::var("LUMEN_SEMANTIC_INTERLEAVED").as_deref() == Ok("1")
+}
+
+fn fixture_name(id: usize, ext: &str, interleaved: bool) -> String {
+    // Preserve the numeric ID used by both the mock embedder and the SQL oracle.
+    let width = if interleaved && id % 2 == 1 { 8 } else { 0 };
+    format!("semantic-{id:0width$}.{ext}")
+}
+
 fn fixture_files(root: &Path, count: usize, ext: &str, bytes: usize) -> Vec<NewFile> {
     std::fs::create_dir_all(root).unwrap();
     let payload = vec![b'x'; bytes];
@@ -30,7 +41,8 @@ fn fixture_files(root: &Path, count: usize, ext: &str, bytes: usize) -> Vec<NewF
         Kind::Document
     };
     let mut out = Vec::with_capacity(count);
-    let path = |id| root.join(format!("semantic-{id}.{ext}"));
+    let interleaved = ext == "txt" && interleaved_names();
+    let path = |id| root.join(fixture_name(id, ext, interleaved));
     // The probes need distinct paths, not distinct payloads. Finish all
     // links and sync each inode before recording metadata. Deferred writes
     // can otherwise change ctime during Version::validate. Keep link counts
@@ -197,7 +209,8 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     };
     assert_eq!(expected, ordered);
     // Exercise filtering before the top-k cut in both cache and streaming runs.
-    let name = format!("semantic-{}.txt", count - 1);
+    let interleaved = interleaved_names();
+    let name = fixture_name(count - 1, "txt", interleaved);
     let filtered = SemanticRequest {
         query: format!("{query} name:{name}"),
         limit: 1,
@@ -210,7 +223,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0

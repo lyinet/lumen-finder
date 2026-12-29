@@ -975,6 +975,9 @@ fn pair_mask(text: &str) -> u64 {
     })
 }
 
+// Keep interleaved series of numbered files in a small, fixed working set.
+pub(crate) const KEYWORD_SLOTS: usize = 32;
+
 pub(crate) struct CachedKeywords {
     mask: u64,
     // One allocation per file. The semantic cache checks the 32 MiB
@@ -1004,18 +1007,34 @@ impl CachedKeywords {
         }
     }
 
+    // This only selects a candidate for comparison. A collision can evict a
+    // series, but never establishes equality. Leading digits share a slot.
+    pub(crate) fn slot(&self) -> usize {
+        let first = self.text.as_bytes().first().copied().unwrap_or(0);
+        let initial = if first.is_ascii_digit() { 0 } else { first };
+        (initial as usize + self.name_end as usize + self.key_end as usize + self.text.len())
+            % KEYWORD_SLOTS
+    }
+
     // Keep every field boundary and every non-digit byte in place. Replacing
     // an ASCII digit with another cannot change a digit-free match, its word
     // boundaries, the stem, or the split between folded title and pinyin.
     pub(crate) fn same_except_digits(&self, other: &Self) -> bool {
-        self.name_end == other.name_end
-            && self.key_end == other.key_end
-            && self.text.len() == other.text.len()
-            && self
-                .text
-                .bytes()
-                .zip(other.text.bytes())
-                .all(|(a, b)| a == b || (a.is_ascii_digit() && b.is_ascii_digit()))
+        if self.name_end != other.name_end
+            || self.key_end != other.key_end
+            || self.text.len() != other.text.len()
+        {
+            return false;
+        }
+        let same = |a: &[u8], b: &[u8]| {
+            a.iter()
+                .zip(b)
+                .all(|(&x, &y)| x == y || (x.is_ascii_digit() && y.is_ascii_digit()))
+        };
+        // Skip unchanged spans of long paths, including across UTF-8 boundaries.
+        let (left, tail) = self.text.as_bytes().as_chunks::<32>();
+        let (right, other_tail) = other.text.as_bytes().as_chunks::<32>();
+        left.iter().zip(right).all(|(x, y)| x == y || same(x, y)) && same(tail, other_tail)
     }
 }
 
@@ -1023,23 +1042,28 @@ pub(crate) struct CachedRanker<'a> {
     words: &'a Relevance,
     masks: Vec<u64>,
     digit_free: bool,
-    previous: Option<(i64, TitleRank, f32)>,
+    previous: [Option<(i64, TitleRank, f32)>; KEYWORD_SLOTS],
 }
 
 impl CachedRanker<'_> {
-    // A group covers one run of files equal up to digit substitutions.
+    // Each slot tracks its own group of files equal up to digit substitutions.
     // Only reuse text evidence. Vector scores and file tie-breakers vary.
-    pub(crate) fn rank_group(&mut self, group: i64, file: &CachedKeywords) -> (TitleRank, f32) {
+    pub(crate) fn rank_group(
+        &mut self,
+        slot: usize,
+        group: i64,
+        file: &CachedKeywords,
+    ) -> (TitleRank, f32) {
         if !self.digit_free {
             return self.rank(file);
         }
-        if let Some((last, rank, keyword)) = self.previous {
+        if let Some((last, rank, keyword)) = self.previous[slot] {
             if last == group {
                 return (rank, keyword);
             }
         }
         let (rank, keyword) = self.rank(file);
-        self.previous = Some((group, rank, keyword));
+        self.previous[slot] = Some((group, rank, keyword));
         (rank, keyword)
     }
 
@@ -1162,7 +1186,7 @@ impl Relevance {
             masks,
             // The folded phrase also includes name: filters.
             digit_free: !self.phrase.bytes().any(|b| b.is_ascii_digit()),
-            previous: None,
+            previous: [None; KEYWORD_SLOTS],
         }
     }
 
@@ -1942,7 +1966,7 @@ mod tests {
                 let (text, parent) = row.text.split_at(row.key_end as usize);
                 let (name, key) = text.split_at(row.name_end as usize);
                 let (rank, score) = words.semantic_rank(name, key, parent);
-                let (actual, keyword) = ranker.rank_group(group, row);
+                let (actual, keyword) = ranker.rank_group(row.slot(), group, row);
                 assert_eq!(
                     (actual, keyword.to_bits()),
                     (rank, score.to_bits()),
@@ -1950,10 +1974,34 @@ mod tests {
                 );
             }
             assert_eq!(
-                ranker.previous.is_some(),
+                ranker.previous.iter().any(Option::is_some),
                 !query.bytes().any(|b| b.is_ascii_digit())
             );
         }
+    }
+
+    #[test]
+    fn numbered_keyword_blocks_check_every_byte_and_preserve_slots() {
+        for len in [31, 32, 33, 63, 64, 65, 1024] {
+            let mut text = vec![b'1'; len];
+            let make =
+                |bytes: &[u8]| CachedKeywords::new(std::str::from_utf8(bytes).unwrap(), "", "");
+            let base = make(&text);
+            for i in 0..len {
+                text[i] = b'9';
+                let numbered = make(&text);
+                assert_eq!(base.slot(), numbered.slot());
+                assert!(base.same_except_digits(&numbered));
+                text[i] = b'x';
+                assert!(!base.same_except_digits(&make(&text)));
+                text[i] = b'1';
+            }
+        }
+        // The first three-byte character spans the first block boundary.
+        let name = "x".repeat(31);
+        let file = CachedKeywords::new(&name, "報告01", "雪");
+        assert!(file.same_except_digits(&CachedKeywords::new(&name, "報告02", "雪")));
+        assert!(!file.same_except_digits(&CachedKeywords::new(&name, "报告02", "雪")));
     }
 
     #[test]
