@@ -47,6 +47,10 @@ changes, so rescans don't churn the full-text index.
 - **简** 行号空间充足时，批量扫描通常先尝试更新。索引为空或连续新增两条记录后，优先执行 `INSERT … ON CONFLICT(path) DO NOTHING`。监听器、小批次和接近行号上限的批次沿用原有 UPSERT 和插入触发器。
 - **繁** 列識別碼空間充足時，批次掃描通常先嘗試更新。索引為空或連續新增兩筆記錄後，優先執行 `INSERT … ON CONFLICT(path) DO NOTHING`。監聽器、小批次與接近列識別碼上限的批次沿用原有 UPSERT 和插入觸發器。
 
+- **EN** After a successful bulk insert, the writer reads the new row ID on the same connection and indexes short CJK terms directly from the name and parent. ASCII-only rows and path conflicts skip this step. The trigram index and pending CJK rows are still processed at batch end in the same transaction.
+- **简** 批量插入成功后，写入器在同一连接上读取新行号，直接从文件名和父目录提取中日韩短词并写入索引。两者均为 ASCII 或路径冲突时跳过这一步。三元索引和待处理的中日韩短词仍在同一事务的批次末尾处理。
+- **繁** 批次插入成功後，寫入器在同一連線上讀取新列識別碼，直接從檔名和上層目錄擷取中日韓短詞並寫入索引。兩者皆為 ASCII 或路徑衝突時略過這一步。三元索引與待處理的中日韓短詞仍在同一交易的批次結尾處理。
+
 - **EN** If the update that only sets `seen_gen` and `ctime` misses, the batch can reuse an already prepared insert before trying other updates. By default, eight consecutive misses switch the order back to updates until the next hit. Each row gets at most one insert attempt. A path conflict still goes through version checks in the same immediate transaction.
 - **简** 若只写入 `seen_gen` 和 `ctime` 的更新未命中，批内可先复用已准备的插入语句，再尝试其他更新。默认连续八次未命中后恢复更新优先，直到该更新再次命中。每条记录最多尝试插入一次。路径冲突时，仍在同一个立即事务中核对版本。
 - **繁** 若只寫入 `seen_gen` 和 `ctime` 的更新未命中，批次內可先重用已準備的插入陳述式，再嘗試其他更新。預設連續八次未命中後恢復更新優先，直到該更新再次命中。每筆記錄最多嘗試插入一次。路徑衝突時，仍在同一個立即交易中核對版本。

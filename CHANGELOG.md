@@ -18,6 +18,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Changed · 变更
 
+- **Bulk indexing / 批量索引 / 批次索引**
+  **EN** Bulk scans now index short Chinese, Japanese and Korean terms as they add files. A single non-ASCII name or folder no longer makes Lumen reread the whole batch for these terms.
+  **简** 批量扫描在新增文件时直接索引中日韩短词。即使个别文件名或文件夹名包含非 ASCII 字符，Lumen 也无需为此重读整批新增记录。
+  **繁** 批次掃描在新增檔案時直接為中日韓短詞建立索引。即使個別檔名或資料夾名稱包含非 ASCII 字元，Lumen 也無需為此重讀整批新增記錄。
+
 - **Excel formula rows / Excel 公式行 / Excel 公式列**
   **EN** Lumen finds text faster in Excel worksheets with long groups of cross-sheet formulas between headings. It still skips formulas, cached results and text hidden in XML comments.
   **简** Excel 工作表的标题之间有大量跨表公式时，Lumen 能更快地找到正文。公式、缓存的计算结果和 XML 注释中的文字仍会跳过。

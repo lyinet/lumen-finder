@@ -2149,7 +2149,7 @@ impl InsertOrder {
 pub(crate) struct FileBatch<'a> {
     conn: &'a Connection,
     bulk_after: Option<i64>,
-    bulk_needs_cjk: bool,
+    bulk_cjk: Option<CjkWriter<'a>>,
     append_run: u8,
     order: InsertOrder,
     seen: RescanProbe<'a>,
@@ -2176,7 +2176,7 @@ impl<'a> FileBatch<'a> {
         Ok(Self {
             conn: tx,
             bulk_after,
-            bulk_needs_cjk: false,
+            bulk_cjk: None,
             append_run: 0,
             order: InsertOrder::default(),
             // Creation time is neither indexed nor part of the version test.
@@ -2340,10 +2340,20 @@ impl<'a> FileBatch<'a> {
         };
         let written = file.upsert(stmt, gen, stamp)?;
         if written != 0 && self.bulk_after.is_some() {
-            // ASCII names and parents cannot produce short CJK tokens. Avoid
-            // scanning the newly appended range when a bulk batch has no such
-            // fields. Non-ASCII rows retain the existing Rust tokenization.
-            self.bulk_needs_cjk |= !file.name.is_ascii() || !file.parent.is_ascii();
+            // APPEND inserted a fresh row on this transaction's connection.
+            // Capture its id before writing to FTS5. A path conflict leaves
+            // the stored name and parent intact and must never reuse this id.
+            if !file.name.is_ascii() || !file.parent.is_ascii() {
+                let id = self.conn.last_insert_rowid();
+                let writer = match &mut self.bulk_cjk {
+                    Some(writer) => writer,
+                    None => self.bulk_cjk.insert(CjkWriter::new(
+                        self.conn,
+                        "INSERT INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
+                    )?),
+                };
+                writer.insert(id, &file.name, &file.parent)?;
+            }
             self.order.record(true);
             self.append_run = self.append_run.saturating_add(1);
         }
@@ -2379,14 +2389,6 @@ impl<'a> FileBatch<'a> {
                  SELECT id, name, name_py, parent FROM files WHERE id > ?1 ORDER BY id",
                 [last],
             )?;
-            if self.bulk_needs_cjk {
-                index_cjk_rows(
-                    self.conn,
-                    "SELECT id, name, parent FROM files WHERE id > ?1 ORDER BY id",
-                    last,
-                    "INSERT INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
-                )?;
-            }
             self.conn.execute_batch(INSERT_TRIGGERS)?;
         }
         flush_cjk(self.conn)
@@ -2406,31 +2408,51 @@ fn flush_cjk(conn: &Connection) -> Result<()> {
     flush_cjk_through(conn, i64::MAX)
 }
 
-// Fresh ids need no FTS5 delete lookup. Pending rows may already be
-// indexed after a partial backfill and must still be replaced.
-fn index_cjk_rows(conn: &Connection, sql: &str, bound: i64, insert: &str) -> Result<()> {
-    let mut read = conn.prepare_cached(sql)?;
-    let mut put = conn.prepare_cached(insert)?;
-    let mut rows = read.query([bound])?;
-    let (mut name, mut parent) = (String::new(), String::new());
-    while let Some(row) = rows.next()? {
-        crate::cjk::short_tokens(row.get_ref(1)?.as_str()?, &mut name);
-        crate::cjk::short_tokens(row.get_ref(2)?.as_str()?, &mut parent);
-        if !name.is_empty() || !parent.is_empty() {
-            put.execute(params![row.get::<_, i64>(0)?, name, parent])?;
-        }
+struct CjkWriter<'a> {
+    put: rusqlite::CachedStatement<'a>,
+    name: String,
+    parent: String,
+}
+
+impl<'a> CjkWriter<'a> {
+    fn new(conn: &'a Connection, sql: &str) -> rusqlite::Result<Self> {
+        Ok(Self {
+            put: conn.prepare_cached(sql)?,
+            name: String::new(),
+            parent: String::new(),
+        })
     }
-    Ok(())
+
+    fn insert(&mut self, id: i64, name: &str, parent: &str) -> rusqlite::Result<()> {
+        crate::cjk::short_tokens(name, &mut self.name);
+        crate::cjk::short_tokens(parent, &mut self.parent);
+        if !self.name.is_empty() || !self.parent.is_empty() {
+            self.put.execute(params![id, self.name, self.parent])?;
+        }
+        Ok(())
+    }
 }
 
 fn flush_cjk_through(conn: &Connection, through: i64) -> Result<()> {
-    index_cjk_rows(
-        conn,
-        "SELECT f.id, f.name, f.parent FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
-         WHERE p.id <= ?1 ORDER BY p.id",
-        through,
-        "INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
-    )?;
+    {
+        let mut read = conn.prepare_cached(
+            "SELECT f.id, f.name, f.parent FROM cjk_pending p CROSS JOIN files f ON f.id = p.id
+             WHERE p.id <= ?1 ORDER BY p.id",
+        )?;
+        // Unlike fresh ids, pending rows may already have been indexed.
+        let mut writer = CjkWriter::new(
+            conn,
+            "INSERT OR REPLACE INTO files_cjk(rowid, name, parent) VALUES (?1, ?2, ?3)",
+        )?;
+        let mut rows = read.query([through])?;
+        while let Some(row) = rows.next()? {
+            writer.insert(
+                row.get(0)?,
+                row.get_ref(1)?.as_str()?,
+                row.get_ref(2)?.as_str()?,
+            )?;
+        }
+    }
     if through == i64::MAX {
         conn.execute("DELETE FROM cjk_pending", [])?;
     } else {
@@ -3888,6 +3910,64 @@ mod cjk_tests {
         assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
     }
 
+    #[test]
+    fn mixed_bulk_short_tokens_follow_the_inserted_ids_and_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("mixed.db")).unwrap();
+        let mut conn = index.writer().unwrap();
+        let tx = conn.transaction().unwrap();
+        // Leave an older row queued for the ordinary flush at batch end.
+        let old = pdf("旧稿.pdf");
+        old.upsert(&mut tx.prepare_cached(UPSERT).unwrap(), 1, None)
+            .unwrap();
+        assert!(!cjk_ready(&tx).unwrap());
+
+        let mut folder = pdf("report.pdf");
+        folder.parent = "/docs/資料".into();
+        folder.path = format!("{}/{}", folder.parent, folder.name);
+        let mut conflict = pdf("忽略.pdf");
+        conflict.path.clone_from(&folder.path);
+        conflict.size += 1;
+        let files = [
+            pdf("ascii.pdf"),
+            folder,
+            conflict,
+            pdf("合同.pdf"),
+            pdf("café.pdf"),
+        ];
+        let mut batch = FileBatch::new(&tx, Some(files.len())).unwrap();
+        for file in &files {
+            batch.upsert(file, 2, None).unwrap();
+        }
+        batch.finish().unwrap();
+        tx.commit().unwrap();
+
+        assert!(cjk_ready(&conn).unwrap());
+        for (term, file) in [
+            ("name : 旧稿", &old),
+            ("parent : 資料", &files[1]),
+            ("name : 合同", &files[3]),
+        ] {
+            assert_eq!(matches(&conn, "files_cjk", term), 1);
+            let path: String = conn
+                .query_row(
+                    "SELECT path FROM files JOIN files_cjk ON files_cjk.rowid = files.id
+                     WHERE files_cjk MATCH ?1",
+                    [term],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(path, file.path);
+        }
+        assert_eq!(matches(&conn, "files_cjk", "忽略"), 0);
+        assert_eq!(matches(&conn, "files_fts", "report"), 1);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM files_cjk", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+    }
+
     fn ordinary_insert(conn: &Connection) {
         pdf("发票 receipt.pdf")
             .upsert(&mut conn.prepare_cached(UPSERT).unwrap(), 3, None)
@@ -4696,6 +4776,8 @@ mod cjk_tests {
         let err = index.insert_files(&files).unwrap_err();
         assert!(err.to_string().contains("interrupted"), "{err}");
         assert_eq!(index.file_count().unwrap(), 0);
+        assert_eq!(matches(&writer, "files_cjk", "合同"), 0);
+        assert_eq!(matches(&writer, "files_cjk", "报表"), 0);
         assert_eq!(get_meta_i64(&writer, "generation").unwrap(), None);
         assert_eq!(get_meta_i64(&writer, "scan_generation").unwrap(), None);
         ordinary_insert(&writer);
