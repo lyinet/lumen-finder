@@ -272,6 +272,32 @@ fn full_listing_keys_match_whole_name_nfc_across_ascii_suffixes() {
 }
 
 #[test]
+fn full_listing_keeps_the_last_ascii_starter_after_a_prefix() {
+    use std::ffi::OsStr;
+    use unicode_normalization::UnicodeNormalization;
+
+    for prefix in ["", "x", "2026-12-30-project-photos-export-"] {
+        for stem in [
+            "e\u{301}",
+            "A\u{301}\u{323}-e\u{301}.txt",
+            "é-001.txt",
+            "K-002.txt",
+            "각",
+            "\u{344}.txt",
+        ] {
+            let name = format!("{prefix}{stem}");
+            let key: String = name.nfc().collect();
+            let mut listing = Listing::default();
+            listing.index_name(name.clone());
+            assert!(listing.by_form.contains_key(&key));
+            for query in [&name, &key] {
+                assert_eq!(listing.find(OsStr::new(query)), Some(OsStr::new(&name)));
+            }
+        }
+    }
+}
+
+#[test]
 fn long_exact_bursts_keep_raw_names_through_four_misses() {
     use std::ffi::OsStr;
 
