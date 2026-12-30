@@ -349,7 +349,14 @@ fn list_snapshots_reject_non_utf8_paths_like_the_original_list() {
         PathBuf::from(std::ffi::OsStr::from_bytes(b"/bad-\xff")),
         PathBuf::from("/Downloads"),
     ];
-    for items in [&paths[1..2], &paths[..2], &paths[..]] {
+    // Together these bytes spell a valid light bulb, but neither fragment
+    // is a valid path string. The empty entry repeats the split point.
+    let split = [
+        PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xf0\x9f")),
+        PathBuf::new(),
+        PathBuf::from(std::ffi::OsStr::from_bytes(b"\x92\xa1/b")),
+    ];
+    for items in [&paths[1..2], &paths[..2], &paths[..], &split[..]] {
         let expected = to_vec(items).unwrap_err().to_string();
         assert_eq!(
             to_vec(&ListSnapshot::paths(items)).unwrap_err().to_string(),
@@ -357,7 +364,13 @@ fn list_snapshots_reject_non_utf8_paths_like_the_original_list() {
         );
         let mut c = sample(3);
         c.roots = items.to_vec();
-        let reply = RunningConfig::new(c).settings();
+        let running = RunningConfig::new(c);
+        let patch = running.patch(&SettingsEdit {
+            roots: Some(vec![]),
+            ..Default::default()
+        });
+        assert_eq!(to_vec(&patch).unwrap_err().to_string(), expected);
+        let reply = running.settings();
         assert_eq!(to_vec(&reply).unwrap_err().to_string(), expected);
     }
 }

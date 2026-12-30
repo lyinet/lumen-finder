@@ -101,6 +101,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** Lumen now caches long lists of scan folders, excluded paths and exclusion rules in compact buffers. Caching a single-item list or returning it after a save takes one fewer memory allocation.
   **简** Lumen 现在用连续缓冲区缓存较长的扫描目录、排除路径和排除规则列表。对于只有一项的列表，首次缓存和保存后返回给窗口时都能少分配一次内存。
   **繁** Lumen 現在用連續緩衝區快取較長的掃描目錄、排除路徑和排除規則清單。對於只有一項的清單，首次快取和儲存後傳回視窗時都能各省一次記憶體配置。
+  **EN** For lists of three or more scan folders or excluded paths, Lumen now checks UTF-8 in one pass when preparing a settings reply. It still checks each path boundary so invalid paths are rejected.
+  **简** 返回设置时，若扫描目录或排除路径列表有三项及以上，Lumen 会一次校验整份列表的 UTF-8 编码，并检查每条路径的边界，确保仍能识别无效路径。
+  **繁** 傳回設定時，若掃描目錄或排除路徑清單有三項以上，Lumen 會一次驗證整份清單的 UTF-8 編碼，並檢查每條路徑的邊界，確保仍能識別無效路徑。
   **EN** The first status refresh after startup or a settings edit can reuse the main window’s settings. After a pause or a missed edit, the window checks scan folders, excluded paths and exclusion rules separately. It fetches only the lists that changed, or all settings if it has no reliable version.
   **简** 启动或修改设置后的首次状态刷新可复用主窗口已有的设置。暂停后台任务或漏收修改后，主窗口会分别核对扫描目录、排除路径和排除规则，只重新获取有变化的列表。没有可靠的版本记录时会重新获取完整设置。
   **繁** 啟動或修改設定後首次重新整理狀態時，可沿用主視窗現有的設定。暫停背景工作或漏收變更後，主視窗會分別核對掃描目錄、排除路徑和排除規則，只重新取得有變更的清單。沒有可靠的版本記錄時會重新取得完整設定。

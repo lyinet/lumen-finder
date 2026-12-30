@@ -368,18 +368,37 @@ struct PackedStrings {
 
 impl ListSnapshot<PathBuf> {
     fn paths(items: &[PathBuf]) -> Self {
-        Self::copy(items, |p| p.to_str())
+        Self::copy(items, |bytes, ends| {
+            let mut raw = Vec::with_capacity(bytes);
+            for path in items {
+                raw.extend_from_slice(path.as_os_str().as_encoded_bytes());
+                ends.push(raw.len());
+            }
+            // Validate the buffer once. Two invalid paths can form a valid
+            // character together, so every original split must also be valid.
+            let text = String::from_utf8(raw).ok()?;
+            ends.iter()
+                .all(|&end| text.is_char_boundary(end))
+                .then_some(text)
+        })
     }
 }
 
 impl ListSnapshot<String> {
     fn names(items: &[String]) -> Self {
-        Self::copy(items, |s| Some(s.as_str()))
+        Self::copy(items, |bytes, ends| {
+            let mut text = String::with_capacity(bytes);
+            for name in items {
+                text.push_str(name);
+                ends.push(text.len());
+            }
+            Some(text)
+        })
     }
 }
 
 impl<T: Clone + AsRef<std::ffi::OsStr>> ListSnapshot<T> {
-    fn copy(items: &[T], as_str: impl Fn(&T) -> Option<&str>) -> Self {
+    fn copy(items: &[T], pack: impl FnOnce(usize, &mut Vec<usize>) -> Option<String>) -> Self {
         if let [item] = items {
             return Self::Single([item.clone()]);
         }
@@ -388,16 +407,11 @@ impl<T: Clone + AsRef<std::ffi::OsStr>> ListSnapshot<T> {
             return Self::Items(items.to_vec());
         }
         let bytes = items.iter().map(|s| s.as_ref().len()).sum();
-        let mut text = String::with_capacity(bytes);
         let mut ends = Vec::with_capacity(items.len());
-        for item in items {
-            let Some(value) = as_str(item) else {
-                // Preserve the normal PathBuf serialization error for non-UTF-8.
-                return Self::Items(items.to_vec());
-            };
-            text.push_str(value);
-            ends.push(text.len());
-        }
+        let Some(text) = pack(bytes, &mut ends) else {
+            // Preserve the normal PathBuf serialization error for non-UTF-8.
+            return Self::Items(items.to_vec());
+        };
         Self::Packed(Box::new(PackedStrings { text, ends }))
     }
 }
