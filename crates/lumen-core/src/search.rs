@@ -1468,28 +1468,38 @@ impl TopRows {
         }
         let mut before = offset;
         let mut after = rows.len() - end;
-        let mut keys = Vec::with_capacity(rows.len());
         let mut used_bits = 0;
+        let mut group_len = 0;
         for (key, id) in rows {
             let (prefix, mtime) = split(key)?;
             match prefix.cmp(&group) {
                 std::cmp::Ordering::Less => before = before.checked_sub(1)?,
                 std::cmp::Ordering::Greater => after = after.checked_sub(1)?,
                 std::cmp::Ordering::Equal => {
+                    group_len += 1;
                     used_bits |= mtime.0 | *id;
-                    keys.push((mtime, *id));
                 }
             }
         }
         // Any negative or oversized value sets a high bit in the union.
         // Only narrow after checking the whole group, including skipped rows.
         if u32::try_from(used_bits).is_ok() {
-            let mut packed: Vec<_> = keys
-                .into_iter()
-                .map(|(time, id)| pack_tie(time.0 as u32, id as u32))
-                .collect();
+            let mut packed = Vec::with_capacity(group_len);
+            for (key, id) in rows {
+                let (prefix, mtime) = split(key)?;
+                if prefix == group {
+                    packed.push(pack_tie(mtime.0 as u32, *id as u32));
+                }
+            }
             let window = tied_window(&mut packed, before, len);
             return Some(window.iter().map(|&key| i64::from(key as u32)).collect());
+        }
+        let mut keys = Vec::with_capacity(group_len);
+        for (key, id) in rows {
+            let (prefix, mtime) = split(key)?;
+            if prefix == group {
+                keys.push((mtime, *id));
+            }
         }
         let window = tied_window(&mut keys, before, len);
         Some(window.iter().map(|&(_, id)| id).collect())
