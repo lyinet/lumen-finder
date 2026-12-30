@@ -515,7 +515,21 @@ impl SearchCache {
                 }
                 Ranking::Complete(rows) if page.key.covers(key) => {
                     let loaded = self.longest_prefix(key, offset, page.window);
-                    page.refine(rows, &key.parsed, offset, limit, loaded)
+                    // A previous refinement may have loaded rows beyond the
+                    // ranking owner's first page. Only borrow its first page.
+                    let recent = &self.pages[0];
+                    let previous = if i != 0
+                        && offset == 0
+                        && loaded.is_empty()
+                        && recent.offset == 0
+                        && recent.window == page.window
+                        && recent.key.covers(key)
+                    {
+                        recent.response.hits.as_slice()
+                    } else {
+                        &[]
+                    };
+                    page.refine(rows, &key.parsed, offset, limit, loaded, previous)
                 }
                 _ => return None,
             };
@@ -643,6 +657,7 @@ impl Page {
         offset: usize,
         limit: usize,
         loaded: &[FileRecord],
+        previous: &[FileRecord],
     ) -> Selection {
         // Kind::from_i64 indexes ALL. Ignore unknown IDs for facets while
         // keeping their rows in the unfiltered total, just like kind_map.
@@ -650,6 +665,9 @@ impl Page {
         let mut total = 0usize;
         let mut prefix = Vec::new();
         let mut missing = Vec::new();
+        // Match in rank order. The first miss exhausts the iterator, so
+        // subsequent hits can never jump ahead of a missing record.
+        let mut previous = previous.iter();
         // The matching page uses filtered positions. The original page
         // starts at zero and still uses the unfiltered positions.
         for (i, row) in rows.iter().enumerate() {
@@ -670,6 +688,7 @@ impl Page {
                 if let Some(hit) = loaded
                     .get(total - offset)
                     .or_else(|| self.response.hits.get(i))
+                    .or_else(|| previous.find(|hit| hit.id == row.id))
                 {
                     debug_assert_eq!(hit.id, row.id);
                     if prefix.is_empty() {
@@ -1444,6 +1463,43 @@ mod tests {
             panic!("expected the sorted IDs to fit");
         };
         assert_eq!(&*ids, &(1..=1024).rev().take(count).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn successive_refinements_reuse_the_previous_pages_matching_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index_with_rows(dir.path(), 96);
+        let search = |query: &str| {
+            index
+                .search(&SearchRequest {
+                    query: query.into(),
+                    limit: 8,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        search("report >=1");
+        let previous = search("report >=1 <=92");
+        let mut cache = index.lock_search_cache();
+        let version = cache.version.unwrap();
+        let key = Key {
+            parsed: super::super::parse("report >=1 <=90"),
+            sort: Sort::Relevance,
+            content: index.content_search_enabled(),
+        };
+        let window = cache.pages[0].window;
+        let page = cache.select(version, &key, 0, 8, window.since).unwrap();
+        // The owner holds IDs 96..89. Only the previous page has 88..85.
+        assert_eq!(page.prefix, previous.hits[2..]);
+        assert_eq!(page.missing, [84, 83]);
+        assert_eq!(page.total, 90);
+
+        // Moving the owner to the front must not hide the window check.
+        cache.pages.swap(0, 1);
+        cache.pages[0].window.since -= 1;
+        let page = cache.select(version, &key, 0, 8, window.since).unwrap();
+        assert_eq!(page.prefix, previous.hits[2..4]);
+        assert_eq!(page.missing, [88, 87, 86, 85, 84, 83]);
     }
 
     #[test]
