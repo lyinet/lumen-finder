@@ -317,6 +317,93 @@ fn command_patches_only_include_fields_touched_by_the_edit() {
     std::fs::remove_dir(dir).unwrap();
 }
 
+#[test]
+fn list_patches_preserve_string_boundaries_and_escaping() {
+    let values = ["", "α\0β", "", "💡", "a\n\\\"", "繁體", ""].map(String::from);
+    for count in 0..=values.len() {
+        let items = &values[..count];
+        let patch = PatchList::copy(items, |s| Some(s.as_str()));
+        assert_eq!(to_vec(&patch).unwrap(), to_vec(items).unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn list_patches_reject_non_utf8_paths_like_the_original_list() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let paths = [
+        PathBuf::from("/Documents"),
+        PathBuf::from(std::ffi::OsStr::from_bytes(b"/bad-\xff")),
+        PathBuf::from("/Downloads"),
+    ];
+    let patch = PatchList::copy(&paths, |p| p.to_str());
+    assert_eq!(
+        to_vec(&patch).unwrap_err().to_string(),
+        to_vec(&paths).unwrap_err().to_string()
+    );
+}
+
+#[test]
+fn list_patches_keep_the_saved_version_across_edits_and_rollback() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let original = sample(3);
+    let mut running = RunningConfig::new(original.clone());
+    let edit = || SettingsEdit {
+        roots: Some(vec![
+            "/Documents/新建".into(),
+            "/Pictures".into(),
+            "/Music".into(),
+        ]),
+        excluded_paths: Some(vec![
+            "/Documents/新建/./Cache".into(),
+            "/Pictures//Temp".into(),
+            "/Music/Cache".into(),
+        ]),
+        excluded_names: Some(vec!["*.log".into(), "暫存".into(), "备份".into()]),
+        scope_needs_review: Some(false),
+        ..Default::default()
+    };
+    let previous = running.apply(&path, edit()).unwrap();
+    let pending = running.patch(&previous);
+    let same = running.apply(&path, edit()).unwrap();
+    let repeated = running.patch(&same);
+    assert!(Arc::get_mut(&mut running.config).is_some());
+    assert!(running.scope.get().is_none());
+
+    // A failed write must leave both the saved revision and its reply intact.
+    let clear = || SettingsEdit {
+        excluded_paths: Some(vec![]),
+        excluded_names: Some(vec![]),
+        ..Default::default()
+    };
+    assert!(running.apply(&dir, clear()).is_err());
+    assert_eq!(running.revision, 2);
+    let cleared = running.apply(&path, clear()).unwrap();
+    let empty = running.patch(&cleared);
+    assert!(Arc::get_mut(&mut running.config).is_some());
+    running.apply(&path, previous).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), to_vec(&original).unwrap());
+    assert_eq!(
+        to_value(empty).unwrap(),
+        json!({
+            "settingsRevision": 3, "excluded_paths": [], "excluded_names": []
+        })
+    );
+    for (revision, patch) in [(2, repeated), (1, pending)] {
+        assert_eq!(
+            to_value(patch).unwrap(),
+            json!({
+                "settingsRevision": revision, "roots": ["/Documents/新建", "/Pictures", "/Music"],
+                "excluded_paths": ["/Documents/新建/./Cache", "/Pictures//Temp", "/Music/Cache"],
+                "excluded_names": ["*.log", "暫存", "备份"], "scope_needs_review": false
+            })
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn test_dir() -> PathBuf {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -638,8 +725,20 @@ fn settings_sync_latency() {
         settings_revision: Option<u64>,
     }
 
+    // Same wire format as a command saving only the excluded paths.
+    #[derive(Serialize)]
+    struct OwnedPaths {
+        #[serde(rename = "settingsRevision")]
+        settings_revision: u64,
+        excluded_paths: Vec<PathBuf>,
+    }
+
     for (count, batch) in [(0, 1024), (100, 64)] {
         let running = RunningConfig::new(sample(count));
+        let paths_edit = SettingsEdit {
+            excluded_paths: Some(vec![]),
+            ..Default::default()
+        };
         let measure = |encode: &dyn Fn() -> Vec<u8>| {
             let start = Instant::now();
             for _ in 0..batch {
@@ -651,6 +750,7 @@ fn settings_sync_latency() {
             "reused",
             "settings",
             "patch",
+            "paths",
             "quick",
             "full",
             "searches",
@@ -663,6 +763,10 @@ fn settings_sync_latency() {
                     "searches" => to_vec(&config.saved_searches.clone()),
                     "collections" => to_vec(&config.user_collections.clone()),
                     "patch" => to_vec(&uncached_settings(config)),
+                    "paths" => to_vec(&OwnedPaths {
+                        settings_revision: running.revision,
+                        excluded_paths: config.excluded_paths.clone(),
+                    }),
                     "full" => to_vec(&Reply {
                         config: Some(config.clone()),
                         settings_revision: Some(running.revision),
@@ -683,6 +787,7 @@ fn settings_sync_latency() {
                 let view = match name {
                     "searches" => return to_vec(&running.presets::<SavedSearch>()).unwrap(),
                     "collections" => return to_vec(&running.presets::<UserCollection>()).unwrap(),
+                    "paths" => return to_vec(&running.patch(&paths_edit)).unwrap(),
                     "patch" => {
                         let edit = SettingsEdit {
                             theme: Some("light".into()),

@@ -348,6 +348,54 @@ impl SettingsEdit {
     }
 }
 
+// Holding an Arc<Config> for a list edit would make an overlapping write
+// copy unrelated presets and lists. Keep just the strings in the reply.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum PatchList<T> {
+    Items(Vec<T>),
+    Packed(Box<PackedStrings>),
+}
+
+// Box the two buffers together so patches without lists stay small.
+#[derive(Debug)]
+struct PackedStrings {
+    text: String,
+    ends: Vec<usize>,
+}
+
+impl<T: Clone + AsRef<std::ffi::OsStr>> PatchList<T> {
+    fn copy(items: &[T], as_str: impl Fn(&T) -> Option<&str>) -> Self {
+        // A direct copy of up to two entries needs at most three allocations.
+        if items.len() <= 2 {
+            return Self::Items(items.to_vec());
+        }
+        let bytes = items.iter().map(|s| s.as_ref().len()).sum();
+        let mut text = String::with_capacity(bytes);
+        let mut ends = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(value) = as_str(item) else {
+                // Preserve the normal PathBuf serialization error for non-UTF-8.
+                return Self::Items(items.to_vec());
+            };
+            text.push_str(value);
+            ends.push(text.len());
+        }
+        Self::Packed(Box::new(PackedStrings { text, ends }))
+    }
+}
+
+impl Serialize for PackedStrings {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut start = 0;
+        serializer.collect_seq(self.ends.iter().map(|&end| {
+            let item = &self.text[start..end];
+            start = end;
+            item
+        }))
+    }
+}
+
 /// A settings command only needs to return fields touched by that command.
 /// Keeping this separate from `Settings` avoids serializing scope lists for a
 /// language, theme or feature toggle edit.
@@ -361,11 +409,11 @@ pub(crate) struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope_needs_review: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub roots: Option<Vec<PathBuf>>,
+    roots: Option<PatchList<PathBuf>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub excluded_paths: Option<Vec<PathBuf>>,
+    excluded_paths: Option<PatchList<PathBuf>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub excluded_names: Option<Vec<String>>,
+    excluded_names: Option<PatchList<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -409,9 +457,18 @@ impl RunningConfig {
         SettingsPatch {
             settings_revision: self.revision,
             scope_needs_review: value!(scope_needs_review),
-            roots: value!(roots),
-            excluded_paths: value!(excluded_paths),
-            excluded_names: value!(excluded_names),
+            roots: previous
+                .roots
+                .as_ref()
+                .map(|_| PatchList::copy(&self.roots, |p| p.to_str())),
+            excluded_paths: previous
+                .excluded_paths
+                .as_ref()
+                .map(|_| PatchList::copy(&self.excluded_paths, |p| p.to_str())),
+            excluded_names: previous
+                .excluded_names
+                .as_ref()
+                .map(|_| PatchList::copy(&self.excluded_names, |s| Some(s.as_str()))),
             hotkey: value!(hotkey),
             content_search: value!(content_search),
             ocr: value!(ocr),
