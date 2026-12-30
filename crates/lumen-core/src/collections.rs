@@ -116,6 +116,38 @@ fn summary_candidates(conn: &Connection, limit: i64) -> Result<[i64; RULES.len()
     Ok(candidates)
 }
 
+// A batch at either end of the library can have very different names
+// from the rest. Seek once per ID range, skipping gaps without counting
+// the same file twice. Only called for at least MIN_INDEXED_FILES rows.
+fn mostly_ascii_names(conn: &Connection) -> Result<bool> {
+    const SAMPLES: u64 = 16;
+    let (first, last): (i64, i64) = conn.query_row(
+        "SELECT (SELECT min(id) FROM files), (SELECT max(id) FROM files)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // An odd stride avoids always picking the same side of alternating
+    // batches. The last range takes the remainder.
+    let stride = (first.abs_diff(last) / SAMPLES) | 1;
+    let mut probe = conn.prepare(
+        "SELECT octet_length(name) = length(name) FROM files
+         WHERE id BETWEEN ?1 AND ?2 ORDER BY id LIMIT 1",
+    )?;
+    let mut balance = 0;
+    for i in 0..SAMPLES {
+        let start = first.saturating_add_unsigned(i * stride);
+        let end = if i + 1 == SAMPLES {
+            last
+        } else {
+            start.saturating_add_unsigned(stride - 1)
+        };
+        if let Some(ascii) = probe.query_row([start, end], |row| row.get(0)).optional()? {
+            balance += if ascii { 1 } else { -1 };
+        }
+    }
+    Ok(balance > 0)
+}
+
 // Only after the initial backfill does cjk_pending cover every gap in
 // files_cjk. Read the marker and queue in the same snapshot as the hits.
 // Beyond half the table, repeated pending-name lookups can cost more
@@ -442,19 +474,12 @@ impl Index {
             let candidates = summary_candidates(conn, limit)?;
             // Only sample when a large library needs a full name scan.
             // Length checks cost more than they save on mostly non-ASCII
-            // names. Sample both ends in case files arrived in batches.
+            // names. Spread the sample across the file ID range.
             // The sample selects a predicate, never excludes rows.
             let ascii_scan = large
                 && indexed.is_none()
                 && candidates.iter().any(|&n| n > total / 10)
-                && conn.query_row(
-                    "WITH first AS (SELECT name FROM files ORDER BY id LIMIT 8),
-                           last AS (SELECT name FROM files ORDER BY id DESC LIMIT 8)
-                     SELECT sum(octet_length(name) = length(name)) > 8
-                     FROM (SELECT name FROM first UNION ALL SELECT name FROM last)",
-                    [],
-                    |row| row.get(0),
-                )?;
+                && mostly_ascii_names(conn)?;
             let mut out = Vec::with_capacity(RULES.len());
             // A contentless FTS table still exposes rowids. Avoid opening
             // matching cursors and a vocabulary on an empty text index.
@@ -553,6 +578,41 @@ impl Index {
         conn.commit()?;
         Ok(files)
     }
+}
+
+#[test]
+fn name_sample_spans_batches_and_skips_empty_ranges() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE files(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+         WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<1024)
+         INSERT INTO files SELECT i, CASE WHEN i<=8 OR i=1024 THEN 'a' ELSE '名' END FROM ids;",
+    )
+    .unwrap();
+    assert!(!mostly_ascii_names(&conn).unwrap());
+    conn.execute(
+        "UPDATE files SET name=CASE name WHEN 'a' THEN '名' ELSE 'a' END",
+        [],
+    )
+    .unwrap();
+    assert!(mostly_ascii_names(&conn).unwrap());
+    // Uniform alternation gives an 8/8 tie. One more ASCII vote breaks it.
+    conn.execute(
+        "UPDATE files SET name=CASE id%2 WHEN 1 THEN '名' ELSE 'a' END",
+        [],
+    )
+    .unwrap();
+    assert!(!mostly_ascii_names(&conn).unwrap());
+    conn.execute("UPDATE files SET name='a' WHERE id=1", [])
+        .unwrap();
+    assert!(mostly_ascii_names(&conn).unwrap());
+    // Two occupied ranges at the signed ID extremes have equal weight.
+    conn.execute_batch(
+        "UPDATE files SET id=9223372036854775807, name='a' WHERE id=1024;
+         UPDATE files SET id=-9223372036854775808+(id-1), name='名' WHERE id<=1023;",
+    )
+    .unwrap();
+    assert!(!mostly_ascii_names(&conn).unwrap());
 }
 
 #[test]

@@ -37,7 +37,7 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
                 Kind::Audio => "mp3",
                 _ => "txt",
             };
-            let suffix = if case.ends_with("_cjk") {
+            let suffix = if case.ends_with("_cjk") || case == "ends9" {
                 "-資料"
             } else {
                 ""
@@ -62,7 +62,16 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
         "INSERT INTO content(id,mtime,size,body) SELECT id,mtime,size,'invoice number' FROM files WHERE id%25=1;
          INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;"
     ).unwrap();
-    if matches!(case, "backfill" | "backfill_cjk") {
+    // Mirror the end-biased batches with both name distributions.
+    if matches!(case, "ends9" | "inverse") {
+        let sql = if case == "ends9" {
+            "UPDATE files SET name='ascii-'||id WHERE id<=8 OR id=?"
+        } else {
+            "UPDATE files SET name='資料-'||id WHERE id<=8 OR id=?"
+        };
+        index.conn().execute(sql, [count]).unwrap();
+    }
+    if matches!(case, "backfill" | "backfill_cjk" | "ends9" | "inverse") {
         index
             .conn()
             .execute("DELETE FROM meta WHERE key='cjk_v1'", [])
@@ -367,8 +376,7 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         .execute_batch("DELETE FROM meta WHERE key='cjk_v1'; DELETE FROM files_cjk;")
         .unwrap();
     check(4);
-    // Five of the first eight and seven of the last eight names are
-    // ASCII. Cross the 9/8 cutoff without changing any matches.
+    // Change the mix at the tail without changing any matches.
     for end in [4094, 4095] {
         index
             .conn()
@@ -615,6 +623,8 @@ fn benchmark_case() -> String {
             | "audio"
             | "backfill"
             | "backfill_cjk"
+            | "ends9"
+            | "inverse"
             | "dense"
             | "sparse"
             | "cv_none"

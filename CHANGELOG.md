@@ -113,6 +113,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 更改主题等偏好设置时，窗口可复用目录和排除列表。重复保存时复用上次编码的配置，仍会核对磁盘文件。编辑已保存搜索或自定义合集时，只保留受影响的条目用于回滚。
   **繁** 變更佈景主題等偏好設定時，視窗可沿用資料夾和排除清單。重複儲存時沿用上次編碼的設定，仍會核對磁碟檔案。編輯已儲存的搜尋或自訂合集時，僅保留受影響的項目以便復原。
 
+- **Smart collection counts / 智能合集统计 / 智慧型合集統計**
+  **EN** While the name index catches up, Lumen samples names across large libraries. This can speed up count refreshes when the first or last batch uses a different naming pattern from most files.
+  **简** 名称索引尚未就绪时，Lumen 会在大型文件库中分段抽取文件名。若首尾批次与大多数文件的命名方式不同，合集统计刷新可能更快。
+  **繁** 名稱索引尚未就緒時，Lumen 會在大型檔案庫中分段抽取檔名。若首尾批次與大多數檔案的命名方式不同，合集統計資料可能會更快更新。
+
 - **Smart collections during indexing / 索引更新中的智能合集 / 索引更新中的智慧型合集**
   **EN** While the short CJK name index catches up, refreshing built-in collection counts can be faster in large libraries with mostly ASCII file names. Names in other scripts still get the full set of matching rules.
   **简** 中日韩短词索引尚未就绪时，如果大型文件库里的文件名大多只含 ASCII 字符，内置合集的统计刷新可能更快。其他文件名仍按全部规则匹配。
