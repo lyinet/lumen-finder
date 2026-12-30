@@ -74,6 +74,7 @@ async function loadUI(dir, quick) {
              snapshot = { status: { files: 0, content_files: 0 } }
            }`
         : `export { api, T, state, runSearch, renderRows as draw, bindRows }
+           export function onNavigate(fn) { go = fn }
            export const notices = []
            toast = text => notices.push(text)
            export function seed(rows) {
@@ -467,8 +468,34 @@ async function fixture(dir, quick) {
     assert.deepEqual(ui.notices, [ui.T.offline_action, ui.T.offline_action, ui.T.offline_preview, ui.T.offline_preview])
     assert.equal(calls, 5)
   }
+  // Run last. Stop at go() to exclude rendering the destination view.
+  function sidebar() {
+    seed(files.slice(0, 80))
+    const views = ['search', 'recent', 'collections', 'timeline', 'insights', 'dupes', 'forgotten', 'large', 'settings']
+    let navigations = 0, prevented = 0, destination
+    ui.onNavigate(view => { navigations++; destination = view })
+    const keys = views.map((_, i) => ({
+      key: String(i + 1), metaKey: true, target: input, preventDefault() { prevented++ },
+    }))
+    for (const [i, event] of keys.entries()) {
+      keydown(event)
+      assert.deepEqual([navigations, prevented, destination], [i + 1, i + 1, views[i]])
+    }
+    for (const flags of [{ key: '0' }, { key: '10' }, { metaKey: false }, { isComposing: true }, { defaultPrevented: true }]) {
+      keydown({ ...keys[0], ...flags })
+    }
+    ids.get('stage').hidden = false
+    keydown(keys[0])
+    ids.get('stage').hidden = true
+    assert.deepEqual([navigations, prevented], [9, 9])
+    navigations = prevented = 0
+    return {
+      doc, input, press: i => keydown(keys[i]),
+      check(count) { assert.deepEqual([navigations, prevented, destination], [count, count, 'settings']) },
+    }
+  }
   return {
-    doc, input, seed, press, ctrl, caret, edge, focused, fieldJump, checkFocusReads, draw, progress, checkEmpty, checkJumps, recent: ui.recent,
+    doc, input, seed, press, ctrl, caret, edge, focused, fieldJump, checkFocusReads, draw, progress, checkEmpty, checkJumps, recent: ui.recent, sidebar,
     space, command, prepareCommands, rowCommand, checkRowCommands,
     checkCommandReads, checkCommands, pendingPage, get calls() { return calls },
   }
@@ -606,3 +633,9 @@ for (const { fixtures, quick, prefix } of windows) {
   console.log(prefix + 'key/metaKey/shiftKey reads / 按键属性读取 / 按鍵屬性讀取',
     fixtures.map(f => f.checkCommandReads()).join(' → '))
 }
+const sidebar = main.fixtures.map(f => f.sidebar())
+const shortcuts = 9 * 1024
+measure(main.prefix + '⌘1–9 / 切换页面 / 切換頁面', sidebar, shortcuts, (f, i) => f.press(i % 9))
+for (const f of sidebar) f.check(shortcuts * (warmups + batches))
+measure(main.prefix + '⌘9 / 重复切页 / 重複切頁', sidebar, shortcuts, f => f.press(8))
+for (const f of sidebar) f.check(2 * shortcuts * (warmups + batches))

@@ -353,6 +353,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** The main window now maps ⌘1–9 to sidebar views once at startup, skipping the separators in the same order as the displayed shortcuts.
+  **简** 主窗口现在只在启动时为侧栏页面分配一次 ⌘1–9 快捷键。编号仍跳过分隔线，与侧栏显示顺序一致。
+  **繁** 主視窗現在只在啟動時為側邊欄頁面分配一次 ⌘1–9 快速鍵。編號仍跳過分隔線，與側邊欄顯示順序一致。
+
   **EN** When the selected search result has focus in the main window, Enter, Command+Enter and Space now use that result directly to open it, reveal it in Finder or preview it. Buttons within the row keep their own keyboard controls.
   **简** 在主窗口中，焦点位于选中的搜索结果行时，按回车、⌘回车或空格会直接使用该结果打开文件、在访达中显示或预览。行内按钮保留各自的按键操作。
   **繁** 在主視窗中，焦點位於選取的搜尋結果列時，按 Enter、⌘Enter 或空白鍵會直接使用該結果開啟檔案、在 Finder 中顯示或預覽。列內按鈕保留各自的按鍵操作。

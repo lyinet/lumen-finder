@@ -97,6 +97,9 @@ const NAV = [
   'sep',
   ['settings', ICON.settings, () => T.nav_settings],
 ]
+// Match renderNav's numbering once. Labels still resolve at render time.
+const NAV_SHORTCUTS = NAV.filter(item => item !== 'sep')
+
 function renderNav() {
   const nav = $('#nav'); nav.innerHTML = '<div class="nav-pill"></div>'
   nav.setAttribute('aria-label', T.aria_nav)
@@ -1447,7 +1450,7 @@ addEventListener('keydown', e => {
   if (key === 'Escape' && $('#menu')) return closeMenu()
   if (!stageOverlay.hidden) return
   const metaKey = e.metaKey
-  if (metaKey && /^[1-9]$/.test(key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(key) - 1][0]); return }
+  if (metaKey && /^[1-9]$/.test(key)) { e.preventDefault(); go(NAV_SHORTCUTS[Number(key) - 1][0]); return }
   if (metaKey && key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search') return
   const q = searchSelection?.input ?? document.getElementById('q')
