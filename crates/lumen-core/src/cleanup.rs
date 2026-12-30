@@ -65,6 +65,7 @@ pub struct DuplicateReview {
     groups: Vec<Option<Group>>,
 }
 
+#[derive(Default)]
 struct Group {
     size: u64,
     digest: String,
@@ -95,49 +96,67 @@ impl DuplicateReview {
     pub fn replace(&mut self, groups: &[DuplicateGroup]) -> u64 {
         let mut count = 0;
         let mut stamped = 0;
-        self.groups = groups
-            .iter()
-            .map(|g| {
-                count += g.files.len();
-                let size = u64::try_from(g.size).unwrap_or(0);
-                let files = g
-                    .files
-                    .iter()
-                    .map(|f| {
-                        let snapshot = if f.offline {
-                            Err(Reason::Offline)
-                        } else if f.cloud {
-                            Err(Reason::Unavailable)
-                        } else if f.size != g.size || size == 0 {
-                            Err(Reason::Changed)
-                        } else {
-                            stamp(Path::new(&f.path), size)
-                        };
-                        stamped += usize::from(snapshot.is_ok());
-                        Member {
-                            path: f.path.clone(),
-                            snapshot,
-                        }
-                    })
-                    .collect();
-                Some(Group {
-                    size,
-                    digest: g.digest.clone(),
-                    files,
-                })
-            })
-            .collect();
-        if stamped != 0 {
-            self.reject_aliases(count, stamped);
+        let mut check_paths = false;
+        // Reuse storage across rescans, but always take new snapshots.
+        // Detach it first so a partial refresh cannot serve the old revision.
+        let mut next = std::mem::take(&mut self.groups);
+        next.reserve_exact(groups.len().saturating_sub(next.len()));
+        next.resize_with(groups.len(), || None);
+        for (slot, g) in next.iter_mut().zip(groups) {
+            count += g.files.len();
+            let group = slot.get_or_insert_with(Group::default);
+            group.size = u64::try_from(g.size).unwrap_or(0);
+            group.digest.clone_from(&g.digest);
+            if group.files.len() != g.files.len() {
+                group.files = Vec::with_capacity(g.files.len());
+            }
+            for (i, f) in g.files.iter().enumerate() {
+                let snapshot = if f.offline {
+                    Err(Reason::Offline)
+                } else if f.cloud {
+                    Err(Reason::Unavailable)
+                } else if f.size != g.size || group.size == 0 {
+                    Err(Reason::Changed)
+                } else {
+                    stamp(Path::new(&f.path), group.size)
+                };
+                stamped += usize::from(snapshot.is_ok());
+                if let Some(member) = group.files.get_mut(i) {
+                    // All previously accepted paths were distinct under Path
+                    // equality. Any new, changed or rejected row needs a full
+                    // path check, even when its new snapshot failed.
+                    check_paths |= member.snapshot.is_err();
+                    if member.path != f.path {
+                        member.path.clone_from(&f.path);
+                        check_paths = true;
+                    }
+                    member.snapshot = snapshot;
+                } else {
+                    check_paths = true;
+                    group.files.push(Member {
+                        path: f.path.clone(),
+                        snapshot,
+                    });
+                }
+            }
         }
+        if stamped != 0 {
+            Self::reject_aliases(&mut next, count, stamped, check_paths);
+        }
+        self.groups = next;
         self.revision += 1;
         self.revision
     }
 
-    fn reject_aliases(&mut self, count: usize, stamped: usize) {
+    fn reject_aliases(
+        groups: &mut [Option<Group>],
+        count: usize,
+        stamped: usize,
+        check_paths: bool,
+    ) {
         // A single pair needs no tables. Even a failed snapshot still
         // reserves its path so another choice cannot move that keeper.
-        if let [Some(group)] = self.groups.as_mut_slice() {
+        if let [Some(group)] = groups {
             if let [a, b] = group.files.as_mut_slice() {
                 if Path::new(&a.path) == Path::new(&b.path)
                     || matches!((&a.snapshot, &b.snapshot), (Ok(x), Ok(y)) if x.id == y.id)
@@ -149,10 +168,11 @@ impl DuplicateReview {
             }
         }
 
-        let mut paths = HashMap::with_capacity(count);
+        // Identical names can now refer to different files or new hard links.
+        let mut paths = check_paths.then(|| HashMap::with_capacity(count));
         let mut identities = HashMap::with_capacity(stamped);
         let mut aliases = None;
-        let files = self.groups.iter().flatten().flat_map(|g| &g.files);
+        let files = groups.iter().flatten().flat_map(|g| &g.files);
         for (index, file) in files.enumerate() {
             // Each insertion returns the previous occurrence. Flag both ends
             // of every match, keeping all identities intact until the end.
@@ -163,13 +183,15 @@ impl DuplicateReview {
                     flags[index] = true;
                 }
             };
-            record(paths.insert(Path::new(&file.path), index));
+            if let Some(paths) = &mut paths {
+                record(paths.insert(Path::new(&file.path), index));
+            }
             if let Ok(s) = &file.snapshot {
                 record(identities.insert(&s.id, index));
             }
         }
         if let Some(flags) = aliases {
-            let files = self.groups.iter_mut().flatten().flat_map(|g| &mut g.files);
+            let files = groups.iter_mut().flatten().flat_map(|g| &mut g.files);
             for (file, alias) in files.zip(flags) {
                 if alias {
                     file.reject_alias();

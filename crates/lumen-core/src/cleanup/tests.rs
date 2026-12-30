@@ -549,6 +549,100 @@ fn an_all_offline_preview_invalidates_the_previous_live_revision() {
     rejected(&mut review, offline, 1, None, Reason::Stale);
 }
 
+#[test]
+fn refreshing_a_partial_review_replaces_paths_sizes_digests_and_group_lengths() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let old = copies(&dir.path().join("old"), 2, b"old");
+    let mut offline = old.clone();
+    offline.files[0].offline = true;
+    let first = review.replace(&[offline, old.clone(), old]);
+    rejected(&mut review, first, 0, Some(0), Reason::Offline);
+
+    // Refill a consumed slot, overwrite an alias with a new pair, grow a group.
+    let mut groups = [
+        copies(&dir.path().join("a"), 2, b"first"),
+        copies(&dir.path().join("b"), 2, b"second"),
+        copies(&dir.path().join("c"), 3, b"third"),
+    ];
+    let second = review.replace(&groups);
+    rejected(&mut review, first, 0, None, Reason::Stale);
+    let choices = [1, 0].map(|group| DuplicateChoice { group, keep: 1 });
+    let results = review.cleanup(second, &choices, move_aside);
+    for (result, index) in results.iter().zip([1, 0]) {
+        assert_eq!(result.group, index);
+        assert_eq!(result.moved, [0]);
+        assert!(result.issue.is_none());
+        assert!(!Path::new(&groups[index].files[0].path).exists());
+        assert!(Path::new(&groups[index].files[1].path).is_file());
+    }
+
+    groups[2].files.remove(0);
+    let third = review.replace(&groups);
+    let last = [DuplicateChoice { group: 2, keep: 0 }];
+    let result = review.cleanup(third, &last, move_aside).pop().unwrap();
+    assert_eq!(result.moved, [1]);
+    assert!(result.issue.is_none());
+    assert!(Path::new(&groups[2].files[0].path).is_file());
+    assert!(!Path::new(&groups[2].files[1].path).exists());
+    let empty = review.replace(&[]);
+    rejected(&mut review, empty, 0, None, Reason::Stale);
+}
+
+#[test]
+fn a_rescan_checks_changed_and_previously_rejected_paths_across_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let mut groups = [
+        copies(&dir.path().join("a"), 2, b"same"),
+        copies(&dir.path().join("b"), 2, b"same"),
+    ];
+    review.replace(&groups);
+    let parent = Path::new(&groups[0].files[0].path).parent().unwrap();
+    groups[1].files[1].path = format!("{}//./file-0", parent.display());
+    groups[1].files[1].offline = true;
+
+    // A failed row has no identity. Its normalized path still protects the
+    // live copy, both when the path first changes and on an identical rescan.
+    for repeat in [false, true] {
+        if repeat {
+            review.replace(&groups);
+        }
+        let rev = review.replace(&groups);
+        rejected(&mut review, rev, 0, Some(0), Reason::Alias);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn identical_preview_paths_recheck_new_hard_links_and_restored_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut review = DuplicateReview::default();
+    let groups = [
+        copies(&dir.path().join("a"), 2, b"same"),
+        copies(&dir.path().join("b"), 2, b"same"),
+    ];
+    let files = &groups[0].files;
+    let first = review.replace(&groups);
+    move_aside(&files[1].path).unwrap();
+    fs::hard_link(&files[0].path, &files[1].path).unwrap();
+    let linked = review.replace(&groups);
+    rejected(&mut review, first, 0, None, Reason::Stale);
+    rejected(&mut review, linked, 0, Some(0), Reason::Alias);
+
+    review.replace(&groups);
+    fs::remove_file(&files[1].path).unwrap();
+    fs::rename(format!("{}.trashed", files[1].path), &files[1].path).unwrap();
+    let restored = review.replace(&groups);
+    let result = review
+        .cleanup(restored, &[choice(0)], move_aside)
+        .pop()
+        .unwrap();
+    assert!(result.issue.is_none());
+    assert_eq!(result.moved, [1]);
+    rejected(&mut review, restored, 0, None, Reason::Stale);
+}
+
 #[cfg(unix)]
 #[test]
 fn repeated_paths_do_not_hide_overlapping_hard_links() {
@@ -639,12 +733,13 @@ fn duplicate_preview_latency() {
         .map(|i| copies(&dir.path().join(i.to_string()), 2, b"preview"))
         .collect();
     let mut review = DuplicateReview::default();
-    let mut measure = |label: &str, fixtures: &[DuplicateGroup]| {
+    let mut measure = |label: &str, fixtures: &[DuplicateGroup], next: &[DuplicateGroup]| {
         review.replace(fixtures);
         let mut samples = [std::time::Duration::ZERO; 9];
         for sample in &mut samples {
             let start = Instant::now();
-            for _ in 0..8 {
+            for _ in 0..4 {
+                std::hint::black_box(review.replace(next));
                 std::hint::black_box(review.replace(fixtures));
             }
             *sample = start.elapsed() / 8;
@@ -652,16 +747,19 @@ fn duplicate_preview_latency() {
         samples.sort_unstable();
         eprintln!("{label} replace P50={:?}", samples[4]);
     };
-    measure("1 × 2", &groups[..1]);
-    measure("40 × 2", &groups);
+    measure("1 × 2", &groups[..1], &groups[..1]);
+    measure("40 × 2", &groups, &groups);
+    let mut alternate = groups.clone();
+    alternate.reverse();
+    measure("40 × 2 (reordered / 重排 / 重排)", &alternate, &groups);
     let alias = groups[0].files[0].path.clone();
     let original = std::mem::replace(&mut groups[39].files[1].path, alias);
-    measure("40 × 2 (alias / 别名 / 別名)", &groups);
+    measure("40 × 2 (alias / 别名 / 別名)", &groups, &groups);
     groups[39].files[1].path = original;
     for file in groups.iter_mut().flat_map(|g| &mut g.files) {
         file.offline = true;
     }
-    measure("40 × 2 (offline / 离线 / 離線)", &groups);
+    measure("40 × 2 (offline / 离线 / 離線)", &groups, &groups);
 }
 
 // Isolate batch handling from file I/O. Each timed call consumes a fresh
