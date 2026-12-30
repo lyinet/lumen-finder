@@ -161,6 +161,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 連續讀取 Excel 儲存格內相鄰的文字片段，加快內嵌文字擷取。格式變化不會拆開單字，儲存格之間的共用字串參照仍會略過。
 
 - **Preview highlighting / 预览高亮 / 預覽醒目標示**
+  **EN** For searches such as “合同” and “📄”, both windows can highlight matches directly in the original text when combining accents follow basic Latin letters. The browser preview also reuses the original positions when selecting snippets.
+  **简** 搜索“合同”“📄”等内容时，若组合重音跟在基本拉丁字母后，主窗口和快捷面板可直接在原文中高亮匹配项。浏览器预览截取正文片段时也会直接使用原文位置。
+  **繁** 搜尋「合同」「📄」等內容時，若組合重音跟在基本拉丁字母後，主視窗和快速搜尋面板可直接在原文中醒目標示符合項目。瀏覽器預覽擷取內文片段時也會直接使用原文位置。
+
   **EN** Searches such as “打ち合わせ”, “レポート” and “회의록” now skip case conversion when highlighting results in either window. The browser preview also skips this step when finding text snippets. Highlights and snippets keep the original spelling.
   **简** 对于“打ち合わせ”“レポート”“회의록”等查询，主窗口和快捷面板在高亮结果时都可跳过大小写转换。浏览器预览在查找正文片段时也会跳过这一步。高亮和片段均保留原文。
   **繁** 對於「打ち合わせ」「レポート」「회의록」等查詢，主視窗和快速搜尋面板在醒目標示結果時都可略過大小寫轉換。瀏覽器預覽在尋找內文片段時也會略過這一步。醒目標示和片段均保留原文。

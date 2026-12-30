@@ -56,6 +56,24 @@ const contract = highlighterForQuery('合同')
 assert.equal(contract('ßÆ 📁 合\u0301同\u0300 <合同>'), 'ßÆ 📁 <mark>合\u0301同\u0300</mark> &lt;<mark>合同</mark>&gt;')
 assert.equal(contract('合\udca1同/合同\udca1 <&>'), '合\udca1同/<mark>合同\udca1</mark> &lt;&amp;&gt;')
 assert.equal(contract('Straße & 合同'), 'Straße &amp; <mark>合同</mark>')
+// A leading mark or a run after an ASCII letter need not move literal
+// hits. A later mark can still join a word or extend its last character.
+assert.equal(contract('\u0300\u036f合同 & Cafe\u0301\u0323<合同>'),
+  '\u0300\u036f<mark>合同</mark> &amp; Cafe\u0301\u0323&lt;<mark>合同</mark>&gt;')
+assert.equal(contract('E\u0301 合\u0300\u036f同\u0301合同'), 'E\u0301 <mark>合\u0300\u036f同\u0301合同</mark>')
+assert.equal(highlighterForQuery('報價 📄')('Re\u0301sume\u0301 📄報價 & 📄'),
+  'Re\u0301sume\u0301 <mark>📄報價</mark> &amp; <mark>📄</mark>')
+assert.equal(highlight('A\u0300Z\u0301a\u0302z\u036f📄\udca1', '📄'), 'A\u0300Z\u0301a\u0302z\u036f<mark>📄\udca1</mark>')
+assert.equal(highlight('Cafe\u0301 2\u03010-12\u036f', '20-12'), 'Cafe\u0301 <mark>2\u03010-12\u036f</mark>')
+assert.equal(highlight('Z\u0301 20-\u036f12', '20-12'), 'Z\u0301 <mark>20-\u036f12</mark>')
+assert.equal(highlight('Cafe\u0301 .\u0300_\u036f 會議', ['._', '會議', '📄']),
+  'Cafe\u0301 <mark>.\u0300_\u036f</mark> <mark>會議</mark>')
+assert.equal(highlight('Cafe\u0301 📄\u0300!', '📄'), 'Cafe\u0301 <mark>📄\u0300</mark>!')
+assert.equal(textSnippet('z\u0300前12 \u0300月後', '12 月', 0, 0), '…12 \u0300月…')
+assert.equal(textSnippet('A\u0300\u036f📄合同後', ['合同', '📄'], 1, 1), 'A\u0300\u036f📄合…')
+assert.equal(textSnippet('Cafe\u0301 打ち合わせ & 회의록', ['회의록', '打ち合わせ'], 0, 0), '…打ち合わせ…')
+assert.equal(textSnippet('Cafe\u0301 合\u0300同\u036f後', '合同', 0, 0), '…合\u0300同\u036f…')
+assert.equal(textSnippet('Cafe\u0301 會議', '合同'), undefined)
 // Literal terms can span dropped marks. Keep the original spelling and
 // escape gaps even when a match ends on a supplementary character.
 assert.equal(contract('合\u02ff同 合\u0370同 合\u0300\u036f同\u0301\u0300'),

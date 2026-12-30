@@ -185,8 +185,11 @@ function foldedWords(terms) {
 // Folding never changes or produces these characters. List shared kana marks
 // explicitly: Script_Extensions=Katakana includes dropped U+0305 and U+0323.
 const literalTerm = /^[0-9._ \p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3099-\u309c・ー\uff65\uff70\uff9e\uff9f\u{1f300}-\u{1faff}\u200d\ufe0f-]+$/u
+// Literal terms contain no ASCII letters. A run of dropped marks at the
+// start or after such a letter can neither split a hit nor extend its end.
+const marksMayAffectLiteral = /[^A-Za-z\u0300-\u036f][\u0300-\u036f]/
 function literalMap(s) {
-  if (/[\u0300-\u036f]/.test(s) || hasLoneSurrogate(s)) return literalWithOffsets(s)
+  if (marksMayAffectLiteral.test(s) || hasLoneSurrogate(s)) return literalWithOffsets(s)
   return { text: s }
 }
 function literalWithOffsets(s) {
