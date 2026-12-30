@@ -6,7 +6,8 @@
 //! `--exact startup_to_search` for the original warm run. On Linux,
 //! `--exact cold_startup_with_scattered_schema` also exercises schema
 //! pages allocated after the index has grown. Use `--exact startup_with_cached_header`
-//! for a warm first 128 KiB only, or `--exact startup_with_cached_probes`
+//! for a warm first 128 KiB only, `--exact startup_with_cached_prefix`
+//! for the first 256 KiB, or `--exact startup_with_cached_probes`
 //! for warm sample offsets with cold gaps. `--exact startup_with_cached_windows`
 //! warms the first 512 KiB of each MiB. `--exact startup_with_cached_halves`
 //! warms the first 128 KiB of each 256 KiB hint window.
@@ -147,7 +148,16 @@ fn cold_startup_with_scattered_schema() {
 #[ignore]
 fn startup_with_cached_header() {
     samples("cached-header", false, |path| {
-        prepare_pages(path, Layout::Header)
+        prepare_pages(path, Layout::Prefix(128 * 1024))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn startup_with_cached_prefix() {
+    samples("cached-prefix", false, |path| {
+        prepare_pages(path, Layout::Prefix(256 * 1024))
     });
 }
 
@@ -181,7 +191,7 @@ fn startup_with_cached_halves() {
 #[cfg(target_os = "linux")]
 enum Layout {
     Cold,
-    Header,
+    Prefix(usize),
     Probes,
     Windows(usize),
 }
@@ -211,7 +221,7 @@ fn prepare_pages(path: &Path, layout: Layout) {
         for start in (0..len).step_by(BLOCK) {
             let warm = match layout {
                 Layout::Cold => false,
-                Layout::Header => start == 0,
+                Layout::Prefix(bytes) => start < bytes,
                 Layout::Probes => start == 0 || start % (1024 * 1024) == 256 * 1024,
                 Layout::Windows(window) => start % (2 * window) < window,
             };

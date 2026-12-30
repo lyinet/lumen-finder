@@ -1368,22 +1368,29 @@ fn prefetch_for_check(conn: &mut Connection, open_time: Duration) -> Result<()> 
                 (file.read)(offset, buf).then(|| start.elapsed())
             },
         )?;
-        let hinted = (file.map)(end, PrefetchOp::Hint(&resident));
-        Some((end, hinted))
+        let refresh = should_refresh_prefetch(end, &resident);
+        // Only trim hints when the sweep will take a fresh snapshot.
+        let cached = if refresh {
+            &resident
+        } else {
+            &[false; PREFETCH_BLOCKS]
+        };
+        let hinted = (file.map)(end, PrefetchOp::Hint(cached));
+        Some((end, hinted && refresh))
     });
 
     // No borrowed VFS file or temporary mapping survives a SQLite statement.
     conn.pragma_update(None, "cache_size", -BULK_READ_CACHE_KIB)?;
-    if let Some((end, hinted)) = plan {
+    if let Some((end, refresh)) = plan {
         let _ = with_prefetch_file(conn, |file| {
             // Reacquire main and abandon the optional sweep if it shrank.
             if file.len < end as i64 {
                 return None;
             }
             let mut resident = [false; PREFETCH_BLOCKS];
-            // Only larger files justify another snapshot after the hints.
-            // On failure, keep the full sequential sweep.
-            if hinted && end >= PREFETCH_REFRESH_MIN {
+            // Never skip reads based on the pre-hint snapshot. A failed
+            // refresh leaves every block eligible for the sweep.
+            if refresh {
                 (file.map)(end, PrefetchOp::Residency(&mut resident));
             }
             sweep_cold_pages(end, &resident, file.read);
@@ -1398,6 +1405,13 @@ const PREFETCH_LIMIT: usize = 32 * 1024 * 1024;
 const PREFETCH_BLOCKS: usize = PREFETCH_LIMIT / PREFETCH_BLOCK;
 const PREFETCH_PADDING: usize = 4096;
 const PREFETCH_REFRESH_MIN: usize = 4 * 1024 * 1024;
+
+fn should_refresh_prefetch(end: usize, resident: &[bool; PREFETCH_BLOCKS]) -> bool {
+    // On small files the header alone rarely saves enough work to pay
+    // for another mapping. Require at least two complete cached blocks.
+    let covered = (end - PREFETCH_PADDING) / PREFETCH_BLOCK;
+    end >= PREFETCH_REFRESH_MIN || resident[..covered].iter().filter(|&&warm| warm).count() >= 2
+}
 
 enum PrefetchOp<'a> {
     Hint(&'a [bool; PREFETCH_BLOCKS]),
@@ -1577,7 +1591,7 @@ fn hint_cold_pages(
     let len = end - PREFETCH_PADDING;
     (0..len).step_by(CHUNK).all(|pos| {
         let size = CHUNK.min(len - pos);
-        if end < PREFETCH_REFRESH_MIN || size < CHUNK {
+        if size < CHUNK {
             return hint(pos, size);
         }
         let block = pos / PREFETCH_BLOCK;
@@ -3466,6 +3480,25 @@ mod startup_tests {
         assert_eq!(reads, 2);
     }
 
+    #[test]
+    fn small_prefetch_refresh_needs_two_complete_cached_blocks() {
+        let mut resident = [false; PREFETCH_BLOCKS];
+        let end = 4 * PREFETCH_BLOCK + PREFETCH_PADDING;
+        assert!(!should_refresh_prefetch(end, &resident));
+        assert!(should_refresh_prefetch(PREFETCH_REFRESH_MIN, &resident));
+        resident[0] = true;
+        assert!(!should_refresh_prefetch(
+            PREFETCH_REFRESH_MIN - 4096,
+            &resident
+        ));
+        resident[3] = true;
+        assert!(!should_refresh_prefetch(end - 1, &resident));
+        assert!(should_refresh_prefetch(end, &resident));
+        resident[0] = false;
+        resident[2] = true;
+        assert!(should_refresh_prefetch(end, &resident));
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn hints_trim_cached_halves_only_in_complete_windows_before_a_fresh_snapshot() {
@@ -3485,19 +3518,15 @@ mod startup_tests {
             }));
             let len = end - PREFETCH_PADDING;
             let tail = len / chunk * chunk;
-            if end < PREFETCH_REFRESH_MIN {
-                assert_eq!(calls.len(), 16);
-                assert_eq!(calls[0], (0, chunk));
-            } else {
-                assert_eq!(
-                    calls,
-                    [
-                        (chunk, PREFETCH_BLOCK),
-                        (5 * PREFETCH_BLOCK, PREFETCH_BLOCK),
-                        (tail, len - tail)
-                    ]
-                );
-            }
+            assert!(should_refresh_prefetch(end, &resident));
+            assert_eq!(
+                calls,
+                [
+                    (chunk, PREFETCH_BLOCK),
+                    (5 * PREFETCH_BLOCK, PREFETCH_BLOCK),
+                    (tail, len - tail)
+                ]
+            );
         }
     }
 

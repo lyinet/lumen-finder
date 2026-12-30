@@ -67,9 +67,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** On macOS and Linux, cold startup can now request index pages before SQLite loads the schema. This can shorten waits when table definitions are scattered across the file.
   **简** 在 macOS 和 Linux 上，冷启动时可在 SQLite 加载表结构前发出索引预读提示。表定义分散在文件各处时，这有助于缩短等待时间。
   **繁** 在 macOS 和 Linux 上，冷啟動時可在 SQLite 載入資料表結構前發出索引預讀提示。資料表定義分散在檔案各處時，這有助於縮短等待時間。
-  **EN** On macOS and Linux, Lumen can skip either or both cached 128 KiB halves of a full 256 KiB read-ahead request for indexes of at least 4 MiB. SQLite still checks the entire index.
-  **简** 在 macOS 和 Linux 上，若索引至少为 4 MiB，Lumen 会在每个完整的 256 KiB 预读区域内跳过已完全缓存的 128 KiB 块。SQLite 仍会检查整个索引。
-  **繁** 在 macOS 和 Linux 上，若索引至少為 4 MiB，Lumen 會在每個完整的 256 KiB 預讀區域內略過已完全快取的 128 KiB 區塊。SQLite 仍會檢查整個索引。
+  **EN** On macOS and Linux, Lumen can now skip cached data during read-ahead for indexes smaller than 4 MiB when at least two full 128 KiB blocks are already in memory. SQLite still checks the entire index.
+  **简** 在 macOS 和 Linux 上，若小于 4 MiB 的索引已有至少两个完整的 128 KiB 块驻留内存，Lumen 预读时也能跳过已缓存的数据。SQLite 仍会检查整个索引。
+  **繁** 在 macOS 和 Linux 上，若小於 4 MiB 的索引已有至少兩個完整的 128 KiB 區塊駐留記憶體，Lumen 預讀時也能略過已快取的資料。SQLite 仍會檢查整個索引。
 
 - **Settings sync / 设置同步 / 設定同步**
   **EN** The main window reuses unchanged settings during status updates. The quick panel still requests only the settings it uses. Startup and saved search or collection replies now share a snapshot, so large lists can be sent without copying each entry. Edits made while a reply is in progress leave that reply unchanged.
