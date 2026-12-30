@@ -8,6 +8,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Arc;
 
 const PAGES: usize = 16;
 // Keep more IDs in one exact-key window than the LRU page count. The page
@@ -371,6 +372,9 @@ struct Page {
     offset: usize,
     window: OpenWindow,
     response: SearchResponse,
+    // Only non-ranking scroll pages can store their hits here instead
+    // of response.hits. The ranking owner always keeps contiguous rows.
+    shared: Vec<Arc<FileRecord>>,
     ranked: Ranking,
 }
 
@@ -441,7 +445,7 @@ impl SearchCache {
         now: i64,
     ) -> Option<SearchResponse> {
         self.check_revision(version);
-        let (i, response, hits) = self.pages.iter().enumerate().find_map(|(i, page)| {
+        let (i, page, start, count) = self.pages.iter().enumerate().find_map(|(i, page)| {
             if page.key != *key || !(page.window.since..page.window.until).contains(&now) {
                 return None;
             }
@@ -455,12 +459,12 @@ impl SearchCache {
                 offset.checked_sub(page.offset)?
             };
             let end = start.checked_add(count)?;
-            Some((i, response, response.hits.get(start..end)?))
+            (end <= page.len()).then_some((i, page, start, count))
         })?;
         let result = SearchResponse {
-            hits: hits.to_vec(),
-            total: response.total,
-            kind_counts: response.kind_counts.clone(),
+            hits: page.copy_hits(start, count),
+            total: page.response.total,
+            kind_counts: page.response.kind_counts.clone(),
             took_us: 0,
         };
         // The most recently used page is already in place.
@@ -520,7 +524,7 @@ impl SearchCache {
                     let recent = &self.pages[0];
                     let previous = if i != 0
                         && offset == 0
-                        && loaded.is_empty()
+                        && loaded.is_none()
                         && recent.offset == 0
                         && recent.window == page.window
                         && recent.key.covers(key)
@@ -544,16 +548,20 @@ impl SearchCache {
 
     // The ranking stays on its original page. A later page can cover more
     // of the next request, even after a shorter page moves to the LRU front.
-    fn longest_prefix(&self, key: &Key, offset: usize, window: OpenWindow) -> &[FileRecord] {
+    fn longest_prefix(
+        &self,
+        key: &Key,
+        offset: usize,
+        window: OpenWindow,
+    ) -> Option<(&Page, usize)> {
         self.pages
             .iter()
             .filter_map(|page| {
                 let first = offset.checked_sub(page.offset)?;
-                let hits = page.response.hits.get(first..)?;
-                (page.window == window && page.key == *key).then_some(hits)
+                (first < page.len() && page.window == window && page.key == *key)
+                    .then_some((page, first))
             })
-            .max_by_key(|hits| hits.len())
-            .unwrap_or_default()
+            .max_by_key(|(page, first)| page.len() - first)
     }
 
     fn select_exact(
@@ -565,16 +573,14 @@ impl SearchCache {
         // Only the owner can start at zero for this key. Expanding the
         // quick panel therefore needs no additional page lookup.
         let loaded = if offset == 0 {
-            &owner.response.hits[..]
+            Some((owner, 0))
         } else {
             self.longest_prefix(&owner.key, offset, owner.window)
         };
-        let n = loaded.len().min(ids.len());
-        let mut prefix = Vec::new();
-        if n > 0 {
-            prefix.reserve(ids.len());
-            prefix.extend_from_slice(&loaded[..n]);
-        }
+        let prefix = loaded
+            .map(|(page, first)| page.copy_hits(first, ids.len()))
+            .unwrap_or_default();
+        let n = prefix.len();
         Selection {
             prefix,
             missing: ids.skip(n).collect(),
@@ -625,7 +631,28 @@ impl SearchCache {
                 ranked = old.ranked;
             }
         }
-        let response = if bytes > MAX_ROW_BYTES {
+        // Reuse immutable records across overlapping scroll pages, charging
+        // each page for all its records, pointers and Arc reference counts.
+        // Fall back to the original layout if sharing would trim a ranking
+        // or put the page over budget.
+        let overhead = response.hits.len() * 3 * size_of::<usize>();
+        let mut shared = Vec::new();
+        if offset != 0 && matches!(ranked, Ranking::None) && bytes + overhead <= MAX_ROW_BYTES {
+            if let Some((prev, first)) = self.longest_prefix(&key, offset, window) {
+                let old = prev.shared.get(first..).unwrap_or_default();
+                let n = old.len().min(response.hits.len());
+                if old[..n]
+                    .iter()
+                    .zip(&response.hits)
+                    .all(|(a, b)| a.id == b.id)
+                {
+                    shared.reserve_exact(response.hits.len());
+                    shared.extend_from_slice(&old[..n]);
+                    shared.extend(response.hits[n..].iter().cloned().map(Arc::new));
+                }
+            }
+        }
+        let response = if bytes > MAX_ROW_BYTES || !shared.is_empty() {
             SearchResponse {
                 hits: Vec::new(),
                 total: response.total,
@@ -644,19 +671,39 @@ impl SearchCache {
             offset,
             window,
             response,
+            shared,
             ranked,
         });
     }
 }
 
 impl Page {
+    fn len(&self) -> usize {
+        self.response.hits.len() + self.shared.len()
+    }
+
+    fn copy_hits(&self, start: usize, limit: usize) -> Vec<FileRecord> {
+        let count = limit.min(self.len() - start);
+        let mut hits = Vec::with_capacity(limit);
+        if self.shared.is_empty() {
+            hits.extend_from_slice(&self.response.hits[start..start + count]);
+        } else {
+            hits.extend(
+                self.shared[start..start + count]
+                    .iter()
+                    .map(|r| (**r).clone()),
+            );
+        }
+        hits
+    }
+
     fn refine(
         &self,
         rows: &[RankedRow],
         p: &Parsed,
         offset: usize,
         limit: usize,
-        loaded: &[FileRecord],
+        loaded: Option<(&Page, usize)>,
         previous: &[FileRecord],
     ) -> Selection {
         // Kind::from_i64 indexes ALL. Ignore unknown IDs for facets while
@@ -686,7 +733,13 @@ impl Page {
             }
             if total >= offset && total - offset < limit {
                 if let Some(hit) = loaded
-                    .get(total - offset)
+                    .and_then(|(page, first)| {
+                        let pos = first + (total - offset);
+                        page.response
+                            .hits
+                            .get(pos)
+                            .or_else(|| page.shared.get(pos).map(Arc::as_ref))
+                    })
                     .or_else(|| self.response.hits.get(i))
                     .or_else(|| previous.find(|hit| hit.id == row.id))
                 {
@@ -1463,6 +1516,45 @@ mod tests {
             panic!("expected the sorted IDs to fit");
         };
         assert_eq!(&*ids, &(1..=1024).rev().take(count).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn overlapping_scroll_pages_share_records_and_keep_independent_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = ranked_index_with_rows(dir.path(), 256);
+        let mut req = SearchRequest {
+            query: "report >=1".into(),
+            limit: MAIN_PAGE,
+            ..Default::default()
+        };
+        for offset in [0, 8, 16] {
+            req.offset = offset;
+            let (mut page, hit) = index.search_measured(&req, true).unwrap();
+            assert!(!hit);
+            assert_eq!(
+                page.hits,
+                index.search_measured(&req, false).unwrap().0.hits
+            );
+            page.hits[0].name.clear();
+        }
+        {
+            let cache = index.lock_search_cache();
+            let at = |offset| cache.pages.iter().find(|p| p.offset == offset).unwrap();
+            assert!(at(0).shared.is_empty());
+            for (a, b) in at(8).shared[8..].iter().zip(&at(16).shared) {
+                assert!(Arc::ptr_eq(a, b));
+            }
+            assert_eq!(at(16).shared.len(), MAIN_PAGE);
+        }
+        for offset in [16, 8, 0] {
+            req.offset = offset;
+            let (page, hit) = index.search_measured(&req, true).unwrap();
+            assert!(hit);
+            assert_eq!(
+                page.hits,
+                index.search_measured(&req, false).unwrap().0.hits
+            );
+        }
     }
 
     #[test]

@@ -483,6 +483,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 文件中偶爾出現疊加重音，或日文假名與濁音、半濁音符號分開儲存時，內文擷取更快。Lumen 可以只對短片段做正規化，再繼續成段複製後文。仍重複使用 UTF-8 讀取緩衝區，避免為每個 HTML 或 Office 標籤建立暫存字串，略過僅在線上的檔案，並保留每份文件 12 萬字元的上限。
 
 - **Reusing search results / 复用搜索结果 / 重用搜尋結果**
+  **EN** When you scroll through overlapping pages of the same search, Lumen can share cached file records across pages. Each page still checks whether its drives are available.
+  **简** 在同一次搜索中滚动时，重叠的结果页可以共享缓存中的文件记录。每次显示结果时仍会检查磁盘是否可用。
+  **繁** 在同一次搜尋中捲動時，重疊的結果頁可以共用快取中的檔案記錄。每次顯示結果時仍會檢查磁碟是否可用。
+
   **EN** When a search reuses a page or its ranking, Lumen checks each external drive once for that page. The next search checks again, even if the index has stayed the same. Narrowing a size or date range also takes less work to update the file type counts.
   **简** 搜索复用结果页或排名时，Lumen 对这一页中的每块外接盘只检查一次。即使索引没有变化，下次搜索也会重新检查。收窄大小或日期范围时，更新文件类型计数的开销也更低。
   **繁** 搜尋重用結果頁或排名時，Lumen 對這一頁中的每個外接磁碟只檢查一次。即使索引沒有變化，下次搜尋也會重新檢查。縮小大小或日期範圍時，更新檔案類型計數的負擔也更低。
