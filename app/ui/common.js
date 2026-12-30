@@ -150,8 +150,14 @@ function foldMap(s, partialQuery) {
   return { text, from }
 }
 function normalizedTerms(terms) {
-  return (Array.isArray(terms) ? terms : [terms]).map(t => String(t ?? '').replaceAll('"', '').normalize('NFC'))
-    .filter(t => t && !/^[<>＜＞]/.test(t))
+  const words = []
+  for (const raw of (Array.isArray(terms) ? terms : [terms])) {
+    let term = String(raw ?? '')
+    if (term.includes('"')) term = term.replaceAll('"', '')
+    term = term.normalize('NFC')
+    if (term && !/^[<>＜＞]/.test(term)) words.push(term)
+  }
+  return words
 }
 /** Terms shown in a result are the free-text part of the query. Name filters
  * keep their value because that value is visible in the filename. */
@@ -176,9 +182,9 @@ function foldedWords(terms) {
   return terms.map(t => foldMap(t).text).filter(Boolean)
 }
 
-// Digits, common filename separators, Han and these pictographs are
-// unchanged by fold(), and folding other characters cannot produce them.
-const literalTerm = /^[0-9._ \p{Script=Han}\u{1f300}-\u{1faff}\u200d\ufe0f-]+$/u
+// Folding never changes or produces these characters. List shared kana marks
+// explicitly: Script_Extensions=Katakana includes dropped U+0305 and U+0323.
+const literalTerm = /^[0-9._ \p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3099-\u309c・ー\uff65\uff70\uff9e\uff9f\u{1f300}-\u{1faff}\u200d\ufe0f-]+$/u
 function literalMap(s) {
   if (/[\u0300-\u036f]/.test(s) || hasLoneSurrogate(s)) return literalWithOffsets(s)
   return { text: s }
@@ -372,9 +378,9 @@ function combiningMarkAt(text, index) {
  * composed accent, CJK text or an emoji cannot be cut in the middle. */
 export function textSnippet(body, terms, before = 18, after = 36) {
   body = String(body ?? '')
-  const words = foldedWords(normalizedTerms(terms))
+  const { words, mapText } = prepareTerms(normalizedTerms(terms))
   if (!words.length) return undefined
-  const { text, from } = foldMap(body, words.some(hasLoneSurrogate))
+  const { text, from } = mapText(body)
   let match = null
   for (const needle of words) {
     const at = text.indexOf(needle)
