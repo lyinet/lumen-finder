@@ -62,6 +62,16 @@ fn write_escapes(
     base: usize,
     mut mask: u32,
 ) -> serde_json::Result<usize> {
+    // A full mask covers two complete blocks with no gaps to copy.
+    // Flush any pending prefix once, then walk the bytes in order.
+    if mask == u32::MAX {
+        let end = base + 2 * BLOCK_BYTES;
+        out.extend_from_slice(&bytes[start..base]);
+        for &byte in &bytes[base..end] {
+            write_escape(out, byte)?;
+        }
+        return Ok(end);
+    }
     while mask != 0 {
         let pos = base + mask.trailing_zeros() as usize;
         if pos != start {

@@ -184,6 +184,33 @@ fn quotes_and_backslashes_next_to_controls_match_serde() {
 }
 
 #[test]
+fn fully_escaped_blocks_preserve_prefix_gaps_and_tail() {
+    let controls: String = ('\0'..='\u{1f}').collect();
+    let run = format!("{controls}\"\\{controls}");
+    for offset in 0..2 * BLOCK_BYTES {
+        let prefix = format!("前🔎{}\\{}", "x".repeat(offset), "é".repeat(18));
+        for gap in 0..=2 * BLOCK_BYTES {
+            let mut middle = vec![b'"'; 2 * BLOCK_BYTES];
+            if gap < middle.len() {
+                middle[gap] = b'/';
+            }
+            let middle = std::str::from_utf8(&middle).unwrap();
+            let text = format!("{prefix}{run}{middle}{run}尾🔎\n");
+            let initial = b"subtitle: ";
+            let mut actual = initial.to_vec();
+            write_fragment(&mut actual, &text).unwrap();
+            let expected = serde_json::to_vec(&text).unwrap();
+            assert_eq!(&actual[..initial.len()], initial);
+            assert_eq!(
+                &actual[initial.len()..],
+                &expected[1..expected.len() - 1],
+                "{offset} {gap}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sparse_escapes_preserve_multibyte_text_on_both_sides() {
     // Shift two-, three- and four-byte characters through both cut points.
     // A fragment can begin in a buffer already containing part of a subtitle.
@@ -604,6 +631,16 @@ fn protocol_throughput() {
             "controls-json",
             "controls-alfred",
             "\0\u{1f}\u{b}\u{2}".repeat(64),
+        ),
+        (
+            "mixed-controls-json",
+            "mixed-controls-alfred",
+            format!("前🔎{}尾", "\0\"\n\\\u{1f}\t\r\u{b}".repeat(32)),
+        ),
+        (
+            "spaced-controls-json",
+            "spaced-controls-alfred",
+            "line\u{1b}[0m\0".repeat(32),
         ),
     ] {
         for f in &mut excerpts.hits {
