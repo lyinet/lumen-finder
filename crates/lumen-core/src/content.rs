@@ -1652,43 +1652,43 @@ fn copy_accents<'a>(out: &mut String, rest: &'a str, budget: usize) -> Option<(&
     if !base.is_ascii_alphabetic() {
         return None;
     }
-    let a = chars.next()?;
-    let b = chars.next()?;
-    if !SIMPLE_ACCENTS.contains(&a) || !SIMPLE_ACCENTS.contains(&b) {
-        return None;
-    }
 
-    let mut tail = chars.as_str();
-    let mut marks = [a, b, '\0'];
-    let marks = match chars.next() {
-        Some(c) if SIMPLE_ACCENTS.contains(&c) => {
-            tail = chars.as_str();
-            if !chars.next().is_none_or(plain_char) {
-                return None;
-            }
-            marks[2] = c;
-            &mut marks[..]
+    // Insert in canonical order, preserving ties. A fifth mark or an
+    // uncertain boundary must leave the whole sequence for full NFC.
+    let mut marks = [('\0', 0); 4];
+    let mut len = 0;
+    let tail = loop {
+        let tail = chars.as_str();
+        let mark = match chars.next() {
+            Some(c) if len < marks.len() && SIMPLE_ACCENTS.contains(&c) => c,
+            next if len >= 2 && next.is_none_or(plain_char) => break tail,
+            _ => return None,
+        };
+        let class = canonical_combining_class(mark);
+        let mut i = len;
+        while i > 0 && marks[i - 1].1 > class {
+            marks[i] = marks[i - 1];
+            i -= 1;
         }
-        next if next.is_none_or(plain_char) => &mut marks[..2],
-        _ => return None,
+        marks[i] = (mark, class);
+        len += 1;
     };
 
-    // Preserve ties. A mark that didn't join blocks later marks of the
-    // same class. Keep such marks at the front of the scratch array.
-    marks.sort_by_key(|&c| canonical_combining_class(c));
-    let mut starter = compose(base, marks[0])?;
+    // Keep unjoined marks at the front. Even if the first mark stays
+    // separate, a later mark of a higher class can still join.
+    let marks = &mut marks[..len];
+    let mut starter = base;
     let mut blocked = 0;
     let mut kept = 0;
-    for i in 1..marks.len() {
-        let mark = marks[i];
-        let class = canonical_combining_class(mark);
+    for i in 0..marks.len() {
+        let (mark, class) = marks[i];
         if class > blocked {
             if let Some(joined) = compose(starter, mark) {
                 starter = joined;
                 continue;
             }
         }
-        marks[kept] = mark;
+        marks[kept] = (mark, class);
         kept += 1;
         blocked = class;
     }
@@ -1696,7 +1696,7 @@ fn copy_accents<'a>(out: &mut String, rest: &'a str, budget: usize) -> Option<(&
     // A later mark can change the starter even when only one slot remains.
     out.push(starter);
     let emit = kept.min(budget - 1);
-    for &mark in &marks[..emit] {
+    for &(mark, _) in &marks[..emit] {
         out.push(mark);
     }
     Some((tail, budget - 1 - emit))
@@ -1986,6 +1986,12 @@ mod tests {
             // A lower class doesn't block composition, even in the last slot.
             ("a\u{323}\u{316}\u{302}\t", 1, "ậ", "\t", 0),
             ("a\u{323}\u{316}\u{302}가", 3, "ậ\u{316}", "가", 1),
+            ("a\u{327}\u{301}", 1, "á", "", 0),
+            ("a\u{327}\u{301}\u{315}!", 4, "á\u{327}\u{315}", "!", 1),
+            ("A\u{305}\u{301}", 3, "A\u{305}\u{301}", "", 0),
+            // The fourth mark sorts first and changes the last available slot.
+            ("a\u{301}\u{315}\u{323}\u{328}中", 1, "ą", "中", 0),
+            ("a\u{301}\u{315}\u{323}\u{328}", 3, "ą\u{323}\u{301}", "", 0),
         ] {
             let mut out = String::from("文 ");
             assert_eq!(
@@ -1995,10 +2001,9 @@ mod tests {
             assert_eq!(out, format!("文 {expected}"));
         }
         for input in [
-            "á\u{323}\u{315}",               // precomposed starter
-            "a\u{301}\u{315}\u{323}\u{328}", // fourth mark changes the order
-            "a\u{327}\u{301}",               // first mark doesn't compose
-            "a\u{327}\u{301}\u{315}",
+            "á\u{323}\u{315}",                      // precomposed starter
+            "a\u{301}\u{315}\u{323}\u{316}\u{328}", // fifth mark changes the order
+            "a\u{327}\u{301}\u{315}\u{316}\u{344}",
             "A\u{344}\u{323}", // decomposable mark
             "A\u{30a}\u{301}\u{344}",
             "a\u{301}\u{34f}", // combining grapheme joiner
@@ -2026,6 +2031,35 @@ mod tests {
                         input.nfc().collect::<String>(),
                         "{input:?}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_accents_match_nfc_at_each_output_limit() {
+        use unicode_normalization::UnicodeNormalization;
+
+        let marks = [
+            '\u{301}', '\u{305}', '\u{315}', '\u{316}', '\u{323}', '\u{328}',
+        ];
+        for a in marks {
+            for b in marks {
+                for c in marks {
+                    for d in marks {
+                        let input = format!("a{a}{b}{c}{d}");
+                        let expected: String = input.nfc().collect();
+                        let full = format!("{input}文");
+                        for budget in 1..=6 {
+                            let mut out = String::new();
+                            let want: String = expected.chars().take(budget).collect();
+                            assert_eq!(
+                                copy_accents(&mut out, &full, budget),
+                                Some(("文", budget - want.chars().count()))
+                            );
+                            assert_eq!(out, want, "{input:?}, budget={budget}");
+                        }
+                    }
                 }
             }
         }

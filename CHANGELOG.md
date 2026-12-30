@@ -37,6 +37,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** Excel 工作表的标题之间有大量跨表公式时，Lumen 能更快地找到正文。公式、缓存的计算结果和 XML 注释中的文字仍会跳过。
   **繁** Excel 工作表的標題之間有大量跨表公式時，Lumen 能更快地找到內文。公式、快取的計算結果和 XML 註解中的文字仍會略過。
 
+- **Stacked accents / 多重组合标记 / 多重組合標記**
+  **EN** Lumen can now process up to four common combining marks on a Latin letter together, even when the first mark stays separate. All marks can still affect the last letter before the 120,000-character limit.
+  **简** Lumen 现在能一起处理拉丁字母后的最多四个常见组合标记，即使第一个标记无法与字母合成。截断至 12 万字符前，仍会考虑末尾字母的所有标记。
+  **繁** Lumen 現在能一起處理拉丁字母後的最多四個常見組合標記，即使第一個標記無法與字母合成。截斷至 12 萬字元前，仍會考慮末尾字母的所有標記。
+
 - **Text normalization / 正文规范化 / 內文正規化**
   **EN** Lumen extracts text faster from documents with repeated three-mark sequences on Latin letters. It also processes mixed Korean notes with symbols and varied spacing more efficiently. Lumen considers every combining mark on the last letter before truncating text at 120,000 characters.
   **简** 文档中反复出现带三个组合标记的拉丁字母时，Lumen 能更快地抽取正文。处理混有符号和多种空白的韩文笔记时，效率也有所提升。达到 12 万字符上限时，Lumen 会先处理末尾字母的所有组合标记，再截断正文。

@@ -218,11 +218,11 @@ watcher.
 
 **繁** 讀取器直接判斷常用拉丁字元和組合標記。基本多文種平面內的其他字元透過編譯時產生的 2.5 KiB 表區分為可直接複製的文字、分隔符號和需要檢查正規化的字元。每 128 個碼點為一個區塊，全部可複製或全部需檢查的區塊各自共用一份表格項目。平假名的組合濁點和半濁點仍需檢查。
 
-**EN** For an ASCII letter followed by two or three marks in U+0300–U+033F, the reader confirms the sequence ends at a known starter or the end of input. It sorts the marks by canonical combining class, preserving ties. If the first mark cannot join the letter or the boundary is uncertain, the original sequence goes through full NFC normalization. Otherwise a retained mark blocks later marks of the same class from joining the letter. The reader finishes composition before applying the character limit, counting each retained mark separately.
+**EN** For an ASCII letter followed by two to four marks in U+0300–U+033F, the reader stores each mark and its canonical combining class together. It sorts the marks by class, preserving their order within a class. A mark that stays separate blocks later marks of the same class. A higher class can still combine with the letter, even if the first mark stayed separate. The reader finishes composition before counting the letter and each remaining mark against the character limit. A fifth mark or an uncertain boundary sends the entire sequence through full NFC normalization.
 
-**简** 当 ASCII 字母后有两个或三个 U+0300–U+033F 范围内的标记时，读取器先确认后面是已知的起始字符或输入末尾，再按规范组合类排序，同类标记保持原顺序。若排序后的第一个标记不能合成，或序列边界不确定，就将原序列交给完整的 NFC 规范化流程。否则，保留下来的标记会阻止后续同类标记与字母合成。读取器先完成合成再按字符数截断，每个保留的标记单独计数。
+**简** 当 ASCII 字母后有两到四个 U+0300–U+033F 范围内的标记时，读取器会同时记录每个标记及其规范组合类，按类排序，同类标记保持原顺序。未合成的标记会阻止后续同类标记与字母合成。即使第一个标记未合成，组合类值更高的标记仍可与字母合成。读取器先完成合成，再将字母和剩余标记逐个计入字符上限。遇到第五个标记或无法确认边界时，整个序列交给完整的 NFC 规范化流程。
 
-**繁** 當 ASCII 字母後有兩個或三個 U+0300–U+033F 範圍內的標記時，讀取器先確認後面是已知的起始字元或輸入末尾，再依正規組合類別排序，同類標記維持原順序。若排序後的第一個標記無法合成，或序列邊界不確定，就將原序列交給完整的 NFC 正規化流程。否則，保留下來的標記會阻止後續同類標記與字母合成。讀取器先完成合成再依字元數截斷，每個保留的標記單獨計數。
+**繁** 當 ASCII 字母後有兩到四個 U+0300–U+033F 範圍內的標記時，讀取器會同時記錄每個標記及其正規組合類別，依類別排序，同類標記維持原順序。未合成的標記會阻止後續同類標記與字母合成。即使第一個標記未合成，組合類別值較高的標記仍可與字母合成。讀取器先完成合成，再將字母和其餘標記逐一計入字元上限。遇到第五個標記或無法確認邊界時，整個序列交給完整的 NFC 正規化流程。
 
 **EN** For decomposed Korean, the reader combines a leading consonant and a vowel, then checks for a final consonant. It commits the syllable only at the end of the input or before a known starter. If another mark follows, the full sequence goes through NFC normalization. A test checks this path for all 11,172 modern Hangul syllables.
 
