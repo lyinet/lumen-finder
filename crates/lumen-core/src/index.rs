@@ -493,7 +493,7 @@ struct SnapshotReader {
 
 impl SnapshotReader {
     fn open(path: &Path) -> Result<Self> {
-        let conn = open_stats_reader(path)?;
+        let conn = open_private_reader(path)?;
         // With a shared SQLite page pool, a tiny per-reader limit can
         // recycle interactive pages first. Keep the previous target for
         // databases with sub-4 KiB pages.
@@ -1015,7 +1015,7 @@ impl Index {
         let reader = match slot.as_mut() {
             Some(reader) => reader,
             None => {
-                let conn = open_stats_reader(&self.path)?;
+                let conn = open_private_reader(&self.path)?;
                 conn.pragma_update(None, "cache_size", -SUMMARY_CACHE_KIB)?;
                 // Keep temporary grouping data in memory as on the main connection.
                 conn.pragma_update(None, "temp_store", "MEMORY")?;
@@ -1696,14 +1696,19 @@ fn open_read_only(path: &Path, cache_kib: i64) -> Result<Connection> {
     Ok(conn)
 }
 
-// Snapshots and summaries keep their read-only connections between scans.
-// Resize each connection's lookaside before cache_size can load the schema.
-// SQLite can fall back to the heap if the pool fills, or keep its default
-// if the request fails.
-fn open_stats_reader(path: &Path) -> Result<Connection> {
-    use rusqlite::ffi;
+fn open_private_reader(path: &Path) -> Result<Connection> {
+    use rusqlite::{ffi, OpenFlags};
 
-    let conn = open_private_reader(path)?;
+    // Each reader tracks its own pager revision, even if another library
+    // has enabled SQLite shared-cache mode for the process.
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
+    let conn = Connection::open_with_flags(path, flags)
+        .with_context(|| format!("reading index ({})", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+
+    // Give bulk, snapshot and summary readers a smaller lookaside pool
+    // before cache_size can load the schema. SQLite can fall back to the
+    // heap if it fills, or keep its default if the request fails.
     // SAFETY: this fresh connection is exclusively owned. The arguments
     // are a null void* (SQLite owns the buffer) and two C ints giving
     // the aligned slot size and count.
@@ -1716,17 +1721,6 @@ fn open_stats_reader(path: &Path) -> Result<Connection> {
             10_i32,
         );
     }
-    Ok(conn)
-}
-
-fn open_private_reader(path: &Path) -> Result<Connection> {
-    use rusqlite::OpenFlags;
-    // Each reader tracks its own pager revision, even if another library
-    // has enabled SQLite shared-cache mode for the process.
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
-    let conn = Connection::open_with_flags(path, flags)
-        .with_context(|| format!("reading index ({})", path.display()))?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
     Ok(conn)
 }
 
@@ -4412,7 +4406,17 @@ mod startup_tests {
             .query_row("PRAGMA cache_size", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kib, -BULK_READ_CACHE_KIB);
-        assert!(reader.execute("DELETE FROM meta", []).is_err());
+        // SQLite can retain slots after the first error. Repeating the
+        // same failure and scan must not keep growing the pool usage.
+        let scan_after_error = || {
+            assert!(reader.execute("DELETE FROM meta", []).is_err());
+            assert!(check_integrity_conn(&reader).unwrap());
+            db_status(&reader, rusqlite::ffi::SQLITE_DBSTATUS_LOOKASIDE_USED)
+        };
+        let idle = scan_after_error();
+        for _ in 0..3 {
+            assert_eq!(scan_after_error(), idle);
+        }
         assert!(index.check_integrity().unwrap());
     }
 }

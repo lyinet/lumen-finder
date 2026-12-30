@@ -135,6 +135,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。
   **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
+- **Index memory use / 索引内存占用 / 索引記憶體用量**
+  **EN** Integrity checks, semantic search and OCR preference reads on a separate connection now request a 12,000-byte SQLite buffer for small allocations, down from the bundled default of 48,000 bytes.
+  **简** 完整性检查、语义检索和通过独立连接回读 OCR 设置时，SQLite 小对象缓冲区的申请量从内置默认值 48,000 字节降至 12,000 字节。
+  **繁** 完整性檢查、語意搜尋和透過獨立連線讀取 OCR 設定時，SQLite 小物件緩衝區的申請量從內建預設值 48,000 位元組降至 12,000 位元組。
+
 - **Summary memory use / 汇总内存占用 / 彙總記憶體用量**
   **EN** After loading the overview, smart collections or timeline, Lumen keeps a smaller SQLite buffer on the connection they share. It now requests 12,000 bytes for small allocations, down from 48,000 bytes.
   **简** 加载概览、智能合集或时间线后，三者共用的 SQLite 连接会保留更小的缓冲区。用于小对象分配的缓冲区申请量从 48,000 字节降至 12,000 字节。
