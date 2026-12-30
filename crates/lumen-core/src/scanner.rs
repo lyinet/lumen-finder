@@ -905,8 +905,9 @@ struct Listing {
     exact_hits: usize,
     /// For long runs of exact hits, keep each spelling's directory position.
     exact: std::collections::HashMap<String, usize>,
-    /// Allow one fallback scan per directory before building the NFC index.
-    probed_form: bool,
+    /// Both fallback lookups share one candidate budget per directory.
+    form_probes: usize,
+    probed_candidates: usize,
     /// NFC → first listed spelling. None means the key itself was listed.
     by_form: std::collections::HashMap<String, Option<String>>,
     /// Additional spellings on disks where equivalent names can coexist.
@@ -918,7 +919,8 @@ struct Listing {
 impl Listing {
     // Bound full scans per directory without normalizing unrelated names.
     const MAX_EXACT_SCANS: usize = 64;
-    // Avoid normalizing a large cohort twice if a second alias follows.
+    // Bound both listing scans and repeated normalization before indexing.
+    const MAX_FORM_PROBES: usize = 2;
     const MAX_FORM_CANDIDATES: usize = 64;
 
     fn read(dir: &Path) -> Listing {
@@ -997,6 +999,21 @@ impl Listing {
             })
     }
 
+    // Count before normalizing so a broad match goes straight to the index.
+    fn probe_count(&mut self, name: &str) -> Option<usize> {
+        if self.form_probes == Self::MAX_FORM_PROBES {
+            return None;
+        }
+        let remaining = Self::MAX_FORM_CANDIDATES - self.probed_candidates;
+        let count = self.form_candidates(name).take(remaining + 1).count();
+        if count > remaining {
+            return None;
+        }
+        self.form_probes += 1;
+        self.probed_candidates += count;
+        Some(count)
+    }
+
     fn index_forms(&mut self) {
         if !self.exact.is_empty() {
             // Hash iteration order must not decide which equivalent wins.
@@ -1025,17 +1042,15 @@ impl Listing {
             return Some(name.as_ref());
         }
         if !self.pending.is_empty() || !self.exact.is_empty() {
-            if !self.probed_form
-                && self
-                    .form_candidates(name)
-                    .nth(Self::MAX_FORM_CANDIDATES)
-                    .is_none()
-            {
-                self.probed_form = true;
+            if let Some(count) = self.probe_count(name) {
+                if count == 0 {
+                    return None;
+                }
                 let key = crate::nfc(name);
-                // Hash iteration order must not decide which equivalent wins.
+                // Stop at the last candidate, but use disk order to break ties.
                 return self
                     .form_candidates(name)
+                    .take(count)
                     .filter(|(_, s)| crate::nfc(s) == key)
                     .min_by_key(|(pos, _)| *pos)
                     .map(|(_, s)| s.as_ref());

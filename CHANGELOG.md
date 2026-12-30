@@ -267,9 +267,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 最多保留最近 16 個結果頁。即使跳過至少 32 個整頁，從目前頁面算起也最多可連續瀏覽 32 頁而無須重新排名。只搜尋一個詞且內文沒有符合項目時，Lumen 可以直接從檔案索引讀取符合的結果。開啟記錄稀疏時，Lumen 無須逐一查詢已確認沒有開啟記錄的檔案。Lumen 按排名順序請求檔案詳細資料，傳回的 ID 順序一致時可省去重新排序。即使檔案路徑過長，整頁無法快取，也能保留排名，按需讀取詳細資料與內文片段。索引更新後排名失效。
 
 - **Live updates for accented names / 重音文件名的增量更新 / 重音檔名的即時更新**
-  **EN** Lumen can update large batches of accented filenames faster when every event matches the spelling on disk. A single notification with a different Unicode spelling can now update an accented filename faster in large folders. Lumen checks likely matches before building a full list of equivalent spellings. Exact matches still take priority, and files with distinct spellings still update separately. When the index has no records under an old spelling, Lumen skips redundant disk checks.
-  **简** 批量更新重音文件名时，如果事件中的拼写都与磁盘一致，Lumen 可以更快地更新索引。在大目录中，如果只有一条通知的 Unicode 拼写与磁盘不同，Lumen 现在可以更快地更新重音文件名。Lumen 会先核对可能匹配的名称，必要时再建立完整的等价拼写索引。精确匹配仍然优先，不同拼写的文件仍会分别更新。旧拼写下没有索引记录时，Lumen 会跳过多余的磁盘复查。
-  **繁** 批次更新重音檔名時，如果事件中的拼法都與磁碟一致，Lumen 可以更快更新索引。在大型資料夾中，如果只有一則通知的 Unicode 拼法與磁碟不同，Lumen 現在可以更快更新重音檔名。Lumen 會先核對可能相符的名稱，必要時再建立完整的等價拼法索引。精確比對仍然優先，不同拼法的檔案仍會分別更新。舊拼法下沒有索引記錄時，Lumen 會略過多餘的磁碟複查。
+  **EN** Lumen can update large batches of accented filenames faster when every event matches the spelling on disk. In large folders, Lumen can now handle one or two notifications with different Unicode spellings faster by checking likely matches before indexing all equivalent spellings. Exact matches still take priority, and files with distinct spellings still update separately. When the index has no records under an old spelling, Lumen skips redundant disk checks.
+  **简** 批量更新重音文件名时，如果事件中的拼写都与磁盘一致，Lumen 可以更快地更新索引。在大目录中，如果一批通知里只有一两条的 Unicode 拼写与磁盘不同，Lumen 会先核对可能匹配的名称，减少建立完整等价拼写索引的开销。精确匹配仍然优先，不同拼写的文件仍会分别更新。旧拼写下没有索引记录时，Lumen 会跳过多余的磁盘复查。
+  **繁** 批次更新重音檔名時，如果事件中的拼法都與磁碟一致，Lumen 可以更快更新索引。在大型資料夾中，如果一批通知裡只有一兩則的 Unicode 拼法與磁碟不同，Lumen 會先核對可能相符的名稱，減少建立完整等價拼法索引的負擔。精確比對仍然優先，不同拼法的檔案仍會分別更新。舊拼法下沒有索引記錄時，Lumen 會略過多餘的磁碟複查。
 
 - **Incremental watcher path checks / 增量监听路径检查 / 增量監聽路徑檢查**
   **EN** Live indexing reuses the configured ancestor decision for files sharing a parent and selected root within one batch. It delays canonicalizing linked roots until an event falls outside the configured roots and reuses the root availability check during prefiltering. The writer still rechecks metadata, symlinks and offline state before changing rows.

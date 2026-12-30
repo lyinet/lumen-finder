@@ -243,7 +243,7 @@ fn listing_keeps_the_first_equivalent_as_fallback_in_either_order() {
 }
 
 #[test]
-fn long_exact_bursts_keep_raw_names_through_one_miss() {
+fn long_exact_bursts_keep_raw_names_through_two_misses() {
     use std::ffi::OsStr;
 
     for (first, second) in [("Å.txt", "A\u{30a}.txt"), ("A\u{30a}.txt", "Å.txt")] {
@@ -272,6 +272,10 @@ fn long_exact_bursts_keep_raw_names_through_one_miss() {
             listing.find("e\u{301}.txt".as_ref()),
             Some(OsStr::new("é.txt"))
         );
+        assert_eq!(listing.exact.len(), 3);
+        assert!(listing.by_form.is_empty());
+        assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
+        assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
         assert!(listing.exact.is_empty());
         assert_eq!(listing.by_form.len(), 2);
         assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
@@ -281,7 +285,7 @@ fn long_exact_bursts_keep_raw_names_through_one_miss() {
 }
 
 #[test]
-fn first_miss_preserves_disk_order_and_the_scan_limit() {
+fn two_misses_preserve_disk_order_and_the_scan_limit() {
     use std::ffi::OsStr;
 
     for (query, expected) in [
@@ -309,6 +313,8 @@ fn first_miss_preserves_disk_order_and_the_scan_limit() {
             assert_eq!(listing.exact.len(), 5);
             assert!(listing.by_form.is_empty());
             assert_eq!(listing.find(query.as_ref()), expected.map(OsStr::new));
+            assert!(listing.by_form.is_empty());
+            assert_eq!(listing.find(query.as_ref()), expected.map(OsStr::new));
             assert_eq!(listing.by_form.len(), 4);
             assert!(listing.exact.is_empty());
             assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new("Å.txt")));
@@ -317,7 +323,7 @@ fn first_miss_preserves_disk_order_and_the_scan_limit() {
 }
 
 #[test]
-fn broad_fallbacks_build_the_index_without_a_second_scan() {
+fn broad_fallbacks_build_the_index_when_the_budget_is_exceeded() {
     use std::ffi::OsStr;
 
     for total in [
@@ -354,6 +360,58 @@ fn broad_fallbacks_build_the_index_without_a_second_scan() {
 }
 
 #[test]
+fn two_fallbacks_share_the_candidate_limit() {
+    use std::ffi::OsStr;
+
+    for hits in [0, Listing::MAX_EXACT_SCANS] {
+        for extra in [0, 1] {
+            let half = Listing::MAX_FORM_CANDIDATES / 2;
+            let mut listing = Listing::default();
+            listing.pending.extend(["Å.txt".into(), "É.csv".into()]);
+            listing
+                .pending
+                .extend((1..half).map(|i| format!("A{i}é.txt")));
+            listing
+                .pending
+                .extend((1..half + extra).map(|i| format!("E{i}é.csv")));
+            for _ in 0..hits {
+                assert!(listing.find("Å.txt".as_ref()).is_some());
+            }
+            assert_eq!(
+                listing.find("A\u{30a}.txt".as_ref()),
+                Some(OsStr::new("Å.txt"))
+            );
+            assert!(listing.by_form.is_empty());
+            assert_eq!(listing.find("É.csv".as_ref()), Some(OsStr::new("É.csv")));
+            assert_eq!(
+                listing.find("E\u{301}.csv".as_ref()),
+                Some(OsStr::new("É.csv"))
+            );
+            assert_eq!(listing.by_form.is_empty(), extra == 0);
+            assert_eq!(listing.find("Ä.txt".as_ref()), None);
+            assert_eq!(listing.by_form.len(), Listing::MAX_FORM_CANDIDATES + extra);
+        }
+    }
+}
+
+#[test]
+fn empty_candidate_sets_still_count_towards_the_probe_limit() {
+    let mut listing = Listing {
+        pending: vec!["Café.md".into()],
+        ..Listing::default()
+    };
+    for name in ["Dé.md", "Café.txt"] {
+        assert_eq!(listing.find(name.as_ref()), None);
+        assert!(listing.by_form.is_empty());
+    }
+    assert_eq!(
+        listing.find("Cafe\u{301}.md".as_ref()),
+        Some(std::ffi::OsStr::new("Café.md"))
+    );
+    assert_eq!(listing.by_form.len(), 1);
+}
+
+#[test]
 fn ascii_suffix_can_have_a_non_ascii_equivalent() {
     for (disk, query) in [("ÅK", "A\u{30a}K"), ("A\u{30a}K", "ÅK")] {
         let mut listing = Listing {
@@ -366,6 +424,57 @@ fn ascii_suffix_can_have_a_non_ascii_equivalent() {
         );
         assert!(listing.by_form.is_empty());
     }
+}
+
+#[test]
+fn two_late_aliases_replace_both_stale_rows_with_disk_spellings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (index, cfg) = setup(dir.path());
+    let root = &cfg.roots[0];
+    let filter = cfg.filter_for(&cfg.roots);
+    let mut conn = index.writer().unwrap();
+    for i in 0..Listing::MAX_EXACT_SCANS + 2 {
+        fs::write(root.join(format!("Café-{i}.txt")), b"x").unwrap();
+    }
+    let mut listed: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    listed.sort();
+    let mut events = listed.clone();
+    let last_two = &mut events[Listing::MAX_EXACT_SCANS..];
+    assert_eq!(
+        apply_paths(&mut conn, last_two, &filter, &cfg.roots).unwrap(),
+        (2, 0)
+    );
+    // Simulate rows left under the event spellings by an older index.
+    for path in last_two {
+        let alias = alternate_spellings(path, 1).pop().unwrap();
+        assert_eq!(
+            conn.execute(
+                "UPDATE files SET path = ?1 WHERE path = ?2",
+                [alias.to_str().unwrap(), path.to_str().unwrap()]
+            )
+            .unwrap(),
+            1
+        );
+        *path = alias;
+    }
+    conn.execute("DELETE FROM temp.lumen_touched", []).unwrap();
+    assert_eq!(
+        apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
+        (events.len(), 2)
+    );
+    let mut paths = conn
+        .prepare("SELECT path FROM files JOIN temp.lumen_touched USING (id) ORDER BY path")
+        .unwrap();
+    let touched = paths
+        .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(touched, listed);
+    assert_eq!(index.file_count().unwrap(), listed.len() as i64);
 }
 
 #[test]
