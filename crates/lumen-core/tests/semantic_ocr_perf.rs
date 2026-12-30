@@ -6,6 +6,8 @@
 //! Set `LUMEN_OCR_SINGLE=1` to compare one process per image on the same build.
 //! Set `LUMEN_OCR_CACHED=10000` to queue new images in an existing library.
 //! Set `LUMEN_OCR_ARCHIVES=10000` to include files outside the text queue.
+//! Set `LUMEN_OCR_ARCHIVE_SIZES=small` for ZIPs under 20 KiB or `mixed` to
+//! distribute them across the lower OCR boundary. Defaults to `regular`.
 //! Set `LUMEN_OCR_THUMBNAILS=10000` to include PNGs below the OCR size limit.
 //! Equal vectors deliberately stress tie-breaking. This measures retrieval
 //! and queue overhead, not NaturalLanguage or Vision inference.
@@ -395,6 +397,14 @@ done
         .ok()
         .map(|v| v.parse::<usize>().unwrap())
         .unwrap_or(0);
+    let archive_sizes =
+        std::env::var("LUMEN_OCR_ARCHIVE_SIZES").unwrap_or_else(|_| "regular".into());
+    let (archive_min, archive_spread) = match archive_sizes.as_str() {
+        "regular" => (24576, 10000000),
+        "small" => (512, 19 * 1024),
+        "mixed" => (512, 39 * 1024),
+        _ => panic!("LUMEN_OCR_ARCHIVE_SIZES = regular | small | mixed"),
+    };
     let thumbnails = std::env::var("LUMEN_OCR_THUMBNAILS")
         .ok()
         .map(|v| v.parse::<usize>().unwrap())
@@ -406,7 +416,7 @@ done
         let conn = index.conn();
         for (rows, ext, kind, min_bytes, spread) in [
             (cached, "jpg", Kind::Image, 24576, 10000000),
-            (archives, "zip", Kind::Archive, 24576, 10000000),
+            (archives, "zip", Kind::Archive, archive_min, archive_spread),
             (thumbnails, "png", Kind::Image, 512, 19 * 1024),
         ] {
             if rows == 0 {
@@ -498,7 +508,7 @@ done
     assert_eq!(busy, 0);
     let post_checkpoint = refresh_empty();
     println!(
-        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives} refresh_ms={:.3} post_checkpoint_ms={:.3} thumbnails={thumbnails}",
+        "ocr files={count} elapsed_ms={:.2} jobs_per_s={:.1} report_elapsed_ms={} single={single} cached={cached} recheck_ms={:.3} archives={archives} refresh_ms={:.3} post_checkpoint_ms={:.3} thumbnails={thumbnails} archive_sizes={archive_sizes}",
         elapsed.as_secs_f64() * 1000.0,
         count as f64 / elapsed.as_secs_f64(),
         report.elapsed_ms,
