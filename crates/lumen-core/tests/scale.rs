@@ -813,6 +813,31 @@ fn search_cache_latency() {
             None,
         ),
     ];
+    // Give each digit more than one page of recently opened matches so
+    // the panel needs wide keys even after sorting the first 80 IDs.
+    let wide = dir.path().join("wide.db");
+    {
+        let index = Index::open(&wide).unwrap();
+        index.insert_files(&synth(10_000)).unwrap();
+        index
+            .conn()
+            .execute_batch(
+                "INSERT INTO opens(id, count, last)
+                 SELECT id, 3, strftime('%s','now') FROM files WHERE id <= 1024;",
+            )
+            .unwrap();
+    }
+    let wide_traces = [
+        (
+            "wide_panel",
+            digits.iter().map(|q| request(q, 8)).collect(),
+            0,
+            None,
+        ),
+        ("wide_seventeenth", after_panel(16, &digits), 0, Some(8)),
+        ("wide_thirty_second", after_panel(31, &digits), 0, Some(8)),
+        ("wide_thirty_third", after_panel(32, &digits), 0, Some(8)),
+    ];
     // Four interleaved mount points. Keep the original 10k traces local.
     let drives = dir.path().join("drives.db");
     let mut files = synth(512);
@@ -831,6 +856,7 @@ fn search_cache_latency() {
     for (db, (label, requests, expected_hits, warm_limit)) in traces
         .into_iter()
         .map(|trace| (&path, trace))
+        .chain(wide_traces.into_iter().map(|trace| (&wide, trace)))
         .chain(drive_traces.into_iter().map(|trace| (&drives, trace)))
     {
         let index = Index::open(db).unwrap();

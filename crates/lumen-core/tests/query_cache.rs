@@ -204,6 +204,39 @@ fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
 }
 
 #[test]
+fn wide_panel_jumps_preserve_boosts_and_invalidate_on_external_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 2583);
+    // Leave a boosted row past the initial 80 IDs, with ties in both groups.
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET mtime = id % 7;
+             INSERT INTO opens(id, count, last)
+             SELECT id, 3, strftime('%s','now') FROM files WHERE id <= 81;",
+        )
+        .unwrap();
+    let mut req = request("report");
+    req.limit = 8;
+    assert_eq!(check(&index, &req, false).total, 2583);
+    req.limit = 80;
+    for offset in [0, 1280, 2079, 2480, 80] {
+        req.offset = offset;
+        check(&index, &req, false);
+        check(&index, &req, true);
+    }
+    Index::open(index.path())
+        .unwrap()
+        .conn()
+        .execute("DELETE FROM opens", [])
+        .unwrap();
+    for offset in [2480, 2481, 2560] {
+        req.offset = offset;
+        check(&index, &req, false);
+    }
+}
+
+#[test]
 fn filtered_snippets_keep_their_ids_and_retry_a_failed_suffix() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 20);

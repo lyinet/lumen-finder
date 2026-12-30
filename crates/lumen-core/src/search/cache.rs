@@ -23,7 +23,6 @@ pub(super) const MAX_RANKED: usize = 1024;
 pub(super) const MAIN_PAGE: usize = 80;
 // The ranking survives promotion even as individual pages leave the LRU.
 pub(super) const PANEL_ROWS: usize = RANK_PAGES * MAIN_PAGE;
-const WIDE_PANEL_ROWS: usize = PAGES * MAIN_PAGE;
 
 // Replacing a comparison key with a sorted ID saves the difference in
 // their sizes. Sort just enough full pages to leave half the page budget
@@ -33,6 +32,16 @@ fn wide_prefix(rows: usize) -> usize {
     let savings = size_of::<PanelRow>() - size_of::<i64>();
     let pages = excess.div_ceil(savings * MAIN_PAGE).max(1);
     (pages * MAIN_PAGE).min(rows)
+}
+
+// Both initial and deferred partitions must include the ID tie-breaker.
+fn take_sorted<T: Ord>(rows: &mut [T], take: usize) -> (&[T], &mut [T]) {
+    if take != 0 && take < rows.len() {
+        rows.select_nth_unstable(take);
+    }
+    let (next, rest) = rows.split_at_mut(take);
+    next.sort_unstable();
+    (next, rest)
 }
 
 // A mount can change without an index write. Share its status across the
@@ -196,11 +205,7 @@ impl PanelTail {
             take: usize,
             id: impl Fn(&T) -> i64,
         ) -> Box<[i64]> {
-            if take < rows.len() {
-                rows.select_nth_unstable(take);
-            }
-            let (next, rest) = rows.split_at_mut(take);
-            next.sort_unstable();
+            let (next, rest) = take_sorted(rows, take);
             let ids = prefix.iter().copied().chain(next.iter().map(id)).collect();
             *rows = Box::from(&*rest);
             ids
@@ -222,32 +227,28 @@ pub(super) enum Ranking {
 }
 
 impl Ranking {
-    pub(super) fn panel(prefix: Vec<i64>, tail: &mut [super::Candidate]) -> Self {
+    pub(super) fn panel(mut prefix: Vec<i64>, tail: &mut [super::Candidate]) -> Self {
         if let Some(rows) = tail.iter().map(ShortRow::compact).collect() {
             return Self::Pending {
                 prefix: prefix.into_boxed_slice(),
                 tail: PanelTail::Short(rows),
             };
         }
-        // Retain the best 16 pages for wide keys. The tail is unordered.
-        let keep = WIDE_PANEL_ROWS - prefix.len();
-        let tail = if tail.len() > keep {
-            tail.select_nth_unstable(keep).0
-        } else {
-            tail
-        };
-        let Some(rows) = tail.iter().map(PanelRow::compact).collect() else {
-            // An unusually large open count still has to sort exactly.
-            tail.sort_unstable();
-            return Self::Window(prefix.into_iter().chain(tail.iter().map(|r| r.1)).collect());
-        };
+        // Keep the same window for wide keys. Sort enough candidates in
+        // place that only the deferred keys need a separate allocation.
         let end = wide_prefix(prefix.len() + tail.len());
-        let mut ranking = Self::Pending {
+        let (next, tail) = take_sorted(tail, end - prefix.len());
+        prefix.extend(next.iter().map(|r| r.1));
+        let Some(rows) = tail.iter().map(PanelRow::compact).collect() else {
+            // A counter outside the compact range still sorts exactly.
+            tail.sort_unstable();
+            prefix.extend(tail.iter().map(|r| r.1));
+            return Self::Window(prefix.into_boxed_slice());
+        };
+        Self::Pending {
             prefix: prefix.into_boxed_slice(),
             tail: PanelTail::Wide(rows),
-        };
-        ranking.extend_panel(end);
-        ranking
+        }
     }
 
     // Double the sorted prefix on sequential scrolls, or cover a jump in
@@ -1045,7 +1046,7 @@ mod tests {
         assert_eq!(size_of::<ShortRow>(), 12);
         let bytes = MAIN_PAGE * size_of::<i64>() + (PANEL_ROWS - MAIN_PAGE) * size_of::<ShortRow>();
         assert!(bytes <= MAX_ROW_BYTES / 2);
-        for rows in 0..=WIDE_PANEL_ROWS {
+        for rows in 0..=PANEL_ROWS {
             let prefix = wide_prefix(rows);
             let bytes = |n| n * size_of::<i64>() + (rows - n) * size_of::<PanelRow>();
             assert!((rows.min(MAIN_PAGE)..=rows).contains(&prefix));
@@ -1200,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn wide_panel_tail_keeps_the_best_pages_and_stays_within_budget() {
+    fn wide_panel_tail_keeps_the_full_window_within_budget() {
         use super::super::RankKey::Relevance;
         let mut rows: Vec<_> = (1..=PANEL_ROWS as i64)
             .map(|id| {
@@ -1209,7 +1210,7 @@ mod tests {
             })
             .collect();
         rows.sort_unstable();
-        let expected: Vec<_> = rows.iter().take(WIDE_PANEL_ROWS).map(|r| r.1).collect();
+        let expected: Vec<_> = rows.iter().map(|r| r.1).collect();
         let tail = &mut rows[MAIN_PAGE..];
         tail.reverse();
         let mut ranking = Ranking::panel(expected[..MAIN_PAGE].to_vec(), tail);
@@ -1217,10 +1218,32 @@ mod tests {
             panic!("expected a deferred wide ranking");
         };
         assert!(matches!(tail, PanelTail::Wide(_)));
-        assert_eq!(prefix.len(), wide_prefix(WIDE_PANEL_ROWS));
-        assert_eq!(prefix.len() + tail.len(), WIDE_PANEL_ROWS);
+        assert_eq!(prefix.len(), wide_prefix(PANEL_ROWS));
+        assert_eq!(&**prefix, &expected[..prefix.len()]);
+        assert_eq!(prefix.len() + tail.len(), PANEL_ROWS);
         assert!(ranking.bytes() <= MAX_ROW_BYTES / 2);
         ranking.extend_panel(PANEL_ROWS);
+        assert!(matches!(ranking, Ranking::Window(ids) if *ids == expected));
+    }
+
+    #[test]
+    fn wide_panel_overflow_in_the_last_page_preserves_all_ids() {
+        use super::super::RankKey::Relevance;
+        let mut tail: Vec<_> = (MAIN_PAGE as i64 + 1..=PANEL_ROWS as i64)
+            .rev()
+            .map(|id| {
+                let sum = if id == PANEL_ROWS as i64 {
+                    usize::MAX
+                } else {
+                    0
+                };
+                let key = Relevance((1, sum, Reverse(0)), Reverse(0), Reverse(0), Reverse(-1));
+                (key, id)
+            })
+            .collect();
+        let expected: Vec<_> = (1..=PANEL_ROWS as i64).collect();
+        let ranking = Ranking::panel(expected[..MAIN_PAGE].to_vec(), &mut tail);
+        assert!(ranking.bytes() <= MAX_ROW_BYTES / 2);
         assert!(matches!(ranking, Ranking::Window(ids) if *ids == expected));
     }
 
