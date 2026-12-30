@@ -1128,13 +1128,23 @@ impl<'a> Scorer<'a> {
                 continue;
             };
             let allowed = self.allowed;
-            let mut candidates = rows
-                .for_model(model)
-                .filter(|(candidate, blob)| {
-                    blob.len() == query.len() + 4
-                        && allowed.is_none_or(|ids| ids.contains(&candidate.file.id))
-                })
-                .peekable();
+            let width = query.len() + 4;
+            let candidates = rows.for_model(model).filter(|(candidate, blob)| {
+                blob.len() == width && allowed.is_none_or(|ids| ids.contains(&candidate.file.id))
+            });
+            let mut last = (&[][..], 0.0);
+            // If even the packed bytes of both models cannot fill a dot
+            // batch, score long runs directly instead of staging the files.
+            if rows.files.len() >= DOT_FILES && rows.vectors.len() / DOT_ROWS < width {
+                for (file, blob) in candidates {
+                    if !std::ptr::eq(blob, last.0) {
+                        last = (blob, dequant_dot(blob, query));
+                    }
+                    self.consider_cached(&mut ranker, file, last.1);
+                }
+                continue;
+            }
+            let mut candidates = candidates.peekable();
             let Some(&(first, blob)) = candidates.peek() else {
                 continue;
             };
@@ -1142,7 +1152,6 @@ impl<'a> Scorer<'a> {
             // prefixes are read, including when the final batch is partial.
             let mut files = [(first, 0); DOT_FILES];
             let mut blobs = [blob; DOT_ROWS];
-            let mut last = (&[][..], 0.0);
             while let Some((file, blob)) = candidates.next() {
                 // The previous batch may have ended partway through a run.
                 if std::ptr::eq(blob, last.0) {
@@ -1543,14 +1552,17 @@ mod tests {
         // Runs of 65 fill all dot lanes. A longer run then crosses the
         // file cap, and the last few distinct vectors leave a partial batch.
         let mut end = 120i64;
-        for group in 0..DOT_ROWS + 5 {
-            let count = match group {
-                0..DOT_ROWS => 65,
-                n if n == DOT_ROWS + 1 => DOT_FILES + 3,
-                _ => 2,
+        // The two wide runs take the direct path even with all the
+        // shorter, dimension-mismatched vectors in the same cache.
+        for group in 0..DOT_ROWS + 7 {
+            let (count, dims) = match group {
+                0..DOT_ROWS => (65, 35),
+                n if n == DOT_ROWS + 1 => (DOT_FILES + 3, 35),
+                n if n >= DOT_ROWS + 5 => (DOT_FILES / 2, 256),
+                _ => (2, 35),
             };
             let mut blob = 0.001f32.to_le_bytes().to_vec();
-            blob.extend([90 + group as u8; 35]);
+            blob.resize(4 + dims, 90 + group as u8);
             for _ in 0..count {
                 end += 1;
                 db.execute("INSERT INTO vectors VALUES (?1, 0, ?2)", params![end, blob])
@@ -1565,6 +1577,7 @@ mod tests {
         let (indexed, cached) = load_snapshot(&db, "vectors", SEMANTIC_CACHE_BYTES).unwrap();
         assert_eq!(indexed, end);
         let cached = cached.unwrap();
+        assert!(cached.vectors.len() < DOT_ROWS * (256 + 4));
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
         let numbered = crate::search::Relevance::new(&crate::search::parse("snow-79"));
         let folder = crate::search::Relevance::new(&crate::search::parse("snow doca"));
@@ -1576,6 +1589,7 @@ mod tests {
             Some(vec![0.0, 1.0]),
             Some(vec![0.6, 0.0, 0.8]),
             Some(vec![1.0 / 6.0; 35]),
+            Some(vec![1.0 / 32.0; 256]),
             None,
         ] {
             let queries = [zh, Some(vec![0.8, -0.6])];
