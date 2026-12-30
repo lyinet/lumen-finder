@@ -2343,6 +2343,19 @@ impl<'a> FileBatch<'a> {
             return Ok(1);
         }
 
+        // On the first miss in a nonempty index, a single unique-key lookup
+        // can spare an append the cost of preparing all the version updates
+        // and their triggers. The immediate transaction keeps the path absent.
+        if self.insert.is_none() && self.order.last_insert.is_none() {
+            let exists = self
+                .conn
+                .prepare_cached("SELECT 1 FROM files WHERE path = ?1")?
+                .exists([&file.path])?;
+            if !exists {
+                return self.insert_row(file, gen, stamp);
+            }
+        }
+
         // Only reuse a prepared insert, so update-only rescans keep their
         // triggers. Without a consistent pattern, follow the seen probe's
         // backoff. A conflict still needs the ordinary version checks.
@@ -4321,6 +4334,46 @@ mod cjk_tests {
         assert_eq!(matches(&writer, "files_cjk", "预算"), 1);
         assert_eq!(matches(&writer, "files_fts", "invoice"), 0);
         assert_eq!(matches(&writer, "files_cjk", "合同"), 0);
+    }
+
+    #[test]
+    fn first_new_path_after_unchanged_rows_skips_version_statements() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("append.db")).unwrap();
+        let files = bulk_files();
+        index.insert_files(&files[..2]).unwrap();
+        let mut conn = index.writer().unwrap();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let mut batch = FileBatch::new(&tx, Some(4)).unwrap();
+        for file in &files[..2] {
+            assert_eq!(batch.upsert(file, 2, None).unwrap(), 1);
+        }
+        assert!(batch.insert.is_none());
+        let mut added = pdf("新稿 draft.pdf");
+        assert_eq!(batch.upsert(&added, 2, Some(&[1])).unwrap(), 1);
+        assert!(batch.insert.is_some());
+        assert!(batch.revision.stmt.is_none());
+        assert!(batch.resized.stmt.is_none());
+        assert!(batch.retimed.stmt.is_none());
+        assert!(batch.refresh.stmt.is_none());
+        assert!(batch.reclassified.stmt.is_none());
+
+        // The same path can appear again before the batch ends.
+        added.name = "忽略.pdf".into();
+        assert_eq!(batch.upsert(&added, 2, Some(&[2])).unwrap(), 1);
+        assert!(batch.revision.stmt.is_some());
+        batch.finish().unwrap();
+        tx.commit().unwrap();
+        assert_eq!(matches(&conn, "files_fts", "draft"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "新稿"), 1);
+        assert_eq!(matches(&conn, "files_cjk", "忽略"), 0);
+        assert!(conn
+            .prepare("SELECT 1 FROM files WHERE path=?1 AND stamp=x'02' AND first_gen=2")
+            .unwrap()
+            .exists([&added.path])
+            .unwrap());
     }
 
     #[test]

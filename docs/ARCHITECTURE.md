@@ -47,6 +47,10 @@ changes, so rescans don't churn the full-text index.
 - **简** 行号空间充足时，批量扫描通常先尝试更新。索引为空或连续新增两条记录后，优先执行 `INSERT … ON CONFLICT(path) DO NOTHING`。监听器、小批次和接近行号上限的批次沿用原有 UPSERT 和插入触发器。
 - **繁** 列識別碼空間充足時，批次掃描通常先嘗試更新。索引為空或連續新增兩筆記錄後，優先執行 `INSERT … ON CONFLICT(path) DO NOTHING`。監聽器、小批次與接近列識別碼上限的批次沿用原有 UPSERT 和插入觸發器。
 
+- **EN** On the first miss of the lightweight update in a batch with a positive row ID watermark, the writer checks the unique path index once. A missing path goes straight to insertion in the same immediate transaction. An existing path still goes through version and type checks. The `index_short_batches` benchmark compares 32 batches of 16 files with all new paths, one addition at the end or one size change.
+- **简** 批次开始时最大行号为正，且轻量更新首次未命中时，写入器会查一次路径唯一索引。路径不存在就直接在同一立即事务内插入，已存在则继续检查版本和类型。`index_short_batches` 基准每组写入 32 批，每批 16 个文件，对比全部新增、仅末尾新增一条和仅更改一个文件大小三种情况。
+- **繁** 批次開始時最大列識別碼為正，且輕量更新首次未命中時，寫入器會查一次路徑唯一索引。路徑不存在就直接在同一立即交易內插入，已存在則繼續檢查版本和類型。`index_short_batches` 基準每組寫入 32 批，每批 16 個檔案，比較全部新增、僅在末尾新增一筆和僅變更一個檔案大小三種情況。
+
 - **EN** After a successful bulk insert, the writer reads the new row ID on the same connection and indexes short CJK terms directly from the name and parent. ASCII-only rows and path conflicts skip this step. The trigram index and pending CJK rows are still processed at batch end in the same transaction.
 - **简** 批量插入成功后，写入器在同一连接上读取新行号，直接从文件名和父目录提取中日韩短词并写入索引。两者均为 ASCII 或路径冲突时跳过这一步。三元索引和待处理的中日韩短词仍在同一事务的批次末尾处理。
 - **繁** 批次插入成功後，寫入器在同一連線上讀取新列識別碼，直接從檔名和上層目錄擷取中日韓短詞並寫入索引。兩者皆為 ASCII 或路徑衝突時略過這一步。三元索引與待處理的中日韓短詞仍在同一交易的批次結尾處理。

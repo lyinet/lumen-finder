@@ -19,6 +19,10 @@ All notable changes to Lumen are documented here. This project follows the struc
 ### Changed · 变更
 
 - **Bulk indexing / 批量索引 / 批次索引**
+  **EN** If the first change in a scan batch is a new path, Lumen can insert it without preparing statements to update existing file versions.
+  **简** 如果批量扫描中的第一处变化是新增路径，Lumen 可以直接插入记录，省去为已有文件准备版本更新语句的开销。
+  **繁** 如果批次掃描中的第一處變化是新增路徑，Lumen 可以直接插入記錄，省去為既有檔案準備版本更新陳述式的開銷。
+
   **EN** Bulk scans now index short Chinese, Japanese and Korean terms as they add files. A single non-ASCII name or folder no longer makes Lumen reread the whole batch for these terms.
   **简** 批量扫描在新增文件时直接索引中日韩短词。即使个别文件名或文件夹名包含非 ASCII 字符，Lumen 也无需为此重读整批新增记录。
   **繁** 批次掃描在新增檔案時直接為中日韓短詞建立索引。即使個別檔名或資料夾名稱包含非 ASCII 字元，Lumen 也無需為此重讀整批新增記錄。

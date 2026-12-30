@@ -336,6 +336,60 @@ fn index_append_then_rescan() {
     benchmark_mixed_rescan(4_000, 16, 0);
 }
 
+/// Measure the cost paid once per batch on a nonempty index. Compare
+/// all-new paths, one late addition and a size change without any additions.
+#[test]
+#[ignore]
+fn index_short_batches() {
+    const BATCH: usize = 16;
+    const BATCHES: usize = 32;
+    for additions in [BATCH, 1, 0] {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("short.db")).unwrap();
+        let mut files = synth(BATCH * BATCHES + 1);
+        let mut seed = vec![files.pop().unwrap()];
+        for rows in files.chunks_exact_mut(BATCH) {
+            seed.extend_from_slice(&rows[..BATCH - additions]);
+            if additions == 0 {
+                rows[BATCH - 1].size += 1;
+            }
+        }
+        index.insert_files(&seed).unwrap();
+        let scalar = |sql: &str| {
+            index
+                .conn()
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(scalar("PRAGMA wal_checkpoint(TRUNCATE)"), 0);
+        let start = Instant::now();
+        for rows in files.chunks_exact(BATCH) {
+            index.insert_files(rows).unwrap();
+        }
+        let write = start.elapsed();
+        assert_eq!(scalar("PRAGMA wal_checkpoint(TRUNCATE)"), 0);
+        let total = start.elapsed();
+        assert_eq!(index.file_count().unwrap(), (files.len() + 1) as i64);
+        assert_eq!(
+            scalar("SELECT count(*) FROM files WHERE first_gen > 1"),
+            (BATCHES * additions) as i64
+        );
+        assert_eq!(
+            scalar("SELECT count(*) FROM files WHERE changed_gen > 1"),
+            (BATCHES * additions.max(1)) as i64
+        );
+        assert_eq!(
+            scalar("SELECT count(*) FROM files WHERE seen_gen > 1"),
+            files.len() as i64
+        );
+        println!(
+            "batches={BATCHES} rows_per_batch={BATCH} new_per_batch={additions} write_ms={:.3} checkpoint_ms={:.3}",
+            write.as_secs_f64() * 1e3,
+            (total - write).as_secs_f64() * 1e3
+        );
+    }
+}
+
 /// Short runs of new files among unchanged siblings, then alternating
 /// new and existing paths. Each timed batch includes the final checkpoint.
 #[test]
