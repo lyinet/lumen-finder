@@ -1,5 +1,5 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
-//! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse,
+//! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse, audio (no eligible kinds),
 //! cv_none (no CV prefixes), cv_tail (4%), cv_dense (20%), pending
 //! (one queued rename), pending_batch and pending_batch_cjk (10% queued),
 //! pending_quarter and pending_cjk (25%), or pending_half and pending_half_cjk (50%).
@@ -14,6 +14,7 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
     let rows: Vec<_> = (0..count)
         .map(|i| {
             let (prefix, kind) = match (case, i % 100) {
+                ("audio", _) => ("track", Kind::Audio),
                 ("dense", n) if n % 2 == 0 => ("invoice", Kind::Pdf),
                 ("dense", _) => ("Screenshot", Kind::Image),
                 ("cv_none", 3) => ("report", Kind::Pdf),
@@ -126,6 +127,47 @@ fn stats(index: &Index) -> Stats {
         .into_iter()
         .map(|s| (s.id, s.files, s.bytes, s.latest))
         .collect()
+}
+
+#[test]
+fn summaries_follow_kind_changes_at_the_density_and_queue_cutoffs() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("kinds.db")).unwrap();
+    seed(&index, 2000, "mixed", false);
+    for pending in [0, 500] {
+        index
+            .conn()
+            .execute("UPDATE files SET parent=parent WHERE size<=?", [pending])
+            .unwrap();
+        let queued: i64 = index
+            .conn()
+            .query_row("SELECT count(*) FROM cjk_pending", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(queued, pending);
+        for n in [0, 1, 199, 200, 201, 499, 500, 501, 2000, 0] {
+            // The résumé rule combines PDFs and documents. Images remain
+            // absent even when other rules stop probing after their first kind.
+            index
+                .conn()
+                .execute(
+                    "UPDATE files SET kind=CASE WHEN size>?1 THEN ?2
+                        WHEN size%2=0 THEN ?3 ELSE ?4 END",
+                    [
+                        n,
+                        Kind::Audio.as_i64(),
+                        Kind::Pdf.as_i64(),
+                        Kind::Document.as_i64(),
+                    ],
+                )
+                .unwrap();
+            for enabled in [true, false] {
+                index.set_content_search(enabled);
+                let expected = pages(&index);
+                assert_eq!(stats(&index), expected, "{pending} queued, {n} eligible");
+                assert_eq!(stats(&index), expected, "cached summaries");
+            }
+        }
+    }
 }
 
 #[test]
@@ -553,6 +595,7 @@ fn benchmark_case() -> String {
     assert!(matches!(
         case.as_str(),
         "mixed"
+            | "audio"
             | "dense"
             | "sparse"
             | "cv_none"

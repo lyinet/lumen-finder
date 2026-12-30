@@ -61,6 +61,7 @@ pub struct CollectionStat {
 }
 
 const MIN_INDEXED_FILES: i64 = 1024;
+const FILE_COUNT_SQL: &str = "SELECT count(*) FROM files";
 
 #[derive(Clone, Copy)]
 struct NameIndex {
@@ -70,6 +71,10 @@ struct NameIndex {
 }
 
 impl NameIndex {
+    fn kind_limit(self) -> i64 {
+        self.threshold.max(self.pending)
+    }
+
     // For a few renames the extra join and LIKE checks cost more than
     // merging the IDs. Cap this shortcut even when 10% is a large batch.
     fn merge_all_pending(self) -> bool {
@@ -82,6 +87,33 @@ struct NameSources {
     queries: Vec<String>,
     // Only these patterns can be missing from the current name indexes.
     pending_patterns: Vec<&'static str>,
+}
+
+// Only zero, the 10% cutoff and the pending queue size affect the plan.
+// Stop at the first row beyond the larger cutoff. SQLite evaluates the
+// exact count only if the offset probe ran out of rows for this kind.
+fn summary_candidates(conn: &Connection, limit: i64) -> Result<[i64; RULES.len()]> {
+    let mut count_kind = conn.prepare(
+        "SELECT coalesce(
+             (SELECT ?2 + 1 FROM files WHERE kind=?1 LIMIT 1 OFFSET ?2),
+             (SELECT count(*) FROM files WHERE kind=?1)
+         )",
+    )?;
+    let mut counts = [-1; Kind::ALL.len()];
+    let mut candidates = [0; RULES.len()];
+    for (rule, sum) in RULES.iter().zip(&mut candidates) {
+        for &kind in rule.kinds {
+            let n = &mut counts[kind as usize];
+            if *n < 0 {
+                *n = count_kind.query_row([kind.as_i64(), limit], |row| row.get(0))?;
+            }
+            *sum += *n;
+            if *sum > limit {
+                break;
+            }
+        }
+    }
+    Ok(candidates)
 }
 
 // Only after the initial backfill does cjk_pending cover every gap in
@@ -356,15 +388,14 @@ impl Rule {
         args: &mut Vec<Value>,
     ) -> Result<Option<String>> {
         let total: i64 = conn
-            .prepare_cached("SELECT count(*) FROM files")?
+            .prepare_cached(FILE_COUNT_SQL)?
             .query_row([], |row| row.get(0))?;
         let Some(index) = name_index(conn, total)? else {
             return Ok(None);
         };
-        let kind_limit = index.threshold.max(index.pending);
         let kinds = self.kind_filter();
         let sql = format!("SELECT 1 FROM files f WHERE {kinds} LIMIT 1 OFFSET ?");
-        if !conn.prepare_cached(&sql)?.exists([kind_limit])? {
+        if !conn.prepare_cached(&sql)?.exists([index.kind_limit()])? {
             return Ok(None);
         }
         self.sparse_candidates(conn, index, body, args)
@@ -385,23 +416,12 @@ impl Index {
             "collections_names"
         };
         self.memo(key, |conn| {
-            // The covering kind index gives cheap counts. For common kinds
-            // following it in mtime order evicts the small reader's pages.
-            let mut counts = [0i64; Kind::ALL.len()];
-            let mut total = 0;
-            {
-                let mut stmt = conn.prepare("SELECT kind, count(*) FROM files GROUP BY kind")?;
-                let mut rows = stmt.query([])?;
-                while let Some(row) = rows.next()? {
-                    let count: i64 = row.get(1)?;
-                    total += count;
-                    if let Some(kind) = Kind::from_i64(row.get(0)?) {
-                        counts[kind as usize] = count;
-                    }
-                }
-            }
+            // Keep the planning statements local to this refresh on the small reader.
+            let total: i64 = conn.query_row(FILE_COUNT_SQL, [], |row| row.get(0))?;
             let large = total >= MIN_INDEXED_FILES;
             let indexed = name_index(conn, total)?;
+            let limit = indexed.map_or(total / 10, NameIndex::kind_limit);
+            let candidates = summary_candidates(conn, limit)?;
             let mut out = Vec::with_capacity(RULES.len());
             // A contentless FTS table still exposes rowids. Avoid opening
             // matching cursors and a vocabulary on an empty text index.
@@ -415,8 +435,7 @@ impl Index {
             } else {
                 None
             };
-            for r in RULES {
-                let candidates: i64 = r.kinds.iter().map(|&k| counts[k as usize]).sum();
+            for (r, candidates) in RULES.iter().zip(candidates) {
                 if candidates == 0 {
                     out.push(CollectionStat {
                         id: r.id,
@@ -499,5 +518,37 @@ impl Index {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         conn.commit()?;
         Ok(files)
+    }
+}
+
+#[test]
+fn summary_probes_preserve_kind_cutoffs() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE files(kind INTEGER NOT NULL);
+         CREATE INDEX by_kind ON files(kind);",
+    )
+    .unwrap();
+    // Some rules share their first kind, others cross a cutoff only in
+    // combination. A large unrelated kind affects the total but no rule.
+    for (kind, n) in [
+        (Audio, 80),
+        (Spreadsheet, 3),
+        (Image, 4),
+        (Pdf, 6),
+        (Document, 7),
+    ] {
+        for _ in 0..n {
+            conn.execute("INSERT INTO files VALUES (?)", [kind.as_i64()])
+                .unwrap();
+        }
+        for limit in 0..=21 {
+            let estimates = summary_candidates(&conn, limit).unwrap();
+            for (rule, estimate) in RULES.iter().zip(estimates) {
+                let sql = format!("SELECT count(*) FROM files f WHERE {}", rule.kind_filter());
+                let exact: i64 = conn.query_row(&sql, [], |row| row.get(0)).unwrap();
+                assert_eq!(estimate.min(limit + 1), exact.min(limit + 1), "{}", rule.id);
+            }
+        }
     }
 }
