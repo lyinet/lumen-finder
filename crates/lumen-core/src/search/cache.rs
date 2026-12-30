@@ -23,6 +23,9 @@ pub(super) const MAX_RANKED: usize = 1024;
 pub(super) const MAIN_PAGE: usize = 80;
 // The ranking survives promotion even as individual pages leave the LRU.
 pub(super) const PANEL_ROWS: usize = RANK_PAGES * MAIN_PAGE;
+// Retry compact keys once at a regular doubling boundary. This leaves
+// three quarters of a full window unsorted when boosts cluster near the top.
+const PANEL_RETRY: usize = 8 * MAIN_PAGE;
 
 // Replacing a comparison key with a sorted ID saves the difference in
 // their sizes. Sort just enough full pages to leave half the page budget
@@ -227,8 +230,19 @@ pub(super) enum Ranking {
 }
 
 impl Ranking {
-    pub(super) fn panel(mut prefix: Vec<i64>, tail: &mut [super::Candidate]) -> Self {
-        if let Some(rows) = tail.iter().map(ShortRow::compact).collect() {
+    pub(super) fn panel(mut prefix: Vec<i64>, mut tail: &mut [super::Candidate]) -> Self {
+        let compact = |rows: &[super::Candidate]| rows.iter().map(ShortRow::compact).collect();
+        let end = wide_prefix(prefix.len() + tail.len());
+        let mut short: Option<Box<[ShortRow]>> = compact(tail);
+        if short.is_none() && end > PANEL_RETRY {
+            // Both paths need these IDs. Partition by the full ranking,
+            // since title matches can put a recent open far down the list.
+            let (next, rest) = take_sorted(tail, PANEL_RETRY - prefix.len());
+            prefix.extend(next.iter().map(|r| r.1));
+            tail = rest;
+            short = compact(tail);
+        }
+        if let Some(rows) = short {
             return Self::Pending {
                 prefix: prefix.into_boxed_slice(),
                 tail: PanelTail::Short(rows),
@@ -236,7 +250,6 @@ impl Ranking {
         }
         // Keep the same window for wide keys. Sort enough candidates in
         // place that only the deferred keys need a separate allocation.
-        let end = wide_prefix(prefix.len() + tail.len());
         let (next, tail) = take_sorted(tail, end - prefix.len());
         prefix.extend(next.iter().map(|r| r.1));
         let Some(rows) = tail.iter().map(PanelRow::compact).collect() else {
@@ -1197,6 +1210,52 @@ mod tests {
             row(0, 0, 0, 0, 0, 0, max + 1),
         ] {
             assert!(ShortRow::compact(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn panel_retries_short_keys_only_when_the_entire_suffix_fits() {
+        use super::super::RankKey::Relevance;
+        for opened in [MAIN_PAGE, MAIN_PAGE + 1, PANEL_RETRY, PANEL_RETRY + 1] {
+            let mut rows: Vec<_> = (1..=PANEL_ROWS as i64)
+                .map(|id| {
+                    let boost = i64::from(id <= opened as i64);
+                    let key = Relevance(
+                        (1, 0, Reverse(1)),
+                        Reverse(boost),
+                        Reverse(boost),
+                        Reverse(id % 7),
+                    );
+                    (key, id)
+                })
+                .collect();
+            rows.sort_unstable();
+            let expected: Vec<_> = rows.iter().map(|r| r.1).collect();
+            let tail = &mut rows[MAIN_PAGE..];
+            tail.reverse();
+            let mut ranking = Ranking::panel(expected[..MAIN_PAGE].to_vec(), tail);
+            let Ranking::Pending { prefix, tail } = &ranking else {
+                panic!("expected deferred keys for {opened} recent opens");
+            };
+            let sorted = if opened <= MAIN_PAGE {
+                MAIN_PAGE
+            } else if opened <= PANEL_RETRY {
+                PANEL_RETRY
+            } else {
+                wide_prefix(PANEL_ROWS)
+            };
+            assert_eq!(&**prefix, &expected[..sorted]);
+            assert_eq!(matches!(tail, PanelTail::Short(_)), opened <= PANEL_RETRY);
+            assert_eq!(tail.len(), PANEL_ROWS - sorted);
+            assert!(ranking.bytes() <= MAX_ROW_BYTES / 2);
+            for end in [PANEL_RETRY + 1, PANEL_ROWS / 2 + 1, PANEL_ROWS] {
+                ranking.extend_panel(end);
+                let ids = match &ranking {
+                    Ranking::Pending { prefix, .. } | Ranking::Window(prefix) => prefix,
+                    _ => unreachable!(),
+                };
+                assert_eq!(&ids[..end], &expected[..end]);
+            }
         }
     }
 

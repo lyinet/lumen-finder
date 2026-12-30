@@ -835,6 +835,7 @@ fn search_cache_latency() {
             0,
             None,
         ),
+        ("wide_ninth", after_panel(8, &digits), 0, Some(8)),
         ("wide_seventeenth", after_panel(16, &digits), 0, Some(8)),
         ("wide_thirty_second", after_panel(31, &digits), 0, Some(8)),
         ("wide_thirty_third", after_panel(32, &digits), 0, Some(8)),

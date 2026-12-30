@@ -205,22 +205,33 @@ fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
 
 #[test]
 fn wide_panel_jumps_preserve_boosts_and_invalidate_on_external_writes() {
+    // The last boosted row falls just beyond the first page or the retry
+    // boundary, exercising both compact and wide suffixes with ties.
+    for opened in [81, 641] {
+        check_panel_jumps(opened);
+    }
+}
+
+fn check_panel_jumps(opened: i64) {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 2583);
-    // Leave a boosted row past the initial 80 IDs, with ties in both groups.
     index
         .conn()
-        .execute_batch(
-            "UPDATE files SET mtime = id % 7;
-             INSERT INTO opens(id, count, last)
-             SELECT id, 3, strftime('%s','now') FROM files WHERE id <= 81;",
+        .execute("UPDATE files SET mtime = id % 7", [])
+        .unwrap();
+    index
+        .conn()
+        .execute(
+            "INSERT INTO opens(id, count, last)
+             SELECT id, 3, strftime('%s','now') FROM files WHERE id <= ?1",
+            [opened],
         )
         .unwrap();
     let mut req = request("report");
     req.limit = 8;
     assert_eq!(check(&index, &req, false).total, 2583);
     req.limit = 80;
-    for offset in [0, 1280, 2079, 2480, 80] {
+    for offset in [0, 560, 561, 1201, 640, 1280, 2079, 2480, 80] {
         req.offset = offset;
         check(&index, &req, false);
         check(&index, &req, true);
