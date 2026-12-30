@@ -109,10 +109,12 @@ const needsIndividualFold = /[\u00c0-\u024f\u0300-\u036f\u03a3\u1e00-\u1eff]/
 const hasLoneSurrogate = String.prototype.isWellFormed
   ? s => !s.isWellFormed()
   : s => /[\ud800-\udfff]/u.test(s)
-// Batch BMP runs outside the span of needsIndividualFold. Stop at either
+// Batch BMP runs between the ranges in needsIndividualFold. Stop at either
 // surrogate so both halves of a pair can map to the same source offset.
 function canFoldTogether(n) {
-  return n < 0xc0 || (n > 0x1eff && n <= 0xffff && (n < 0xd800 || n > 0xdfff))
+  if (n < 0xc0) return true
+  if (n > 0x1eff) return n <= 0xffff && (n < 0xd800 || n > 0xdfff)
+  return n > 0x24f && n < 0x1e00 && (n < 0x300 || n > 0x36f) && n !== 0x3a3
 }
 function foldMap(s, partialQuery) {
   // A query containing a lone half can match inside a valid pair.

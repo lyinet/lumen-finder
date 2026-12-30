@@ -151,6 +151,19 @@ assert.equal(highlighterForQuery('ss 𐐨資料 ａｂ')('<ß會議𐐀資料Ａ
 assert.equal(textSnippet('前ß報告書Ａ\u0301📁後', '報告書ａ', 1, 0), '…ß報告書Ａ\u0301…')
 assert.equal(textSnippet('前言 Cafe\u0301 與會議紀錄📄後記', '會議紀錄', 1, 1), '…與會議紀錄📄…')
 
+// Runs on either side of a combining mark can change case. Preserve each
+// source offset after an expansion and keep Greek Σ out of contextual casing.
+assert.equal(highlighterForQuery('отчёт cafe')('ßОТЧЁТ & Cafe\u0301'),
+  'ß<mark>ОТЧЁТ</mark> &amp; <mark>Cafe\u0301</mark>')
+assert.equal(highlighterForQuery('οσ')('Café <ΟΣ> ΟΣΑ'),
+  'Café &lt;<mark>ΟΣ</mark>&gt; <mark>ΟΣ</mark>Α')
+assert.equal(highlighterForQuery('خطّة')('Résumé خطّة & خطة'), 'Résumé <mark>خطّة</mark> &amp; خطة')
+// Exercise the edges of the combining block and the next Latin range.
+assert.equal(highlight('ß\u0250\u02ff\u0300\u036f\u0370\u1e00', ['\u0250\u02ff\u0371a']),
+  'ß<mark>\u0250\u02ff\u0300\u036f\u0370\u1e00</mark>')
+assert.equal(textSnippet('ÆПЛАН💡後', 'лан', 1, 1), '…ПЛАН💡…')
+assert.equal(textSnippet('ก่อน Cafe\u0301 กรุงเทพฯ หลัง', 'กรุงเทพฯ', 0, 0), '…กรุงเทพฯ…')
+
 // Supplementary characters keep their UTF-16 width when lowercased. Both
 // the match and the context window must start and end on whole characters.
 const mixed = highlighterForQuery('𐐨 資料 report')
