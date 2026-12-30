@@ -337,13 +337,14 @@ fn index_append_then_rescan() {
 }
 
 /// Measure the cost paid once per batch on a nonempty index. Compare
-/// all-new paths, one late addition and a size change without any additions.
+/// all-new paths, short tails around the trigger threshold and a size
+/// change without any additions.
 #[test]
 #[ignore]
 fn index_short_batches() {
     const BATCH: usize = 16;
     const BATCHES: usize = 32;
-    for additions in [BATCH, 1, 0] {
+    for additions in [BATCH, 4, 3, 2, 1, 0] {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("short.db")).unwrap();
         let mut files = synth(BATCH * BATCHES + 1);

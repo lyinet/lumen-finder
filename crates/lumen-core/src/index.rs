@@ -2276,6 +2276,8 @@ impl InsertOrder {
 pub(crate) struct FileBatch<'a> {
     conn: &'a Connection,
     bulk_after: Option<i64>,
+    rows_left: usize,
+    deferred_indexes: bool,
     bulk_cjk: Option<CjkWriter<'a>>,
     append_run: u8,
     order: InsertOrder,
@@ -2303,6 +2305,8 @@ impl<'a> FileBatch<'a> {
         Ok(Self {
             conn: tx,
             bulk_after,
+            rows_left: scan_len.unwrap_or(0),
+            deferred_indexes: false,
             bulk_cjk: None,
             append_run: 0,
             order: InsertOrder::default(),
@@ -2367,6 +2371,8 @@ impl<'a> FileBatch<'a> {
             // the original insert triggers and single-statement UPSERT.
             return self.insert_row(file, gen, stamp);
         };
+        // The scanner may skip files, so this is an upper bound.
+        self.rows_left -= 1;
 
         // Long appends bypass all the probes. A conflict, even in the
         // first batch, still has to check the existing version.
@@ -2468,9 +2474,14 @@ impl<'a> FileBatch<'a> {
             Some(stmt) => stmt,
             None => {
                 let sql = if self.bulk_after.is_some() {
-                    self.conn.execute_batch(
-                        "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
-                    )?;
+                    // Decide once, at the first insert attempt. A short tail
+                    // can use the triggers without changing the schema.
+                    if self.rows_left + 1 >= BULK_INSERT_MIN {
+                        self.conn.execute_batch(
+                            "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
+                        )?;
+                        self.deferred_indexes = true;
+                    }
                     APPEND
                 } else {
                     UPSERT
@@ -2483,7 +2494,7 @@ impl<'a> FileBatch<'a> {
             // APPEND inserted a fresh row on this transaction's connection.
             // Capture its id before writing to FTS5. A path conflict leaves
             // the stored name and parent intact and must never reuse this id.
-            if !file.name.is_ascii() || !file.parent.is_ascii() {
+            if self.deferred_indexes && (!file.name.is_ascii() || !file.parent.is_ascii()) {
                 let id = self.conn.last_insert_rowid();
                 let writer = match &mut self.bulk_cjk {
                     Some(writer) => writer,
@@ -2522,14 +2533,16 @@ impl<'a> FileBatch<'a> {
                      ('hashsize', 2097152), ('automerge', 8);",
                 )?;
             }
-            // Feed FTS5 increasing rowids so a query plan change cannot
-            // force extra segment flushes for out-of-order inserts.
-            self.conn.execute(
-                "INSERT INTO files_fts(rowid, name, name_py, parent)
-                 SELECT id, name, name_py, parent FROM files WHERE id > ?1 ORDER BY id",
-                [last],
-            )?;
-            self.conn.execute_batch(INSERT_TRIGGERS)?;
+            if self.deferred_indexes {
+                // Feed FTS5 increasing rowids so a query plan change cannot
+                // force extra segment flushes for out-of-order inserts.
+                self.conn.execute(
+                    "INSERT INTO files_fts(rowid, name, name_py, parent)
+                     SELECT id, name, name_py, parent FROM files WHERE id > ?1 ORDER BY id",
+                    [last],
+                )?;
+                self.conn.execute_batch(INSERT_TRIGGERS)?;
+            }
         }
         flush_cjk(self.conn)
     }
@@ -4482,6 +4495,32 @@ mod cjk_tests {
         assert_eq!(matches(&writer, "files_cjk", "预算"), 1);
         assert_eq!(matches(&writer, "files_fts", "invoice"), 0);
         assert_eq!(matches(&writer, "files_cjk", "合同"), 0);
+    }
+
+    #[test]
+    fn late_inserts_keep_triggers_only_below_the_bulk_threshold() {
+        for tail in 1..=BULK_INSERT_MIN {
+            let dir = tempfile::tempdir().unwrap();
+            let index = Index::open(dir.path().join("tail.db")).unwrap();
+            let mut files = bulk_files();
+            files[2] = pdf("草案 draft.pdf");
+            index.insert_files(&files).unwrap();
+            let conn = index.writer().unwrap();
+            let schema = || {
+                conn.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            };
+            let before = schema();
+            files[0].size += 1;
+            let mut rows = files.to_vec();
+            rows.extend((0..tail).map(|i| pdf(&format!("新增 fresh-{i}.pdf"))));
+            index.insert_files(&rows).unwrap();
+            assert_eq!(schema() == before, tail < BULK_INSERT_MIN);
+            assert!(cjk_ready(&conn).unwrap());
+            assert_eq!(matches(&conn, "files_fts", "fresh"), tail as i64);
+            assert_eq!(matches(&conn, "files_cjk", "新增"), tail as i64);
+            assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
+        }
     }
 
     #[test]
