@@ -317,6 +317,19 @@ impl Rule {
             .join(" OR ")
     }
 
+    fn ascii_first_filter(&self, args: &mut Vec<Value>) -> String {
+        // SQLite LIKE folds ASCII case only. An ASCII name cannot match
+        // a pattern containing a non-ASCII literal, even with '%' or '_'.
+        let (ascii, other): (Vec<_>, Vec<_>) =
+            self.names.iter().copied().partition(|p| p.is_ascii());
+        if ascii.is_empty() || other.is_empty() {
+            return Self::name_filter(self.names, args);
+        }
+        let ascii = Self::name_filter(&ascii, args);
+        let other = Self::name_filter(&other, args);
+        format!("{ascii} OR (octet_length(f.name) != length(f.name) AND ({other}))")
+    }
+
     fn filter(&self, body: Option<String>, args: &mut Vec<Value>) -> String {
         let mut matches = Self::name_filter(self.names, args);
         if let Some(expr) = body {
@@ -333,11 +346,16 @@ impl Rule {
         &self,
         columns: &str,
         from: &str,
+        ascii_first: bool,
         body: Option<String>,
         args: &mut Vec<Value>,
     ) -> String {
         let kinds = self.kind_filter();
-        let names = Self::name_filter(self.names, args);
+        let names = if ascii_first {
+            self.ascii_first_filter(args)
+        } else {
+            Self::name_filter(self.names, args)
+        };
         let mut sql = format!("SELECT {columns} FROM {from} WHERE {kinds} AND ({names})");
         if let Some(expr) = body {
             args.push(Value::Text(expr));
@@ -422,6 +440,21 @@ impl Index {
             let indexed = name_index(conn, total)?;
             let limit = indexed.map_or(total / 10, NameIndex::kind_limit);
             let candidates = summary_candidates(conn, limit)?;
+            // Only sample when a large library needs a full name scan.
+            // Length checks cost more than they save on mostly non-ASCII
+            // names. Sample both ends in case files arrived in batches.
+            // The sample selects a predicate, never excludes rows.
+            let ascii_scan = large
+                && indexed.is_none()
+                && candidates.iter().any(|&n| n > total / 10)
+                && conn.query_row(
+                    "WITH first AS (SELECT name FROM files ORDER BY id LIMIT 8),
+                           last AS (SELECT name FROM files ORDER BY id DESC LIMIT 8)
+                     SELECT sum(octet_length(name) = length(name)) > 8
+                     FROM (SELECT name FROM first UNION ALL SELECT name FROM last)",
+                    [],
+                    |row| row.get(0),
+                )?;
             let mut out = Vec::with_capacity(RULES.len());
             // A contentless FTS table still exposes rowids. Avoid opening
             // matching cursors and a vocabulary on an empty text index.
@@ -462,7 +495,8 @@ impl Index {
                 } else {
                     "files f NOT INDEXED".to_owned()
                 };
-                let rows = r.matching_rows("f.size, f.mtime", &from, body, &mut args);
+                let ascii_first = ascii_scan && candidates > total / 10;
+                let rows = r.matching_rows("f.size, f.mtime", &from, ascii_first, body, &mut args);
                 let (files, bytes, latest) = conn.query_row(
                     &format!(
                         "SELECT count(*), coalesce(sum(size),0), coalesce(max(mtime),0)
@@ -500,7 +534,7 @@ impl Index {
             r.page_candidates(&conn, body.as_deref(), &mut args)?
         };
         let rows = if let Some(from) = candidates {
-            r.matching_rows(FileRecord::COLS, &from, body, &mut args)
+            r.matching_rows(FileRecord::COLS, &from, false, body, &mut args)
         } else {
             let w = r.filter(body, &mut args);
             format!("SELECT {} FROM files f WHERE {w}", FileRecord::COLS)

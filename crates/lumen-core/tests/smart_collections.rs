@@ -1,5 +1,6 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
 //! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse, audio (no eligible kinds),
+//! backfill and backfill_cjk (name indexes not yet ready),
 //! cv_none (no CV prefixes), cv_tail (4%), cv_dense (20%), pending
 //! (one queued rename), pending_batch and pending_batch_cjk (10% queued),
 //! pending_quarter and pending_cjk (25%), or pending_half and pending_half_cjk (50%).
@@ -61,6 +62,12 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
         "INSERT INTO content(id,mtime,size,body) SELECT id,mtime,size,'invoice number' FROM files WHERE id%25=1;
          INSERT INTO content_fts(rowid,toks) SELECT id,body FROM content;"
     ).unwrap();
+    if matches!(case, "backfill" | "backfill_cjk") {
+        index
+            .conn()
+            .execute("DELETE FROM meta WHERE key='cjk_v1'", [])
+            .unwrap();
+    }
     let queued = match case {
         "pending_quarter" | "pending_cjk" => Some("size%4=3"),
         "pending_half" | "pending_half_cjk" => Some("size%8>=4"),
@@ -262,6 +269,11 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         ("rés-umé", Pdf),
         ("Scr日hot", Image),
         ("スクリーンショット別紙", Document),
+        // A non-ASCII name still needs both groups of LIKE patterns.
+        ("資料-INVOICE", Document),
+        ("收据", Spreadsheet),
+        ("résumé", Pdf),
+        ("id💡card", Image),
     ];
     // All five rules have common kinds. Folder and pinyin hits must not leak in.
     let rows: Vec<_> = (0..4096)
@@ -296,7 +308,7 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
             let expected = pages(&index);
             assert_eq!(
                 expected.iter().map(|s| s.1).collect::<Vec<_>>(),
-                [if enabled { 2 } else { 1 }, contracts, 3, 3, 3]
+                [if enabled { 4 } else { 3 }, contracts, 4, 3, 4]
             );
             assert_eq!(stats(&index), expected);
             assert_eq!(stats(&index), expected, "cached summaries");
@@ -320,7 +332,7 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         .conn()
         .execute_batch(
             "UPDATE files SET name='合同' WHERE size=4096;
-             UPDATE files SET parent=parent WHERE size<=25;",
+             UPDATE files SET parent=parent WHERE size<=29;",
         )
         .unwrap();
     check(3);
@@ -355,13 +367,18 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
         .execute_batch("DELETE FROM meta WHERE key='cjk_v1'; DELETE FROM files_cjk;")
         .unwrap();
     check(4);
-    // An incomplete initial backfill can also have a small, nonempty
-    // queue. The unqueued short-only match must still be found.
-    index
-        .conn()
-        .execute("UPDATE files SET parent=parent WHERE size=1", [])
-        .unwrap();
-    check(4);
+    // Five of the first eight and seven of the last eight names are
+    // ASCII. Cross the 9/8 cutoff without changing any matches.
+    for end in [4094, 4095] {
+        index
+            .conn()
+            .execute(
+                "UPDATE files SET name='其他' WHERE size BETWEEN 4092 AND ?",
+                [end],
+            )
+            .unwrap();
+        check(4);
+    }
 }
 
 #[test]
@@ -596,6 +613,8 @@ fn benchmark_case() -> String {
         case.as_str(),
         "mixed"
             | "audio"
+            | "backfill"
+            | "backfill_cjk"
             | "dense"
             | "sparse"
             | "cv_none"
