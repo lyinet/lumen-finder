@@ -119,6 +119,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 在大型索引上刷新内置智能合集时，Lumen 使用的临时内存更少。文件名和正文同时命中的文件仍只统计一次。
   **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
+- **Summary memory use / 汇总内存占用 / 彙總記憶體用量**
+  **EN** After loading the overview, smart collections or timeline, Lumen keeps a smaller SQLite buffer on the connection they share. It now requests 12,000 bytes for small allocations, down from 48,000 bytes.
+  **简** 加载概览、智能合集或时间线后，三者共用的 SQLite 连接会保留更小的缓冲区。用于小对象分配的缓冲区申请量从 48,000 字节降至 12,000 字节。
+  **繁** 載入概覽、智慧型合集或時間軸後，三者共用的 SQLite 連線會保留較小的緩衝區。用於小物件配置的緩衝區申請量從 48,000 位元組降至 12,000 位元組。
+
 - **Index status snapshots / 索引状态快照 / 索引狀態快照**
   **EN** Diagnostic exports reuse file and content counts from the startup snapshot. When the index changes, exports refresh those counts on a small read-only connection and skip vector counting. Each export still checks the current size of the database and its sidecar files.
   **简** 导出诊断信息时复用启动快照中的文件数和正文数。索引变化后，导出操作通过小缓存只读连接刷新统计，跳过向量计数。每次导出仍会核对数据库及其附属文件的当前大小。

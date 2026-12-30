@@ -3,7 +3,7 @@
 //! Set LUMEN_SUMMARY_BODY=1 for text matches on every file, including name overlaps.
 //! Use LUMEN_SUMMARY_BODY=mixed to vary the final words of matching phrases.
 //! Set LUMEN_SUMMARY_INTERLEAVED=20 or 40 to scatter that many files per folder.
-//! The after_* samples share the pre-warm-up baseline. The collections_*
+//! The overview peak and after_* samples share the pre-warm-up baseline. The collections_*
 //! deltas start after the overview, so they also include reloading freed pages.
 
 mod common;
@@ -266,6 +266,7 @@ fn measure(n: i64) {
             rusqlite::ffi::sqlite3_memory_used(),
         )
     };
+    let overview_sqlite_bytes = overview_peak - warmup_start;
     let after_overview_sqlite_bytes = sqlite_start - warmup_start;
     let collections_start = Instant::now();
     let collections = index.collections().unwrap();
@@ -335,6 +336,7 @@ fn measure(n: i64) {
          warmup_us={elapsed_us} collections_sqlite_bytes={collections_sqlite_bytes} \
          collections_sqlite_retained={collections_sqlite_retained} before_kib={before_kib} peak_kib={peak} \
          warmup_sqlite_bytes={warmup_sqlite_bytes} warmup_sqlite_retained={warmup_sqlite_retained} \
+         overview_sqlite_bytes={overview_sqlite_bytes} \
          after_overview_sqlite_bytes={after_overview_sqlite_bytes} \
          after_collections_sqlite_bytes={after_collections_sqlite_bytes} \
          after_hits_sqlite_bytes={after_hits_sqlite_bytes}"

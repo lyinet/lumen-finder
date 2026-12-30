@@ -491,26 +491,7 @@ struct SnapshotReader {
 
 impl SnapshotReader {
     fn open(path: &Path) -> Result<Self> {
-        use rusqlite::ffi;
-
-        let conn = open_private_reader(path)?;
-        // Setting cache_size can load the schema. Resize lookaside first
-        // so the default pool does not overlap those allocations.
-        // Counts prepare one short statement at a time. Request a smaller
-        // lookaside pool only on this connection. SQLite can use its heap
-        // when the pool is full or keep the default if the request fails.
-        // SAFETY: this fresh connection is exclusively owned. The arguments
-        // are a null void* (SQLite owns the buffer) and two C ints giving
-        // the aligned slot size and count.
-        unsafe {
-            ffi::sqlite3_db_config(
-                conn.handle(),
-                ffi::SQLITE_DBCONFIG_LOOKASIDE,
-                std::ptr::null_mut::<std::ffi::c_void>(),
-                1_200_i32,
-                10_i32,
-            );
-        }
+        let conn = open_stats_reader(path)?;
         // With a shared SQLite page pool, a tiny per-reader limit can
         // recycle interactive pages first. Keep the previous target for
         // databases with sub-4 KiB pages.
@@ -1032,7 +1013,8 @@ impl Index {
         let reader = match slot.as_mut() {
             Some(reader) => reader,
             None => {
-                let conn = open_read_only(&self.path, SUMMARY_CACHE_KIB)?;
+                let conn = open_stats_reader(&self.path)?;
+                conn.pragma_update(None, "cache_size", -SUMMARY_CACHE_KIB)?;
                 // Keep temporary grouping data in memory as on the main connection.
                 conn.pragma_update(None, "temp_store", "MEMORY")?;
                 slot.insert(SummaryReader {
@@ -1684,6 +1666,29 @@ pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
 fn open_read_only(path: &Path, cache_kib: i64) -> Result<Connection> {
     let conn = open_private_reader(path)?;
     conn.pragma_update(None, "cache_size", -cache_kib)?;
+    Ok(conn)
+}
+
+// Snapshots and summaries keep their read-only connections between scans.
+// Resize each connection's lookaside before cache_size can load the schema.
+// SQLite can fall back to the heap if the pool fills, or keep its default
+// if the request fails.
+fn open_stats_reader(path: &Path) -> Result<Connection> {
+    use rusqlite::ffi;
+
+    let conn = open_private_reader(path)?;
+    // SAFETY: this fresh connection is exclusively owned. The arguments
+    // are a null void* (SQLite owns the buffer) and two C ints giving
+    // the aligned slot size and count.
+    unsafe {
+        ffi::sqlite3_db_config(
+            conn.handle(),
+            ffi::SQLITE_DBCONFIG_LOOKASIDE,
+            std::ptr::null_mut::<std::ffi::c_void>(),
+            1_200_i32,
+            10_i32,
+        );
+    }
     Ok(conn)
 }
 
@@ -3819,7 +3824,8 @@ mod startup_tests {
              INSERT INTO pages SELECT zeroblob(2048) FROM ids",
             )
             .unwrap();
-        for fail in [true, false] {
+        let mut idle_slots = None;
+        for fail in [true, true, false] {
             let mut during = 0;
             let result = index.memo("scan", |conn| {
                 let count: i64 =
@@ -3840,6 +3846,9 @@ mod startup_tests {
             assert!(reader.conn.is_autocommit());
             assert!(cache_bytes(&reader.conn) < during);
             assert_eq!(reader.memo.contains_key("scan"), !fail);
+            // Repeated rollbacks must release the statement's lookaside slots.
+            let used = db_status(&reader.conn, rusqlite::ffi::SQLITE_DBSTATUS_LOOKASIDE_USED);
+            assert_eq!(used, *idle_slots.get_or_insert(used));
         }
     }
 
