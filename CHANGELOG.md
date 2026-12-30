@@ -287,6 +287,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** Both windows read fewer key event properties when you type a space, open a result with Enter or preview it with Shift+Space. Escape still clears the query first. Quick Search treats a query containing only whitespace as empty.
+  **简** 在两个窗口中输入空格、按回车打开结果或按 Shift+空格预览时，都会减少对按键事件属性的读取。按 Escape 仍会优先清空查询。快捷搜索仍将纯空白查询视为空。
+  **繁** 在兩個視窗中輸入空白、按 Enter 開啟結果或按 Shift+空白鍵預覽時，都會減少讀取按鍵事件屬性的次數。按 Escape 仍會優先清空查詢。若查詢只有空白字元，快速搜尋仍會視為未輸入內容。
+
   **EN** Both windows now use the focused search field or selected row from native Home, End and Space events to avoid extra focus checks. Home and End still move the caret in the search field and jump to the first or last result when a row has focus.
   **简** 两个窗口处理 Home、End 和空格键时，会从原生按键事件识别已聚焦的搜索框或选中行，减少重复焦点查询。Home 和 End 在搜索框中仍移动光标，在结果行上仍跳到首条或末条。
   **繁** 兩個視窗處理 Home、End 和空白鍵時，會從原生按鍵事件辨識已聚焦的搜尋欄或選取列，減少重複焦點查詢。Home 和 End 在搜尋欄中仍移動游標，在結果列上仍跳到第一筆或最後一筆。

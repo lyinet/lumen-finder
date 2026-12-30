@@ -1436,10 +1436,12 @@ function toast(text, action) {
 const stageOverlay = document.getElementById('stage')
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
-  if (e.key === 'Escape' && $('#menu')) return closeMenu()
+  const key = e.key
+  if (key === 'Escape' && $('#menu')) return closeMenu()
   if (!stageOverlay.hidden) return
-  if (e.metaKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(e.key) - 1][0]); return }
-  if (e.metaKey && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
+  const metaKey = e.metaKey
+  if (metaKey && /^[1-9]$/.test(key)) { e.preventDefault(); go(NAV.filter(x => x !== 'sep')[Number(key) - 1][0]); return }
+  if (metaKey && key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search') return
   const q = searchSelection?.input ?? document.getElementById('q')
   if (!q) return
@@ -1452,7 +1454,7 @@ addEventListener('keydown', e => {
     if (delta > 0 && canLoadMore() && state.sel > state.hits.length - 10) loadMore()
   } else if (!action) {
     // Let the field handle edits. Typing from a result returns to search.
-    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !searchHasFocus(e, q, searchSelection)) q.focus()
+    if (key.length === 1 && !metaKey && !e.ctrlKey && !searchHasFocus(e, q, searchSelection)) q.focus()
   } else if (action === 'first' || action === 'last') {
     e.preventDefault()
     moveSel(action === 'first' ? 0 : state.hits.length - 1, true, e.isTrusted ? e.target : null)

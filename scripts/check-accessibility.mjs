@@ -168,6 +168,29 @@ for (const quick of [false, true]) {
   assert.equal(searchKeyAction(nativeSpace, typing, true, quick, selection), 'preview')
   assert.equal(searchKeyAction({ ...nativeSpace, target: selected }, input, true, quick, selection), 'preview')
   assert.equal(press('o', { metaKey: true }), quick ? 'show-all' : null)
+  // Read only modifiers that affect the command. Keep the pure decision
+  // table and the DOM adapter in sync, including whitespace-only queries.
+  for (const [key, meta, shift, expected] of [
+    ['Enter', false, false, 'open'], ['Enter', true, false, 'reveal'],
+    ['Escape', false, false, 'clear-query'], [' ', false, false, null],
+    [' ', false, true, 'preview'], ['C', true, false, 'copy'],
+    ['O', true, false, quick ? 'show-all' : null], ['Y', true, false, quick ? 'preview' : null],
+  ]) {
+    let keys = 0, metas = 0, shifts = 0
+    const command = {
+      target: field, isTrusted: true,
+      get key() { keys++; return key },
+      get metaKey() { metas++; return meta },
+      get shiftKey() { shifts++; return shift },
+    }
+    assert.equal(searchKeyAction(command, field, true, quick, selection), expected)
+    assert.deepEqual([keys, metas, shifts], [1, Number(key !== ' ' && key !== 'Escape'), Number(key === ' ')])
+    assert.equal(keyboardAction(command, { hasSelection: true, quick, targetIsSearch: true, hasQuery: true }), expected)
+  }
+  field.value = '　\t'
+  assert.equal(press('O', { metaKey: true }), null)
+  assert.equal(press(' '), quick ? 'preview' : null)
+  assert.equal(press('Escape'), quick ? 'close' : 'clear-query')
   field.selectionStart = 0
   assert.equal(press(' '), 'preview')
 }

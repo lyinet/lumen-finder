@@ -37,6 +37,10 @@ export function searchHasFocus(event, input, selection) {
   return input.ownerDocument.activeElement === input
 }
 
+function hasQuery(input, quick) {
+  return quick ? !!input.value.trim() : !!input.value
+}
+
 // Only text editing and query-dependent commands need the input's DOM state.
 export function searchKeyAction(event, input, hasSelection, quick = false, selection = null) {
   const { key, target } = event
@@ -48,32 +52,38 @@ export function searchKeyAction(event, input, hasSelection, quick = false, selec
   if (key === 'Home' || key === 'End') {
     return jumpAction(key, hasSelection, hasSelection && searchHasFocus(event, input, selection))
   }
-  // Leave caret movement, Tab and ordinary typing to the focused control.
-  if (key !== ' ' && key !== 'Escape' && key !== 'Enter' && !event.metaKey) return null
-  // Only ordinary Space inside the field depends on the query text.
-  const targetIsSearch = key === ' ' && hasSelection && !event.shiftKey && searchHasFocus(event, input, selection)
-  const cursorAtStart = targetIsSearch && input.selectionStart === 0
-  const checkQuery = key === 'Escape' || (targetIsSearch && !cursorAtStart) || (quick && event.metaKey && key.toLowerCase() === 'o')
-  return commandAction(event, {
-    hasSelection, quick, targetIsSearch, cursorAtStart,
-    hasQuery: checkQuery && (quick ? !!input.value.trim() : !!input.value),
-  })
+  if (key === ' ') {
+    if (!hasSelection) return null
+    if (event.shiftKey || !searchHasFocus(event, input, selection) || input.selectionStart === 0) return 'preview'
+    return hasQuery(input, quick) ? null : 'preview'
+  }
+  if (key === 'Escape') return hasQuery(input, quick) ? 'clear-query' : 'close'
+  // Leave ordinary editing keys and Tab to the focused control.
+  const metaKey = event.metaKey
+  if (!metaKey && key !== 'Enter') return null
+  const action = shortcutAction(key, metaKey, hasSelection, quick)
+  return action === 'show-all' && !hasQuery(input, quick) ? null : action
 }
 
 export function keyboardAction(event, options = {}) {
-  if (event.key !== 'Escape' && options.targetIsControl) return null
-  if (event.key === 'Home' || event.key === 'End') return jumpAction(event.key, options.hasSelection, options.targetIsSearch)
-  return movementAction(event.key, event) || commandAction(event, options)
+  const { key } = event
+  if (key === 'Escape') return options.hasQuery ? 'clear-query' : 'close'
+  if (options.targetIsControl) return null
+  if (key === 'Home' || key === 'End') return jumpAction(key, options.hasSelection, options.targetIsSearch)
+  if (key === ' ') {
+    const editing = options.targetIsSearch && options.hasQuery && !options.cursorAtStart
+    return options.hasSelection && (event.shiftKey || !editing) ? 'preview' : null
+  }
+  const action = movementAction(key, event) || shortcutAction(key, event.metaKey, options.hasSelection, options.quick)
+  return action === 'show-all' && !options.hasQuery ? null : action
 }
 
-function commandAction({ key, metaKey = false, shiftKey = false }, {
-  hasSelection = false, hasQuery = false, targetIsSearch = false, cursorAtStart = false, quick = false,
-}) {
-  if (key === 'Escape') return hasQuery ? 'clear-query' : 'close'
-  if (key === ' ' && hasSelection && (!targetIsSearch || !hasQuery || shiftKey || cursorAtStart)) return 'preview'
+function shortcutAction(key, metaKey, hasSelection, quick) {
   if (key === 'Enter') return hasSelection ? (metaKey ? 'reveal' : 'open') : null
-  if (quick && metaKey && key.toLowerCase() === 'o') return hasQuery ? 'show-all' : null
-  if (metaKey && key.toLowerCase() === 'c' && hasSelection) return 'copy'
-  if (quick && metaKey && key.toLowerCase() === 'y' && hasSelection) return 'preview'
+  if (!metaKey) return null
+  const letter = key.toLowerCase()
+  if (quick && letter === 'o') return 'show-all'
+  if (letter === 'c' && hasSelection) return 'copy'
+  if (quick && letter === 'y' && hasSelection) return 'preview'
   return null
 }

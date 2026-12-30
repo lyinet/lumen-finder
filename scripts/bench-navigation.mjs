@@ -363,6 +363,32 @@ async function fixture(dir, quick) {
     const preview = i % 3 === 2
     keydown({ key: preview ? ' ' : 'Enter', metaKey: i % 3 === 1, shiftKey: preview, target: input, preventDefault() {} })
   }
+  // Count event property accesses outside the timed loops. Check both
+  // native text insertion and the three commands against the selected path.
+  function checkCommandReads() {
+    seed(files.slice(0, quick ? 8 : 80))
+    input.selectionStart = 1
+    prepareCommands(false)
+    let keys = 0, metas = 0, shifts = 0
+    for (const [i, action] of [null, 'open', 'reveal', 'quickLook'].entries()) {
+      let prevented = false
+      keydown({
+        target: input, isTrusted: true, preventDefault() { prevented = true },
+        get key() { keys++; return i === 0 || i === 3 ? ' ' : 'Enter' },
+        get metaKey() { metas++; return i === 2 },
+        get shiftKey() { shifts++; return i === 3 },
+      })
+      assert.equal(prevented, !!action)
+      assert.equal(calls, i)
+      if (action) assert.deepEqual([lastAction, lastPath], [action, files[0].path])
+    }
+    if (dir === dirs.at(-1)) {
+      assert.ok(keys <= (quick ? 4 : 8))
+      assert.ok(metas <= (quick ? 2 : 6))
+      assert.ok(shifts <= 2)
+    }
+    return [keys, metas, shifts].join('/')
+  }
   function checkCommands() {
     const rows = files.slice(0, 80)
     let reads = 0
@@ -395,7 +421,7 @@ async function fixture(dir, quick) {
   }
   return {
     doc, input, seed, press, ctrl, caret, edge, focused, fieldJump, checkFocusReads, draw, progress, checkEmpty, checkJumps, recent: ui.recent,
-    space, command, prepareCommands, checkCommands, pendingPage, get calls() { return calls },
+    space, command, prepareCommands, checkCommandReads, checkCommands, pendingPage, get calls() { return calls },
   }
 }
 
@@ -490,8 +516,8 @@ for (const { fixtures, prefix, quick } of windows) {
       f.input.selectionStart = 1
     }
     if (n !== 800) measure(prefix + n + ' space / 输入空格 / 輸入空格', fixtures, 4096, f => f.space())
-    if (quick) continue
-    const iterations = 192
+    // Keep complete command triples and give both windows time to warm up.
+    const iterations = 3072
     for (const [index, label] of [[0, 'first / 首行命令 / 首列命令'], [-1, 'last / 末行命令 / 末列命令']]) {
       for (const f of fixtures) f.prepareCommands(index === -1)
       measure(prefix + n + ' ' + label, fixtures, iterations, (f, i) => f.command(i), index)
@@ -511,4 +537,6 @@ for (const { fixtures, quick, prefix } of windows) {
   }
   console.log(prefix + 'activeElement reads (field/row) / 焦点读取（框/行） / 焦點讀取（欄/列）',
     fixtures.map(f => f.checkFocusReads()).join(' → '))
+  console.log(prefix + 'key/metaKey/shiftKey reads / 按键属性读取 / 按鍵屬性讀取',
+    fixtures.map(f => f.checkCommandReads()).join(' → '))
 }
