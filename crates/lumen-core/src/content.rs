@@ -507,27 +507,31 @@ fn pending_jobs(
     let pending = format!("{needs_read} AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}");
     let eligible = if ocr_active {
         const _: () = assert!(OCR_MAX_BYTES <= MAX_FILE_BYTES);
-        // One or two sampled extensions can bypass the IN probes on
-        // exact matches. Other rows still use the full extension lists.
+        let mut exclude = String::new();
         let by_type = if full_ocr {
-            let classify = |ext: &str| {
-                if OCR_EXTS.contains(&ext) {
+            use std::fmt::Write;
+            // An exact match on an unsupported extension can skip the
+            // entire size/type CASE. Only bind names, never inline them.
+            let mut common = String::new();
+            let mut classify = |ext: &str, slot: u8| {
+                let check = if OCR_EXTS.contains(&ext) {
                     image_size.as_str()
                 } else if EXTS.contains(&ext) {
                     "1"
                 } else {
-                    "0"
+                    write!(exclude, "f.ext <> ?{slot} AND ").unwrap();
+                    return;
+                };
+                write!(common, "WHEN f.ext = ?{slot} THEN {check} ").unwrap();
+            };
+            match &sample {
+                OcrSample::One(ext) => classify(ext, 2),
+                OcrSample::Two(a, b) => {
+                    classify(a, 2);
+                    classify(b, 3);
                 }
-            };
-            let common = match &sample {
-                OcrSample::One(ext) => format!("WHEN f.ext = ?2 THEN {} ", classify(ext)),
-                OcrSample::Two(a, b) => format!(
-                    "WHEN f.ext = ?2 THEN {} WHEN f.ext = ?3 THEN {} ",
-                    classify(a),
-                    classify(b)
-                ),
-                OcrSample::TypeFirst | OcrSample::VersionFirst => String::new(),
-            };
+                OcrSample::TypeFirst | OcrSample::VersionFirst => {}
+            }
             let readable = readable_extension_filter();
             format!(
                 "{common}WHEN NOT ({image_size}) AND {image} THEN 0 WHEN {readable} THEN 1 ELSE 0"
@@ -540,7 +544,7 @@ fn pending_jobs(
         if version_first {
             format!("NOT (f.size > ?1) AND CASE WHEN NOT ({pending}) THEN 0 {by_type} END")
         } else {
-            format!("CASE WHEN f.size > ?1 THEN 0 {by_type} END AND {pending}")
+            format!("{exclude}CASE WHEN f.size > ?1 THEN 0 {by_type} END AND {pending}")
         }
     } else {
         format!("{document} AND f.size <= ?1 AND {pending}")
@@ -2635,6 +2639,9 @@ mod tests {
             for (a, b) in [
                 ("png", "zip"),
                 ("jpg", "zip"),
+                ("pdf", "zip"),
+                ("JPG", "zip"),
+                ("jpg", "jpg\0zip"),
                 ("jpg", "png"),
                 ("pdf", "txt"),
                 ("pdf", "png"),
