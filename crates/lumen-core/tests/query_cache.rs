@@ -615,6 +615,34 @@ fn ranked_windows_match_uncached_heap_across_partitions_and_deep_offsets() {
 }
 
 #[test]
+fn deep_ties_match_the_heap_after_time_and_open_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = fixture(dir.path(), 1024);
+    let mut req = SearchRequest {
+        limit: 16,
+        ..request("report")
+    };
+    // The last 512 ranks include ties on both sides of the signed 32-bit
+    // boundary. A single negative timestamp then forces a full-width sort.
+    for update in [
+        "UPDATE files SET mtime = 2147483647 + id % 3",
+        "UPDATE files SET mtime = -1 WHERE id = 1",
+        "UPDATE files SET mtime = 4294967296;
+         INSERT INTO opens SELECT id, 2, unixepoch() FROM files WHERE id % 3 <> 0",
+        "UPDATE files SET mtime = 0",
+    ] {
+        index.conn().execute_batch(update).unwrap();
+        for page in [0, 31, 1, 16] {
+            req.offset = (32 + page) * req.limit;
+            let result = check(&index, &req, false);
+            assert_eq!(result.total, 1024);
+            assert_eq!(result.hits.len(), req.limit);
+        }
+        check(&index, &req, true);
+    }
+}
+
+#[test]
 fn mixed_drive_pages_match_bypass_across_expansion_and_scroll() {
     let dir = tempfile::tempdir().unwrap();
     let index = fixture(dir.path(), 120);
@@ -756,6 +784,8 @@ fn ranked_paging_latency() {
         let mut fifth = Vec::new();
         let mut ninth = Vec::new();
         let mut seventeenth = Vec::new();
+        let mut first5 = Vec::new();
+        let mut first16 = Vec::new();
         let mut rest = Vec::new();
         let mut trace = Vec::new();
         for round in 0..=11 {
@@ -787,6 +817,8 @@ fn ranked_paging_latency() {
                 }
                 if let Some(&time) = elapsed.get(16) {
                     seventeenth.push(time);
+                    first5.push(elapsed[..5].iter().sum::<u128>());
+                    first16.push(elapsed[..16].iter().sum::<u128>());
                 }
                 rest.extend_from_slice(&elapsed[1..]);
                 trace.push(elapsed.iter().sum::<u128>());
@@ -798,6 +830,8 @@ fn ranked_paging_latency() {
             ("fifth", fifth),
             ("ninth", ninth),
             ("seventeenth", seventeenth),
+            ("first5", first5),
+            ("first16", first16),
             ("follow", rest),
             ("trace", trace),
         ] {

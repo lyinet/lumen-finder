@@ -1324,6 +1324,29 @@ enum RankKey {
 
 type Candidate = (RankKey, i64);
 
+// A deep window can be entirely within a single relevance tier with the
+// same open history. In that case only descending mtime and ascending ID
+// distinguish rows. Keep both in one word and reuse its storage for IDs.
+fn tied_ids(rows: &[Candidate]) -> Option<Vec<i64>> {
+    let (RankKey::Relevance(title, opened, last, _), _) = rows.first()? else {
+        return None;
+    };
+    let mut keys = Vec::with_capacity(rows.len());
+    for (key, id) in rows {
+        let RankKey::Relevance(rank, count, recent, mtime) = key else {
+            return None;
+        };
+        if (rank, count, recent) != (title, opened, last) {
+            return None;
+        }
+        let time = u32::try_from(mtime.0).ok()?;
+        let id = u32::try_from(*id).ok()?;
+        keys.push((u64::from(!time) << 32) | u64::from(id));
+    }
+    keys.sort_unstable();
+    Some(keys.into_iter().map(|key| i64::from(key as u32)).collect())
+}
+
 enum TopRows {
     Batch {
         end: usize,
@@ -1656,8 +1679,15 @@ fn ranked(
             rows.select_nth_unstable(end);
         }
         let page = &mut rows[offset..end];
-        page.sort_unstable();
-        page.iter().map(|&(_, id)| id).collect::<Vec<_>>()
+        let tied = if cacheable && page.len() > cache::MAIN_PAGE && page.len() > limit {
+            tied_ids(page)
+        } else {
+            None
+        };
+        tied.unwrap_or_else(|| {
+            page.sort_unstable();
+            page.iter().map(|&(_, id)| id).collect()
+        })
     } else {
         Vec::new()
     };
@@ -1817,6 +1847,52 @@ fn add_snippets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tied_ids_preserve_unsigned_boundaries_and_full_rank_order() {
+        let row = |time, id| {
+            let title = (2, usize::MAX, Reverse(12));
+            let key = RankKey::Relevance(title, Reverse(4), Reverse(-5), Reverse(time));
+            (key, id)
+        };
+        let max = i64::from(u32::MAX);
+        let mut rows = vec![
+            row(0, 1),
+            row(max, max),
+            row(max / 2, 2),
+            row(max, 0),
+            row(max / 2 + 1, 3),
+        ];
+        let ids = tied_ids(&rows).unwrap();
+        assert_eq!(ids, [0, max, 3, 2, 1]);
+        rows.sort_unstable();
+        assert!(ids.iter().copied().eq(rows.iter().map(|r| r.1)));
+    }
+
+    #[test]
+    fn tied_ids_reject_a_single_different_or_out_of_range_row() {
+        let row = |title, opens, last, time, id| {
+            let key = RankKey::Relevance(title, Reverse(opens), Reverse(last), Reverse(time));
+            (key, id)
+        };
+        let title = (1, 2, Reverse(3));
+        let large = i64::from(u32::MAX) + 1;
+        for other in [
+            row((2, 2, Reverse(3)), 0, 0, 1, 3),
+            row((1, 3, Reverse(3)), 0, 0, 1, 3),
+            row((1, 2, Reverse(4)), 0, 0, 1, 3),
+            row(title, 1, 0, 1, 3),
+            row(title, 0, 1, 1, 3),
+            row(title, 0, 0, -1, 3),
+            row(title, 0, 0, large, 3),
+            row(title, 0, 0, 1, -1),
+            row(title, 0, 0, 1, large),
+            (RankKey::Recent(Reverse(1)), 3),
+        ] {
+            let rows = [row(title, 0, 0, 1, 2), row(title, 0, 0, 2, 1), other];
+            assert!(tied_ids(&rows).is_none());
+        }
+    }
 
     #[test]
     fn deep_ranking_extends_only_within_the_batch_limit() {
