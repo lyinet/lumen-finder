@@ -107,9 +107,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 导出诊断信息时复用启动快照中的文件数和正文数。索引变化后，导出操作通过小缓存只读连接刷新统计，跳过向量计数。每次导出仍会核对数据库及其附属文件的当前大小。
   **繁** 匯出診斷資訊時沿用啟動快照中的檔案數和內文數。索引變更後，匯出作業透過小快取唯讀連線更新統計，略過向量計數。每次匯出仍會核對資料庫及其附屬檔案的目前大小。
 
-  **EN** Startup and diagnostic scans now target a 64 KiB SQLite page cache, down from 256 KiB. After a scan, Lumen releases the reader’s pages and keeps the counts for repeated requests at the same index revision and content search setting.
-  **简** 启动和诊断扫描的 SQLite 页缓存目标从 256 KiB 降至 64 KiB。扫描结束后，Lumen 释放该只读连接的缓存页。索引版本和正文搜索设置未变时，后续请求仍可复用统计结果。
-  **繁** 啟動和診斷掃描的 SQLite 頁面快取目標從 256 KiB 降至 64 KiB。掃描結束後，Lumen 釋放該唯讀連線的快取頁面。索引版本和內文搜尋設定未變時，後續請求仍可沿用統計結果。
+  **EN** Startup and diagnostic scans now target a 16 KiB SQLite page cache for pages of 4 KiB or larger and keep the 64 KiB target for smaller pages. Lumen reduces the reader’s small allocation buffer before loading the schema. After a scan, Lumen releases the reader’s pages and keeps the counts for repeated requests at the same index revision and content search setting.
+  **简** 启动和诊断扫描时，SQLite 页大小达到 4 KiB 的索引将页缓存目标降至 16 KiB，较小的页仍沿用 64 KiB 目标。Lumen 在加载数据库结构前就缩小该连接的小对象缓冲区。扫描结束后，Lumen 释放该只读连接的缓存页。索引版本和正文搜索设置未变时，后续请求仍可复用统计结果。
+  **繁** 啟動和診斷掃描時，SQLite 頁面大小達到 4 KiB 的索引將頁面快取目標降至 16 KiB，較小的頁面仍沿用 64 KiB 目標。Lumen 在載入資料庫結構前就縮小該連線的小物件緩衝區。掃描結束後，Lumen 釋放該唯讀連線的快取頁面。索引版本和內文搜尋設定未變時，後續請求仍可沿用統計結果。
 
   **EN** Startup snapshots and diagnostics now request 12,000 bytes for small SQLite allocations on their shared reader, down from the bundled default of 48,000 bytes.
   **简** 启动快照与诊断共用的只读连接现在为 SQLite 小额分配申请 12,000 字节，原先使用内置默认值 48,000 字节。

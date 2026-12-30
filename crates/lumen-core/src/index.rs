@@ -444,9 +444,9 @@ pub(crate) const WRITER_CACHE_KIB: i64 = 8_192;
 // Sequential checks and counts have little page reuse. Keep them out of
 // the search connection's page cache and off its mutex.
 pub(crate) const BULK_READ_CACHE_KIB: i64 = 256;
-// Status and vector counts walk one table or covering index at a time.
-// Keep a small working set for these sequential scans.
-const SNAPSHOT_CACHE_KIB: i64 = 64;
+// Counts walk one tree at a time. SQLite pins the active cursor's pages
+// even when a large page or a deep tree exceeds this soft target.
+const SNAPSHOT_CACHE_KIB: i64 = 16;
 // Summaries retain their connection between refreshes. Keep a smaller
 // cache here without changing short-lived bulk reads or search.
 pub(crate) const SUMMARY_CACHE_KIB: i64 = 128;
@@ -493,7 +493,9 @@ impl SnapshotReader {
     fn open(path: &Path) -> Result<Self> {
         use rusqlite::ffi;
 
-        let conn = open_read_only(path, SNAPSHOT_CACHE_KIB)?;
+        let conn = open_private_reader(path)?;
+        // Setting cache_size can load the schema. Resize lookaside first
+        // so the default pool does not overlap those allocations.
         // Counts prepare one short statement at a time. Request a smaller
         // lookaside pool only on this connection. SQLite can use its heap
         // when the pool is full or keep the default if the request fails.
@@ -509,6 +511,16 @@ impl SnapshotReader {
                 10_i32,
             );
         }
+        // With a shared SQLite page pool, a tiny per-reader limit can
+        // recycle interactive pages first. Keep the previous target for
+        // databases with sub-4 KiB pages.
+        let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let cache_kib = if page_size < 4096 {
+            64
+        } else {
+            SNAPSHOT_CACHE_KIB
+        };
+        conn.pragma_update(None, "cache_size", -cache_kib)?;
         Ok(Self { conn, cached: None })
     }
 
@@ -1656,6 +1668,12 @@ pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
 }
 
 fn open_read_only(path: &Path, cache_kib: i64) -> Result<Connection> {
+    let conn = open_private_reader(path)?;
+    conn.pragma_update(None, "cache_size", -cache_kib)?;
+    Ok(conn)
+}
+
+fn open_private_reader(path: &Path) -> Result<Connection> {
     use rusqlite::OpenFlags;
     // Each reader tracks its own pager revision, even if another library
     // has enabled SQLite shared-cache mode for the process.
@@ -1663,7 +1681,6 @@ fn open_read_only(path: &Path, cache_kib: i64) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, flags)
         .with_context(|| format!("reading index ({})", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
-    conn.pragma_update(None, "cache_size", -cache_kib)?;
     Ok(conn)
 }
 
@@ -3904,6 +3921,61 @@ mod startup_tests {
     }
 
     #[test]
+    fn snapshot_counts_with_small_pages_and_pages_larger_than_the_cache_target() {
+        for page_size in [1_024, 2_048, 4_096, 32_768] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pages.db");
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "page_size", page_size).unwrap();
+            // Persist the page size before Index::open enables WAL.
+            db.execute_batch("VACUUM").unwrap();
+            drop(db);
+
+            let index = Index::open(&path).unwrap();
+            index.set_content_search(true);
+            let writer = index.writer().unwrap();
+            let actual: i64 = writer
+                .query_row("PRAGMA page_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(actual, page_size);
+            writer.execute_batch(
+                "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<512)
+                 INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+                 SELECT i, '/'||i, i, '/', 'txt', 0, i, 1, 1, 1, 1, 1 FROM ids;
+                 INSERT INTO content(id,mtime,size,body)
+                 SELECT id,mtime,size,printf('%-4096s','text') FROM files WHERE id%4=0;
+                 INSERT INTO vectors(id,mtime,size,model,vec)
+                 SELECT id,mtime,size,1,zeroblob(516) FROM files WHERE id%2=0",
+            ).unwrap();
+            let d = index.diagnostics().unwrap();
+            assert_eq!((d.files, d.bytes, d.content_files), (512, 131_328, 128));
+            let cache_kib: i64 = index
+                .snapshot_reader
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .conn
+                .query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(cache_kib, if page_size < 4096 { -64 } else { -16 });
+            assert_eq!(index.snapshot_status().unwrap().1, 256);
+
+            writer
+                .execute_batch(
+                    "BEGIN;
+                 UPDATE content SET body='' WHERE id=512;
+                 UPDATE vectors SET vec=x'' WHERE id=512;
+                 COMMIT;",
+                )
+                .unwrap();
+            let (status, vectors) = index.snapshot_status().unwrap();
+            assert_eq!((status.content_files, vectors), (127, 255));
+            assert_eq!(index.diagnostics().unwrap().content_files, 127);
+        }
+    }
+
+    #[test]
     #[ignore = "run alone because SQLite memory counters are process-wide"]
     fn snapshot_sqlite_memory() {
         use rusqlite::ffi;
@@ -3923,25 +3995,29 @@ mod startup_tests {
         for startup in [false, true] {
             let index = Index::open(&path).unwrap();
             index.set_content_search(true);
-            // SAFETY: these SQLite counters take no pointers. Reset the
-            // high-water mark only in this isolated benchmark.
-            let base = unsafe {
-                ffi::sqlite3_memory_highwater(1);
-                ffi::sqlite3_memory_used()
-            };
-            let counts = if startup {
-                let (s, vectors) = index.snapshot_status().unwrap();
-                assert_eq!(vectors, 5_000);
-                (s.files, s.bytes, s.content_files)
-            } else {
-                let d = index.diagnostics().unwrap();
-                (d.files, d.bytes, d.content_files)
-            };
-            assert_eq!(counts, (10_000, 50_005_000, 2_000));
-            // SAFETY: only read the process counters.
-            let retained = unsafe { ffi::sqlite3_memory_used() } - base;
-            let peak = unsafe { ffi::sqlite3_memory_highwater(0) } - base;
-            println!("startup={startup} sqlite_retained_bytes={retained} sqlite_peak_bytes={peak}");
+            for generation in [1, 2] {
+                // Invalidate the counts without keeping a writer alive.
+                set_meta(&Connection::open(&path).unwrap(), "generation", generation).unwrap();
+                // SAFETY: these SQLite counters take no pointers. Reset the
+                // high-water mark only in this isolated benchmark.
+                let base = unsafe {
+                    ffi::sqlite3_memory_highwater(1);
+                    ffi::sqlite3_memory_used()
+                };
+                let counts = if startup {
+                    let (s, vectors) = index.snapshot_status().unwrap();
+                    assert_eq!(vectors, 5_000);
+                    (s.files, s.bytes, s.content_files, s.generation)
+                } else {
+                    let d = index.diagnostics().unwrap();
+                    (d.files, d.bytes, d.content_files, d.generation)
+                };
+                assert_eq!(counts, (10_000, 50_005_000, 2_000, generation));
+                // SAFETY: only read the process counters.
+                let retained = unsafe { ffi::sqlite3_memory_used() } - base;
+                let peak = unsafe { ffi::sqlite3_memory_highwater(0) } - base;
+                println!("startup={startup} generation={generation} sqlite_retained_bytes={retained} sqlite_peak_bytes={peak}");
+            }
         }
     }
 
