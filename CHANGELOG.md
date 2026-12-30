@@ -79,6 +79,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** On macOS and Linux, Lumen can now skip cached data during read-ahead for indexes smaller than 4 MiB when at least two full 128 KiB blocks are already in memory. SQLite still checks the entire index.
   **简** 在 macOS 和 Linux 上，若小于 4 MiB 的索引已有至少两个完整的 128 KiB 块驻留内存，Lumen 预读时也能跳过已缓存的数据。SQLite 仍会检查整个索引。
   **繁** 在 macOS 和 Linux 上，若小於 4 MiB 的索引已有至少兩個完整的 128 KiB 區塊駐留記憶體，Lumen 預讀時也能略過已快取的資料。SQLite 仍會檢查整個索引。
+  **EN** On macOS and Linux, when a fresh cache check finds some pages of a 128 KiB block in memory, startup read-ahead can skip cached pages at both ends. SQLite still checks the full index.
+  **简** 在 macOS 和 Linux 上，若复查发现某个 128 KiB 块已有部分页驻留内存，启动预读可跳过块首尾已缓存的页。SQLite 仍会检查整个索引。
+  **繁** 在 macOS 和 Linux 上，若複查發現某個 128 KiB 區塊已有部分頁面駐留記憶體，啟動預讀可略過區塊首尾已快取的頁面。SQLite 仍會檢查整個索引。
 
 - **Settings sync / 设置同步 / 設定同步**
   **EN** The main window reuses unchanged settings during status updates. The quick panel still requests only the settings it uses. Startup and saved search or collection replies now share a snapshot, so large lists can be sent without copying each entry. Edits made while a reply is in progress leave that reply unchanged.
