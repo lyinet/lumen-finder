@@ -255,9 +255,35 @@ fn next_inline_tag(xml: &[u8]) -> Option<usize> {
 // Match the entire single-value cell before writing anything. An entity
 // or a different closing tag leaves the original input for the run parser.
 fn plain_inline_cell(tag: &[u8]) -> Option<(&[u8], &[u8])> {
-    let text = tag.strip_prefix(b"<is><t>")?;
+    let Some(cell) = tag.strip_prefix(b"<is>") else {
+        return prefixed_inline_cell(tag);
+    };
+    let text = cell.strip_prefix(b"<t>")?;
     let (value, rest) = text.split_at(memchr2(b'<', b'&', text)?);
     Some((value, rest.strip_prefix(b"</t></is>")?))
+}
+
+// Some writers qualify every element, e.g. <x:is><x:t>…</x:t></x:is>.
+// Only take this shortcut when all four tags use the same simple prefix.
+fn prefixed_inline_cell(tag: &[u8]) -> Option<(&[u8], &[u8])> {
+    let name = tag.strip_prefix(b"<")?;
+    let end = name.iter().position(|b| !b.is_ascii_alphanumeric())?;
+    let (prefix, rest) = name.split_at(end);
+    if prefix.is_empty() {
+        return None;
+    }
+    let text = rest
+        .strip_prefix(b":is><")?
+        .strip_prefix(prefix)?
+        .strip_prefix(b":t>")?;
+    let (value, rest) = text.split_at(memchr2(b'<', b'&', text)?);
+    let tail = rest
+        .strip_prefix(b"</")?
+        .strip_prefix(prefix)?
+        .strip_prefix(b":t></")?
+        .strip_prefix(prefix)?
+        .strip_prefix(b":is>")?;
+    Some((value, tail))
 }
 
 // A bare <r> groups text without changing its value or spacing. Only
@@ -450,6 +476,29 @@ mod tests {
                     assert_eq!(first_worksheet_marker(bytes), expected, "{xml} at {end}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn prefixed_plain_cells_require_matching_complete_tags() {
+        let cell = "<ns1:is><ns1:t> 年報 </ns1:t></ns1:is>";
+        for end in 0..cell.len() {
+            assert_eq!(plain_inline_cell(&cell.as_bytes()[..end]), None);
+        }
+        let xml = format!("{cell}<is>");
+        assert_eq!(
+            plain_inline_cell(xml.as_bytes()),
+            Some((" 年報 ".as_bytes(), b"<is>".as_slice()))
+        );
+        for other in [
+            "<x:is><y:t>A</y:t></x:is>",
+            "<x:is><x:t>A</y:t></x:is>",
+            "<x:is><x:t>A</x:t></y:is>",
+            "<x:is><x:t>Q&amp;A</x:t></x:is>",
+            "<x:is><x:t xml:space='preserve'> A </x:t></x:is>",
+            "<x:is><x:t>A</x:t><x:t>B</x:t></x:is>",
+        ] {
+            assert_eq!(plain_inline_cell(other.as_bytes()), None, "{other}");
         }
     }
 

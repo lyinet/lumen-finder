@@ -1199,6 +1199,36 @@ fn inline_throughput() {
 
 #[test]
 #[ignore]
+fn prefixed_inline_throughput() {
+    let dir = tempfile::tempdir().unwrap();
+    let numeric = "<row><c><v>347</v></c></row>".repeat(15);
+    for (label, prefix, gap) in [
+        ("sparse_prefixed", "x:", numeric.as_str()),
+        ("sparse_prefixed_ns1", "ns1:", numeric.as_str()),
+        ("sparse_plain", "", numeric.as_str()),
+        ("dense_prefixed", "x:", ""),
+    ] {
+        let row = format!(
+            "{gap}<row><c t='inlineStr'><{prefix}is><{prefix}t>年報</{prefix}t></{prefix}is></c></row>"
+        );
+        let sheet = format!(
+            "<worksheet xmlns:x='urn:sheet' xmlns:ns1='urn:sheet'><sheetData>{}</sheetData></worksheet>",
+            row.repeat(1024)
+        );
+        let bytes = archive(&[("xl/worksheets/sheet1.xml", &sheet)]);
+        measure(
+            dir.path(),
+            label,
+            "xlsx",
+            6,
+            &bytes,
+            "年報 ".repeat(1024).trim_end(),
+        );
+    }
+}
+
+#[test]
+#[ignore]
 fn mixed_worksheet_throughput() {
     let dir = tempfile::tempdir().unwrap();
     let header = "<row><c t='inlineStr'><is><r><t>Q</t></r><r><t>1</t></r></is></c></row>";
