@@ -76,6 +76,21 @@ fn snapshot_fields_match_the_full_config() {
 }
 
 #[test]
+fn quick_settings_share_builtin_themes_and_preserve_other_values() {
+    let mut c = Config::default();
+    for theme in ["auto", "dark", "light", "Dark", "自訂\"主題", ""] {
+        c.theme = theme.into();
+        let reply = QuickSettings::from(&c);
+        c.theme.clear();
+        assert_eq!(to_value(&reply).unwrap()["theme"], theme);
+        assert_eq!(
+            matches!(reply.theme, Cow::Borrowed(_)),
+            matches!(theme, "auto" | "dark" | "light")
+        );
+    }
+}
+
+#[test]
 fn only_matching_settings_can_skip_the_payload() {
     let mut guarded = sample(2);
     guarded.scope_needs_review = true;

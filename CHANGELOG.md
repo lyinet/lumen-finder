@@ -104,6 +104,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** For lists of three or more scan folders or excluded paths, Lumen now checks UTF-8 in one pass when preparing a settings reply. It still checks each path boundary so invalid paths are rejected.
   **简** 返回设置时，若扫描目录或排除路径列表有三项及以上，Lumen 会一次校验整份列表的 UTF-8 编码，并检查每条路径的边界，确保仍能识别无效路径。
   **繁** 傳回設定時，若掃描目錄或排除路徑清單有三項以上，Lumen 會一次驗證整份清單的 UTF-8 編碼，並檢查每條路徑的邊界，確保仍能識別無效路徑。
+  **EN** Lumen now reuses built-in theme names, saving one memory allocation when preparing quick panel settings or refreshing preferences in the main window.
+  **简** Lumen 现在复用内置主题名称，生成快捷面板设置或刷新主窗口偏好设置时可少分配一次内存。
+  **繁** Lumen 現在會重用內建主題名稱，產生快速搜尋面板設定或重新整理主視窗偏好設定時可少配置一次記憶體。
   **EN** The first status refresh after startup or a settings edit can reuse the main window’s settings. After a pause or a missed edit, the window checks scan folders, excluded paths and exclusion rules separately. It fetches only the lists that changed, or all settings if it has no reliable version.
   **简** 启动或修改设置后的首次状态刷新可复用主窗口已有的设置。暂停后台任务或漏收修改后，主窗口会分别核对扫描目录、排除路径和排除规则，只重新获取有变化的列表。没有可靠的版本记录时会重新获取完整设置。
   **繁** 啟動或修改設定後首次重新整理狀態時，可沿用主視窗現有的設定。暫停背景工作或漏收變更後，主視窗會分別核對掃描目錄、排除路徑和排除規則，只重新取得有變更的清單。沒有可靠的版本記錄時會重新取得完整設定。

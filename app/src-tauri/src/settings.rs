@@ -5,6 +5,7 @@ use lumen_core::{
     Config, SavedSearch, UserCollection,
 };
 use serde::{Deserialize, Serialize, Serializer};
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -582,7 +583,7 @@ impl Serialize for SettingsDelta {
 #[derive(Debug, Serialize)]
 pub(crate) struct QuickSettings {
     language: UiLanguage,
-    theme: String,
+    theme: Cow<'static, str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     scope_needs_review: bool,
     content_search: bool,
@@ -593,7 +594,14 @@ impl From<&Config> for QuickSettings {
     fn from(c: &Config) -> Self {
         Self {
             language: c.language,
-            theme: c.theme.clone(),
+            // Replies outlive the config lock. Share the built-in names and
+            // preserve any unrecognized value without holding the config.
+            theme: match c.theme.as_str() {
+                "auto" => Cow::Borrowed("auto"),
+                "dark" => Cow::Borrowed("dark"),
+                "light" => Cow::Borrowed("light"),
+                _ => Cow::Owned(c.theme.clone()),
+            },
             scope_needs_review: c.scope_needs_review,
             content_search: c.content_search,
             semantic: c.semantic,
