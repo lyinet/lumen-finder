@@ -63,6 +63,8 @@ pub enum Reason {
 pub struct DuplicateReview {
     revision: u64,
     groups: Vec<Option<Group>>,
+    // All stored paths, including failed snapshots, were checked and distinct.
+    paths_distinct: bool,
 }
 
 #[derive(Default)]
@@ -96,7 +98,7 @@ impl DuplicateReview {
     pub fn replace(&mut self, groups: &[DuplicateGroup]) -> u64 {
         let mut count = 0;
         let mut stamped = 0;
-        let mut check_paths = false;
+        let mut check_paths = !self.paths_distinct;
         // Reuse storage across rescans, but always take new snapshots.
         // Detach it first so a partial refresh cannot serve the old revision.
         let mut next = std::mem::take(&mut self.groups);
@@ -130,10 +132,8 @@ impl DuplicateReview {
                 };
                 stamped += usize::from(snapshot.is_ok());
                 if let Some(member) = group.files.get_mut(i) {
-                    // All previously accepted paths were distinct under Path
-                    // equality. Any new, changed or rejected row needs a full
-                    // path check, even when its new snapshot failed.
-                    check_paths |= member.snapshot.is_err();
+                    // Removing members preserves distinctness. Any added or
+                    // changed path invalidates it, even for an offline row.
                     if member.path != f.path {
                         member.path.clone_from(&f.path);
                         check_paths = true;
@@ -148,31 +148,35 @@ impl DuplicateReview {
                 }
             }
         }
-        if stamped != 0 {
-            Self::reject_aliases(&mut next, count, stamped, check_paths);
-        }
+        self.paths_distinct = if stamped == 0 {
+            // No alias pass this time. Never certify an unchecked set.
+            !check_paths
+        } else {
+            Self::reject_aliases(&mut next, count, stamped, check_paths)
+        };
         self.groups = next;
         self.revision += 1;
         self.revision
     }
 
+    /// Return whether the paths are distinct, independent of file identities.
     fn reject_aliases(
         groups: &mut [Option<Group>],
         count: usize,
         stamped: usize,
         check_paths: bool,
-    ) {
+    ) -> bool {
         // A single pair needs no tables. Even a failed snapshot still
         // reserves its path so another choice cannot move that keeper.
         if let [Some(group)] = groups {
             if let [a, b] = group.files.as_mut_slice() {
-                if Path::new(&a.path) == Path::new(&b.path)
-                    || matches!((&a.snapshot, &b.snapshot), (Ok(x), Ok(y)) if x.id == y.id)
+                let same_path = Path::new(&a.path) == Path::new(&b.path);
+                if same_path || matches!((&a.snapshot, &b.snapshot), (Ok(x), Ok(y)) if x.id == y.id)
                 {
                     a.reject_alias();
                     b.reject_alias();
                 }
-                return;
+                return !same_path;
             }
         }
 
@@ -198,6 +202,7 @@ impl DuplicateReview {
                 record(identities.insert(&s.id, index));
             }
         }
+        let distinct = paths.is_none_or(|paths| paths.len() == count);
         if let Some(flags) = aliases {
             let files = groups.iter_mut().flatten().flat_map(|g| &mut g.files);
             for (file, alias) in files.zip(flags) {
@@ -206,6 +211,7 @@ impl DuplicateReview {
                 }
             }
         }
+        distinct
     }
 
     /// The shell serializes calls through this mutable review. Invalid, stale

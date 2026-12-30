@@ -679,6 +679,32 @@ fn a_rescan_checks_changed_and_previously_rejected_paths_across_groups() {
     }
 }
 
+#[test]
+fn duplicate_offline_paths_still_protect_a_returning_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = copies(&dir.path().join("a"), 2, b"same");
+    let b = copies(&dir.path().join("b"), 2, b"same");
+    let parent = Path::new(&a.files[0].path).parent().unwrap();
+    for all_offline in [true, false] {
+        let mut review = DuplicateReview::default();
+        let mut groups = [a.clone(), b.clone()];
+        review.replace(&groups);
+        for group in &mut groups {
+            group.files[0].offline = true;
+            group.files[1].offline = all_offline;
+        }
+        // Neither colliding path has a snapshot. The whole alias pass may
+        // even be skipped, but the old set of distinct paths no longer applies.
+        groups[1].files[0].path = format!("{}//./file-0", parent.display());
+        review.replace(&groups);
+        review.replace(&groups);
+        groups[0].files[0].offline = false;
+        groups[0].files[1].offline = false;
+        let rev = review.replace(&groups);
+        rejected(&mut review, rev, 0, Some(0), Reason::Alias);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn identical_preview_paths_recheck_new_hard_links_and_restored_copies() {
@@ -838,6 +864,13 @@ fn duplicate_preview_latency() {
     let original = std::mem::replace(&mut groups[39].files[1].path, alias);
     measure("40 × 2 (alias / 别名 / 別名)", &groups, &groups);
     groups[39].files[1].path = original;
+    for online in [20, 4] {
+        for file in groups[online..].iter_mut().flat_map(|g| &mut g.files) {
+            file.offline = true;
+        }
+        let label = format!("40 × 2 ({online} online groups / {online} 组在线 / {online} 組線上)");
+        measure(&label, &groups, &groups);
+    }
     for file in groups
         .iter_mut()
         .chain(&mut triples)
