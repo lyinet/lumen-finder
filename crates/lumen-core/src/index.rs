@@ -446,6 +446,9 @@ pub(crate) const WRITER_CACHE_KIB: i64 = 8_192;
 // Sequential checks and counts have little page reuse. Keep them out of
 // the search connection's page cache and off its mutex.
 pub(crate) const BULK_READ_CACHE_KIB: i64 = 256;
+// The semantic reader stays open between queries. Leave room for result
+// lookups without retaining as many pages from the initial vector scan.
+const SEMANTIC_PAGE_CACHE_KIB: i64 = 192;
 // Counts walk one tree at a time. SQLite pins the active cursor's pages
 // even when a large page or a deep tree exceeds this soft target.
 const SNAPSHOT_CACHE_KIB: i64 = 16;
@@ -1690,6 +1693,10 @@ pub(crate) fn open_bulk_reader(path: &Path) -> Result<Connection> {
     open_read_only(path, BULK_READ_CACHE_KIB)
 }
 
+pub(crate) fn open_semantic_reader(path: &Path) -> Result<Connection> {
+    open_read_only(path, SEMANTIC_PAGE_CACHE_KIB)
+}
+
 fn open_read_only(path: &Path, cache_kib: i64) -> Result<Connection> {
     let conn = open_private_reader(path)?;
     conn.pragma_update(None, "cache_size", -cache_kib)?;
@@ -1706,7 +1713,7 @@ fn open_private_reader(path: &Path) -> Result<Connection> {
         .with_context(|| format!("reading index ({})", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
 
-    // Give bulk, snapshot and summary readers a smaller lookaside pool
+    // Give private readers a smaller lookaside pool
     // before cache_size can load the schema. SQLite can fall back to the
     // heap if it fills, or keep its default if the request fails.
     // SAFETY: this fresh connection is exclusively owned. The arguments
@@ -4400,6 +4407,25 @@ mod startup_tests {
         let (index, recovery) = Index::open_or_recover(&path).unwrap();
         assert!(recovery.is_none());
         assert_eq!(index.snapshot_status().unwrap().0.generation, 7);
+    }
+
+    #[test]
+    fn semantic_page_cache_is_private_and_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("semantic.db");
+        assert!(open_semantic_reader(&path).is_err());
+        assert!(!path.exists());
+        let index = Index::open(&path).unwrap();
+        let bulk = open_bulk_reader(&path).unwrap();
+        let semantic = open_semantic_reader(&path).unwrap();
+        let cache = |conn: &Connection| {
+            conn.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(cache(&semantic), -SEMANTIC_PAGE_CACHE_KIB);
+        assert_eq!(cache(&bulk), -BULK_READ_CACHE_KIB);
+        assert_eq!(cache(&index.conn()), -READER_CACHE_KIB);
+        assert!(semantic.execute("DELETE FROM meta", []).is_err());
     }
 
     #[test]

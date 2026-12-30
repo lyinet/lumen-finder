@@ -144,9 +144,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 在大型索引上重新整理內建智慧型合集時，Lumen 使用的暫存記憶體更少。檔名和內文同時符合條件的檔案仍只統計一次。
 
 - **Index memory use / 索引内存占用 / 索引記憶體用量**
-  **EN** Integrity checks, semantic search and OCR preference reads on a separate connection now request a 12,000-byte SQLite buffer for small allocations, down from the bundled default of 48,000 bytes.
-  **简** 完整性检查、语义检索和通过独立连接回读 OCR 设置时，SQLite 小对象缓冲区的申请量从内置默认值 48,000 字节降至 12,000 字节。
-  **繁** 完整性檢查、語意搜尋和透過獨立連線讀取 OCR 設定時，SQLite 小物件緩衝區的申請量從內建預設值 48,000 位元組降至 12,000 位元組。
+  **EN** Integrity checks, semantic search and OCR preference reads on a separate connection now request a 12,000-byte SQLite buffer for small allocations, down from the bundled default of 48,000 bytes. Semantic search also lowers its SQLite page cache target from 256 KiB to 192 KiB. The vector cache budget stays at 32 MiB.
+  **简** 完整性检查、语义检索和通过独立连接回读 OCR 设置时，SQLite 小对象缓冲区的申请量从内置默认值 48,000 字节降至 12,000 字节。语义检索连接的 SQLite 页缓存目标从 256 KiB 降至 192 KiB，向量缓存预算仍为 32 MiB。
+  **繁** 完整性檢查、語意搜尋和透過獨立連線讀取 OCR 設定時，SQLite 小物件緩衝區的申請量從內建預設值 48,000 位元組降至 12,000 位元組。語意搜尋連線的 SQLite 頁面快取目標從 256 KiB 降至 192 KiB，向量快取預算仍為 32 MiB。
 
 - **Summary memory use / 汇总内存占用 / 彙總記憶體用量**
   **EN** After loading the overview, smart collections or timeline, Lumen keeps a smaller SQLite buffer on the connection they share. It now requests 12,000 bytes for small allocations, down from 48,000 bytes.

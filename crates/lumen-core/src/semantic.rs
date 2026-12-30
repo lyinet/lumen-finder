@@ -1284,7 +1284,7 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
     let reader = match slot.as_mut() {
         Some(reader) => reader,
         None => slot.insert(Reader {
-            conn: crate::index::open_bulk_reader(index.path())?,
+            conn: crate::index::open_semantic_reader(index.path())?,
             identity: Arc::new(()),
         }),
     };
