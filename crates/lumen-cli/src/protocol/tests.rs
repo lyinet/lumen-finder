@@ -291,6 +291,33 @@ fn query_json_matches_serde_for_sparse_records_and_numeric_limits() {
 }
 
 #[test]
+fn ask_evidence_matches_serde_for_distinct_float_encodings() {
+    let values = [
+        0.0,
+        -0.0,
+        f32::from_bits(1),
+        -f32::MIN_POSITIVE,
+        0.3,
+        0.92,
+        f32::from_bits(1.0f32.to_bits() - 1),
+        1.0,
+        f32::MAX,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NAN,
+    ];
+    let mut ask = meaning();
+    for &keyword in &values {
+        for (i, hit) in ask.hits.iter_mut().enumerate() {
+            hit.score = values[(i + 1) % values.len()];
+            hit.evidence.semantic = values[i % values.len()];
+            hit.evidence.keyword = keyword;
+        }
+        assert_eq!(ask_line(&ask).unwrap(), compact_line(&ask));
+    }
+}
+
+#[test]
 fn display_name_and_literal_disk_path_remain_independent() {
     let mut search = keyword();
     search.hits.truncate(3);
@@ -491,6 +518,22 @@ fn protocol_throughput() {
     measure("ask-alfred", || {
         alfred_line(ask.hits.iter().map(|h| (&h.file, None)), HOME).unwrap()
     });
+
+    // Include distinct similarities, both with and without keyword matches.
+    let mut varied = meaning();
+    for (label, keywords) in [
+        ("ask-mixed-json", &[1.0, 0.92, 0.6, 0.3, 0.0][..]),
+        ("ask-no-keyword-json", &[0.0][..]),
+    ] {
+        for (i, hit) in varied.hits.iter_mut().enumerate() {
+            let semantic = 0.9137 - i as f32 * 0.01731;
+            let keyword = keywords[i % keywords.len()];
+            hit.evidence = SemanticEvidence { semantic, keyword };
+            hit.score = semantic * 0.75 + keyword * 0.25;
+        }
+        assert_eq!(ask_line(&varied).unwrap(), compact_line(&varied));
+        measure(label, || ask_line(&varied).unwrap());
+    }
 
     let mut excerpts = keyword();
     for f in &mut excerpts.hits {

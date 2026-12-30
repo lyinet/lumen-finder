@@ -1,7 +1,7 @@
 //! Machine-readable query responses for Raycast and Alfred.
 
 use super::{alfred_no_matches, Result};
-use lumen_core::{FileRecord, SearchResponse, SemanticHit, SemanticResponse};
+use lumen_core::{FileRecord, SearchResponse, SemanticEvidence, SemanticHit, SemanticResponse};
 use serde::Serialize;
 use std::io::Write;
 use std::ops::Range;
@@ -273,6 +273,19 @@ fn search_line(response: &SearchResponse) -> serde_json::Result<Vec<u8>> {
     finish_json(out, took_us)
 }
 
+// CompactFormatter expects finite floats. Match serde_json's null
+// representation for NaN and infinities without changing signed zero.
+#[inline]
+fn write_score(out: &mut Vec<u8>, value: f32) -> serde_json::Result<()> {
+    use serde_json::ser::{CompactFormatter, Formatter};
+    if value.is_finite() {
+        CompactFormatter.write_f32(out, value)
+    } else {
+        CompactFormatter.write_null(out)
+    }
+    .map_err(serde::ser::Error::custom)
+}
+
 fn ask_line(response: &SemanticResponse) -> serde_json::Result<Vec<u8>> {
     let SemanticResponse {
         hits,
@@ -286,8 +299,15 @@ fn ask_line(response: &SemanticResponse) -> serde_json::Result<Vec<u8>> {
             evidence,
         } = hit;
         file_fields(out, file)?;
-        field(out, br#","score":"#, score)?;
-        field(out, br#","evidence":"#, evidence)
+        out.extend_from_slice(br#","score":"#);
+        write_score(out, *score)?;
+        let SemanticEvidence { semantic, keyword } = evidence;
+        out.extend_from_slice(br#","evidence":{"semantic":"#);
+        write_score(out, *semantic)?;
+        out.extend_from_slice(br#","keyword":"#);
+        write_score(out, *keyword)?;
+        out.push(b'}');
+        Ok(())
     })?;
     field(&mut out, br#","indexed":"#, indexed)?;
     finish_json(out, took_us)
