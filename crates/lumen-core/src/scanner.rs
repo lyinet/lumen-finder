@@ -950,9 +950,19 @@ impl Listing {
         use std::borrow::Cow;
         use std::collections::hash_map::Entry;
 
-        let (key, original) = match crate::nfc(&name) {
+        // A trailing ASCII run starts a new normalization segment and is
+        // already NFC. Keep any ASCII starter before a combining mark.
+        let end = name
+            .as_bytes()
+            .iter()
+            .rposition(|b| !b.is_ascii())
+            .map_or(0, |i| i + 1);
+        let (key, original) = match crate::nfc(&name[..end]) {
             Cow::Borrowed(_) => (name, None),
-            Cow::Owned(key) => (key, Some(name)),
+            Cow::Owned(mut key) => {
+                key.push_str(&name[end..]);
+                (key, Some(name))
+            }
         };
         match self.by_form.entry(key) {
             Entry::Vacant(entry) => {

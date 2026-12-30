@@ -243,6 +243,35 @@ fn listing_keeps_the_first_equivalent_as_fallback_in_either_order() {
 }
 
 #[test]
+fn full_listing_keys_match_whole_name_nfc_across_ascii_suffixes() {
+    use std::ffi::OsStr;
+
+    for stem in [
+        "Cafe\u{301}",
+        "Café",
+        "A\u{301}\u{323}",
+        "각",
+        "A\u{30a}K",
+        "Å-mid-e\u{301}",
+        "plain",
+    ] {
+        let mut listing = Listing::default();
+        for suffix in ["", "K", "-001.txt", "-002.txt"] {
+            let name = format!("{stem}{suffix}");
+            let key = crate::nfc(&name);
+            listing.index_name(name.clone());
+            assert!(listing.by_form.contains_key(key.as_ref()));
+            assert_eq!(
+                listing.find(OsStr::new(key.as_ref())),
+                Some(OsStr::new(&name))
+            );
+        }
+        assert_eq!(listing.by_form.len(), 4);
+        assert!(listing.twins.is_empty());
+    }
+}
+
+#[test]
 fn long_exact_bursts_keep_raw_names_through_four_misses() {
     use std::ffi::OsStr;
 
