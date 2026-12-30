@@ -357,8 +357,8 @@ fn dot_batch<const N: usize>(blobs: [&[u8]; N], queries: [&[f32]; N]) -> [f32; N
 // Score independent rows in parallel lanes, never reassociating the
 // additions for one file. Keep the on-disk and cached blob layout intact.
 const DOT_ROWS: usize = 16;
-// Leave room for short runs of equal vectors without buffering an entire run.
-const DOT_FILES: usize = 4 * DOT_ROWS;
+// Let a full batch span long runs without buffering an unbounded number of files.
+const DOT_FILES: usize = 64 * DOT_ROWS;
 
 fn cached_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
     debug_assert!(blobs.len() <= DOT_ROWS);
@@ -1540,14 +1540,14 @@ mod tests {
             ]
         );
         // Exercise both batch boundaries against the streaming oracle below.
-        // Pairs fill all dot lanes, then a long run crosses the file cap.
-        // The last few distinct vectors leave a partial batch.
+        // Runs of 65 fill all dot lanes. A longer run then crosses the
+        // file cap, and the last few distinct vectors leave a partial batch.
         let mut end = 120i64;
         for group in 0..DOT_ROWS + 5 {
-            let count = if group == DOT_ROWS + 1 {
-                DOT_FILES + 3
-            } else {
-                2
+            let count = match group {
+                0..DOT_ROWS => 65,
+                n if n == DOT_ROWS + 1 => DOT_FILES + 3,
+                _ => 2,
             };
             let mut blob = 0.001f32.to_le_bytes().to_vec();
             blob.extend([90 + group as u8; 35]);
@@ -1562,7 +1562,7 @@ mod tests {
                 .unwrap();
             }
         }
-        let (indexed, cached) = load_snapshot(&db, "vectors", 65536).unwrap();
+        let (indexed, cached) = load_snapshot(&db, "vectors", SEMANTIC_CACHE_BYTES).unwrap();
         assert_eq!(indexed, end);
         let cached = cached.unwrap();
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
