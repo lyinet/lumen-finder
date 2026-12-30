@@ -1,6 +1,6 @@
 //! Run smart_collection_latency or collection_page_latency with --ignored --nocapture --test-threads=1.
 //! LUMEN_COLLECTION_CASE accepts mixed (default), dense, sparse,
-//! cv_tail (4% CV prefixes), cv_dense (20% CV prefixes), pending
+//! cv_none (no CV prefixes), cv_tail (4%), cv_dense (20%), pending
 //! (one queued rename), pending_batch and pending_batch_cjk (10% queued),
 //! pending_quarter and pending_cjk (25%), or pending_half and pending_half_cjk (50%).
 //! The _cjk cases have non-ASCII characters in every file name.
@@ -16,6 +16,7 @@ fn seed(index: &Index, count: usize, case: &str, tied: bool) {
             let (prefix, kind) = match (case, i % 100) {
                 ("dense", n) if n % 2 == 0 => ("invoice", Kind::Pdf),
                 ("dense", _) => ("Screenshot", Kind::Image),
+                ("cv_none", 3) => ("report", Kind::Pdf),
                 ("cv_tail", n) if n % 25 == 3 => ("CV", Kind::Pdf),
                 ("cv_dense", n) if n % 5 == 3 => ("CV", Kind::Pdf),
                 ("sparse", 4..) => ("track", Kind::Audio),
@@ -322,11 +323,56 @@ fn indexed_candidates_keep_like_semantics_and_count_each_file_once() {
 }
 
 #[test]
-fn cv_prefix_pages_keep_signed_ids_and_matches_past_the_first_batch() {
+fn cv_prefix_matches_survive_reopening_an_older_index_and_renames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    {
+        let index = Index::open(&path).unwrap();
+        seed(&index, 2048, "dense", false);
+        // Simulate an existing library without the prefix index. Odd sizes
+        // are PDFs and even sizes are images, which cannot be résumés.
+        index
+            .conn()
+            .execute_batch(
+                "DROP INDEX IF EXISTS files_cv;
+                 UPDATE files SET name=CASE size
+                     WHEN 1 THEN 'CV' WHEN 2 THEN 'CV.png' WHEN 3 THEN 'cv.pdf'
+                     WHEN 5 THEN 'Cv資料' WHEN 7 THEN 'cV2' WHEN 9 THEN 'ＣＶ'
+                     WHEN 11 THEN 'xCV' WHEN 13 THEN 'C' ELSE 'C V' END
+                 WHERE size<=15;",
+            )
+            .unwrap();
+        index.insert_files(&[]).unwrap();
+    }
+    let index = Index::open(&path).unwrap();
+    let check = |sizes: &[i64]| {
+        for enabled in [false, true] {
+            index.set_content_search(enabled);
+            let page = index.collection("resumes", 32, 0).unwrap();
+            assert_eq!(page.iter().map(|f| f.size).collect::<Vec<_>>(), sizes);
+            assert_eq!(page, index.collection("resumes", usize::MAX, 0).unwrap());
+            assert_eq!(stats(&index), pages(&index));
+        }
+    };
+    check(&[7, 5, 3, 1]);
+    index
+        .conn()
+        .execute_batch(
+            "UPDATE files SET name='report' WHERE size=1;
+             UPDATE files SET name='cv-new' WHERE size=11;
+             DELETE FROM files WHERE size=5;",
+        )
+        .unwrap();
+    check(&[11, 7, 3]);
+    index.insert_files(&[]).unwrap();
+    check(&[11, 7, 3]);
+}
+
+#[test]
+fn cv_prefix_pages_keep_signed_ids_across_the_density_threshold() {
     let dir = tempfile::tempdir().unwrap();
     let index = Index::open(dir.path().join("cv.db")).unwrap();
-    // At 258 matches the first batch ends at -1. The tail starts at zero
-    // and ends beyond f64 precision, with large gaps on both sides.
+    // Include -1, zero and IDs beyond f64 precision, with large gaps.
     index.conn().execute_batch(&format!(
         "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4096)
          INSERT INTO files(id,path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
@@ -509,6 +555,7 @@ fn benchmark_case() -> String {
         "mixed"
             | "dense"
             | "sparse"
+            | "cv_none"
             | "cv_tail"
             | "cv_dense"
             | "pending"

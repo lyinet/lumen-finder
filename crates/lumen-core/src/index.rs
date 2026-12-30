@@ -37,6 +37,8 @@ CREATE INDEX IF NOT EXISTS files_mtime ON files(mtime DESC);
 CREATE INDEX IF NOT EXISTS files_size ON files(size DESC);
 CREATE INDEX IF NOT EXISTS files_parent ON files(parent);
 CREATE INDEX IF NOT EXISTS files_seen ON files(seen_gen);
+-- CV is too short for trigrams. Keep this predicate in sync with Rule::name_sources.
+CREATE INDEX IF NOT EXISTS files_cv ON files(id) WHERE name GLOB '[Cc][Vv]*';
 
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
     name, name_py, parent,

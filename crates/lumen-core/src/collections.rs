@@ -84,43 +84,6 @@ struct NameSources {
     pending_patterns: Vec<&'static str>,
 }
 
-impl NameSources {
-    // CV% has no trigram or CJK token. A density probe and the actual
-    // query would both scan the whole table for a rare prefix. Share a
-    // bounded prefix of the matching rowids within this read transaction.
-    fn add_literal(
-        &mut self,
-        pattern: &str,
-        probe: Option<&Connection>,
-        args: &mut Vec<Value>,
-    ) -> Result<()> {
-        let sql = if let Some(conn) = probe {
-            const BATCH: i64 = 256;
-            let (ids, last): (String, Option<i64>) = conn
-                .prepare_cached(
-                    "SELECT json_group_array(id), CASE WHEN count(*) = ?2 THEN max(id) END
-                     FROM (SELECT id FROM files WHERE name LIKE ?1 ORDER BY id LIMIT ?2)",
-                )?
-                .query_row((pattern, BATCH), |row| Ok((row.get(0)?, row.get(1)?)))?;
-            self.queries
-                .push("SELECT value AS id FROM json_each(?)".into());
-            args.push(Value::Text(ids));
-            let Some(last) = last else {
-                return Ok(());
-            };
-            // The batch may end in the middle of the matches. Keep the
-            // remaining scan disjoint, even for non-contiguous signed IDs.
-            args.push(Value::Integer(last));
-            "SELECT id FROM files WHERE id > ? AND name LIKE ?"
-        } else {
-            "SELECT id FROM files WHERE name LIKE ?"
-        };
-        self.queries.push(sql.into());
-        args.push(Value::Text(pattern.into()));
-        Ok(())
-    }
-}
-
 // Only after the initial backfill does cjk_pending cover every gap in
 // files_cjk. Read the marker and queue in the same snapshot as the hits.
 // Beyond half the table, repeated pending-name lookups can cost more
@@ -193,12 +156,7 @@ fn exact_phrases(stmt: &mut Statement<'_>, phrase: &str) -> Option<Vec<String>> 
 impl Rule {
     // A LIKE match must contain each literal run. Use one run per pattern
     // as a candidate, then let LIKE check prefixes, wildcards and case.
-    fn name_sources(
-        &self,
-        index: NameIndex,
-        probe: Option<&Connection>,
-        args: &mut Vec<Value>,
-    ) -> Result<NameSources> {
+    fn name_sources(&self, index: NameIndex, args: &mut Vec<Value>) -> NameSources {
         let mut long: Vec<String> = Vec::new();
         let mut short = Vec::new();
         let mut sources = NameSources::default();
@@ -215,7 +173,19 @@ impl Rule {
                 }
                 &mut short
             } else {
-                sources.add_literal(pattern, probe, args)?;
+                // Use the exact predicate of the files_cv partial index.
+                // The final LIKE still checks every candidate, including
+                // those from the trigram and CJK indexes.
+                if *pattern == "CV%" {
+                    sources
+                        .queries
+                        .push("SELECT id FROM files WHERE name GLOB '[Cc][Vv]*'".into());
+                } else {
+                    sources
+                        .queries
+                        .push("SELECT id FROM files WHERE name LIKE ?".into());
+                    args.push(Value::Text((*pattern).into()));
+                }
                 continue;
             };
             // Long trigram phrases open a posting list for every overlapping
@@ -242,7 +212,7 @@ impl Rule {
                 args.push(Value::Text(format!("name : ({})", terms.join(" OR "))));
             }
         }
-        Ok(sources)
+        sources
     }
 
     fn candidate_files(
@@ -357,7 +327,7 @@ impl Rule {
         body: Option<&str>,
         args: &mut Vec<Value>,
     ) -> Result<Option<String>> {
-        let sources = self.name_sources(index, Some(conn), args)?;
+        let sources = self.name_sources(index, args);
         let mut probe = sources.queries.join(" UNION ALL ");
         let name_params = args.len();
         if let Some(expr) = body {
@@ -462,7 +432,7 @@ impl Index {
                     "files f".to_owned()
                 } else if let Some(index) = indexed.filter(|i| i.pending < candidates) {
                     if index.pending <= index.threshold {
-                        let sources = r.name_sources(index, None, &mut args)?;
+                        let sources = r.name_sources(index, &mut args);
                         r.candidate_files(sources, index, &mut args)
                     } else {
                         // With a larger queue, avoid merging dense postings
