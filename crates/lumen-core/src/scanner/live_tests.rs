@@ -243,7 +243,7 @@ fn listing_keeps_the_first_equivalent_as_fallback_in_either_order() {
 }
 
 #[test]
-fn long_exact_bursts_keep_raw_names_through_two_misses() {
+fn long_exact_bursts_keep_raw_names_through_four_misses() {
     use std::ffi::OsStr;
 
     for (first, second) in [("Å.txt", "A\u{30a}.txt"), ("A\u{30a}.txt", "Å.txt")] {
@@ -275,6 +275,12 @@ fn long_exact_bursts_keep_raw_names_through_two_misses() {
         assert_eq!(listing.exact.len(), 3);
         assert!(listing.by_form.is_empty());
         assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
+        for _ in 2..Listing::MAX_FORM_PROBES {
+            assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
+            assert_eq!(listing.find(second.as_ref()), Some(OsStr::new(second)));
+            assert_eq!(listing.exact.len(), 3);
+            assert!(listing.by_form.is_empty());
+        }
         assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new(first)));
         assert!(listing.exact.is_empty());
         assert_eq!(listing.by_form.len(), 2);
@@ -285,7 +291,7 @@ fn long_exact_bursts_keep_raw_names_through_two_misses() {
 }
 
 #[test]
-fn two_misses_preserve_disk_order_and_the_scan_limit() {
+fn fallbacks_preserve_disk_order_and_the_scan_limit() {
     use std::ffi::OsStr;
 
     for (query, expected) in [
@@ -310,10 +316,11 @@ fn two_misses_preserve_disk_order_and_the_scan_limit() {
             for _ in hits..=Listing::MAX_EXACT_SCANS {
                 assert_eq!(listing.find("Å.txt".as_ref()), Some(OsStr::new("Å.txt")));
             }
-            assert_eq!(listing.exact.len(), 5);
-            assert!(listing.by_form.is_empty());
-            assert_eq!(listing.find(query.as_ref()), expected.map(OsStr::new));
-            assert!(listing.by_form.is_empty());
+            for _ in 1..Listing::MAX_FORM_PROBES {
+                assert_eq!(listing.find(query.as_ref()), expected.map(OsStr::new));
+                assert_eq!(listing.exact.len(), 5);
+                assert!(listing.by_form.is_empty());
+            }
             assert_eq!(listing.find(query.as_ref()), expected.map(OsStr::new));
             assert_eq!(listing.by_form.len(), 4);
             assert!(listing.exact.is_empty());
@@ -395,12 +402,52 @@ fn two_fallbacks_share_the_candidate_limit() {
 }
 
 #[test]
+fn fourth_fallback_uses_only_the_remaining_candidate_slots() {
+    use std::ffi::OsStr;
+
+    for hits in [0, Listing::MAX_EXACT_SCANS] {
+        for extra in [0, 1] {
+            let mut listing = Listing::default();
+            for i in 0..4 {
+                listing
+                    .pending
+                    .extend((0..16).map(|j| format!("A{j}é-{i}.txt")));
+            }
+            if extra == 1 {
+                listing.pending.push("A16é-3.txt".into());
+            }
+            for _ in 0..hits {
+                assert!(listing.find("A0é-0.txt".as_ref()).is_some());
+            }
+            for i in 0..4 {
+                let event = format!("A0e\u{301}-{i}.txt");
+                let disk = format!("A0é-{i}.txt");
+                assert_eq!(listing.find(event.as_ref()), Some(OsStr::new(&disk)));
+                assert_eq!(listing.by_form.is_empty(), i < 3 || extra == 0);
+            }
+            assert_eq!(listing.probed_candidates, if extra == 0 { 64 } else { 48 });
+            // An exact hit must still win even with no slots remaining.
+            assert_eq!(
+                listing.find("A1é-3.txt".as_ref()),
+                Some(OsStr::new("A1é-3.txt"))
+            );
+            assert_eq!(listing.by_form.is_empty(), extra == 0);
+            assert_eq!(
+                listing.find("A0e\u{301}-0.txt".as_ref()),
+                Some(OsStr::new("A0é-0.txt"))
+            );
+            assert_eq!(listing.by_form.len(), 64 + extra);
+        }
+    }
+}
+
+#[test]
 fn empty_candidate_sets_still_count_towards_the_probe_limit() {
     let mut listing = Listing {
         pending: vec!["Café.md".into()],
         ..Listing::default()
     };
-    for name in ["Dé.md", "Café.txt"] {
+    for name in ["Dé.md", "Café.txt", "É.txt", "Bé.md"] {
         assert_eq!(listing.find(name.as_ref()), None);
         assert!(listing.by_form.is_empty());
     }
@@ -427,13 +474,19 @@ fn ascii_suffix_can_have_a_non_ascii_equivalent() {
 }
 
 #[test]
-fn two_late_aliases_replace_both_stale_rows_with_disk_spellings() {
+fn late_aliases_replace_stale_rows_with_disk_spellings() {
+    for aliases in 2..=5 {
+        check_late_aliases(aliases);
+    }
+}
+
+fn check_late_aliases(aliases: usize) {
     let dir = tempfile::tempdir().unwrap();
     let (index, cfg) = setup(dir.path());
     let root = &cfg.roots[0];
     let filter = cfg.filter_for(&cfg.roots);
     let mut conn = index.writer().unwrap();
-    for i in 0..Listing::MAX_EXACT_SCANS + 2 {
+    for i in 0..Listing::MAX_EXACT_SCANS + aliases {
         fs::write(root.join(format!("Café-{i}.txt")), b"x").unwrap();
     }
     let mut listed: Vec<_> = fs::read_dir(root)
@@ -442,13 +495,13 @@ fn two_late_aliases_replace_both_stale_rows_with_disk_spellings() {
         .collect();
     listed.sort();
     let mut events = listed.clone();
-    let last_two = &mut events[Listing::MAX_EXACT_SCANS..];
+    let late = &mut events[Listing::MAX_EXACT_SCANS..];
     assert_eq!(
-        apply_paths(&mut conn, last_two, &filter, &cfg.roots).unwrap(),
-        (2, 0)
+        apply_paths(&mut conn, late, &filter, &cfg.roots).unwrap(),
+        (aliases, 0)
     );
     // Simulate rows left under the event spellings by an older index.
-    for path in last_two {
+    for path in late {
         let alias = alternate_spellings(path, 1).pop().unwrap();
         assert_eq!(
             conn.execute(
@@ -463,7 +516,7 @@ fn two_late_aliases_replace_both_stale_rows_with_disk_spellings() {
     conn.execute("DELETE FROM temp.lumen_touched", []).unwrap();
     assert_eq!(
         apply_paths(&mut conn, &events, &filter, &cfg.roots).unwrap(),
-        (events.len(), 2)
+        (events.len(), aliases)
     );
     let mut paths = conn
         .prepare("SELECT path FROM files JOIN temp.lumen_touched USING (id) ORDER BY path")

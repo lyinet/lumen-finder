@@ -905,7 +905,7 @@ struct Listing {
     exact_hits: usize,
     /// For long runs of exact hits, keep each spelling's directory position.
     exact: std::collections::HashMap<String, usize>,
-    /// Both fallback lookups share one candidate budget per directory.
+    /// Fallback lookups share one candidate budget per directory.
     form_probes: usize,
     probed_candidates: usize,
     /// NFC → first listed spelling. None means the key itself was listed.
@@ -920,7 +920,7 @@ impl Listing {
     // Bound full scans per directory without normalizing unrelated names.
     const MAX_EXACT_SCANS: usize = 64;
     // Bound both listing scans and repeated normalization before indexing.
-    const MAX_FORM_PROBES: usize = 2;
+    const MAX_FORM_PROBES: usize = 4;
     const MAX_FORM_CANDIDATES: usize = 64;
 
     fn read(dir: &Path) -> Listing {
@@ -976,41 +976,37 @@ impl Listing {
 
     // ASCII starters at either end survive canonical decomposition. Compare
     // only while both sides are ASCII: e.g. a final Kelvin sign can become K.
-    fn form_candidates<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (usize, &'a String)> {
-        self.pending
-            .iter()
-            .enumerate()
-            .chain(self.exact.iter().map(|(s, &pos)| (pos, s)))
-            .filter(move |(_, other)| {
-                if let ([a, ..], [b, ..]) = (name.as_bytes(), other.as_bytes()) {
-                    if a != b && a.is_ascii() && b.is_ascii() {
-                        return false;
-                    }
-                }
-                for (a, b) in name.bytes().rev().zip(other.bytes().rev()) {
-                    if !a.is_ascii() || !b.is_ascii() {
-                        break;
-                    }
-                    if a != b {
-                        return false;
-                    }
-                }
-                true
-            })
+    fn ascii_edges_match(name: &str, other: &str) -> bool {
+        if let ([a, ..], [b, ..]) = (name.as_bytes(), other.as_bytes()) {
+            if a != b && a.is_ascii() && b.is_ascii() {
+                return false;
+            }
+        }
+        for (a, b) in name.bytes().rev().zip(other.bytes().rev()) {
+            if !a.is_ascii() || !b.is_ascii() {
+                break;
+            }
+            if a != b {
+                return false;
+            }
+        }
+        true
     }
 
-    // Count before normalizing so a broad match goes straight to the index.
-    fn probe_count(&mut self, name: &str) -> Option<usize> {
-        if self.form_probes == Self::MAX_FORM_PROBES {
-            return None;
+    // Keep references for one pass over the listing. Return None on overflow
+    // before normalizing anything, since the full index will do that work.
+    fn collect_candidates<'a>(
+        name: &str,
+        names: impl Iterator<Item = (usize, &'a String)>,
+        slots: &mut [(usize, &'a str)],
+    ) -> Option<usize> {
+        let mut count = 0;
+        for (pos, other) in names {
+            if Self::ascii_edges_match(name, other) {
+                *slots.get_mut(count)? = (pos, other.as_str());
+                count += 1;
+            }
         }
-        let remaining = Self::MAX_FORM_CANDIDATES - self.probed_candidates;
-        let count = self.form_candidates(name).take(remaining + 1).count();
-        if count > remaining {
-            return None;
-        }
-        self.form_probes += 1;
-        self.probed_candidates += count;
         Some(count)
     }
 
@@ -1042,18 +1038,35 @@ impl Listing {
             return Some(name.as_ref());
         }
         if !self.pending.is_empty() || !self.exact.is_empty() {
-            if let Some(count) = self.probe_count(name) {
-                if count == 0 {
-                    return None;
+            if self.form_probes < Self::MAX_FORM_PROBES {
+                let names = self
+                    .pending
+                    .iter()
+                    .enumerate()
+                    .chain(self.exact.iter().map(|(s, &pos)| (pos, s)));
+                let remaining = Self::MAX_FORM_CANDIDATES - self.probed_candidates;
+                let mut candidates = [(0, ""); Self::MAX_FORM_CANDIDATES];
+                let slots = &mut candidates[..remaining];
+                if let Some(count) = Self::collect_candidates(name, names, slots) {
+                    self.form_probes += 1;
+                    self.probed_candidates += count;
+                    if count == 0 {
+                        return None;
+                    }
+                    let key = crate::nfc(name);
+                    let &(pos, spelling) = slots[..count]
+                        .iter()
+                        .filter(|(_, s)| crate::nfc(s) == key)
+                        .min_by_key(|(pos, _)| *pos)?;
+                    // Borrow the winner separately so the overflow path can
+                    // still consume the listing when building the full index.
+                    let first = if self.pending.is_empty() {
+                        self.exact.get_key_value(spelling)?.0
+                    } else {
+                        &self.pending[pos]
+                    };
+                    return Some(first.as_ref());
                 }
-                let key = crate::nfc(name);
-                // Stop at the last candidate, but use disk order to break ties.
-                return self
-                    .form_candidates(name)
-                    .take(count)
-                    .filter(|(_, s)| crate::nfc(s) == key)
-                    .min_by_key(|(pos, _)| *pos)
-                    .map(|(_, s)| s.as_ref());
             }
             self.index_forms();
         }

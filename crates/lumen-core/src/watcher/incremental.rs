@@ -258,7 +258,7 @@ fn incremental_root_latency() {
 }
 
 /// Replay accented names with a fresh directory listing per batch. Compare
-/// exact disk spellings with mixed events and one to three aliases after
+/// exact disk spellings with mixed events and one to five aliases after
 /// 64 exact hits. File creation and checks are untimed.
 /// cargo test --release -p lumen-core --lib incremental_spelling_latency -- --ignored --nocapture --test-threads=1
 #[test]
@@ -278,6 +278,8 @@ fn incremental_spelling_latency() {
     let late = &[65, 256][..];
     let pair = &[66, 256][..];
     let triple = &[67, 256][..];
+    let four = &[68, 256][..];
+    let five = &[69, 256][..];
     for (label, prefix, extra, spelling, sizes) in [
         ("small", "", 0, Mixed, short),
         ("ascii", "note", 2048, Mixed, short),
@@ -295,6 +297,10 @@ fn incremental_spelling_latency() {
         ("pair_shared", "Cafe\u{301}-extra", 2048, Late(2), pair),
         ("late_triple", "Note\u{301}", 2048, Late(3), triple),
         ("triple_shared", "Cafe\u{301}-extra", 2048, Late(3), triple),
+        ("late_four", "Note\u{301}", 2048, Late(4), four),
+        ("four_shared", "Cafe\u{301}-extra", 2048, Late(4), four),
+        ("late_five", "Note\u{301}", 2048, Late(5), five),
+        ("five_shared", "Cafe\u{301}-extra", 2048, Late(5), five),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("docs");
