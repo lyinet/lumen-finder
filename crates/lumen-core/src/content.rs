@@ -1638,13 +1638,13 @@ fn normalize_unicode(mut s: &str) -> String {
             left = remaining;
             continue;
         }
-        // Resume only at a plain starter. Look for one near the first
-        // mark and check a few more characters so densely marked text
-        // goes through the streaming normalizer just once.
+        // Look past up to three marks for a plain starter. Require a
+        // short plain run so densely marked text still streams through
+        // the normalizer just once.
         let boundary = rest
             .char_indices()
             .skip(1)
-            .take(3)
+            .take(4)
             .find(|&(_, c)| plain_char(c))
             .filter(|&(i, _)| rest[i..].chars().take(4).all(plain_char));
         let Some((end, _)) = boundary else {
