@@ -623,6 +623,39 @@ fn refreshing_a_partial_review_replaces_paths_sizes_digests_and_group_lengths() 
 }
 
 #[test]
+fn resizing_a_group_reserves_new_offline_paths_and_drops_removed_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut groups = [
+        copies(&dir.path().join("peer"), 2, b"data"),
+        copies(&dir.path().join("changing"), 3, b"data"),
+    ];
+    let mut extra = groups[1].files.pop().unwrap();
+    let mut review = DuplicateReview::default();
+    review.replace(&groups);
+
+    // Only the appended row conflicts with the other group's target.
+    extra.offline = true;
+    extra.path = groups[0].files[1].path.clone();
+    groups[1].files.push(extra);
+    let grown = review.replace(&groups);
+    rejected(&mut review, grown, 0, Some(1), Reason::Alias);
+
+    // The enlarged group was never consumed. Its removed row must neither
+    // reserve the peer's path nor participate in the new cleanup.
+    groups[1].files.pop();
+    let shrunk = review.replace(&groups);
+    let choices = [choice(0), DuplicateChoice { group: 1, keep: 1 }];
+    let results = review.cleanup(shrunk, &choices, move_aside);
+    assert_eq!(results.len(), choices.len());
+    for (i, result) in results.iter().enumerate() {
+        assert!(result.issue.is_none());
+        assert_eq!(result.moved, [1 - i]);
+        assert!(Path::new(&groups[i].files[i].path).is_file());
+        assert!(!Path::new(&groups[i].files[1 - i].path).exists());
+    }
+}
+
+#[test]
 fn a_rescan_checks_changed_and_previously_rejected_paths_across_groups() {
     let dir = tempfile::tempdir().unwrap();
     let mut review = DuplicateReview::default();
@@ -762,9 +795,14 @@ fn duplicate_preview_latency() {
     use std::time::Instant;
 
     let dir = tempfile::tempdir().unwrap();
-    let mut groups: Vec<_> = (0..40)
-        .map(|i| copies(&dir.path().join(i.to_string()), 2, b"preview"))
+    let mut triples: Vec<_> = (0..40)
+        .map(|i| copies(&dir.path().join(i.to_string()), 3, b"preview"))
         .collect();
+    let mut groups = triples.clone();
+    for group in &mut groups {
+        group.files.truncate(2);
+        group.wasted = group.size;
+    }
     let mut first = [std::time::Duration::ZERO; 9];
     for sample in &mut first {
         let mut review = DuplicateReview::default();
@@ -792,6 +830,7 @@ fn duplicate_preview_latency() {
     };
     measure("1 × 2", &groups[..1], &groups[..1]);
     measure("40 × 2", &groups, &groups);
+    measure("40 × (2 ↔ 3)", &groups, &triples);
     let mut alternate = groups.clone();
     alternate.reverse();
     measure("40 × 2 (reordered / 重排 / 重排)", &alternate, &groups);
@@ -799,10 +838,15 @@ fn duplicate_preview_latency() {
     let original = std::mem::replace(&mut groups[39].files[1].path, alias);
     measure("40 × 2 (alias / 别名 / 別名)", &groups, &groups);
     groups[39].files[1].path = original;
-    for file in groups.iter_mut().flat_map(|g| &mut g.files) {
+    for file in groups
+        .iter_mut()
+        .chain(&mut triples)
+        .flat_map(|g| &mut g.files)
+    {
         file.offline = true;
     }
     measure("40 × 2 (offline / 离线 / 離線)", &groups, &groups);
+    measure("40 × (2 ↔ 3) (offline / 离线 / 離線)", &groups, &triples);
 }
 
 // Isolate batch handling from file I/O. Each timed call consumes a fresh

@@ -107,8 +107,16 @@ impl DuplicateReview {
             let group = slot.get_or_insert_with(Group::default);
             group.size = u64::try_from(g.size).unwrap_or(0);
             group.digest.clone_from(&g.digest);
-            if group.files.len() != g.files.len() {
-                group.files = Vec::with_capacity(g.files.len());
+            // Keep the overlapping path buffers when a rescan adds or removes
+            // copies. Drop removed members, and release oversized backing storage.
+            let len = g.files.len();
+            if len > group.files.len() {
+                group.files.reserve_exact(len - group.files.len());
+            } else if len < group.files.len() {
+                group.files.truncate(len);
+                if group.files.capacity() > len.saturating_mul(2) {
+                    group.files.shrink_to_fit();
+                }
             }
             for (i, f) in g.files.iter().enumerate() {
                 let snapshot = if f.offline {
