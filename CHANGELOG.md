@@ -323,6 +323,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** Lumen 現在可以直接把韓文字母合成音節，包括帶收音的音節。除了漢字、日文假名和表情符號，整段複製也支援更多擴充拉丁字母、希臘字母和西里爾字母。仍保留詞間的單一空格，直接合成常見的拉丁字母和重音符號，並在正規化和合併空白後以 12 萬個字元為上限。讀取分解形式的日文假名和帶兩個組合標記的拉丁字母（如越南語「Việt」中的「ệ」）時，處理速度也有所提升。
 
 - **Keyboard navigation and result lists / 键盘导航与结果列表 / 鍵盤導覽與結果清單**
+  **EN** When the selected search result has focus in the main window, Enter, Command+Enter and Space now use that result directly to open it, reveal it in Finder or preview it. Buttons within the row keep their own keyboard controls.
+  **简** 在主窗口中，焦点位于选中的搜索结果行时，按回车、⌘回车或空格会直接使用该结果打开文件、在访达中显示或预览。行内按钮保留各自的按键操作。
+  **繁** 在主視窗中，焦點位於選取的搜尋結果列時，按 Enter、⌘Enter 或空白鍵會直接使用該結果開啟檔案、在 Finder 中顯示或預覽。列內按鈕保留各自的按鍵操作。
+
   **EN** Both windows read fewer key event properties when you type a space, open a result with Enter or preview it with Shift+Space. Escape still clears the query first. Quick Search treats a query containing only whitespace as empty.
   **简** 在两个窗口中输入空格、按回车打开结果或按 Shift+空格预览时，都会减少对按键事件属性的读取。按 Escape 仍会优先清空查询。快捷搜索仍将纯空白查询视为空。
   **繁** 在兩個視窗中輸入空白、按 Enter 開啟結果或按 Shift+空白鍵預覽時，都會減少讀取按鍵事件屬性的次數。按 Escape 仍會優先清空查詢。若查詢只有空白字元，快速搜尋仍會視為未輸入內容。

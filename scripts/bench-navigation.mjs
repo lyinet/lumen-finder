@@ -138,13 +138,13 @@ async function fixture(dir, quick) {
     keydown(event)
     return event.defaultPrevented
   }
-  function makeRow(i) {
+  function makeRow(file, i) {
     const row = new Element((quick ? 'quick-result-' : 'result-') + i)
     row.container = results
     row.rowSelector = quick ? '.qr' : '.row'
     row.tabIndex = i ? -1 : 0
     row.attrs.set('aria-selected', String(!i))
-    row.dataset = { i: String(i) }; row.offsetTop = i * 56
+    row.dataset = { i: String(i), path: file.path }; row.offsetTop = i * 56
     ids.set(row.id, row)
     return row
   }
@@ -152,7 +152,7 @@ async function fixture(dir, quick) {
     globalThis.document = doc
     doc.activeElement = input
     for (const row of doc.rows) ids.delete(row.id)
-    doc.rows = rows.map((_, i) => makeRow(i))
+    doc.rows = rows.map(makeRow)
     for (const [i, row] of doc.rows.entries()) {
       row.previousElementSibling = doc.rows[i - 1] ?? null
       row.nextElementSibling = doc.rows[i + 1] ?? null
@@ -259,7 +259,7 @@ async function fixture(dir, quick) {
       globalThis.document = doc
       assert.deepEqual(requests, [[n, 80]])
       for (let i = n; i < total; i++) {
-        const row = makeRow(i)
+        const row = makeRow(files[i], i)
         row.previousElementSibling = doc.rows.at(-1)
         row.previousElementSibling.nextElementSibling = row
         doc.rows.push(row)
@@ -276,6 +276,9 @@ async function fixture(dir, quick) {
       if (dir === dirs.at(-1)) assert.ok(ui.state.hits === previous, 'copied earlier pages')
       doc.rows[n - 1].focus()
       jump('End', total - 1)
+      prepareCommands(false)
+      rowCommand(0)
+      assert.deepEqual([calls, lastAction, lastPath], [1, 'open', files[total - 1].path])
       jump('Home', 0)
     }
     return { doc, input, repeat, finish }
@@ -363,6 +366,50 @@ async function fixture(dir, quick) {
     const preview = i % 3 === 2
     keydown({ key: preview ? ' ' : 'Enter', metaKey: i % 3 === 1, shiftKey: preview, target: input, preventDefault() {} })
   }
+  // Row activation stops at the list handler, before the window shortcut.
+  function rowCommand(i, target = doc.activeElement) {
+    const event = {
+      key: i % 3 === 2 ? ' ' : 'Enter', metaKey: i % 3 === 1, target,
+      preventDefault() { this.defaultPrevented = true },
+      stopPropagation() { this.cancelBubble = true },
+    }
+    results.handlers.keydown(event)
+    return event
+  }
+  function checkRowCommands() {
+    seed(files.slice(0, 80))
+    prepareCommands(true)
+    doc.rows.at(-1).focus()
+    const row = doc.activeElement, { dataset, closest } = row
+    let lookups = 0, paths = 0, flags = 0
+    row.closest = selector => { lookups++; return closest.call(row, selector) }
+    Object.defineProperty(row, 'dataset', { get() { paths++; return dataset } })
+    row.classList.contains = name => { flags++; return row.classList.has(name) }
+    for (const [i, action] of ['open', 'reveal', 'quickLook'].entries()) {
+      const event = rowCommand(i)
+      assert.ok(event.defaultPrevented && event.cancelBubble)
+      assert.deepEqual([calls, lastAction, lastPath], [i + 1, action, files[79].path])
+    }
+    if (dir === dirs.at(-1)) assert.deepEqual([lookups, paths, flags], [0, 0, 0])
+    // A button inside the selection owns its keys. A child of a different
+    // row must use that row's path without moving the current selection.
+    const button = { closest: selector => selector === 'button' ? button : row }
+    for (const i of [0, 1, 2]) {
+      const event = rowCommand(i, button)
+      assert.ok(!event.defaultPrevented && !event.cancelBubble)
+    }
+    rowCommand(1, { closest: selector => selector === '.row' ? doc.rows[2] : null })
+    assert.deepEqual([calls, lastAction, lastPath], [4, 'reveal', files[2].path])
+    assert.equal(doc.activeElement, row)
+    assert.equal(input.getAttribute('aria-activedescendant'), row.id)
+    // The same option ID now belongs to a different file.
+    seed(files.slice(4, 84))
+    prepareCommands(true)
+    doc.rows.at(-1).focus()
+    rowCommand(2)
+    assert.deepEqual([calls, lastAction, lastPath], [1, 'quickLook', files[83].path])
+    return [lookups, paths, flags].join('/')
+  }
   // Count event property accesses outside the timed loops. Check both
   // native text insertion and the three commands against the selected path.
   function checkCommandReads() {
@@ -401,7 +448,6 @@ async function fixture(dir, quick) {
       command(i)
       assert.deepEqual([calls, lastAction, lastPath], [i + 1, action, rows.at(-1).path])
     }
-    doc.rows.at(-1).dataset.path = rows.at(-1).path
     doc.rows.at(-1).focus()
     assert.ok(focused('Enter'))
     assert.deepEqual([calls, lastAction, lastPath], [4, 'open', rows.at(-1).path])
@@ -410,18 +456,21 @@ async function fixture(dir, quick) {
     if (dir === dirs.at(-1)) assert.equal(reads, 0, 'scanned earlier results')
     // The offline flag must follow the requested path even when another
     // row is selected. Exercise both a different path and the selected one.
-    doc.rows[1].dataset.path = rows[1].path
     assert.ok(focused('Enter', doc.rows[1]))
     assert.deepEqual(ui.notices, [ui.T.offline_action])
     doc.rows[1].focus()
+    doc.rows[1].classList.add('offline')
+    rowCommand(1)
+    rowCommand(2)
     input.focus()
     command(2)
-    assert.deepEqual(ui.notices, [ui.T.offline_action, ui.T.offline_preview])
+    assert.deepEqual(ui.notices, [ui.T.offline_action, ui.T.offline_action, ui.T.offline_preview, ui.T.offline_preview])
     assert.equal(calls, 5)
   }
   return {
     doc, input, seed, press, ctrl, caret, edge, focused, fieldJump, checkFocusReads, draw, progress, checkEmpty, checkJumps, recent: ui.recent,
-    space, command, prepareCommands, checkCommandReads, checkCommands, pendingPage, get calls() { return calls },
+    space, command, prepareCommands, rowCommand, checkRowCommands,
+    checkCommandReads, checkCommands, pendingPage, get calls() { return calls },
   }
 }
 
@@ -526,6 +575,23 @@ for (const { fixtures, prefix, quick } of windows) {
   }
 }
 const main = windows.find(w => !w.quick), pending = []
+for (const n of [80, 800]) {
+  for (const f of main.fixtures) f.seed(files.slice(0, n))
+  const iterations = 3072
+  for (const [index, label] of [[0, 'row first / 首行焦点命令 / 首列焦點命令'], [-1, 'row last / 末行焦点命令 / 末列焦點命令']]) {
+    for (const f of main.fixtures) {
+      f.prepareCommands(index === -1)
+      f.doc.rows.at(index).focus()
+    }
+    measure(main.prefix + n + ' ' + label, main.fixtures, iterations, (f, i) => f.rowCommand(i), index)
+    for (const f of main.fixtures) {
+      assert.equal(f.calls, iterations * (warmups + batches))
+      assert.equal(f.doc.activeElement, f.doc.rows.at(index))
+    }
+  }
+}
+console.log(main.prefix + 'row closest/path/offline reads / 行定位、路径、离线读取 / 列定位、路徑、離線讀取',
+  main.fixtures.map(f => f.checkRowCommands()).join(' → '))
 for (const f of main.fixtures) pending.push(await f.pendingPage())
 measure(main.prefix + '80 pending / 翻页等待 / 翻頁等待', pending, 4096, f => f.repeat(), -1)
 for (const page of pending) await page.finish()

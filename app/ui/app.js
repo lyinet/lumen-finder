@@ -201,14 +201,21 @@ function bindRows(container, getList) {
     e.preventDefault(); menu(e.clientX, e.clientY, r.dataset.path, r.classList.contains('offline'))
   })
   container.addEventListener('keydown', e => {
-    // Movement bubbles to the window. Only row commands need a DOM lookup.
+    // Movement bubbles to the window. Only the selected option itself is
+    // known to be a row, so keep checking descendants for nested buttons.
     const { key } = e
     if (key !== 'Enter' && key !== ' ' && key !== 'ContextMenu' && !(key === 'F10' && e.shiftKey)) return
-    const r = e.target.closest('.row'); if (!r || e.target.closest('button')) return
+    const target = e.target
+    const current = target === searchSelection?.row
+    const r = current ? target : target.closest('.row')
+    if (!r || (!current && target.closest('button'))) return
     e.preventDefault(); e.stopPropagation()
-    if (key === 'Enter') act(e.metaKey ? 'reveal' : 'open', r.dataset.path, r.classList.contains('offline'))
-    else if (key === ' ') act('ql', r.dataset.path, r.classList.contains('offline'))
-    else {
+    if (key === 'Enter' || key === ' ') {
+      const action = key === ' ' ? 'ql' : e.metaKey ? 'reveal' : 'open'
+      const hit = current && selected()
+      if (hit) act(action, hit.path)
+      else act(action, r.dataset.path, r.classList.contains('offline'))
+    } else {
       const box = r.getBoundingClientRect()
       menu(box.left + 12, box.top + 12, r.dataset.path, r.classList.contains('offline'))
     }
