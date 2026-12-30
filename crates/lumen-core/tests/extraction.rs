@@ -40,6 +40,14 @@ fn markup_preserves_text_boundaries_and_malformed_input() {
             "甲 乙丙",
         ),
         ("A<x:C>B</x:C>C<S>D</s>E<x:P>F</x:P>G", "A B C D EF G"),
+        (
+            "a<x:文:Br/>b<x:p data='a:br'>中</x:p>c</x:Td\tattr>d<x:TaB />尾",
+            "a b中 c d 尾",
+        ),
+        (
+            "a</p:span>b</divine>c<x:br data='尾' &amp; d",
+            "abc<x:br data='尾' & d",
+        ),
         ("a<style>hidden</style", "a</style"),
         ("a<!-- x > y -> still hidden", "a"),
         (
@@ -523,6 +531,14 @@ fn extraction_throughput() {
             1000,
             "<article><h1>報告</h1><div id='main'><p>one&nbsp;<a href='x'>link</a></p><br/><span>two</span></div></article>",
             "報告 one link two ",
+        ),
+        (
+            "html_table",
+            "html",
+            12,
+            1000,
+            "<tr><td class='item'><b>Q4</b></td><td>预算</td><td><em>42</em></td></tr>",
+            "Q4 预算 42 ",
         ),
         (
             "docx",

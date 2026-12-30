@@ -46,6 +46,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** Excel 工作表的标题之间有大量跨表公式时，Lumen 能更快地找到正文。公式、缓存的计算结果和 XML 注释中的文字仍会跳过。
   **繁** Excel 工作表的標題之間有大量跨表公式時，Lumen 能更快地找到內文。公式、快取的計算結果和 XML 註解中的文字仍會略過。
 
+- **HTML and XML text / HTML 与 XML 正文 / HTML 與 XML 內文**
+  **EN** Lumen now checks for word and line breaks while reading tag names. It keeps the same spacing between paragraphs and table cells.
+  **简** Lumen 读取标签名时就能判断是否需要空格或换行，段落和表格单元格之间的分隔保持不变。
+  **繁** Lumen 讀取標籤名稱時就能判斷是否需要空格或換行，段落和表格儲存格之間的分隔保持不變。
+
 - **Stacked accents / 多重组合标记 / 多重組合標記**
   **EN** Lumen can now process up to four common combining marks on a Latin letter together, even when the first mark stays separate. All marks can still affect the last letter before the 120,000-character limit.
   **简** Lumen 现在能一起处理拉丁字母后的最多四个常见组合标记，即使第一个标记无法与字母合成。截断至 12 万字符前，仍会考虑末尾字母的所有标记。

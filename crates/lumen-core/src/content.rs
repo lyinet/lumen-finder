@@ -1097,8 +1097,12 @@ fn append_shared_strings(s: &str, out: &mut String) {
 fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String) {
     let mut no_more_closers = false;
     while let Some(i) = s.bytes().position(|b| matches!(b, b'<' | b'&')) {
-        out.push_str(&s[..i]);
-        s = &s[i..];
+        // Adjacent tags have no text to append.
+        if i > 0 {
+            let (text, tail) = s.split_at(i);
+            out.push_str(text);
+            s = tail;
+        }
         if s.starts_with('&') {
             if let Some(semi) = s.bytes().take(10).position(|b| b == b';') {
                 if let Some(c) = entity(&s[1..semi]) {
@@ -1177,8 +1181,8 @@ fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String
                 s = close;
             }
             if !no_more_closers {
-                if let Some((tag, tail)) = s[1..].split_once('>') {
-                    if let Some(c) = tag_separator(tag) {
+                if let Some((tail, separator)) = split_tag(&s[1..]) {
+                    if let Some(c) = separator {
                         out.push(c);
                     }
                     s = tail;
@@ -1202,30 +1206,51 @@ fn starts_with_ignore_ascii_case(s: &str, prefix: &[u8]) -> bool {
         .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
 }
 
-fn tag_separator(tag: &str) -> Option<char> {
-    let name = tag
-        .trim_start_matches('/')
-        .as_bytes()
-        .split(|b| matches!(b, b' ' | b'/' | b'\t' | b'\n'))
-        .next()?;
-    let local = name.rsplit(|&b| b == b':').next()?;
-    // All separator names are at most three ASCII bytes. Avoid allocating
-    // a lowercase string for every opening and closing tag.
-    if let [one] = local {
-        return match one.to_ascii_lowercase() {
-            b'p' if tag.starts_with('/') => Some('\n'),
-            b'c' | b's' => Some(' '),
-            _ => None,
-        };
+// Start just after '<'. Track the last namespace colon while looking for
+// the end of the name. Only tags with a suffix need a separate '>' search.
+fn split_tag(tag: &str) -> Option<(&str, Option<char>)> {
+    let body = tag.trim_start_matches('/');
+    let closing = body.len() != tag.len();
+    let mut start = 0;
+    for (i, byte) in body.bytes().enumerate() {
+        match byte {
+            b':' => start = i + 1,
+            b'>' | b' ' | b'/' | b'\t' | b'\n' => {
+                let rest = &body[i + 1..];
+                let tail = if byte == b'>' {
+                    rest
+                } else {
+                    rest.split_once('>')?.1
+                };
+                let local = &body.as_bytes()[start..i];
+                return Some((tail, tag_separator(local, closing)));
+            }
+            _ => {}
+        }
     }
-    let mut buf = [0; 3];
-    let key = buf.get_mut(..local.len())?;
-    key.copy_from_slice(local);
-    key.make_ascii_lowercase();
-    match (&*key, tag.starts_with('/')) {
-        (b"div" | b"li" | b"tr" | b"h1" | b"h2" | b"h3" | b"h4", true)
-        | (b"si" | b"br" | b"td" | b"row", true) => Some('\n'),
-        (b"br" | b"tab", _) => Some(' '),
+    None
+}
+
+fn tag_separator(local: &[u8], closing: bool) -> Option<char> {
+    match local {
+        [b'p' | b'P'] if closing => Some('\n'),
+        [b'c' | b'C' | b's' | b'S'] => Some(' '),
+        [a, b] => match &[a.to_ascii_lowercase(), b.to_ascii_lowercase()] {
+            b"br" if !closing => Some(' '),
+            b"br" | b"li" | b"tr" | b"si" | b"td" | b"h1" | b"h2" | b"h3" | b"h4" if closing => {
+                Some('\n')
+            }
+            _ => None,
+        },
+        [a, b, c] => match &[
+            a.to_ascii_lowercase(),
+            b.to_ascii_lowercase(),
+            c.to_ascii_lowercase(),
+        ] {
+            b"tab" => Some(' '),
+            b"div" | b"row" if closing => Some('\n'),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -2779,6 +2804,43 @@ mod tests {
         .unwrap();
         assert!(ocr_sample(&conn).unwrap().version_first);
         assert!(pending_jobs(&conn, true, true, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn markup_separators_use_only_the_local_tag_name() {
+        for (name, open, close) in [
+            ("P", "", "\n"),
+            ("Div", "", "\n"),
+            ("li", "", "\n"),
+            ("TR", "", "\n"),
+            ("H1", "", "\n"),
+            ("h2", "", "\n"),
+            ("H3", "", "\n"),
+            ("h4", "", "\n"),
+            ("si", "", "\n"),
+            ("Td", "", "\n"),
+            ("roW", "", "\n"),
+            ("Br", " ", "\n"),
+            ("Tab", " ", " "),
+            ("C", " ", " "),
+            ("s", " ", " "),
+            ("span", "", ""),
+            ("h5", "", ""),
+            ("bravo", "", ""),
+            ("段", "", ""),
+            ("p\r", "", ""),
+            ("", "", ""),
+        ] {
+            for suffix in ["", "/", " a='x:br'", "\tx:p", "\nx:c"] {
+                let tag = format!("x:文:{name}{suffix}");
+                let markup = format!("a<{tag}>b</{tag}>c<//{tag}>d");
+                assert_eq!(
+                    strip_markup(&markup),
+                    format!("a{open}b{close}c{close}d"),
+                    "{markup:?}"
+                );
+            }
+        }
     }
 
     #[test]
