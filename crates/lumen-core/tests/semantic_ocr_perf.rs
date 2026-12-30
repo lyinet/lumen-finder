@@ -17,6 +17,7 @@
 //! Set LUMEN_SEMANTIC_SIBLINGS=1 to cycle through 26 equal-length folders.
 //! Set LUMEN_SEMANTIC_RELOAD=1 to time five additional cache rebuilds.
 //! Set LUMEN_SEMANTIC_HOLES=1 to empty every 71st vector except the last.
+//! Set LUMEN_SEMANTIC_REPEAT=2 or higher to repeat each mixed vector in runs.
 
 mod common;
 use lumen_core::{
@@ -89,6 +90,7 @@ fn fixture_files(root: &Path, count: usize, ext: &str, bytes: usize) -> Vec<NewF
 
 struct BenchEmbedder {
     mixed: bool,
+    repeat: usize,
 }
 
 impl Embedder for BenchEmbedder {
@@ -109,6 +111,7 @@ impl Embedder for BenchEmbedder {
                         .nth(1)
                         .and_then(|v| v.parse::<usize>().ok())
                     {
+                        let id = id / self.repeat;
                         vector[..id % 256].fill(-1.0);
                         vector.rotate_right((id / 256) % DIMENSIONS);
                     }
@@ -123,7 +126,12 @@ impl Embedder for BenchEmbedder {
 #[ignore]
 fn semantic_latency() {
     const CHILD: &str = "LUMEN_SEMANTIC_SAMPLE";
-    let mixed = std::env::var("LUMEN_SEMANTIC_MIXED").as_deref() == Ok("1");
+    let repeat = std::env::var("LUMEN_SEMANTIC_REPEAT")
+        .map(|s| s.parse::<usize>().expect("invalid LUMEN_SEMANTIC_REPEAT"))
+        .unwrap_or(1);
+    assert!(repeat > 0);
+    let mixed = repeat > 1 || std::env::var("LUMEN_SEMANTIC_MIXED").as_deref() == Ok("1");
+    let embedder = Arc::new(BenchEmbedder { mixed, repeat });
     let count = std::env::var("LUMEN_SEMANTIC_FILES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -139,15 +147,15 @@ fn semantic_latency() {
         assert!(path.is_file());
         let index = Index::open(path).unwrap();
         index.set_content_search(false);
-        set_embedder(Some(Arc::new(BenchEmbedder { mixed })));
-        return measure_semantic(&index, count, mixed, holes);
+        set_embedder(Some(embedder));
+        return measure_semantic(&index, count, mixed, holes, repeat);
     }
     let dir = tempfile::tempdir().unwrap();
     let files = fixture_files(&dir.path().join("files"), count, "txt", 32);
     let index = Index::open(dir.path().join("index.db")).unwrap();
     index.set_content_search(false);
     index.insert_files(&files).unwrap();
-    set_embedder(Some(Arc::new(BenchEmbedder { mixed })));
+    set_embedder(Some(embedder));
     let indexed = index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     assert!(!indexed.cancelled && indexed.failed == 0);
     assert_eq!(indexed.embedded, count as u64);
@@ -193,7 +201,7 @@ fn semantic_latency() {
     println!("semantic files={line}");
 }
 
-fn measure_semantic(index: &Index, count: usize, mixed: bool, holes: usize) {
+fn measure_semantic(index: &Index, count: usize, mixed: bool, holes: usize, repeat: usize) {
     // Both queries produce the same mock vector. The second exercises
     // semantic matches without a literal filename hit.
     let query = if std::env::var("LUMEN_SEMANTIC_NO_TITLE").as_deref() == Ok("1") {
@@ -212,17 +220,22 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool, holes: usize) {
     assert_eq!(result.indexed, (count - holes) as i64);
     assert_eq!(result.hits.len(), 40.min(count - holes));
     let expected: Vec<_> = result.hits.iter().map(|hit| hit.file.id).collect();
+    let check = |other: &lumen_core::semantic::SemanticResponse| {
+        assert_eq!(other.indexed, result.indexed);
+        assert_eq!(other.hits.len(), result.hits.len());
+        for (a, b) in other.hits.iter().zip(&result.hits) {
+            assert_eq!(a.file.id, b.file.id);
+            assert_eq!(a.score.to_bits(), b.score.to_bits());
+            assert_eq!(a.evidence.semantic.to_bits(), b.evidence.semantic.to_bits());
+            assert_eq!(a.evidence.keyword.to_bits(), b.evidence.keyword.to_bits());
+        }
+    };
     let mut samples = Vec::with_capacity(21);
     for _ in 0..21 {
         let started = Instant::now();
-        let result = semantic_search(index, &request).unwrap();
+        let warm = semantic_search(index, &request).unwrap();
         samples.push(started.elapsed());
-        assert_eq!(result.indexed, (count - holes) as i64);
-        assert!(result
-            .hits
-            .iter()
-            .map(|hit| hit.file.id)
-            .eq(expected.iter().copied()));
+        check(&warm);
     }
     let mut reload = String::new();
     if std::env::var("LUMEN_SEMANTIC_RELOAD").as_deref() == Ok("1") {
@@ -235,14 +248,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool, holes: usize) {
             let started = Instant::now();
             let rebuilt = semantic_search(index, &request).unwrap();
             times.push(started.elapsed());
-            assert_eq!(rebuilt.indexed, result.indexed);
-            assert_eq!(rebuilt.hits.len(), result.hits.len());
-            for (a, b) in rebuilt.hits.iter().zip(&result.hits) {
-                assert_eq!(a.file.id, b.file.id);
-                assert_eq!(a.score.to_bits(), b.score.to_bits());
-                assert_eq!(a.evidence.semantic.to_bits(), b.evidence.semantic.to_bits());
-                assert_eq!(a.evidence.keyword.to_bits(), b.evidence.keyword.to_bits());
-            }
+            check(&rebuilt);
         }
         times.sort_unstable();
         reload = format!(" reload_p50_ms={:.2}", times[2].as_secs_f64() * 1000.0);
@@ -261,9 +267,9 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool, holes: usize) {
     let ordered = {
         let conn = index.conn();
         let order = if mixed {
-            "CAST(substr(name, 10) AS INTEGER) % 256, files.mtime DESC, id"
+            format!("CAST(substr(name, 10) AS INTEGER) / {repeat} % 256, files.mtime DESC, id")
         } else {
-            "files.mtime DESC, id"
+            "files.mtime DESC, id".to_owned()
         };
         let mut ids = conn
             .prepare(&format!(
@@ -294,7 +300,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool, holes: usize) {
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved} siblings={siblings} holes={holes}{reload}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved} siblings={siblings} holes={holes} repeat={repeat}{reload}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0

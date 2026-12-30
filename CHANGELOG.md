@@ -184,6 +184,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 语义搜索复用每个词的匹配结果，计算关键词分并处理标题同分排序。单线程按每组 8 条计算缓存向量，支持 AVX2 的 x86-64 处理器可一次计算满批的 16 条。支持 AVX-512F 时，一次计算这 16 条向量的同一维度。每个分数的累加顺序不变。同一模型中连续相同的向量共用一份存储和一次点积结果。缓存将文件名、拼音键和目录一并存储。当这些字段中不可能出现任何查询词或中日韩双字片段时，语义搜索跳过关键词匹配，文件仍按语义参与排序。
   **繁** 語意搜尋重用每個詞的比對結果，計算關鍵字分數並處理標題同分排序。單一執行緒每組計算 8 筆快取向量，支援 AVX2 的 x86-64 處理器可一次計算滿批的 16 筆。支援 AVX-512F 時，一次計算這 16 筆向量的同一維度。每個分數的累加順序不變。同一模型中連續相同的向量共用一份儲存空間和一次內積結果。快取將檔名、拼音鍵和資料夾一併儲存。當這些欄位中不可能出現任何查詢詞或中日韓雙字片段時，語意搜尋會略過關鍵字比對，檔案仍依語意參與排序。
 
+- **Repeated vectors in semantic search / 语义搜索中的重复向量 / 語意搜尋中的重複向量**
+  **EN** Consecutive files with the same cached vector can now share a similarity calculation without ending the batch early. Each file keeps its own text matches and position in the ranking.
+  **简** 相邻文件的缓存向量相同时，语义搜索可复用相似度计算结果并继续处理当前批次。每个文件仍按自己的文本匹配情况独立参与排序。
+  **繁** 相鄰檔案的快取向量相同時，語意搜尋可重用相似度計算結果並繼續處理目前的批次。每個檔案仍依自己的文字比對結果獨立參與排序。
+
 - **First semantic search / 首次语义搜索 / 首次語意搜尋**
   **EN** Semantic search can now count nonempty vectors while loading the cache even when IDs have gaps or some vectors are empty. This saves a separate table scan when the reservation fits. The 32 MiB budget and ranking rules are unchanged.
   **简** 即使 ID 有缺口或部分向量为空，语义搜索也能在装载缓存时统计非空向量。预留空间足够时可省去一次全表扫描。32 MiB 缓存预算和排序规则保持不变。

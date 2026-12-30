@@ -357,6 +357,8 @@ fn dot_batch<const N: usize>(blobs: [&[u8]; N], queries: [&[f32]; N]) -> [f32; N
 // Score independent rows in parallel lanes, never reassociating the
 // additions for one file. Keep the on-disk and cached blob layout intact.
 const DOT_ROWS: usize = 16;
+// Leave room for short runs of equal vectors without buffering an entire run.
+const DOT_FILES: usize = 4 * DOT_ROWS;
 
 fn cached_dots(blobs: &[&[u8]], query: &[f32]) -> [f32; DOT_ROWS] {
     debug_assert!(blobs.len() <= DOT_ROWS);
@@ -1133,29 +1135,40 @@ impl<'a> Scorer<'a> {
                         && allowed.is_none_or(|ids| ids.contains(&candidate.file.id))
                 })
                 .peekable();
+            let Some(&(first, blob)) = candidates.peek() else {
+                continue;
+            };
+            // Initialize the scratch space once per model. Only the filled
+            // prefixes are read, including when the final batch is partial.
+            let mut files = [(first, 0); DOT_FILES];
+            let mut blobs = [blob; DOT_ROWS];
             let mut last = (&[][..], 0.0);
             while let Some((file, blob)) = candidates.next() {
+                // The previous batch may have ended partway through a run.
                 if std::ptr::eq(blob, last.0) {
                     self.consider_cached(&mut ranker, file, last.1);
                     continue;
                 }
-                let mut files = [file; DOT_ROWS];
-                let mut blobs = [blob; DOT_ROWS];
+                // Repeats share a dot lane, but keep every candidate in scan
+                // order for text evidence, cutoff updates and tie-breaking.
+                files[0] = (file, 0);
+                blobs[0] = blob;
+                let mut count = 1;
                 let mut n = 1;
-                while n < DOT_ROWS {
-                    // Leave repeats for the fast path above.
-                    let Some((file, blob)) =
-                        candidates.next_if(|&(_, v)| !std::ptr::eq(v, blobs[n - 1]))
-                    else {
+                while n < DOT_ROWS && count < DOT_FILES {
+                    let Some((file, blob)) = candidates.next() else {
                         break;
                     };
-                    files[n] = file;
-                    blobs[n] = blob;
-                    n += 1;
+                    if !std::ptr::eq(blob, blobs[n - 1]) {
+                        blobs[n] = blob;
+                        n += 1;
+                    }
+                    files[count] = (file, n - 1);
+                    count += 1;
                 }
                 let dots = cached_dots(&blobs[..n], query);
-                for i in 0..n {
-                    self.consider_cached(&mut ranker, files[i], dots[i]);
+                for &(file, lane) in &files[..count] {
+                    self.consider_cached(&mut ranker, file, dots[lane]);
                 }
                 last = (blobs[n - 1], dots[n - 1]);
             }
@@ -1526,11 +1539,37 @@ mod tests {
                 (83, 21)
             ]
         );
+        // Exercise both batch boundaries against the streaming oracle below.
+        // Pairs fill all dot lanes, then a long run crosses the file cap.
+        // The last few distinct vectors leave a partial batch.
+        let mut end = 120i64;
+        for group in 0..DOT_ROWS + 5 {
+            let count = if group == DOT_ROWS + 1 {
+                DOT_FILES + 3
+            } else {
+                2
+            };
+            let mut blob = 0.001f32.to_le_bytes().to_vec();
+            blob.extend([90 + group as u8; 35]);
+            for _ in 0..count {
+                end += 1;
+                db.execute("INSERT INTO vectors VALUES (?1, 0, ?2)", params![end, blob])
+                    .unwrap();
+                db.execute(
+                    "INSERT INTO files VALUES (?1, 'note-' || ?1, '', '/docs', ?1 % 7)",
+                    [end],
+                )
+                .unwrap();
+            }
+        }
+        let (indexed, cached) = load_snapshot(&db, "vectors", 65536).unwrap();
+        assert_eq!(indexed, end);
+        let cached = cached.unwrap();
         let words = crate::search::Relevance::new(&crate::search::parse("snow"));
         let numbered = crate::search::Relevance::new(&crate::search::parse("snow-79"));
         let folder = crate::search::Relevance::new(&crate::search::parse("snow doca"));
         // Exclude first occurrences of vectors and numbered titles.
-        let subset = (3..=120)
+        let subset = (3..=end)
             .filter(|&id| !matches!(id, 8 | 11 | 12 | 17 | 21) && id % 5 != 0)
             .collect();
         for zh in [
@@ -1552,6 +1591,7 @@ mod tests {
                     (&words, 1, 9),
                     (&words, 10, 9),
                     (&words, 120, 9),
+                    (&words, end as usize, 9),
                     (&numbered, 1, 79),
                     (&numbered, 120, 79),
                     // Only one of the interleaved folders contributes evidence.
