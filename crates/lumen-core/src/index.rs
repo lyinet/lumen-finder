@@ -1992,18 +1992,35 @@ struct BackupListing<I> {
 
 fn backup_listing(
     path: &Path,
-    stamp: i64,
+    prefix: &Path,
     resume_after: usize,
 ) -> Option<BackupListing<impl Iterator<Item = std::io::Result<std::ffi::OsString>>>> {
-    let prefix = path.with_extension(format!("damaged-{stamp}-"));
+    let stem = prefix.file_name()?;
+    let mut numbered = std::ffi::OsString::with_capacity(stem.len() + 1);
+    numbered.push(stem);
+    numbered.push("-");
     let names = std::fs::read_dir(backup_directory(path))
         .ok()?
         .map(|entry| entry.map(|e| e.file_name()));
-    Some(BackupListing::new(
-        prefix.file_name()?.to_owned(),
-        names,
-        resume_after,
-    ))
+    Some(BackupListing::new(numbered, names, resume_after))
+}
+
+// Only canonical numbered backups can rule out a candidate. The stem may
+// contain arbitrary OS bytes, so inspect just the ASCII suffix.
+fn backup_slot(suffix: &[u8]) -> Option<usize> {
+    let dot = suffix.iter().take(4).position(|&b| b == b'.')?;
+    let (digits, ext) = suffix.split_at(dot);
+    if !matches!(ext, b".db" | b".db-wal" | b".db-shm") || digits.first() == Some(&b'0') {
+        return None;
+    }
+    let mut n = 0;
+    for &digit in digits {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        n = n * 10 + usize::from(digit - b'0');
+    }
+    (1..BACKUP_SLOTS).contains(&n).then_some(n)
 }
 
 impl<I: Iterator<Item = std::io::Result<std::ffi::OsString>>> BackupListing<I> {
@@ -2031,18 +2048,6 @@ impl<I: Iterator<Item = std::io::Result<std::ffi::OsString>>> BackupListing<I> {
     }
 
     fn scan(&mut self) {
-        // Only parse the suffix so the index stem need not be UTF-8.
-        let slot = |name: &std::ffi::OsStr| {
-            let suffix = name
-                .as_encoded_bytes()
-                .strip_prefix(self.prefix.as_encoded_bytes())?;
-            let (number, ext) = std::str::from_utf8(suffix).ok()?.split_once('.')?;
-            if !matches!(ext, "db" | "db-wal" | "db-shm") || number.starts_with(['0', '+']) {
-                return None;
-            }
-            number.parse::<usize>().ok().filter(|&n| n < BACKUP_SLOTS)
-        };
-
         const UNRELATED_LIMIT: usize = 32;
         let mut remaining = UNRELATED_LIMIT;
         let mut unrelated = 0;
@@ -2054,7 +2059,11 @@ impl<I: Iterator<Item = std::io::Result<std::ffi::OsString>>> BackupListing<I> {
                 self.occupied.fill(false);
                 break;
             };
-            if let Some(n) = slot(&name) {
+            let slot = name
+                .as_encoded_bytes()
+                .strip_prefix(self.prefix.as_encoded_bytes())
+                .and_then(backup_slot);
+            if let Some(n) = slot {
                 if !self.occupied[n] {
                     self.occupied[n] = true;
                     remaining = (remaining + 12).min(UNRELATED_LIMIT);
@@ -2085,10 +2094,13 @@ fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2]
     let mut checked = 0;
 
     // Reserve once for the longest signed timestamp and three-digit slot.
-    let mut suffix = String::with_capacity("damaged-".len() + 20 + "-999.db".len());
-    write!(suffix, "damaged-{stamp}").unwrap();
-    let prefix_len = suffix.len();
-    let capacity = path.as_os_str().len() + 1 + suffix.capacity();
+    let capacity = path.as_os_str().len() + ".damaged-".len() + 20 + "-999.db".len();
+    let mut prefix = PathBuf::with_capacity(capacity);
+    path.clone_into(&mut prefix);
+    let has_name = prefix.set_extension("damaged-");
+    if has_name {
+        write!(prefix.as_mut_os_string(), "{stamp}").unwrap();
+    }
     let mut main = PathBuf::with_capacity(capacity);
     let mut sidecars = std::array::from_fn(|_| PathBuf::with_capacity(capacity + "-wal".len()));
     let mut candidate = |n: usize| -> std::io::Result<bool> {
@@ -2103,21 +2115,23 @@ fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2]
                 scan_after = 33; // Plain name and sixteen low/high pairs.
             } else {
                 // Reuse the initial number of paired probes between batches.
-                listing = backup_listing(path, stamp, scan_after - 1);
+                listing = backup_listing(path, &prefix, scan_after - 1);
             }
         }
         checked += 1;
         if listing.as_mut().is_some_and(|entries| entries.contains(n)) {
             return Ok(false);
         }
-        suffix.truncate(prefix_len);
-        if n != 0 {
-            write!(suffix, "-{n}").unwrap();
+        // Copy the raw prefix, including the timestamp, without finding the
+        // original extension again. Paths without a file name stay unchanged.
+        prefix.clone_into(&mut main);
+        if has_name {
+            let name = main.as_mut_os_string();
+            if n != 0 {
+                write!(name, "-{n}").unwrap();
+            }
+            name.push(".db");
         }
-        suffix.push_str(".db");
-        // Replace the original extension, never the previous candidate's .db.
-        path.clone_into(&mut main);
-        main.set_extension(&suffix);
         if !vacant(&main)? {
             return Ok(false);
         }
@@ -2883,7 +2897,7 @@ mod startup_tests {
         ] {
             std::fs::write(path.with_extension(ext), b"unrelated").unwrap();
         }
-        let mut listing = backup_listing(&path, 42, 8).unwrap();
+        let mut listing = backup_listing(&path, &path.with_extension("damaged-42"), 8).unwrap();
         listing.scan();
         let taken = listing.occupied;
         for (n, &busy) in taken.iter().enumerate().skip(1) {
@@ -2896,6 +2910,35 @@ mod startup_tests {
             std::fs::write(&sidecar, b"keep").unwrap();
             assert_eq!(unique_backup_paths(&path, 42).unwrap().0, high);
             std::fs::remove_file(sidecar).unwrap();
+        }
+    }
+
+    #[test]
+    fn backup_slots_require_canonical_ascii_names() {
+        for n in 1..BACKUP_SLOTS {
+            for ext in [".db", ".db-wal", ".db-shm"] {
+                assert_eq!(backup_slot(format!("{n}{ext}").as_bytes()), Some(n));
+            }
+        }
+        for suffix in [
+            &b""[..],
+            b".db",
+            b"0.db",
+            b"01.db-wal",
+            b"1000.db",
+            b"+1.db",
+            b"-1.db-shm",
+            b"1a.db",
+            b"2\xff.db",
+            b"3",
+            b"4.",
+            b"5.db-shm.old",
+            b"6.db-WAL",
+            b"7.db\xff",
+            b"8.db-wal-shm",
+            b"9..db",
+        ] {
+            assert_eq!(backup_slot(suffix), None, "{suffix:?}");
         }
     }
 
@@ -3111,6 +3154,7 @@ mod startup_tests {
         measure_backup_selection("both", &counts);
         measure_backup_selection("shared", &[8, 16, 31, 32, 33, 64, 65, 256, 999]);
         measure_backup_selection("shared_wal", &[25, 256, 999]);
+        measure_backup_selection("shared_shm", &[25, 256, 999]);
         measure_backup_selection("older_first", &[9, 16, 17, 24, 25, 64, 256, 999]);
         measure_backup_selection("mixed", &[256, 999]);
     }
@@ -3120,7 +3164,7 @@ mod startup_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.db");
         let unrelated = match layout {
-            "shared" | "shared_wal" => 3000,
+            "shared" | "shared_wal" | "shared_shm" => 3000,
             "older_first" => 64,
             _ => 0,
         };
@@ -3137,9 +3181,10 @@ mod startup_tests {
                 } else {
                     filled.div_ceil(2)
                 };
-                if layout == "shared_wal" {
-                    let [wal, _] = sqlite_sidecars(&backup_slot_path(&path, slot));
-                    std::fs::write(wal, b"keep").unwrap();
+                if matches!(layout, "shared_wal" | "shared_shm") {
+                    let [wal, shm] = sqlite_sidecars(&backup_slot_path(&path, slot));
+                    std::fs::write(if layout == "shared_wal" { wal } else { shm }, b"keep")
+                        .unwrap();
                 } else {
                     occupy_backup_slot(&path, slot);
                 }
@@ -3336,7 +3381,9 @@ mod startup_tests {
         assert_eq!(free, path.with_extension("damaged-42-1.db"));
         let high = path.with_extension("damaged-42-999.db-wal");
         symlink("missing", &high).unwrap();
-        assert!(backup_listing(&path, 42, 8).unwrap().contains(999));
+        assert!(backup_listing(&path, &path.with_extension("damaged-42"), 8)
+            .unwrap()
+            .contains(999));
         let wal = dir
             .path()
             .join(std::ffi::OsStr::from_bytes(b"raw-\xff.db-wal"));
