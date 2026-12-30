@@ -137,8 +137,10 @@ CREATE TRIGGER IF NOT EXISTS files_ad_opens AFTER DELETE ON files BEGIN
 END;
 "#;
 
-// For tiny batches, changing the schema costs more than running the triggers.
+// Scans can use separate version checks and inserts even when too few
+// rows remain to offset the cost of rebuilding both insert triggers.
 const BULK_INSERT_MIN: usize = 4;
+const DEFER_INDEXES_MIN: usize = 6;
 const PROBE_MISS_LIMIT: usize = 8;
 // A lone new path is common even in a mostly unchanged folder.
 const APPEND_RUN: u8 = 2;
@@ -2520,7 +2522,7 @@ impl<'a> FileBatch<'a> {
                 let sql = if self.bulk_after.is_some() {
                     // Decide once, at the first insert attempt. A short tail
                     // can use the triggers without changing the schema.
-                    if self.rows_left + 1 >= BULK_INSERT_MIN {
+                    if self.rows_left + 1 >= DEFER_INDEXES_MIN {
                         self.conn.execute_batch(
                             "DROP TRIGGER IF EXISTS files_ai; DROP TRIGGER IF EXISTS files_cjk_ai;",
                         )?;
@@ -4448,6 +4450,13 @@ mod cjk_tests {
         ]
     }
 
+    // Keep tests of deferred indexing on that path even for small fixtures.
+    fn deferred_batch(files: impl IntoIterator<Item = NewFile>) -> Vec<NewFile> {
+        let mut rows: Vec<_> = files.into_iter().collect();
+        rows.extend((rows.len()..DEFER_INDEXES_MIN).map(|i| pdf(&format!("extra-{i}.pdf"))));
+        rows
+    }
+
     #[test]
     fn small_inserts_keep_the_schema_and_indexes_intact() {
         let dir = tempfile::tempdir().unwrap();
@@ -4474,16 +4483,16 @@ mod cjk_tests {
     fn ascii_bulk_inserts_skip_the_empty_short_index() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("ascii.db")).unwrap();
-        let files = [
+        let files = deferred_batch([
             pdf("invoice.pdf"),
             pdf("report.pdf"),
             pdf("draft.pdf"),
             pdf("notes.pdf"),
-        ];
+        ]);
 
         index.insert_files(&files).unwrap();
 
-        assert_eq!(index.file_count().unwrap(), 4);
+        assert_eq!(index.file_count().unwrap(), files.len() as i64);
         let conn = index.conn();
         assert_eq!(
             conn.query_row("SELECT count(*) FROM files_cjk", [], |r| r.get::<_, i64>(0))
@@ -4511,17 +4520,18 @@ mod cjk_tests {
         let mut conflict = pdf("忽略.pdf");
         conflict.path.clone_from(&folder.path);
         conflict.size += 1;
-        let files = [
+        let files = deferred_batch([
             pdf("ascii.pdf"),
             folder,
             conflict,
             pdf("合同.pdf"),
             pdf("café.pdf"),
-        ];
+        ]);
         let mut batch = FileBatch::new(&tx, Some(files.len())).unwrap();
         for file in &files {
             batch.upsert(file, 2, None).unwrap();
         }
+        assert!(batch.deferred_indexes);
         batch.finish().unwrap();
         tx.commit().unwrap();
 
@@ -4566,13 +4576,13 @@ mod cjk_tests {
     fn bulk_insert_restores_inserts_and_preserves_updates() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("bulk.db")).unwrap();
-        let mut files = bulk_files();
+        let mut files = deferred_batch(bulk_files());
         index.insert_files(&files).unwrap();
-        assert_eq!(index.file_count().unwrap(), 3);
+        assert_eq!(index.file_count().unwrap(), files.len() as i64 - 1);
         files[0].size = 2;
         files[2] = pdf("会议 draft.pdf");
         index.insert_files(&files).unwrap();
-        assert_eq!(index.file_count().unwrap(), 4);
+        assert_eq!(index.file_count().unwrap(), files.len() as i64);
         let writer = index.writer().unwrap();
         assert!(cjk_ready(&writer).unwrap());
         let size: i64 = writer
@@ -4606,27 +4616,37 @@ mod cjk_tests {
     }
 
     #[test]
-    fn late_inserts_keep_triggers_only_below_the_bulk_threshold() {
-        for tail in 1..=BULK_INSERT_MIN {
+    fn short_batches_and_late_inserts_keep_triggers_below_the_defer_threshold() {
+        for tail in 1..=DEFER_INDEXES_MIN {
             let dir = tempfile::tempdir().unwrap();
             let index = Index::open(dir.path().join("tail.db")).unwrap();
             let mut files = bulk_files();
             files[2] = pdf("草案 draft.pdf");
-            index.insert_files(&files).unwrap();
             let conn = index.writer().unwrap();
             let schema = || {
                 conn.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
                     .unwrap()
             };
-            let before = schema();
-            files[0].size += 1;
-            let mut rows = files.to_vec();
-            rows.extend((0..tail).map(|i| pdf(&format!("新增 fresh-{i}.pdf"))));
-            index.insert_files(&rows).unwrap();
-            assert_eq!(schema() == before, tail < BULK_INSERT_MIN);
+            let initial = schema();
+            let added: Vec<_> = (0..tail)
+                .map(|i| pdf(&format!("新增 fresh-{i}.pdf")))
+                .collect();
+            index.insert_files(&added).unwrap();
+            assert_eq!(schema() == initial, tail < DEFER_INDEXES_MIN);
             assert!(cjk_ready(&conn).unwrap());
             assert_eq!(matches(&conn, "files_fts", "fresh"), tail as i64);
             assert_eq!(matches(&conn, "files_cjk", "新增"), tail as i64);
+
+            index.insert_files(&files).unwrap();
+            let before = schema();
+            files[0].size += 1;
+            let mut rows = files.to_vec();
+            rows.extend((0..tail).map(|i| pdf(&format!("补充 later-{i}.pdf"))));
+            index.insert_files(&rows).unwrap();
+            assert_eq!(schema() == before, tail < DEFER_INDEXES_MIN);
+            assert!(cjk_ready(&conn).unwrap());
+            assert_eq!(matches(&conn, "files_fts", "later"), tail as i64);
+            assert_eq!(matches(&conn, "files_cjk", "补充"), tail as i64);
             assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
         }
     }
@@ -5042,7 +5062,8 @@ mod cjk_tests {
              BEGIN SELECT raise(ABORT, 'interrupted'); END;",
         )
         .unwrap();
-        assert!(index.insert_files(&bulk_files()).is_err());
+        let files = deferred_batch(bulk_files());
+        assert!(index.insert_files(&files).is_err());
         assert_eq!(index.file_count().unwrap(), 0);
         assert!(!conn
             .prepare("SELECT 1 FROM files_fts_config WHERE k IN ('hashsize','automerge')")
@@ -5052,7 +5073,7 @@ mod cjk_tests {
         assert_eq!(matches(&conn, "files_fts", "invoice"), 0);
         assert_eq!(matches(&conn, "files_cjk", "合同"), 0);
         conn.execute_batch("DROP TRIGGER abort_generation").unwrap();
-        index.insert_files(&bulk_files()).unwrap();
+        index.insert_files(&files).unwrap();
         assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
         assert_eq!(matches(&conn, "files_cjk", "合同"), 1);
     }
@@ -5403,7 +5424,7 @@ mod cjk_tests {
                 [i64::MAX],
             )
             .unwrap();
-        index.insert_files(&bulk_files()).unwrap();
+        index.insert_files(&deferred_batch(bulk_files())).unwrap();
         let conn = index.conn();
         assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
         assert_eq!(matches(&conn, "files_cjk", "合同"), 1);
@@ -5420,7 +5441,7 @@ mod cjk_tests {
                  BEGIN SELECT raise(ABORT, 'interrupted'); END;",
             )
             .unwrap();
-        let mut files = bulk_files();
+        let mut files = deferred_batch(bulk_files());
         *files.last_mut().unwrap() = pdf("fail.pdf");
         let err = index.insert_files(&files).unwrap_err();
         assert!(err.to_string().contains("interrupted"), "{err}");

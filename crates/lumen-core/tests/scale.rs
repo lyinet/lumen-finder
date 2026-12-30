@@ -344,7 +344,7 @@ fn index_append_then_rescan() {
 fn index_short_batches() {
     const BATCH: usize = 16;
     const BATCHES: usize = 32;
-    for additions in [BATCH, 4, 3, 2, 1, 0] {
+    for additions in [BATCH, 8, 7, 6, 5, 4, 3, 2, 1, 0] {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("short.db")).unwrap();
         let mut files = synth(BATCH * BATCHES + 1);

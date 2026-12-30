@@ -19,9 +19,9 @@ All notable changes to Lumen are documented here. This project follows the struc
 ### Changed · 变更
 
 - **Bulk indexing / 批量索引 / 批次索引**
-  **EN** When a scan batch first needs to insert a file in its last three rows, Lumen skips dropping and rebuilding the search index triggers.
-  **简** 如果一批扫描记录到最后三条才首次需要插入文件，Lumen 会保留搜索索引触发器，省去删除和重建触发器的开销。
-  **繁** 如果一批掃描記錄到最後三筆才首次需要插入檔案，Lumen 會保留搜尋索引觸發器，省去刪除和重建觸發器的開銷。
+  **EN** Scans now keep the search index triggers when the first insert falls within the last five rows of a batch. This saves the cost of rebuilding the triggers for small additions.
+  **简** 扫描时，如果到批次的最后五条记录才首次尝试插入文件，Lumen 会保留搜索索引触发器，省去少量新增文件时重建触发器的开销。
+  **繁** 掃描時，如果到批次的最後五筆記錄才首次嘗試插入檔案，Lumen 會保留搜尋索引觸發器，省去少量新增檔案時重建觸發器的開銷。
 
   **EN** If the first change in a scan batch is a new path, Lumen can insert it without preparing statements to update existing file versions.
   **简** 如果批量扫描中的第一处变化是新增路径，Lumen 可以直接插入记录，省去为已有文件准备版本更新语句的开销。
