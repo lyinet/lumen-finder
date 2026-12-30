@@ -2420,9 +2420,26 @@ impl<'a> FileBatch<'a> {
         gen: i64,
         stamp: Option<&[u8]>,
     ) -> Result<usize> {
+        let metadata = params![
+            gen,
+            file.path,
+            file.size,
+            file.mtime,
+            file.ctime,
+            file.kind.as_i64(),
+            file.cloud as i64,
+            stamp
+        ];
         let Some(last) = self.bulk_after else {
-            // Live events, small batches and possible rowid reuse require
-            // the original insert triggers and single-statement UPSERT.
+            // A tiny rescan can avoid rewriting the size and time indexes.
+            // After the first miss, reuse the UPSERT for the rest of the batch.
+            // Keep live events and the rowid overflow fallback on their own path.
+            if (1..BULK_INSERT_MIN).contains(&self.rows_left)
+                && self.insert.is_none()
+                && self.seen.try_now(self.conn, metadata)?
+            {
+                return Ok(1);
+            }
             return self.insert_row(file, gen, stamp);
         };
         // The scanner may skip files, so this is an upper bound.
@@ -2438,16 +2455,6 @@ impl<'a> FileBatch<'a> {
             }
         }
 
-        let metadata = params![
-            gen,
-            file.path,
-            file.size,
-            file.mtime,
-            file.ctime,
-            file.kind.as_i64(),
-            file.cloud as i64,
-            stamp
-        ];
         let skipped_seen = self.seen.skip != 0;
         if self.seen.update(self.conn, metadata)? {
             self.append_run = 0;
@@ -4687,6 +4694,55 @@ mod cjk_tests {
             assert_eq!(matches(&conn, "files_cjk", "补充"), tail as i64);
             assert_eq!(matches(&conn, "files_fts", "invoice"), 1);
         }
+    }
+
+    #[test]
+    fn tiny_rescan_uses_seen_until_the_first_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("tiny.db")).unwrap();
+        let mut file = pdf("合同 invoice.pdf");
+        index.insert_files(std::slice::from_ref(&file)).unwrap();
+        let mut conn = index.writer().unwrap();
+        conn.execute("UPDATE files SET hash = 'kept'", []).unwrap();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let mut batch = FileBatch::new(&tx, Some(3)).unwrap();
+        file.ctime += 1;
+        assert_eq!(batch.upsert(&file, 2, None).unwrap(), 1);
+        assert!(batch.insert.is_none());
+        assert!(batch.seen.stmt.is_some());
+        let count = |sql| tx.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM files WHERE ctime=2 AND seen_gen=2
+                   AND first_gen=1 AND changed_gen=1 AND hash='kept'"
+            ),
+            1
+        );
+
+        // The same path with a new stamp must invalidate the cached hash.
+        assert_eq!(batch.upsert(&file, 2, Some(&[1])).unwrap(), 1);
+        assert!(batch.insert.is_some());
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM files WHERE changed_gen=2 AND hash IS NULL
+                   AND first_gen=1 AND stamp=x'01'"
+            ),
+            1
+        );
+        let added = pdf("补充 draft.pdf");
+        assert_eq!(batch.upsert(&added, 2, None).unwrap(), 1);
+        batch.finish().unwrap();
+        assert_eq!(matches(&tx, "files_fts", "draft"), 1);
+        assert_eq!(matches(&tx, "files_cjk", "补充"), 1);
+        tx.rollback().unwrap();
+        assert_eq!(matches(&conn, "files_fts", "draft"), 0);
+        assert_eq!(matches(&conn, "files_cjk", "补充"), 0);
+        let hash: String = conn
+            .query_row("SELECT hash FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hash, "kept");
     }
 
     #[test]
