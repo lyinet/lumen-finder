@@ -97,8 +97,9 @@ const NAV = [
   'sep',
   ['settings', ICON.settings, () => T.nav_settings],
 ]
-// Match renderNav's numbering once. Labels still resolve at render time.
-const NAV_SHORTCUTS = NAV.filter(item => item !== 'sep')
+// Match KeyboardEvent.key exactly, using the same numbering as renderNav.
+const NAV_SHORTCUTS = new Map(NAV.filter(item => item !== 'sep')
+  .map(([id], i) => [String(i + 1), id]))
 
 function renderNav() {
   const nav = $('#nav'); nav.innerHTML = '<div class="nav-pill"></div>'
@@ -1450,7 +1451,8 @@ addEventListener('keydown', e => {
   if (key === 'Escape' && $('#menu')) return closeMenu()
   if (!stageOverlay.hidden) return
   const metaKey = e.metaKey
-  if (metaKey && /^[1-9]$/.test(key)) { e.preventDefault(); go(NAV_SHORTCUTS[Number(key) - 1][0]); return }
+  const view = metaKey && NAV_SHORTCUTS.get(key)
+  if (view) { e.preventDefault(); go(view); return }
   if (metaKey && key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search') return
   const q = searchSelection?.input ?? document.getElementById('q')

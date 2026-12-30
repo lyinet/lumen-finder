@@ -481,7 +481,11 @@ async function fixture(dir, quick) {
       keydown(event)
       assert.deepEqual([navigations, prevented, destination], [i + 1, i + 1, views[i]])
     }
-    for (const flags of [{ key: '0' }, { key: '10' }, { metaKey: false }, { isComposing: true }, { defaultPrevented: true }]) {
+    // Only the exact displayed digit should navigate, even for synthetic keys.
+    for (const key of ['0', '10', '01', ' 1', '1.0', '１', 'toString', '__proto__']) {
+      keydown({ ...keys[0], key })
+    }
+    for (const flags of [{ metaKey: false }, { isComposing: true }, { defaultPrevented: true }]) {
       keydown({ ...keys[0], ...flags })
     }
     ids.get('stage').hidden = false
