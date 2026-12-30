@@ -1106,6 +1106,40 @@ fn append_shared_strings(s: &str, out: &mut String) {
     append_markup_inner::<true>(s, out);
 }
 
+// Consume only complete, exact Excel tokens. Leave other attributes,
+// entities and truncated tags for the general markup reader.
+#[inline]
+fn consume_shared_markup<'a>(s: &'a str, out: &mut String) -> Option<&'a str> {
+    if let Some(next) = s.strip_prefix("</t></si><si><t>") {
+        out.push('\n');
+        return Some(next);
+    }
+    if let Some(next) = s.strip_prefix("&amp;") {
+        out.push('&');
+        return Some(next);
+    }
+    let Some(tail) = s.strip_prefix("</t>") else {
+        return s.strip_prefix(r#"<t xml:space="preserve">"#);
+    };
+    // Formatting runs stay together. Only an item boundary adds a newline.
+    if let Some(next) = tail.strip_prefix("</r><r><t>") {
+        return Some(next);
+    }
+    if let Some(next) = tail.strip_prefix("</r></si><si><r><t>") {
+        out.push('\n');
+        return Some(next);
+    }
+    let tail = tail.strip_prefix("</r>").unwrap_or(tail);
+    let next = if let Some(next) = tail.strip_prefix("</si>") {
+        out.push('\n');
+        next.strip_prefix("<si>").unwrap_or(next)
+    } else {
+        tail
+    };
+    let next = next.strip_prefix("<r>").unwrap_or(next);
+    Some(next.strip_prefix("<t>").unwrap_or(next))
+}
+
 // Specialize the loop so other formats never check for Excel run boundaries.
 // '<' and '&' are ASCII, so offsets delimit complete UTF-8 strings.
 fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String) {
@@ -1117,6 +1151,12 @@ fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String
             out.push_str(text);
             s = tail;
         }
+        if SHARED_STRINGS {
+            if let Some(next) = consume_shared_markup(s, out) {
+                s = next;
+                continue;
+            }
+        }
         if s.starts_with('&') {
             if let Some(semi) = s.bytes().take(10).position(|b| b == b';') {
                 if let Some(c) = entity(&s[1..semi]) {
@@ -1125,29 +1165,6 @@ fn append_markup_inner<const SHARED_STRINGS: bool>(mut s: &str, out: &mut String
                     continue;
                 }
             }
-        } else if SHARED_STRINGS && s.starts_with("</t>") {
-            // Adjacent Excel strings use </t></si><si><t>. Formatting runs
-            // inside one item use </t></r><r><t> without a word boundary.
-            if let Some(next) = s.strip_prefix("</t></si><si><t>") {
-                out.push('\n');
-                s = next;
-                continue;
-            }
-            let tail = &s[4..];
-            if let Some(next) = tail.strip_prefix("</r><r><t>") {
-                s = next;
-                continue;
-            }
-            let tail = tail.strip_prefix("</r>").unwrap_or(tail);
-            let next = if let Some(next) = tail.strip_prefix("</si>") {
-                out.push('\n');
-                next.strip_prefix("<si>").unwrap_or(next)
-            } else {
-                tail
-            };
-            let next = next.strip_prefix("<r>").unwrap_or(next);
-            s = next.strip_prefix("<t>").unwrap_or(next);
-            continue;
         } else if s.starts_with("<!--") {
             // A '>' inside a comment only closes it after two dashes.
             let Some(end) = memchr::memchr_iter(b'>', s.as_bytes())
@@ -2910,6 +2927,16 @@ mod tests {
                     "<!-- </t></si> --><x:si><x:t>報</x:t></x:si></sst>"
                 ),
                 "甲&乙\n丙\ncost\n A 年\n報\n",
+            ),
+            (
+                concat!(
+                    r#"<si><t>A</t></si><si><t xml:space="preserve"> 雪 &amp; </t></si>"#,
+                    r#"<si><r><t xml:space="preserve"> B </t></r><r><t xml:space="preserve"> C</t></r></si>"#,
+                    r#"<si><t>D</t><tab/><t xml:space="default">E</t></si>"#,
+                    r#"<si><r><t>F</t></r></si><si><r><t>&amp;amp;&ampx;</t></r></si>"#,
+                    r#"<si><r><rPr/><t xml:space="preserve"> G </t></r></si>"#
+                ),
+                "A\n 雪 & \n B  C\nD E\nF\n&amp;&ampx;\n G \n",
             ),
             (
                 "<w:r><w:t>co</w:t></w:r><a:r><a:t>st</a:t></a:r><w:tab/><w:t xml:space='preserve'> 1</w:t>",

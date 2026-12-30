@@ -137,6 +137,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 对于含有注释、脚本或样式的网页文件，以及包含大量普通内联文本单元格的 Excel 工作表，Lumen 能更快地抽取正文。单元格内的格式变化仍不会拆开单词。
   **繁** 對於含有註解、指令碼或樣式的網頁檔案，以及含有大量一般內嵌文字儲存格的 Excel 工作表，Lumen 能更快地擷取內文。儲存格內的格式變化仍不會拆開單字。
 
+- **Excel shared string formatting / Excel 共享字符串格式 / Excel 共用字串格式**
+  **EN** Lumen reads Excel shared strings faster when they preserve spaces, contain escaped ampersands or span several formatting runs. Words stay together across formatting changes, and separate entries keep their line breaks.
+  **简** Lumen 能更快地读取含有保留空格、转义符号 `&amp;` 或多个格式片段的 Excel 共享字符串。格式变化不会拆开单词，不同条目之间仍保留换行。
+  **繁** Lumen 能更快地讀取含有保留空格、跳脫符號 `&amp;` 或多個格式片段的 Excel 共用字串。格式變化不會拆開單字，不同項目之間仍保留換行。
+
 - **Excel shared strings / Excel 共享字符串 / Excel 共用字串**
   **EN** Lumen extracts text faster from Excel workbooks with many distinct shared strings. Formatting changes within a string keep words together, and separate entries stay distinct.
   **简** 对于含有大量不同共享字符串的 Excel 工作簿，Lumen 能更快地抽取正文。同一条文本中的格式变化不会拆开单词，不同条目之间仍保留分隔。

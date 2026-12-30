@@ -713,6 +713,8 @@ fn shared_strings_keep_item_boundaries_and_resume_after_markup() {
         <sst xmlns:x="urn:sheet">
         <si><t>first</t></si><si><t>预算</t></si><si><t></t></si>
         <si><t xml:space="preserve"> A &amp; B </t></si><si><t>&lt;si&gt;</t></si>
+        <si><t>net</t></si><si><t xml:space="preserve"> 价格 </t></si>
+        <si><r><t>R</t></r><r><t xml:space="preserve"> &amp; D </t></r><r><t>部</t></r></si>
         <!-- <si><t>hidden</t></si> -->
         <si><r><t>Cafe</t></r><r><rPr><b/></rPr><t>&#769;</t></r></si>
         <si><t>pre<!-- </t></si> -->fix</t></si><x:si><x:t>年報</x:t></x:si>
@@ -725,7 +727,7 @@ fn shared_strings_keep_item_boundaries_and_resume_after_markup() {
     fs::write(&path, bytes).unwrap();
     assert_eq!(
         extract(&path, "xlsx").unwrap().as_deref(),
-        Some("first 预算 A & B <si> Café prefix 年報 last partial next")
+        Some("first 预算 A & B <si> net 价格 R & D 部 Café prefix 年報 last partial next")
     );
 }
 
@@ -1120,7 +1122,14 @@ fn shared_string_throughput() {
     for i in 0..1500 {
         write!(sheet, "<row><c t='s'><v>{i}</v></c></row>").unwrap();
     }
-    for label in ["sst_plain", "sst_escaped", "sst_rich", "sst_mixed"] {
+    for label in [
+        "sst_plain",
+        "sst_escaped",
+        "sst_rich",
+        "sst_mixed",
+        "sst_preserve",
+        "sst_rich_space",
+    ] {
         let mut table = String::from(r#"<?xml version="1.0"?><sst uniqueCount="1500">"#);
         let mut expected = String::new();
         for i in 0..1500 {
@@ -1136,6 +1145,18 @@ fn shared_string_throughput() {
                 "sst_mixed" if i % 5 == 0 => {
                     write!(table, r#"<si><r><rPr><b/></rPr><t>年報</t></r><r><t xml:space="preserve"> {i}</t></r></si>"#).unwrap();
                     write!(expected, "年報 {i} ").unwrap();
+                }
+                "sst_preserve" => {
+                    write!(table, r#"<si><t xml:space="preserve"> Item {i} </t></si>"#).unwrap();
+                    write!(expected, "Item {i} ").unwrap();
+                }
+                "sst_rich_space" => {
+                    write!(
+                        table,
+                        r#"<si><r><t>Item</t></r><r><t xml:space="preserve"> {i}</t></r></si>"#
+                    )
+                    .unwrap();
+                    write!(expected, "Item {i} ").unwrap();
                 }
                 _ => {
                     write!(table, "<si><t>Item {i}</t></si>").unwrap();
