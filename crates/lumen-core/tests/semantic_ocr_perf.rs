@@ -16,6 +16,7 @@
 //! Set LUMEN_SEMANTIC_INTERLEAVED=1 to alternate plain and zero-padded IDs.
 //! Set LUMEN_SEMANTIC_SIBLINGS=1 to cycle through 26 equal-length folders.
 //! Set LUMEN_SEMANTIC_RELOAD=1 to time five additional cache rebuilds.
+//! Set LUMEN_SEMANTIC_HOLES=1 to empty every 71st vector except the last.
 
 mod common;
 use lumen_core::{
@@ -128,13 +129,18 @@ fn semantic_latency() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(40_000);
     assert!(count > 0);
+    let holes = if std::env::var("LUMEN_SEMANTIC_HOLES").as_deref() == Ok("1") {
+        (count - 1) / 71
+    } else {
+        0
+    };
     if std::env::var_os(CHILD).is_some() {
         let path = Path::new("index.db");
         assert!(path.is_file());
         let index = Index::open(path).unwrap();
         index.set_content_search(false);
         set_embedder(Some(Arc::new(BenchEmbedder { mixed })));
-        return measure_semantic(&index, count, mixed);
+        return measure_semantic(&index, count, mixed, holes);
     }
     let dir = tempfile::tempdir().unwrap();
     let files = fixture_files(&dir.path().join("files"), count, "txt", 32);
@@ -145,6 +151,17 @@ fn semantic_latency() {
     let indexed = index_semantic(&index, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
     assert!(!indexed.cancelled && indexed.failed == 0);
     assert_eq!(indexed.embedded, count as u64);
+    if holes > 0 {
+        // Keep the last file searchable for the selective filter below.
+        let changed = index
+            .conn()
+            .execute(
+                "UPDATE name_vectors SET vec = x'' WHERE id % 71 = 0 AND id < ?1",
+                [count],
+            )
+            .unwrap();
+        assert_eq!(changed, holes);
+    }
 
     // Build and close the fixture before starting the measurement process.
     // Its RSS high-water mark must exclude file creation and embedding.
@@ -176,7 +193,7 @@ fn semantic_latency() {
     println!("semantic files={line}");
 }
 
-fn measure_semantic(index: &Index, count: usize, mixed: bool) {
+fn measure_semantic(index: &Index, count: usize, mixed: bool, holes: usize) {
     // Both queries produce the same mock vector. The second exercises
     // semantic matches without a literal filename hit.
     let query = if std::env::var("LUMEN_SEMANTIC_NO_TITLE").as_deref() == Ok("1") {
@@ -192,15 +209,15 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     let started = Instant::now();
     let result = semantic_search(index, &request).unwrap();
     let first = started.elapsed();
-    assert_eq!(result.indexed, count as i64);
-    assert_eq!(result.hits.len(), 40.min(count));
+    assert_eq!(result.indexed, (count - holes) as i64);
+    assert_eq!(result.hits.len(), 40.min(count - holes));
     let expected: Vec<_> = result.hits.iter().map(|hit| hit.file.id).collect();
     let mut samples = Vec::with_capacity(21);
     for _ in 0..21 {
         let started = Instant::now();
         let result = semantic_search(index, &request).unwrap();
         samples.push(started.elapsed());
-        assert_eq!(result.indexed, count as i64);
+        assert_eq!(result.indexed, (count - holes) as i64);
         assert!(result
             .hits
             .iter()
@@ -243,12 +260,17 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     // then newer timestamps and smaller database IDs break ties.
     let ordered = {
         let conn = index.conn();
-        let sql = if mixed {
-            "SELECT id FROM files ORDER BY CAST(substr(name, 10) AS INTEGER) % 256, mtime DESC, id LIMIT 40"
+        let order = if mixed {
+            "CAST(substr(name, 10) AS INTEGER) % 256, files.mtime DESC, id"
         } else {
-            "SELECT id FROM files ORDER BY mtime DESC, id LIMIT 40"
+            "files.mtime DESC, id"
         };
-        let mut ids = conn.prepare(sql).unwrap();
+        let mut ids = conn
+            .prepare(&format!(
+                "SELECT id FROM files JOIN name_vectors USING(id)
+                 WHERE length(vec) > 0 ORDER BY {order} LIMIT 40"
+            ))
+            .unwrap();
         let ordered: Vec<i64> = ids
             .query_map([], |row| row.get(0))
             .unwrap()
@@ -272,7 +294,7 @@ fn measure_semantic(index: &Index, count: usize, mixed: bool) {
     let p50 = samples[samples.len() / 2];
     let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
     println!(
-        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved} siblings={siblings}{reload}",
+        "semantic files={count} first_ms={:.2} p50_ms={:.2} p95_ms={:.2} peak_kib={peak} mixed={mixed} query={query:?} interleaved={interleaved} siblings={siblings} holes={holes}{reload}",
         first.as_secs_f64() * 1000.0,
         p50.as_secs_f64() * 1000.0,
         p95.as_secs_f64() * 1000.0

@@ -866,10 +866,7 @@ fn load_snapshot(conn: &Connection, table: &str, budget: i64) -> Result<(i64, Op
     let estimate = span.saturating_mul(width);
     let trial = if width > 0 && estimate <= budget {
         match load_rows(conn, table, span, estimate, budget, Some(width))? {
-            // Every possible ID produced a usable row within the reservation.
-            RowLoad::Ready(rows) if rows.files.len() as i64 == span => {
-                return Ok((span, Some(rows)));
-            }
+            RowLoad::Ready(count, rows) => return Ok((count, Some(rows))),
             other => other,
         }
     } else {
@@ -883,19 +880,12 @@ fn load_snapshot(conn: &Connection, table: &str, budget: i64) -> Result<(i64, Op
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    match trial {
-        // Gaps, empty vectors, orphan rows and unknown models can change
-        // the count. A completed join still contains every usable file.
-        RowLoad::Ready(mut rows) if bytes <= estimate => {
-            rows.files.shrink_to_fit();
-            return Ok((indexed, Some(rows)));
-        }
-        // Don't repeat a join that exhausted the text budget.
-        RowLoad::OverBudget if (indexed, bytes) == (span, estimate) => return Ok((indexed, None)),
-        other => drop(other),
+    // Don't repeat a join that exhausted the text budget.
+    if matches!(trial, RowLoad::OverBudget) && (indexed, bytes) == (span, estimate) {
+        return Ok((indexed, None));
     }
     let rows = match load_rows(conn, table, indexed, bytes, budget, None)? {
-        RowLoad::Ready(rows) => Some(rows),
+        RowLoad::Ready(_, rows) => Some(rows),
         RowLoad::OverBudget => None,
         RowLoad::Retry => unreachable!("exact vector totals need no width estimate"),
     };
@@ -903,7 +893,7 @@ fn load_snapshot(conn: &Connection, table: &str, budget: i64) -> Result<(i64, Op
 }
 
 enum RowLoad {
-    Ready(CachedRows),
+    Ready(i64, CachedRows),
     OverBudget,
     Retry,
 }
@@ -925,9 +915,28 @@ fn load_rows(
     let mut files: Vec<CachedFile> = Vec::with_capacity(indexed as usize);
     let mut last_file = [[None; crate::search::KEYWORD_SLOTS]; 2];
     let mut last = [0..0, 0..0];
-    let mut stmt = conn.prepare(&select_vectors(table))?;
+    // Count nonempty vectors in the same pass, even across ID gaps. A
+    // missing file or unknown model still costs a row and its raw bytes.
+    // Unlike the streaming query, keep orphans and use the nullable file ID.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT f.id, v.model, v.vec, f.name, f.name_py, f.parent, f.mtime
+         FROM {table} v LEFT JOIN files f ON f.id = v.id WHERE length(v.vec) > 0"
+    ))?;
     let mut rows = stmt.query([])?;
+    let mut nonempty = 0;
     while let Some(r) = rows.next()? {
+        nonempty += 1;
+        let raw = r.get_ref(2)?;
+        // Verify the width before skipping any row. Fall back to SQLite's
+        // exact lengths for unexpected storage types, including orphan rows.
+        if let Some(limit) = width {
+            if !matches!(raw, rusqlite::types::ValueRef::Blob(b) if b.len() as i64 <= limit) {
+                return Ok(RowLoad::Retry);
+            }
+        }
+        let Some(id) = r.get::<_, Option<i64>>(0)? else {
+            continue;
+        };
         let Some(model) = Model::from_i64(r.get(1)?) else {
             continue;
         };
@@ -938,12 +947,7 @@ fn load_rows(
         if remaining < 0 {
             return Ok(RowLoad::OverBudget);
         }
-        let blob = r.get_ref(2)?.as_blob()?;
-        // Stop at the first wider vector, before copying it. Waiting for
-        // the entire reservation to run out can waste almost a full join.
-        if width.is_some_and(|limit| blob.len() as i64 > limit) {
-            return Ok(RowLoad::Retry);
-        }
+        let blob = raw.as_blob()?;
         unread -= blob.len() as i64;
         let previous = &mut last[model as usize];
         if &vectors[previous.clone()] != blob {
@@ -956,7 +960,7 @@ fn load_rows(
             .replace(files.len())
             .is_some_and(|i| keywords.same_except_digits(&files[i].keywords));
         files.push(CachedFile {
-            id: r.get(0)?,
+            id,
             mtime: r.get(6)?,
             model,
             end: vectors.len() as u32,
@@ -969,15 +973,19 @@ fn load_rows(
     // unused. Release it without rereading the joined rows.
     if unread != 0 {
         vectors.shrink_to_fit();
+        files.shrink_to_fit();
     }
     // Only nonempty blobs reach this loop, so an untouched range means
     // the model has no rows. Avoid a second full scan of a one-model index.
     let has_model = last.map(|range| !range.is_empty());
-    Ok(RowLoad::Ready(CachedRows {
-        vectors,
-        files,
-        has_model,
-    }))
+    Ok(RowLoad::Ready(
+        nonempty,
+        CachedRows {
+            vectors,
+            files,
+            has_model,
+        },
+    ))
 }
 
 #[derive(Debug)]
@@ -1692,6 +1700,44 @@ mod tests {
         db.execute("UPDATE vectors SET vec = x''", []).unwrap();
         let (indexed, empty) = load(0);
         assert_eq!((indexed, empty.unwrap().files.len()), (0, 0));
+    }
+
+    #[test]
+    fn trial_counts_nonempty_vectors_before_skipping_unusable_files() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, name, name_py, parent, mtime);
+             CREATE TABLE vectors(id INTEGER PRIMARY KEY, model, vec);
+             INSERT INTO files VALUES (0,'a','','',1),(2,'b','','',2),
+                                      (4,'c','','',3),(5,'d','','',4);
+             INSERT INTO vectors VALUES (0,0,x'11'),(2,0,x''),(3,0,x'22'),
+                                        (4,9,x'33'),(5,0,x'11');",
+        )
+        .unwrap();
+        // ID 1 is absent, 2 is empty, 3 is an orphan and 4 has no known model.
+        let trial = || load_rows(&db, "vectors", 6, 6, 4096, Some(1)).unwrap();
+        let RowLoad::Ready(count, rows) = trial() else {
+            panic!("a sparse snapshot within the reservation should finish in one pass");
+        };
+        assert_eq!(count, 4);
+        assert_eq!(rows.files.iter().map(|f| f.id).collect::<Vec<_>>(), [0, 5]);
+        assert_eq!(rows.vectors, [0x11]);
+        let budget = 4 * std::mem::size_of::<CachedFile>() as i64 + 4 + 2;
+        for id in [3, 4] {
+            db.execute(
+                "UPDATE vectors SET vec = zeroblob(1024) WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+            assert!(matches!(trial(), RowLoad::Retry));
+            let (count, rows) = load_snapshot(&db, "vectors", budget + 1022).unwrap();
+            assert_eq!(count, 4);
+            assert!(rows.is_none());
+            let (_, rows) = load_snapshot(&db, "vectors", budget + 1023).unwrap();
+            assert_eq!(rows.unwrap().files.len(), 2);
+            db.execute("UPDATE vectors SET vec = x'11' WHERE id = ?1", [id])
+                .unwrap();
+        }
     }
 
     #[test]
