@@ -418,6 +418,39 @@ fn only_parent_components_invalidate_dotted_paths() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn no_links_preserves_raw_paths_and_rejects_nuls_across_the_stack_limit() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let leaf = OsStr::from_bytes(b"copy-\xff");
+    let path = root.join(leaf);
+    write(&path, b"original");
+    let inode = fs::metadata(&path).unwrap().ino();
+    match open_no_links(&path) {
+        Ok(file) => assert_eq!(file.metadata().unwrap().ino(), inode),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) => return,
+        Err(e) => panic!("{e}"),
+    }
+
+    // Repeated separators reach the boundary without exceeding NAME_MAX.
+    for len in [path.as_os_str().len(), 382, 383, 384, 385] {
+        let mut bytes = root.as_os_str().as_bytes().to_vec();
+        bytes.resize((len - leaf.len()).max(bytes.len() + 1), b'/');
+        bytes.extend_from_slice(leaf.as_bytes());
+        let open = |b: &[u8]| open_no_links(Path::new(OsStr::from_bytes(b)));
+        assert_eq!(open(&bytes).unwrap().metadata().unwrap().ino(), inode);
+        let invalid = io::ErrorKind::InvalidInput;
+        bytes.push(0);
+        assert_eq!(open(&bytes).unwrap_err().kind(), invalid);
+        bytes.extend_from_slice(b"suffix");
+        assert_eq!(open(&bytes).unwrap_err().kind(), invalid);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn no_links_handle_pins_the_leaf_without_following_a_link_to_it() {
     use std::os::unix::fs::{symlink, MetadataExt};
 
@@ -732,6 +765,16 @@ fn duplicate_preview_latency() {
     let mut groups: Vec<_> = (0..40)
         .map(|i| copies(&dir.path().join(i.to_string()), 2, b"preview"))
         .collect();
+    let mut first = [std::time::Duration::ZERO; 9];
+    for sample in &mut first {
+        let mut review = DuplicateReview::default();
+        let start = Instant::now();
+        std::hint::black_box(review.replace(&groups));
+        *sample = start.elapsed();
+    }
+    first.sort_unstable();
+    eprintln!("40 × 2 (first / 首次 / 首次) replace P50={:?}", first[4]);
+
     let mut review = DuplicateReview::default();
     let mut measure = |label: &str, fixtures: &[DuplicateGroup], next: &[DuplicateGroup]| {
         review.replace(fixtures);

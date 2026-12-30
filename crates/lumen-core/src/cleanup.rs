@@ -388,11 +388,24 @@ fn open_no_links(parent: &Path) -> io::Result<fs::File> {
 
 #[cfg(target_os = "linux")]
 fn open_no_links(path: &Path) -> io::Result<fs::File> {
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
 
-    let name = CString::new(path.as_os_str().as_bytes())?;
+    // Avoid a heap allocation on each preview and pre-move path check.
+    // Both branches reject embedded NULs and keep the bytes alive through openat2.
+    let bytes = path.as_os_str().as_bytes();
+    const STACK_CAPACITY: usize = 384;
+    let mut buf;
+    let owned;
+    let name: &CStr = if bytes.len() < STACK_CAPACITY {
+        buf = [0; STACK_CAPACITY];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        CStr::from_bytes_with_nul(&buf[..=bytes.len()]).map_err(|_| io::ErrorKind::InvalidInput)?
+    } else {
+        owned = CString::new(bytes)?;
+        &owned
+    };
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     // O_NOFOLLOW with O_PATH lets file_stamp reject a final symlink by
     // its own metadata. Links in parent directories still fail resolution.
