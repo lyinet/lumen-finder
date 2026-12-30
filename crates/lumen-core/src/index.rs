@@ -1551,8 +1551,8 @@ unsafe fn map_cold_pages(
     success
 }
 
-// Preserve the 256 KiB request boundaries. Skip a whole request only
-// when both blocks were resident and the sweep will check again later.
+// Keep each hint within its original 256 KiB window. Trim cached halves
+// only for complete windows where the sweep will check residency again.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn hint_cold_pages(
     end: usize,
@@ -1562,11 +1562,17 @@ fn hint_cold_pages(
     const CHUNK: usize = 2 * PREFETCH_BLOCK;
     let len = end - PREFETCH_PADDING;
     (0..len).step_by(CHUNK).all(|pos| {
-        let block = pos / PREFETCH_BLOCK;
         let size = CHUNK.min(len - pos);
-        let cached =
-            end >= PREFETCH_REFRESH_MIN && size == CHUNK && resident[block] && resident[block + 1];
-        cached || hint(pos, size)
+        if end < PREFETCH_REFRESH_MIN || size < CHUNK {
+            return hint(pos, size);
+        }
+        let block = pos / PREFETCH_BLOCK;
+        match (resident[block], resident[block + 1]) {
+            (true, true) => true,
+            (true, false) => hint(pos + PREFETCH_BLOCK, PREFETCH_BLOCK),
+            (false, true) => hint(pos, PREFETCH_BLOCK),
+            (false, false) => hint(pos, CHUNK),
+        }
     })
 }
 
@@ -3389,7 +3395,7 @@ mod startup_tests {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
-    fn hints_skip_only_complete_cached_pairs_before_a_fresh_snapshot() {
+    fn hints_trim_cached_halves_only_in_complete_windows_before_a_fresh_snapshot() {
         let chunk = 2 * PREFETCH_BLOCK;
         let mut resident = [true; PREFETCH_BLOCKS];
         resident[2] = false;
@@ -3412,9 +3418,47 @@ mod startup_tests {
             } else {
                 assert_eq!(
                     calls,
-                    [(chunk, chunk), (2 * chunk, chunk), (tail, len - tail)]
+                    [
+                        (chunk, PREFETCH_BLOCK),
+                        (5 * PREFETCH_BLOCK, PREFETCH_BLOCK),
+                        (tail, len - tail)
+                    ]
                 );
             }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn hints_stop_on_a_failed_half_and_leave_short_tails_intact() {
+        let block = PREFETCH_BLOCK;
+        let mut resident = [true; PREFETCH_BLOCKS];
+        resident[1] = false;
+        resident[2] = false;
+        let mut calls = Vec::new();
+        assert!(!hint_cold_pages(
+            PREFETCH_REFRESH_MIN,
+            &resident,
+            |pos, n| {
+                calls.push((pos, n));
+                calls.len() < 2
+            }
+        ));
+        assert_eq!(calls, [(block, block), (2 * block, block)]);
+
+        let start = PREFETCH_REFRESH_MIN;
+        for tail in [0, 4096, block, block + 4096, 2 * block - 4096] {
+            calls.clear();
+            let end = start + tail + PREFETCH_PADDING;
+            assert!(hint_cold_pages(end, &resident, |pos, n| {
+                calls.push((pos, n));
+                true
+            }));
+            let mut expected = vec![(block, block), (2 * block, block)];
+            if tail != 0 {
+                expected.push((start, tail));
+            }
+            assert_eq!(calls, expected);
         }
     }
 

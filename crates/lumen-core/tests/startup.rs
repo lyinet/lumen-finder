@@ -8,7 +8,8 @@
 //! pages allocated after the index has grown. Use `--exact startup_with_cached_header`
 //! for a warm first 128 KiB only, or `--exact startup_with_cached_probes`
 //! for warm sample offsets with cold gaps. `--exact startup_with_cached_windows`
-//! warms the first 512 KiB of each MiB.
+//! warms the first 512 KiB of each MiB. `--exact startup_with_cached_halves`
+//! warms the first 128 KiB of each 256 KiB hint window.
 
 mod common;
 use common::peak_kib;
@@ -164,7 +165,16 @@ fn startup_with_cached_probes() {
 #[ignore]
 fn startup_with_cached_windows() {
     samples("cached-windows", false, |path| {
-        prepare_pages(path, Layout::Windows)
+        prepare_pages(path, Layout::Windows(512 * 1024))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn startup_with_cached_halves() {
+    samples("cached-halves", false, |path| {
+        prepare_pages(path, Layout::Windows(128 * 1024))
     });
 }
 
@@ -173,7 +183,7 @@ enum Layout {
     Cold,
     Header,
     Probes,
-    Windows,
+    Windows(usize),
 }
 
 #[cfg(target_os = "linux")]
@@ -191,7 +201,6 @@ fn prepare_pages(path: &Path, layout: Layout) {
     let page = page as usize;
     let mut expected = vec![0u8; len.div_ceil(page)];
     let mut ranges = Vec::new();
-    const WINDOW: usize = 512 * 1024;
     if !matches!(layout, Layout::Cold) {
         // Suppress adjacent read-ahead on this preparation handle only.
         const BLOCK: usize = 128 * 1024;
@@ -204,7 +213,7 @@ fn prepare_pages(path: &Path, layout: Layout) {
                 Layout::Cold => false,
                 Layout::Header => start == 0,
                 Layout::Probes => start == 0 || start % (1024 * 1024) == 256 * 1024,
-                Layout::Windows => start % (2 * WINDOW) < WINDOW,
+                Layout::Windows(window) => start % (2 * window) < window,
             };
             if warm {
                 let end = (start + BLOCK).min(len);
@@ -225,11 +234,11 @@ fn prepare_pages(path: &Path, layout: Layout) {
             file.read_exact_at(&mut vec![0; end - start], start as u64)
                 .unwrap();
         }
-        if matches!(layout, Layout::Windows) {
+        if let Layout::Windows(window) = layout {
             // A large read can populate adjacent pages despite the advice.
             // Evict only the gaps and verify the complete layout below.
-            for start in (WINDOW..len).step_by(2 * WINDOW) {
-                let size = WINDOW.min(len - start);
+            for start in (window..len).step_by(2 * window) {
+                let size = window.min(len - start);
                 // SAFETY: both offsets are within the open fixture.
                 let rc = unsafe {
                     libc::posix_fadvise(fd, start as _, size as _, libc::POSIX_FADV_DONTNEED)
