@@ -638,6 +638,9 @@ fn deep_ties_match_the_heap_after_time_and_open_changes() {
     // into the window and back to its leading edge.
     for update in [
         "UPDATE files SET mtime = 2147483647 + id % 3",
+        "UPDATE files SET mtime = 4294967295 WHERE id = 1024",
+        "UPDATE files SET mtime = 4294967296 WHERE id = 1024",
+        "UPDATE files SET mtime = 0 WHERE id = 1024",
         "UPDATE files SET mtime = -1 WHERE id = 1",
         "UPDATE files SET mtime = CASE id % 3 WHEN 0 THEN -9223372036854775808
          WHEN 1 THEN 9223372036854775807 ELSE -1 END",

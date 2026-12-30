@@ -1324,6 +1324,10 @@ enum RankKey {
 
 type Candidate = (RankKey, i64);
 
+fn pack_tie(time: u32, id: u32) -> u64 {
+    (u64::from(!time) << 32) | u64::from(id)
+}
+
 // Within one title rank and open history, only descending mtime and
 // ascending ID distinguish rows. Keep both in one word so the panel can
 // defer sorting just like it does for larger keys.
@@ -1341,7 +1345,7 @@ fn tied_keys(rows: &[Candidate]) -> Option<Vec<u64>> {
         }
         let time = u32::try_from(mtime.0).ok()?;
         let id = u32::try_from(*id).ok()?;
-        keys.push((u64::from(!time) << 32) | u64::from(id));
+        keys.push(pack_tie(time, id));
     }
     Some(keys)
 }
@@ -1350,6 +1354,20 @@ fn tied_ids(rows: &[Candidate]) -> Option<Vec<i64>> {
     let mut keys = tied_keys(rows)?;
     keys.sort_unstable();
     Some(keys.into_iter().map(|key| i64::from(key as u32)).collect())
+}
+
+fn tied_window<T: Ord>(keys: &mut [T], skip: usize, len: usize) -> &[T] {
+    let stop = skip + len;
+    if stop < keys.len() {
+        keys.select_nth_unstable(stop);
+    }
+    let keys = &mut keys[..stop];
+    if skip != 0 {
+        keys.select_nth_unstable(skip);
+    }
+    let window = &mut keys[skip..];
+    window.sort_unstable();
+    window
 }
 
 enum TopRows {
@@ -1451,26 +1469,29 @@ impl TopRows {
         let mut before = offset;
         let mut after = rows.len() - end;
         let mut keys = Vec::with_capacity(rows.len());
+        let mut used_bits = 0;
         for (key, id) in rows {
             let (prefix, mtime) = split(key)?;
             match prefix.cmp(&group) {
                 std::cmp::Ordering::Less => before = before.checked_sub(1)?,
                 std::cmp::Ordering::Greater => after = after.checked_sub(1)?,
-                std::cmp::Ordering::Equal => keys.push((mtime, *id)),
+                std::cmp::Ordering::Equal => {
+                    used_bits |= mtime.0 | *id;
+                    keys.push((mtime, *id));
+                }
             }
         }
-        // The remaining skips are inside the group. Keep full signed
-        // timestamps and IDs even when only one row needs the extra bits.
-        let stop = before + len;
-        if after != 0 {
-            keys.select_nth_unstable(stop);
+        // Any negative or oversized value sets a high bit in the union.
+        // Only narrow after checking the whole group, including skipped rows.
+        if u32::try_from(used_bits).is_ok() {
+            let mut packed: Vec<_> = keys
+                .into_iter()
+                .map(|(time, id)| pack_tie(time.0 as u32, id as u32))
+                .collect();
+            let window = tied_window(&mut packed, before, len);
+            return Some(window.iter().map(|&key| i64::from(key as u32)).collect());
         }
-        let keys = &mut keys[..stop];
-        if before != 0 {
-            keys.select_nth_unstable(before);
-        }
-        let window = &mut keys[before..];
-        window.sort_unstable();
+        let window = tied_window(&mut keys, before, len);
         Some(window.iter().map(|&(_, id)| id).collect())
     }
 
@@ -1995,6 +2016,35 @@ mod tests {
                     .into_iter()
                     .eq(rows[96..].iter().map(|r| r.1)));
             }
+        }
+    }
+
+    #[test]
+    fn deep_ties_check_both_fields_through_the_last_row() {
+        let max = i64::from(u32::MAX);
+        for (time, id) in [
+            (1, 0),
+            (1, max),
+            (1, -1),
+            (1, max + 1),
+            (-1, 240),
+            (max + 1, 240),
+        ] {
+            let mut top = TopRows::new(192, Sort::Relevance, true);
+            let mut expected = Vec::new();
+            let mut push = |time, id| {
+                let title = (1, 1, Reverse(0));
+                let key = RankKey::Relevance(title, Reverse(0), Reverse(0), Reverse(time));
+                top.push((key, id));
+                expected.push((Reverse(time), id));
+            };
+            for i in 1..240 {
+                push([0, 1, max][i % 3], i as i64);
+            }
+            push(time, id);
+            expected.sort_unstable();
+            let actual = top.tied_batch(96, 3).unwrap();
+            assert!(actual.into_iter().eq(expected[96..192].iter().map(|r| r.1)));
         }
     }
 
