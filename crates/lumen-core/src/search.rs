@@ -1416,6 +1416,59 @@ impl TopRows {
         }
     }
 
+    // Before either final partition, try to cover the entire deep window
+    // with one relevance group. The row at offset is only a guess. Count
+    // every better and worse candidate to prove both boundaries.
+    fn tied_batch(&self, offset: usize, limit: usize) -> Option<Vec<i64>> {
+        let Self::Batch {
+            end,
+            rows,
+            partitioned,
+        } = self
+        else {
+            return None;
+        };
+        let end = (*end).min(rows.len());
+        let len = end.checked_sub(offset)?;
+        if len <= cache::MAIN_PAGE || offset.checked_div(limit)? < cache::RANK_PAGES {
+            return None;
+        }
+        let split = |key: &RankKey| match *key {
+            RankKey::Relevance(title, count, last, time) => Some(((title, count, last), time)),
+            _ => None,
+        };
+        let (group, _) = split(&rows[offset].0)?;
+        // Before the first partition, adjacent ranks often alternate in
+        // mixed input. Skip the extra pass if the next row disagrees.
+        if !partitioned && split(&rows[offset + 1].0)?.0 != group {
+            return None;
+        }
+        let mut before = offset;
+        let mut after = rows.len() - end;
+        let mut keys = Vec::with_capacity(rows.len());
+        for (key, id) in rows {
+            let (prefix, mtime) = split(key)?;
+            match prefix.cmp(&group) {
+                std::cmp::Ordering::Less => before = before.checked_sub(1)?,
+                std::cmp::Ordering::Greater => after = after.checked_sub(1)?,
+                std::cmp::Ordering::Equal => keys.push((mtime, *id)),
+            }
+        }
+        // The remaining skips are inside the group. Keep full signed
+        // timestamps and IDs even when only one row needs the extra bits.
+        let stop = before + len;
+        if after != 0 {
+            keys.select_nth_unstable(stop);
+        }
+        let keys = &mut keys[..stop];
+        if before != 0 {
+            keys.select_nth_unstable(before);
+        }
+        let window = &mut keys[before..];
+        window.sort_unstable();
+        Some(window.iter().map(|&(_, id)| id).collect())
+    }
+
     fn into_vec(self) -> Vec<Candidate> {
         match self {
             Self::Batch { end, mut rows, .. } => {
@@ -1664,6 +1717,26 @@ fn ranked(
             cache::Ranking::Complete(ordered),
         ));
     }
+    let load = |ids: Vec<i64>, tail: &mut [Candidate]| -> Result<_> {
+        let mut hits = Vec::new();
+        append_records(
+            conn,
+            &ids[..ids.len().min(limit)],
+            &mut hits,
+            FileRecord::from_row,
+        )?;
+        let ordering = if !tail.is_empty() {
+            cache::Ranking::panel(ids, tail)
+        } else if ids.len() > limit {
+            cache::Ranking::Window(ids.into_boxed_slice())
+        } else {
+            cache::Ranking::None
+        };
+        Ok(((hits, total, kind_map(counts)), ordering))
+    };
+    if let Some(ids) = top.as_ref().and_then(|t| t.tied_batch(offset, limit)) {
+        return load(ids, &mut []);
+    }
     // Partition away previous pages and sort only the retained IDs.
     let mut rows = top.map(TopRows::into_vec).unwrap_or_default();
     let end = if panel {
@@ -1691,21 +1764,7 @@ fn ranked(
     } else {
         Vec::new()
     };
-    let mut hits = Vec::new();
-    append_records(
-        conn,
-        &ids[..ids.len().min(limit)],
-        &mut hits,
-        FileRecord::from_row,
-    )?;
-    let ordering = if end < rows.len() {
-        cache::Ranking::panel(ids, &mut rows[end..])
-    } else if ids.len() > limit {
-        cache::Ranking::Window(ids.into_boxed_slice())
-    } else {
-        cache::Ranking::None
-    };
-    Ok(((hits, total, kind_map(counts)), ordering))
+    load(ids, &mut rows[end..])
 }
 
 fn ranking_span(cacheable: bool, panel: bool, sort: Sort, offset: usize, limit: usize) -> usize {
@@ -1891,6 +1950,83 @@ mod tests {
         ] {
             let rows = [row(title, 0, 0, 1, 2), row(title, 0, 0, 2, 1), other];
             assert!(tied_ids(&rows).is_none());
+        }
+    }
+
+    #[test]
+    fn tied_batch_requires_both_edges_to_be_in_the_same_group() {
+        // 96 skipped, 96 retained, 48 discarded. The guessed row is in
+        // the middle group even when one edge crosses a group boundary.
+        for (better, worse) in [(96, 48), (37, 19), (0, 0), (97, 0), (0, 49)] {
+            let mut top = TopRows::new(192, Sort::Relevance, true);
+            for i in 0..240 {
+                let pos = (i + 24) % 240;
+                let last = if pos < better {
+                    8
+                } else if pos >= 240 - worse {
+                    6
+                } else {
+                    7
+                };
+                let time = [i64::MIN, -1, 0, 1 << 32, i64::MAX][i % 5];
+                let id = if i % 2 == 0 {
+                    i64::MIN + i as i64
+                } else {
+                    i64::MAX - i as i64
+                };
+                let title = (1, usize::MAX, Reverse(2));
+                let key = RankKey::Relevance(title, Reverse(3), Reverse(last), Reverse(time));
+                top.push((key, id));
+            }
+            assert!(top.tied_batch(96, 4).is_none());
+            let actual = top.tied_batch(96, 3);
+            if better > 96 || worse > 48 {
+                assert!(actual.is_none());
+            } else {
+                let mut rows = top.into_vec();
+                rows.sort_unstable();
+                assert!(actual
+                    .unwrap()
+                    .into_iter()
+                    .eq(rows[96..].iter().map(|r| r.1)));
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_neighbors_only_skip_the_speculative_pass() {
+        let mut top = TopRows::new(192, Sort::Relevance, true);
+        for id in 0..192 {
+            let count = Reverse(i64::from(id == 97));
+            let key = RankKey::Relevance((1, 1, Reverse(1)), count, Reverse(0), Reverse(0));
+            top.push((key, id));
+        }
+        assert!(top.tied_batch(96, 3).is_none());
+        let mut rows = top.into_vec();
+        rows.sort_unstable();
+        assert_eq!(rows[0].1, 97);
+        assert_eq!(rows[96].1, 95);
+    }
+
+    #[test]
+    fn tied_batch_respects_partial_windows_and_prior_partitions() {
+        for count in [95, 96, 176, 177, 191, 192, 383, 384, 385, 1025] {
+            let mut top = TopRows::new(192, Sort::Relevance, true);
+            let mut all = Vec::new();
+            for id in 1..=count {
+                let time = Reverse((id * 13) % 47);
+                let rank = RankKey::Relevance((2, 3, Reverse(0)), Reverse(0), Reverse(0), time);
+                top.push((rank, id));
+                all.push((time, id));
+            }
+            all.sort_unstable();
+            let actual = top.tied_batch(96, 3);
+            if count <= 176 {
+                assert!(actual.is_none());
+            } else {
+                let expected = all.iter().skip(96).take(96).map(|r| r.1);
+                assert!(actual.unwrap().into_iter().eq(expected));
+            }
         }
     }
 

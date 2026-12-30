@@ -634,13 +634,19 @@ fn deep_ties_match_the_heap_after_time_and_open_changes() {
         ..request("report")
     };
     // The last 512 ranks include ties on both sides of the signed 32-bit
-    // boundary. A single negative timestamp then forces a full-width sort.
+    // boundary. Exercise signed keys, then move the open-history boundary
+    // into the window and back to its leading edge.
     for update in [
         "UPDATE files SET mtime = 2147483647 + id % 3",
         "UPDATE files SET mtime = -1 WHERE id = 1",
+        "UPDATE files SET mtime = CASE id % 3 WHEN 0 THEN -9223372036854775808
+         WHEN 1 THEN 9223372036854775807 ELSE -1 END",
         "UPDATE files SET mtime = 4294967296;
          INSERT INTO opens SELECT id, 2, unixepoch() FROM files WHERE id % 3 <> 0",
         "UPDATE files SET mtime = 0",
+        "DELETE FROM opens;
+         INSERT INTO opens SELECT id, 3, unixepoch() FROM files WHERE id <= 512",
+        "UPDATE files SET mtime = -1 WHERE id = 1024",
     ] {
         index.conn().execute_batch(update).unwrap();
         for page in [0, 31, 1, 16] {
@@ -767,10 +773,33 @@ fn ranked_paging_latency() {
         ("deep_scroll", Sort::Relevance, 4000, 16),
         ("deep_long", Sort::Relevance, 4000, 32),
         ("size", Sort::Largest, 0, 5),
+        ("deep_wide", Sort::Relevance, 4000, 5),
+        ("deep_mixed", Sort::Relevance, 4000, 5),
         ("long_path", Sort::Relevance, 0, 5),
     ] {
-        if label == "long_path" {
+        if label == "deep_wide" {
+            index
+                .conn()
+                .execute_batch("UPDATE files SET mtime=mtime+4294967296")
+                .unwrap();
+        } else if label == "deep_mixed" {
+            index
+                .conn()
+                .execute_batch(
+                    "UPDATE files SET mtime=mtime-4294967296;
+                     DELETE FROM opens;
+                     INSERT INTO opens SELECT id,1,unixepoch() FROM files WHERE id%2=0;",
+                )
+                .unwrap();
+        } else if label == "long_path" {
             // The paths and parents alone exceed 64 KiB per page.
+            index
+                .conn()
+                .execute_batch(
+                    "DELETE FROM opens;
+                     INSERT INTO opens SELECT id,1,unixepoch() FROM files WHERE id%37=0;",
+                )
+                .unwrap();
             let parent = format!("/synthetic{}", "/documents".repeat(45));
             index
                 .conn()
