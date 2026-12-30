@@ -226,6 +226,12 @@ watcher.
 
 **繁** 讀取器直接判斷常用拉丁字元和組合標記。基本多文種平面內的其他字元透過編譯時產生的 2.5 KiB 表區分為可直接複製的文字、分隔符號和需要檢查正規化的字元。每 128 個碼點為一個區塊，全部可複製或全部需檢查的區塊各自共用一份表格項目。平假名的組合濁點和半濁點仍需檢查。
 
+**EN** In valid UTF-8, the lead byte `0xCC` covers exactly U+0300–U+033F. When two such marks follow an ASCII letter, the reader uses the low six bits of each continuation byte to look up the mark and its canonical combining class. It builds the 64 entries once from the Unicode normalization library on first use.
+
+**简** 在有效的 UTF-8 文本中，首字节 `0xCC` 恰好对应 U+0300–U+033F。ASCII 字母后连续出现两个这类标记时，读取器用每个续字节的低六位查出标记及其规范组合类。首次使用时，读取器从 Unicode 规范化库生成这 64 个表项，之后重复使用。
+
+**繁** 在有效的 UTF-8 文字中，首位元組 `0xCC` 恰好對應 U+0300–U+033F。ASCII 字母後連續出現兩個這類標記時，讀取器用每個接續位元組的低六位元查出標記及其正規組合類別。首次使用時，讀取器從 Unicode 正規化函式庫產生這 64 筆資料，之後重複使用。
+
 **EN** For an ASCII letter followed by two to four marks in U+0300–U+033F, the reader stores each mark and its canonical combining class together. It sorts the marks by class, preserving their order within a class. A mark that stays separate blocks later marks of the same class. A higher class can still combine with the letter, even if the first mark stayed separate. The reader finishes composition before counting the letter and each remaining mark against the character limit. A fifth mark or an uncertain boundary sends the entire sequence through full NFC normalization.
 
 **简** 当 ASCII 字母后有两到四个 U+0300–U+033F 范围内的标记时，读取器会同时记录每个标记及其规范组合类，按类排序，同类标记保持原顺序。未合成的标记会阻止后续同类标记与字母合成。即使第一个标记未合成，组合类值更高的标记仍可与字母合成。读取器先完成合成，再将字母和剩余标记逐个计入字符上限。遇到第五个标记或无法确认边界时，整个序列交给完整的 NFC 规范化流程。

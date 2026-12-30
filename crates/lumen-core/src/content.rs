@@ -1737,29 +1737,40 @@ fn copy_plain_prefix<'a>(
 // the whole range so ordering the marks after an ASCII letter gives NFD.
 const SIMPLE_ACCENTS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{33f}';
 
+// Every UTF-8 sequence starting with 0xCC is one of these 64 marks.
+// Cache the library's classes so they stay in sync with NFC composition.
+static ACCENTS: std::sync::LazyLock<[(char, u8); 64]> = std::sync::LazyLock::new(|| {
+    let mut accents = SIMPLE_ACCENTS;
+    std::array::from_fn(|_| {
+        let mark = accents.next().unwrap();
+        (
+            mark,
+            unicode_normalization::char::canonical_combining_class(mark),
+        )
+    })
+});
+
 // The copy loop returns the uncommitted starter with at least one slot.
 // Leave the entire sequence untouched if it needs the general NFC path.
 fn copy_accents<'a>(out: &mut String, rest: &'a str, budget: usize) -> Option<(&'a str, usize)> {
-    use unicode_normalization::char::{canonical_combining_class, compose};
+    use unicode_normalization::char::compose;
 
-    let mut chars = rest.chars();
-    let base = chars.next()?;
-    if !base.is_ascii_alphabetic() {
+    let (&base, mut bytes) = rest.as_bytes().split_first()?;
+    if !base.is_ascii_alphabetic() || !matches!(bytes, [0xcc, _, 0xcc, ..]) {
         return None;
     }
 
-    // Insert in canonical order, preserving ties. A fifth mark or an
-    // uncertain boundary must leave the whole sequence for full NFC.
+    // Valid UTF-8 guarantees a continuation byte for each 0xCC.
+    // Its low six bits index U+0300..=U+033F in order.
     let mut marks = [('\0', 0); 4];
     let mut len = 0;
-    let tail = loop {
-        let tail = chars.as_str();
-        let mark = match chars.next() {
-            Some(c) if len < marks.len() && SIMPLE_ACCENTS.contains(&c) => c,
-            next if len >= 2 && next.is_none_or(plain_char) => break tail,
-            _ => return None,
-        };
-        let class = canonical_combining_class(mark);
+    let accents = &*ACCENTS;
+    while let [0xcc, low, tail @ ..] = bytes {
+        if len == marks.len() {
+            return None;
+        }
+        let (mark, class) = accents[usize::from(low & 0x3f)];
+        // Stable insertion keeps equal classes in their original order.
         let mut i = len;
         while i > 0 && marks[i - 1].1 > class {
             marks[i] = marks[i - 1];
@@ -1767,12 +1778,17 @@ fn copy_accents<'a>(out: &mut String, rest: &'a str, budget: usize) -> Option<(&
         }
         marks[i] = (mark, class);
         len += 1;
-    };
+        bytes = tail;
+    }
+    let tail = &rest[rest.len() - bytes.len()..];
+    if tail.chars().next().is_some_and(|c| !plain_char(c)) {
+        return None;
+    }
 
     // Keep unjoined marks at the front. Even if the first mark stays
     // separate, a later mark of a higher class can still join.
     let marks = &mut marks[..len];
-    let mut starter = base;
+    let mut starter = char::from(base);
     let mut blocked = 0;
     let mut kept = 0;
     for i in 0..marks.len() {
@@ -2045,6 +2061,31 @@ mod tests {
         let mut out = String::new();
         assert_eq!(copy_plain_prefix(&mut out, &input, MAX_TEXT_CHARS), None);
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn accent_bytes_match_the_cached_marks_and_stop_at_boundaries() {
+        use unicode_normalization::char::canonical_combining_class;
+
+        for (index, &(mark, class)) in ACCENTS.iter().enumerate() {
+            assert_eq!(
+                mark.encode_utf8(&mut [0; 4]).as_bytes(),
+                [0xcc, 0x80 + index as u8]
+            );
+            assert_eq!(class, canonical_combining_class(mark));
+        }
+        for input in [
+            "a\u{2ff}\u{300}",
+            "a\u{300}",
+            "a\u{33f}\u{340}",
+            "a\u{300}\u{33f}\u{340}",
+            "a\u{300}\u{33f}\u{1ab0}",
+            "a\u{300}\u{33f}\u{300}\u{33f}\u{300}",
+        ] {
+            let mut out = String::from("prefix ");
+            assert_eq!(copy_accents(&mut out, input, 2), None, "{input:?}");
+            assert_eq!(out, "prefix ");
+        }
     }
 
     #[test]

@@ -51,6 +51,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** Lumen 读取标签名时就能判断是否需要空格或换行，段落和表格单元格之间的分隔保持不变。
   **繁** Lumen 讀取標籤名稱時就能判斷是否需要空格或換行，段落和表格儲存格之間的分隔保持不變。
 
+- **Text extraction with accents / 带重音的正文抽取 / 含重音的內文擷取**
+  **EN** When reading letters with several accents, Lumen reuses the ordering information for 64 common combining marks. Lumen still considers every accent on the last letter before applying the character limit.
+  **简** 读取带多个重音的字母时，Lumen 会复用 64 个常见组合标记的排序信息。按字符上限截断正文前，Lumen 仍会考虑最后一个字母的所有重音。
+  **繁** 讀取帶有多個重音的字母時，Lumen 會重複使用 64 個常見組合標記的排序資訊。依字元上限截斷內文前，Lumen 仍會考慮最後一個字母的所有重音。
+
 - **Stacked accents / 多重组合标记 / 多重組合標記**
   **EN** Lumen can now process up to four common combining marks on a Latin letter together, even when the first mark stays separate. All marks can still affect the last letter before the 120,000-character limit.
   **简** Lumen 现在能一起处理拉丁字母后的最多四个常见组合标记，即使第一个标记无法与字母合成。截断至 12 万字符前，仍会考虑末尾字母的所有标记。

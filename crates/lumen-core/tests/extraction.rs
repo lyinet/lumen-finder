@@ -501,6 +501,14 @@ fn extraction_throughput() {
             "ạ\u{301}\u{315} Ạ\u{30a}\u{301} ",
         ),
         (
+            "accent_mix",
+            "txt",
+            12,
+            1200,
+            "Łódź  a\u{323}\u{302}\tA\u{30a}\u{301}\u{340}  Hồ Chí Minh\n",
+            "Łódź ậ Ǻ\u{300} Hồ Chí Minh ",
+        ),
+        (
             "retained_marks",
             "txt",
             12,
