@@ -253,6 +253,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 預覽和清理重複檔案時，每次檢查路徑只解析一次外接卷宗的掛載點。系統支援時，Linux 版會檢查整條路徑中的符號連結，並透過同一檔案控制代碼讀取中繼資料。檢查短於 384 位元組的路徑時使用堆疊緩衝區。macOS 版仍會優先一次檢查整條上層資料夾路徑。兩者均可退回逐層檢查。預覽僅有一組且只有兩個副本時，Lumen 直接比較路徑和檔案識別碼。批次預覽時，一旦發現重複路徑或相同的檔案識別碼，就標記相關副本。離線項目的路徑仍受保護。重新掃描時，即使組內副本數量有增減，Lumen 也會重複使用其餘路徑的儲存空間。如果目前所有路徑都未變且上次均通過檢查，就無須重建路徑表。檔案識別碼仍會重新核對。移動檔案前，Lumen 會檢查是否重複選取同一組。桌面預覽的這項檢查無須配置雜湊表。若有重複，整批請求仍會遭到拒絕，使用者可在原預覽中重新選取。每批清理共用一個按 4 KiB 對齊的讀取緩衝區，按需初始化最多 256 KiB 的讀取區域。每次移到廢紙簍前，Lumen 都會完整讀取保留檔案和待移副本，在讀取前後核對已開啟檔案的中繼資料，最後複查兩個路徑。有效快照會沿用預覽時的驗證結果，開啟前無需重複遍歷完整路徑中繼資料。
 
 - **Faster recovery from a damaged index / 加快索引损坏恢复 / 加快索引損壞復原**
+  **EN** In small directories where older files appear before many backups from the same second, Lumen finds a free backup name faster by resuming the directory scan sooner. With few collisions, it may read more entries.
+  **简** 小目录中，如果旧文件排在大量同秒备份之前，Lumen 会更早继续读取目录，更快找到可用的备份名。重名较少时，可能多读一些目录项。
+  **繁** 小目錄中，如果舊檔案排在大量同一秒建立的備份之前，Lumen 會提早繼續讀取目錄，更快找到可用的備份名稱。重名較少時，可能多讀一些目錄項目。
+
   **EN** When backup names collide, Lumen builds the timestamped path once and reuses it for each number. It recognizes numbered backups directly from directory entries and still checks the database, WAL and SHM paths before choosing a name.
   **简** 遇到备份重名时，Lumen 只生成一次带时间戳的路径前缀，试用不同编号时复用该前缀。读取目录时直接识别带编号的备份，选定前仍逐一检查主库、WAL 和 SHM 路径。
   **繁** 遇到備份名稱重複時，Lumen 只建立一次帶有時間戳記的路徑前綴，試用不同編號時重用此前綴。讀取目錄時直接辨識帶有編號的備份，選定前仍逐一檢查主資料庫、WAL 和 SHM 路徑。

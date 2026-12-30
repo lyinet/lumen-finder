@@ -1995,6 +1995,7 @@ fn set_sqlite_sidecars(path: &Path, paths: &mut [PathBuf; 2]) {
 }
 
 const BACKUP_SLOTS: usize = 1000;
+const SMALL_DIR_RESUME_AFTER: usize = 2;
 
 fn backup_directory(path: &Path) -> &Path {
     path.parent()
@@ -2135,8 +2136,14 @@ fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2]
             {
                 scan_after = 33; // Plain name and sixteen low/high pairs.
             } else {
-                // Reuse the initial number of paired probes between batches.
-                listing = backup_listing(path, &prefix, scan_after - 1);
+                // A short run of older files can hide a dense set of backups.
+                // Resume after one low/high pair, but keep large reads spaced out.
+                let resume_after = if scan_after == FIRST_SCAN {
+                    SMALL_DIR_RESUME_AFTER
+                } else {
+                    scan_after - 1
+                };
+                listing = backup_listing(path, &prefix, resume_after);
             }
         }
         checked += 1;
@@ -3002,16 +3009,17 @@ mod startup_tests {
     }
 
     #[test]
-    fn backup_listing_resumes_only_after_eight_unlisted_candidates() {
+    fn backup_listing_resumes_after_one_unlisted_pair_in_small_directories() {
         let stale = std::iter::repeat_with(|| Ok("old.db".into())).take(32);
         let names = [Ok("index.damaged-42-17.db".into())]
             .into_iter()
             .chain(stale)
             .chain([Ok("index.damaged-42-18.db-wal".into())])
             .chain([Ok("index.damaged-42-19.db-shm".into())]);
-        let mut listing = BackupListing::new("index.damaged-42-".into(), names, 8);
+        let mut listing =
+            BackupListing::new("index.damaged-42-".into(), names, SMALL_DIR_RESUME_AFTER);
         assert!(listing.contains(17));
-        for n in 1..=8 {
+        for n in [1, 999] {
             assert!(!listing.contains(n));
             assert!(!listing.occupied[18]);
         }
@@ -3047,7 +3055,7 @@ mod startup_tests {
 
     #[test]
     fn backup_listing_spaces_out_sparse_and_large_batches() {
-        for (interval, expected) in [(8, 20), (32, 44)] {
+        for (interval, expected) in [(SMALL_DIR_RESUME_AFTER, 14), (32, 44)] {
             let stale = |n| std::iter::repeat_with(|| Ok("old.db".into())).take(n);
             let names = stale(31)
                 .chain([Ok("index.damaged-42-99.db".into())])
