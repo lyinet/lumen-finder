@@ -172,6 +172,10 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 對於含有註解、指令碼或樣式的網頁檔案，以及含有大量一般內嵌文字儲存格的 Excel 工作表，Lumen 能更快地擷取內文。儲存格內的格式變化仍不會拆開單字。
 
 - **Excel inline text / Excel 内联文本 / Excel 內嵌文字**
+  **EN** In Excel worksheets, Lumen now reads simple inline text faster when the tags share a namespace prefix and the text tag uses `xml:space="preserve"`.
+  **简** Excel 工作表中的内联文本使用相同的命名空间前缀，且文本标签带有 `xml:space="preserve"` 时，Lumen 现在能更快地读取这类普通文本。
+  **繁** Excel 工作表中的內嵌文字使用相同的命名空間前綴，且文字標籤帶有 `xml:space="preserve"` 時，Lumen 現在能更快地讀取這類一般文字。
+
   **EN** Lumen reads simple inline text faster in Excel worksheets that use the same namespace prefix for the cell text and its container, even when many rows of numbers separate the labels.
   **简** Excel 工作表的内联文本与外层标签使用相同的命名空间前缀时，Lumen 能更快地读取普通文本，即使文字之间隔着多行数字。
   **繁** Excel 工作表的內嵌文字與外層標籤使用相同的命名空間前綴時，Lumen 能更快地讀取一般文字，即使文字之間隔著多列數字。

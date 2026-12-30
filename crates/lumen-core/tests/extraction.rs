@@ -1202,14 +1202,20 @@ fn inline_throughput() {
 fn prefixed_inline_throughput() {
     let dir = tempfile::tempdir().unwrap();
     let numeric = "<row><c><v>347</v></c></row>".repeat(15);
-    for (label, prefix, gap) in [
-        ("sparse_prefixed", "x:", numeric.as_str()),
-        ("sparse_prefixed_ns1", "ns1:", numeric.as_str()),
-        ("sparse_plain", "", numeric.as_str()),
-        ("dense_prefixed", "x:", ""),
+    let gap = numeric.as_str();
+    let plain = ("", "年報");
+    let preserved = (r#" xml:space="preserve""#, " 年報 ");
+    for (label, prefix, gap, (attr, value)) in [
+        ("sparse_prefixed", "x:", gap, plain),
+        ("sparse_prefixed_ns1", "ns1:", gap, plain),
+        ("sparse_plain", "", gap, plain),
+        ("dense_prefixed", "x:", "", plain),
+        ("sparse_preserve_x", "x:", gap, preserved),
+        ("sparse_preserve_ns1", "ns1:", gap, preserved),
+        ("dense_preserve_x", "x:", "", preserved),
     ] {
         let row = format!(
-            "{gap}<row><c t='inlineStr'><{prefix}is><{prefix}t>年報</{prefix}t></{prefix}is></c></row>"
+            "{gap}<row><c t='inlineStr'><{prefix}is><{prefix}t{attr}>{value}</{prefix}t></{prefix}is></c></row>"
         );
         let sheet = format!(
             "<worksheet xmlns:x='urn:sheet' xmlns:ns1='urn:sheet'><sheetData>{}</sheetData></worksheet>",

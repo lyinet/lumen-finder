@@ -272,10 +272,10 @@ fn prefixed_inline_cell(tag: &[u8]) -> Option<(&[u8], &[u8])> {
     if prefix.is_empty() {
         return None;
     }
-    let text = rest
-        .strip_prefix(b":is><")?
-        .strip_prefix(prefix)?
-        .strip_prefix(b":t>")?;
+    let tag = rest.strip_prefix(b":is><")?.strip_prefix(prefix)?;
+    let text = tag
+        .strip_prefix(b":t>")
+        .or_else(|| tag.strip_prefix(br#":t xml:space="preserve">"#))?;
     let (value, rest) = text.split_at(memchr2(b'<', b'&', text)?);
     let tail = rest
         .strip_prefix(b"</")?
@@ -497,6 +497,27 @@ mod tests {
             "<x:is><x:t>Q&amp;A</x:t></x:is>",
             "<x:is><x:t xml:space='preserve'> A </x:t></x:is>",
             "<x:is><x:t>A</x:t><x:t>B</x:t></x:is>",
+        ] {
+            assert_eq!(plain_inline_cell(other.as_bytes()), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn prefixed_preserve_cells_keep_spaces_and_require_a_single_plain_value() {
+        let cell = r#"<ns1:is><ns1:t xml:space="preserve"> 年報 </ns1:t></ns1:is>"#;
+        for end in 0..cell.len() {
+            assert_eq!(plain_inline_cell(&cell.as_bytes()[..end]), None);
+        }
+        let xml = format!("{cell}<is>");
+        assert_eq!(
+            plain_inline_cell(xml.as_bytes()),
+            Some((" 年報 ".as_bytes(), b"<is>".as_slice()))
+        );
+        for other in [
+            r#"<x:is><x:t xml:space="preserve">Q&amp;A</x:t></x:is>"#,
+            r#"<x:is><x:t xml:space="preserve">A</x:t><x:t>B</x:t></x:is>"#,
+            r#"<x:is><x:t xml:space="preserve">A</y:t></x:is>"#,
+            r#"<x:is><x:t xml:space="preserve" id="1">A</x:t></x:is>"#,
         ] {
             assert_eq!(plain_inline_cell(other.as_bytes()), None, "{other}");
         }
