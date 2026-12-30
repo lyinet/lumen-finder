@@ -371,9 +371,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **繁** 索引圖片和掃描版 PDF 時，每個工作執行緒重複使用隨應用程式提供的 Vision 輔助程式，縮短檔案之間的啟動等待。每個檔案仍可取消，逾時上限為 60 秒。自訂單檔輔助程式的呼叫方式不變。
 
 - **OCR file filtering / OCR 文件筛选 / OCR 檔案篩選**
-  **EN** When a full OCR scan checks file types first and all sampled files share one extension, Lumen classifies that extension once. This reduces repeated checks in folders full of thumbnails or ZIP archives. Other extensions still follow the usual rules.
-  **简** 全库 OCR 扫描先筛选文件类型时，若抽样文件的扩展名全部相同，就只对该扩展名分类一次，减少大量缩略图或 ZIP 压缩包带来的重复判断。其他扩展名仍按原规则筛选。
-  **繁** 全庫 OCR 掃描先篩選檔案類型時，若抽樣檔案的副檔名全部相同，就只對該副檔名分類一次，減少大量縮圖或 ZIP 壓縮檔帶來的重複判斷。其他副檔名仍按原規則篩選。
+  **EN** When a full OCR scan checks file types first and the sample contains one or two extensions, Lumen classifies each once. This saves repeated checks even when ZIP archives and thumbnails share a folder. Other extensions still follow the usual rules.
+  **简** 全库 OCR 扫描先筛选文件类型时，若样本中只有一两种扩展名，就对每种扩展名只分类一次。即使 ZIP 压缩包和缩略图在同一目录，也能减少重复判断。其他扩展名仍按原规则筛选。
+  **繁** 全庫 OCR 掃描先篩選檔案類型時，若樣本中只有一兩種副檔名，就對每種副檔名只分類一次。即使 ZIP 壓縮檔和縮圖在同一資料夾，也能減少重複判斷。其他副檔名仍按原規則篩選。
 
 - **OCR after index changes / 索引变更后的 OCR / 索引變更後的 OCR**
   **EN** On large indexes, full OCR scans can use SQLite memory mapping to recheck the queue faster after another connection updates the index.

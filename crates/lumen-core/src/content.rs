@@ -490,9 +490,9 @@ fn pending_jobs(
     let sample = if full_ocr {
         ocr_sample(conn)?
     } else {
-        OcrSample::default()
+        OcrSample::TypeFirst
     };
-    let version_first = sample.version_first;
+    let version_first = sample == OcrSample::VersionFirst;
     // With mostly current content, compare versions directly instead of
     // testing the joined ID again. IS NOT also catches a missing row because
     // files.mtime and files.size are non-null. Otherwise only join current
@@ -507,17 +507,26 @@ fn pending_jobs(
     let pending = format!("{needs_read} AND f.cloud = 0 AND f.stamp IS NOT NULL {recent}");
     let eligible = if ocr_active {
         const _: () = assert!(OCR_MAX_BYTES <= MAX_FILE_BYTES);
-        // When every sampled extension agrees, one bound comparison
-        // can replace the IN probes for matching rows. Always fall back
-        // to the full filter for other extensions, even in a sparse index.
+        // One or two sampled extensions can bypass the IN probes on
+        // exact matches. Other rows still use the full extension lists.
         let by_type = if full_ocr {
-            let common = match sample.shortcut_ext.as_deref() {
-                Some(ext) if OCR_EXTS.contains(&ext) => {
-                    format!("WHEN f.ext = ?2 THEN {image_size} ")
+            let classify = |ext: &str| {
+                if OCR_EXTS.contains(&ext) {
+                    image_size.as_str()
+                } else if EXTS.contains(&ext) {
+                    "1"
+                } else {
+                    "0"
                 }
-                Some(ext) if EXTS.contains(&ext) => "WHEN f.ext = ?2 THEN 1 ".into(),
-                Some(_) => "WHEN f.ext = ?2 THEN 0 ".into(),
-                None => String::new(),
+            };
+            let common = match &sample {
+                OcrSample::One(ext) => format!("WHEN f.ext = ?2 THEN {} ", classify(ext)),
+                OcrSample::Two(a, b) => format!(
+                    "WHEN f.ext = ?2 THEN {} WHEN f.ext = ?3 THEN {} ",
+                    classify(a),
+                    classify(b)
+                ),
+                OcrSample::TypeFirst | OcrSample::VersionFirst => String::new(),
             };
             let readable = readable_extension_filter();
             format!(
@@ -548,10 +557,12 @@ fn pending_jobs(
              ORDER BY CASE WHEN {image} THEN 1 ELSE 0 END, f.mtime DESC, f.id ASC {limit}"
         );
         let fetch = |stmt: &mut rusqlite::Statement<'_>| {
-            let rows = if let Some(ext) = &sample.shortcut_ext {
-                stmt.query_map(params![MAX_FILE_BYTES, ext], job)?
-            } else {
-                stmt.query_map([MAX_FILE_BYTES], job)?
+            let rows = match &sample {
+                OcrSample::One(ext) => stmt.query_map(params![MAX_FILE_BYTES, ext], job)?,
+                OcrSample::Two(a, b) => stmt.query_map(params![MAX_FILE_BYTES, a, b], job)?,
+                OcrSample::TypeFirst | OcrSample::VersionFirst => {
+                    stmt.query_map([MAX_FILE_BYTES], job)?
+                }
             };
             rows.collect::<rusqlite::Result<Vec<_>>>()
         };
@@ -578,10 +589,12 @@ fn pending_jobs(
     Ok(jobs)
 }
 
-#[derive(Default)]
-struct OcrSample {
-    version_first: bool,
-    shortcut_ext: Option<String>,
+#[derive(Debug, PartialEq)]
+enum OcrSample {
+    VersionFirst,
+    TypeFirst,
+    One(String),
+    Two(String, String),
 }
 
 // Sample inside the ID range so a batch of new files at the end cannot
@@ -607,7 +620,7 @@ fn ocr_sample(conn: &Connection) -> rusqlite::Result<OcrSample> {
     }
     let step = span / (REGIONS + 1);
     if step < 64 {
-        return Ok(OcrSample::default());
+        return Ok(OcrSample::TypeFirst);
     }
     let mut sample = conn.prepare_cached(
         "WITH sample AS (
@@ -621,23 +634,24 @@ fn ocr_sample(conn: &Connection) -> rusqlite::Result<OcrSample> {
                  (SELECT id, mtime, size, ext FROM files WHERE id >= ?3 ORDER BY id LIMIT ?4)
          )
          SELECT count(c.id) * 2 > count(*),
-                CASE WHEN min(f.ext) = max(f.ext) THEN min(f.ext) END
+                count(DISTINCT f.ext), min(f.ext), max(f.ext)
          FROM sample f LEFT JOIN content c USING (id, mtime, size)",
     )?;
     sample.query_row(
         params![first + step, first + 2 * step, first + 3 * step, ROWS],
         |row| {
-            let version_first = row.get(0)?;
-            // Keep the version-first query unchanged when most rows
-            // already have current content. Mixed samples return NULL.
-            let shortcut_ext = if version_first {
-                None
-            } else {
-                row.get_ref(1)?.as_str().ok().map(str::to_owned)
-            };
-            Ok(OcrSample {
-                version_first,
-                shortcut_ext,
+            if row.get(0)? {
+                return Ok(OcrSample::VersionFirst);
+            }
+            // With exactly two distinct extensions the extrema give us
+            // both names, in a stable order for prepared statement reuse.
+            let count: i64 = row.get(1)?;
+            let first = row.get_ref(2)?.as_str();
+            let last = row.get_ref(3)?.as_str();
+            Ok(match (count, first, last) {
+                (1, Ok(ext), _) => OcrSample::One(ext.to_owned()),
+                (2, Ok(a), Ok(b)) => OcrSample::Two(a.to_owned(), b.to_owned()),
+                _ => OcrSample::TypeFirst,
             })
         },
     )
@@ -2522,34 +2536,57 @@ mod tests {
                 }
             }
         }
-        // All three sampling points land in the gap before the last row.
-        // Vary its extension to exercise each shortcut and rebind cached
-        // statements. This cloud file must never enter the queue itself.
-        insert.execute(params![4097, "zip", 1]).unwrap();
+        // All three probes reach only these cloud files. Vary their
+        // extensions to rebind cached statements while the real candidates
+        // above exercise both exact matches and the full fallback.
+        for id in 4097..=4099 {
+            insert.execute(params![id, "zip", 1]).unwrap();
+        }
+        let check = |a: &str, b: &str, c: &str, plan: OcrSample| {
+            conn.execute(
+                "UPDATE files SET cloud = 1,
+                     ext = CASE id WHEN 4097 THEN ?1 WHEN 4098 THEN ?2 ELSE ?3 END
+                 WHERE id >= 4097",
+                params![a, b, c],
+            )
+            .unwrap();
+            assert_eq!(ocr_sample(&conn).unwrap(), plan);
+            let jobs = pending_jobs(&conn, true, true, None).unwrap();
+            let ids: Vec<_> = jobs.iter().map(|job| job.version.id).collect();
+            assert_eq!(ids, expected, "{a:?} {b:?} {c:?} {plan:?}");
+        };
         for version_first in [false, true] {
             if version_first {
                 conn.execute(
-                    "INSERT INTO content(id, mtime, size) VALUES (4097, 1, 1)",
+                    "INSERT INTO content(id, mtime, size)
+                     SELECT id, mtime, size FROM files WHERE id >= 4098",
                     [],
                 )
                 .unwrap();
             }
+            let plan = |by_type| {
+                if version_first {
+                    OcrSample::VersionFirst
+                } else {
+                    by_type
+                }
+            };
             for ext in ["zip", "jpg", "png", "txt", "pdf", "JPG", "", "a'b"] {
-                conn.execute(
-                    "UPDATE files SET ext = ?1, cloud = 1 WHERE id = 4097",
-                    [ext],
-                )
-                .unwrap();
-                let sample = ocr_sample(&conn).unwrap();
-                assert_eq!(sample.version_first, version_first);
-                assert_eq!(
-                    sample.shortcut_ext.as_deref(),
-                    (!version_first).then_some(ext)
-                );
-                let jobs = pending_jobs(&conn, true, true, None).unwrap();
-                let ids: Vec<_> = jobs.iter().map(|job| job.version.id).collect();
-                assert_eq!(ids, expected, "{ext:?} version_first={version_first}");
+                check(ext, ext, ext, plan(OcrSample::One(ext.into())));
             }
+            for (a, b) in [
+                ("png", "zip"),
+                ("jpg", "zip"),
+                ("jpg", "png"),
+                ("pdf", "txt"),
+                ("pdf", "png"),
+                ("JPG", "jpg"),
+                ("", "a'b"),
+                ("a'b", "txt"),
+            ] {
+                check(b, a, b, plan(OcrSample::Two(a.into(), b.into())));
+            }
+            check("png", "pdf", "zip", plan(OcrSample::TypeFirst));
         }
     }
 
@@ -2738,7 +2775,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path().join("index.db")).unwrap();
         let conn = index.conn();
-        assert!(!ocr_sample(&conn).unwrap().version_first);
+        assert_eq!(ocr_sample(&conn).unwrap(), OcrSample::TypeFirst);
         // All pending files are between the sampled regions. Even when the
         // sample is fully current, check both version fields and missing rows.
         conn.execute_batch(
@@ -2764,13 +2801,13 @@ mod tests {
                 .map(|job| job.version.id)
                 .collect::<Vec<_>>()
         };
-        assert!(ocr_sample(&conn).unwrap().version_first);
+        assert_eq!(ocr_sample(&conn).unwrap(), OcrSample::VersionFirst);
         assert_eq!(ids(), [9, 12, 11, 10]);
         // Clusters at both ends, including the latest writes, must not
         // pick the version-first plan. Job order must stay the same.
         conn.execute("DELETE FROM content WHERE id BETWEEN 16 AND 390", [])
             .unwrap();
-        assert!(!ocr_sample(&conn).unwrap().version_first);
+        assert_eq!(ocr_sample(&conn).unwrap(), OcrSample::One("zip".into()));
         assert_eq!(ids(), [9, 12, 11, 10]);
     }
 
@@ -2791,9 +2828,10 @@ mod tests {
              SELECT id, mtime, size FROM files WHERE id = 256;",
         )
         .unwrap();
-        let sample = ocr_sample(&conn).unwrap();
-        assert!(!sample.version_first);
-        assert!(sample.shortcut_ext.is_none());
+        assert_eq!(
+            ocr_sample(&conn).unwrap(),
+            OcrSample::Two("jpg".into(), "png".into())
+        );
         let jobs = pending_jobs(&conn, true, true, None).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].version.id, 257);
@@ -2802,7 +2840,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(ocr_sample(&conn).unwrap().version_first);
+        assert_eq!(ocr_sample(&conn).unwrap(), OcrSample::VersionFirst);
         assert!(pending_jobs(&conn, true, true, None).unwrap().is_empty());
     }
 
