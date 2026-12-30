@@ -1939,11 +1939,19 @@ fn seed_replacement(path: &Path, publication: Publication) -> Result<()> {
 }
 
 fn sqlite_sidecars(path: &Path) -> [PathBuf; 2] {
-    ["-wal", "-shm"].map(|suffix| {
-        let mut name = path.as_os_str().to_owned();
+    let mut paths = Default::default();
+    set_sqlite_sidecars(path, &mut paths);
+    paths
+}
+
+fn set_sqlite_sidecars(path: &Path, paths: &mut [PathBuf; 2]) {
+    for (target, suffix) in paths.iter_mut().zip(["-wal", "-shm"]) {
+        let name = target.as_mut_os_string();
+        name.clear();
+        name.reserve(path.as_os_str().len() + suffix.len());
+        name.push(path);
         name.push(suffix);
-        PathBuf::from(name)
-    })
+    }
 }
 
 const BACKUP_SLOTS: usize = 1000;
@@ -2049,12 +2057,22 @@ impl<I: Iterator<Item = std::io::Result<std::ffi::OsString>>> BackupListing<I> {
 }
 
 fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2])> {
+    use std::fmt::Write;
+
     // Try the plain name and four low/high pairs before paying for a listing.
     const FIRST_SCAN: usize = 9;
     let mut scan_after = FIRST_SCAN;
     let mut listing = None;
     let mut checked = 0;
-    let mut candidate = |n: usize| -> std::io::Result<Option<_>> {
+
+    // Reserve once for the longest signed timestamp and three-digit slot.
+    let mut suffix = String::with_capacity("damaged-".len() + 20 + "-999.db".len());
+    write!(suffix, "damaged-{stamp}").unwrap();
+    let prefix_len = suffix.len();
+    let capacity = path.as_os_str().len() + 1 + suffix.capacity();
+    let mut main = PathBuf::with_capacity(capacity);
+    let mut sidecars = std::array::from_fn(|_| PathBuf::with_capacity(capacity + "-wal".len()));
+    let mut candidate = |n: usize| -> std::io::Result<bool> {
         if checked == scan_after {
             // A large first directory read can cost dozens of probes. The
             // directory size is only a hint and varies by filesystem.
@@ -2071,21 +2089,21 @@ fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2]
         }
         checked += 1;
         if listing.as_mut().is_some_and(|entries| entries.contains(n)) {
-            return Ok(None);
+            return Ok(false);
         }
-        let suffix = if n == 0 {
-            format!("damaged-{stamp}.db")
-        } else {
-            format!("damaged-{stamp}-{n}.db")
-        };
-        let candidate = path.with_extension(suffix);
-        if vacant(&candidate)? {
-            let sidecars = sqlite_sidecars(&candidate);
-            if vacant(&sidecars[0])? && vacant(&sidecars[1])? {
-                return Ok(Some((candidate, sidecars)));
-            }
+        suffix.truncate(prefix_len);
+        if n != 0 {
+            write!(suffix, "-{n}").unwrap();
         }
-        Ok(None)
+        suffix.push_str(".db");
+        // Replace the original extension, never the previous candidate's .db.
+        path.clone_into(&mut main);
+        main.set_extension(&suffix);
+        if !vacant(&main)? {
+            return Ok(false);
+        }
+        set_sqlite_sidecars(&main, &mut sidecars);
+        Ok(vacant(&sidecars[0])? && vacant(&sidecars[1])?)
     };
 
     // Keep the usual unsuffixed and -1 names. Older backups fill the low
@@ -2094,8 +2112,8 @@ fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2]
     let mut slots = 0..BACKUP_SLOTS;
     let mut probe_high = true;
     while let Some(low) = slots.next() {
-        if let Some(paths) = candidate(low)? {
-            return Ok(paths);
+        if candidate(low)? {
+            return Ok((main, sidecars));
         }
         if low == 0 || !probe_high {
             continue;
@@ -2104,8 +2122,8 @@ fn unique_backup_paths(path: &Path, stamp: i64) -> Result<(PathBuf, [PathBuf; 2]
             break;
         };
         match candidate(high) {
-            Ok(Some(paths)) => return Ok(paths),
-            Ok(None) => {}
+            Ok(true) => return Ok((main, sidecars)),
+            Ok(false) => {}
             // A three-digit suffix or its sidecar may exceed NAME_MAX
             // even when the next one-digit suffix fits.
             Err(e) if e.kind() == std::io::ErrorKind::InvalidFilename => probe_high = false,
@@ -2778,13 +2796,16 @@ mod startup_tests {
         }
     }
 
-    fn occupy_backup_slot(path: &Path, n: usize) -> PathBuf {
-        let ext = if n == 0 {
-            "damaged-42.db".to_owned()
+    fn backup_slot_path(path: &Path, n: usize) -> PathBuf {
+        if n == 0 {
+            path.with_extension("damaged-42.db")
         } else {
-            format!("damaged-42-{n}.db")
-        };
-        let main = path.with_extension(ext);
+            path.with_extension(format!("damaged-42-{n}.db"))
+        }
+    }
+
+    fn occupy_backup_slot(path: &Path, n: usize) -> PathBuf {
+        let main = backup_slot_path(path, n);
         // Even an orphan WAL or SHM alone must reserve the whole slot.
         let taken = match n % 3 {
             0 => main,
@@ -3018,6 +3039,20 @@ mod startup_tests {
         assert_eq!(std::fs::read(last).unwrap(), b"keep");
     }
 
+    #[test]
+    fn backup_paths_reset_after_longer_names_and_sidecar_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.archive.sqlite");
+        for (number, part) in [("", ".db-wal"), ("-1", ".db"), ("-999", ".db-shm")] {
+            let name = format!("notes.archive.damaged--42{number}{part}");
+            std::fs::write(dir.path().join(name), b"keep").unwrap();
+        }
+        let (main, [wal, shm]) = unique_backup_paths(&path, -42).unwrap();
+        assert_eq!(main, dir.path().join("notes.archive.damaged--42-2.db"));
+        assert_eq!(wal, dir.path().join("notes.archive.damaged--42-2.db-wal"));
+        assert_eq!(shm, dir.path().join("notes.archive.damaged--42-2.db-shm"));
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn backup_retries_short_suffix_when_long_sidecar_does_not_fit() {
@@ -3043,6 +3078,7 @@ mod startup_tests {
         measure_backup_selection("prefix", &counts);
         measure_backup_selection("both", &counts);
         measure_backup_selection("shared", &[8, 16, 31, 32, 33, 64, 65, 256, 999]);
+        measure_backup_selection("shared_wal", &[25, 256, 999]);
         measure_backup_selection("older_first", &[9, 16, 17, 24, 25, 64, 256, 999]);
         measure_backup_selection("mixed", &[256, 999]);
     }
@@ -3052,7 +3088,7 @@ mod startup_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.db");
         let unrelated = match layout {
-            "shared" => 3000,
+            "shared" | "shared_wal" => 3000,
             "older_first" => 64,
             _ => 0,
         };
@@ -3069,7 +3105,12 @@ mod startup_tests {
                 } else {
                     filled.div_ceil(2)
                 };
-                occupy_backup_slot(&path, slot);
+                if layout == "shared_wal" {
+                    let [wal, _] = sqlite_sidecars(&backup_slot_path(&path, slot));
+                    std::fs::write(wal, b"keep").unwrap();
+                } else {
+                    occupy_backup_slot(&path, slot);
+                }
                 if layout == "mixed" {
                     let old = path.with_extension(format!("damaged-41-{slot}.db"));
                     std::fs::write(old, b"old").unwrap();
