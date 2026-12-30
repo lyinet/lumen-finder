@@ -32,6 +32,11 @@ All notable changes to Lumen are documented here. This project follows the struc
   **简** 当 Excel 单元格把每个 ASCII 字符存为独立文本段时，Lumen 会跳过重复的 UTF-8 校验。搜索结果中这些字符仍连在一起。
   **繁** 當 Excel 儲存格將每個 ASCII 字元存為獨立文字片段時，Lumen 會略過重複的 UTF-8 檢查。搜尋結果中這些字元仍會連在一起。
 
+- **Excel headings / Excel 标题 / Excel 標題**
+  **EN** Lumen now looks for plain and namespace-prefixed inline text together when scanning long stretches of Excel formulas. Sheet names such as `This` still stay out of search results.
+  **简** 扫描 Excel 中的长段公式时，Lumen 现在会同时查找带命名空间前缀和不带前缀的内联文本。公式中引用的 `This` 等工作表名仍不会出现在搜索结果中。
+  **繁** 掃描 Excel 中的長段公式時，Lumen 現在會同時尋找有無命名空間前綴的內嵌文字。公式中參照的 `This` 等工作表名稱仍不會出現在搜尋結果中。
+
 - **Excel formula rows / Excel 公式行 / Excel 公式列**
   **EN** Lumen finds text faster in Excel worksheets with long groups of cross-sheet formulas between headings. It still skips formulas, cached results and text hidden in XML comments.
   **简** Excel 工作表的标题之间有大量跨表公式时，Lumen 能更快地找到正文。公式、缓存的计算结果和 XML 注释中的文字仍会跳过。

@@ -825,8 +825,10 @@ fn worksheet_finds_inline_cells_between_formula_groups() {
          {rows}<![CDATA[<x:is><t>ignored</t></x:is>]]>\
          {rows}<is><r><t>Q</t></r><r><t>1</t></r></is>"
     );
-    for count in [1, 16] {
-        let sheet = format!("<worksheet>{}{rows}</worksheet>", group.repeat(count));
+    // "This" contains the same two bytes as the local name of an inline cell.
+    for (count, source) in [(1, "Sales"), (16, "Sales"), (16, "This")] {
+        let sheet = format!("<worksheet>{}{rows}</worksheet>", group.repeat(count))
+            .replace("Sales!", &format!("{source}!"));
         fs::write(
             &path,
             archive(&[
@@ -838,7 +840,8 @@ fn worksheet_finds_inline_cells_between_formula_groups() {
         let expected = format!("{}end", "預算 & sales Q1 ".repeat(count));
         assert_eq!(
             extract(&path, "xlsx").unwrap().as_deref(),
-            Some(expected.as_str())
+            Some(expected.as_str()),
+            "{count} groups referencing {source}"
         );
     }
 }
@@ -1044,6 +1047,26 @@ fn package_throughput() {
         &bytes,
         "Sales ".repeat(80).trim_end(),
     );
+    let prefixed = sections
+        .replace("<worksheet>", r#"<worksheet xmlns:x="urn:sheet">"#)
+        .replace(
+            "<is><t>Sales</t></is>",
+            "<x:is><x:t>年報 &amp; Q2</x:t></x:is>",
+        );
+    for (label, sheet) in [
+        ("prefix_sections", prefixed.as_str()),
+        ("prefix_collisions", &prefixed.replace("Sales!", "This!")),
+    ] {
+        let bytes = archive(&[("xl/worksheets/sheet1.xml", sheet)]);
+        measure(
+            dir.path(),
+            label,
+            "xlsx",
+            4,
+            &bytes,
+            "年報 & Q2 ".repeat(80).trim_end(),
+        );
+    }
     formulas
         .push_str("<row><c t='inlineStr'><is><t>年報</t></is></c></row></sheetData></worksheet>");
     let late = archive(&[

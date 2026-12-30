@@ -269,6 +269,12 @@ watcher.
 
 **繁** 每個完整視窗從首個可能相關的標籤開始解析，保留命名空間前綴。在工作表中尋找下一個標籤時，如果搜尋起點後的前 4 KiB 內有超過 32 個候選位元組 `i` 或 `!`，讀取器就改用逐步擴大的區塊尋找 `<is`、`:is` 和 `<!`。讀取器先處理最早的符合項目，避免把註解和 CDATA 中的標籤當作儲存格。相鄰區塊重疊兩個位元組，以辨識跨區塊標記。
 
+**EN** The window and block scans reuse two byte searchers. The first looks for `is` and checks whether the preceding byte is `<` or `:`. On a false match such as `This!A1`, the reader searches the rest of that block for the full markers `<is` and `:is`. The second searcher looks for `<!` before the earliest candidate, or across the whole block if there is no candidate.
+
+**简** 窗口和分块扫描复用两个字节查找器。第一个查找 `is`，并检查前一个字节是否为 `<` 或 `:`。若命中的是 `This!A1` 等无关内容，读取器会在当前块的剩余部分查找完整的 `<is` 和 `:is`。第二个在最早的候选标记之前查找 `<!`，没有候选时则查找整个块。
+
+**繁** 視窗和分塊掃描重複使用兩個位元組搜尋器。第一個搜尋 `is`，並檢查前一個位元組是否為 `<` 或 `:`。若找到的是 `This!A1` 等無關內容，讀取器會在目前區塊的剩餘部分搜尋完整的 `<is` 和 `:is`。第二個在最早的候選標記之前搜尋 `<!`，沒有候選時則搜尋整個區塊。
+
 ## External drives (v0.2)
 
 `/Volumes/*` directories are added as roots when `include_external` is on,

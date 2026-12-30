@@ -169,16 +169,31 @@ fn namespaced_tag_start(xml: &[u8], colon: usize) -> Option<usize> {
     memrchr(b'<', &xml[..colon]).or_else(|| memchr(b'<', xml))
 }
 
-// The markers cannot overlap. Stop each search at the earliest match so
-// a comment or CDATA wins over tags inside it.
 fn first_worksheet_marker(xml: &[u8]) -> Option<usize> {
+    use std::sync::LazyLock;
+
+    static IS: LazyLock<memmem::Finder<'static>> = LazyLock::new(|| memmem::Finder::new(b"is"));
+    static DECL: LazyLock<memmem::Finder<'static>> = LazyLock::new(|| memmem::Finder::new(b"<!"));
+
+    // Search both <is and :is at once. Skipping byte zero makes the
+    // returned offset point to the byte immediately before "is".
     let mut first = xml.len();
-    for marker in [b"<is".as_slice(), b":is", b"<!"] {
-        if let Some(pos) = memmem::find(&xml[..first], marker) {
+    if let Some(pos) = IS.find(xml.get(1..)?) {
+        if matches!(xml[pos], b'<' | b':') {
             first = pos;
+        } else {
+            // A repeated sheet name like "This" can produce a false hit
+            // in every formula. Switch to full markers for the rest.
+            for marker in [b"<is", b":is"] {
+                if let Some(offset) = memmem::find(&xml[pos..first], marker) {
+                    first = pos + offset;
+                }
+            }
         }
     }
-    (first < xml.len()).then_some(first)
+    // A comment or CDATA must win over any marker inside it.
+    DECL.find(&xml[..first])
+        .or((first < xml.len()).then_some(first))
 }
 
 // Start with a small block, then double the distance scanned. Repeated
@@ -409,6 +424,34 @@ fn parse_worksheet<'a, const PARTIAL: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worksheet_markers_skip_unrelated_is_and_keep_the_earliest_match() {
+        for prefix in ["", "is", "This!A1", "<f>This!A1+This!B1</f>"] {
+            for suffix in [
+                "<is><x:is>",
+                "<sheet:is><is>",
+                "<!-- <is> -->",
+                "<![CDATA[<x:is>]]>",
+                "is<!<is",
+                "is:is<!",
+                "is<is<!",
+                "is:issue",
+            ] {
+                let xml = format!("{prefix}{suffix}");
+                for end in 0..=xml.len() {
+                    let bytes = &xml.as_bytes()[..end];
+                    let expected = (0..end).find(|&i| {
+                        let tail = &bytes[i..];
+                        tail.starts_with(b"<is")
+                            || tail.starts_with(b":is")
+                            || tail.starts_with(b"<!")
+                    });
+                    assert_eq!(first_worksheet_marker(bytes), expected, "{xml} at {end}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn short_runs_only_commit_complete_text() {
