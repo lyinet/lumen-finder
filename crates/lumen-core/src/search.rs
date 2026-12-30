@@ -1324,10 +1324,10 @@ enum RankKey {
 
 type Candidate = (RankKey, i64);
 
-// A deep window can be entirely within a single relevance tier with the
-// same open history. In that case only descending mtime and ascending ID
-// distinguish rows. Keep both in one word and reuse its storage for IDs.
-fn tied_ids(rows: &[Candidate]) -> Option<Vec<i64>> {
+// Within one title rank and open history, only descending mtime and
+// ascending ID distinguish rows. Keep both in one word so the panel can
+// defer sorting just like it does for larger keys.
+fn tied_keys(rows: &[Candidate]) -> Option<Vec<u64>> {
     let (RankKey::Relevance(title, opened, last, _), _) = rows.first()? else {
         return None;
     };
@@ -1343,6 +1343,11 @@ fn tied_ids(rows: &[Candidate]) -> Option<Vec<i64>> {
         let id = u32::try_from(*id).ok()?;
         keys.push((u64::from(!time) << 32) | u64::from(id));
     }
+    Some(keys)
+}
+
+fn tied_ids(rows: &[Candidate]) -> Option<Vec<i64>> {
+    let mut keys = tied_keys(rows)?;
     keys.sort_unstable();
     Some(keys.into_iter().map(|key| i64::from(key as u32)).collect())
 }

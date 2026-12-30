@@ -182,13 +182,23 @@ impl ShortRow {
 }
 
 pub(super) enum PanelTail {
+    Tied(Box<[u64]>),
     Short(Box<[ShortRow]>),
     Wide(Box<[PanelRow]>),
 }
 
 impl PanelTail {
+    fn compact(rows: &[super::Candidate]) -> Option<Self> {
+        if let Some(keys) = super::tied_keys(rows) {
+            return Some(Self::Tied(keys.into_boxed_slice()));
+        }
+        let keys = rows.iter().map(ShortRow::compact).collect::<Option<_>>()?;
+        Some(Self::Short(keys))
+    }
+
     fn len(&self) -> usize {
         match self {
+            Self::Tied(rows) => rows.len(),
             Self::Short(rows) => rows.len(),
             Self::Wide(rows) => rows.len(),
         }
@@ -196,6 +206,7 @@ impl PanelTail {
 
     fn bytes(&self) -> usize {
         match self {
+            Self::Tied(rows) => std::mem::size_of_val(&**rows),
             Self::Short(rows) => std::mem::size_of_val(&**rows),
             Self::Wide(rows) => std::mem::size_of_val(&**rows),
         }
@@ -214,6 +225,7 @@ impl PanelTail {
             ids
         }
         match self {
+            Self::Tied(rows) => advance(prefix, rows, take, |&key| i64::from(key as u32)),
             Self::Short(rows) => advance(prefix, rows, take, |r| i64::from(r.id)),
             Self::Wide(rows) => advance(prefix, rows, take, |r| r.id),
         }
@@ -231,21 +243,20 @@ pub(super) enum Ranking {
 
 impl Ranking {
     pub(super) fn panel(mut prefix: Vec<i64>, mut tail: &mut [super::Candidate]) -> Self {
-        let compact = |rows: &[super::Candidate]| rows.iter().map(ShortRow::compact).collect();
         let end = wide_prefix(prefix.len() + tail.len());
-        let mut short: Option<Box<[ShortRow]>> = compact(tail);
-        if short.is_none() && end > PANEL_RETRY {
+        let mut compact = PanelTail::compact(tail);
+        if compact.is_none() && end > PANEL_RETRY {
             // Both paths need these IDs. Partition by the full ranking,
             // since title matches can put a recent open far down the list.
             let (next, rest) = take_sorted(tail, PANEL_RETRY - prefix.len());
             prefix.extend(next.iter().map(|r| r.1));
             tail = rest;
-            short = compact(tail);
+            compact = PanelTail::compact(tail);
         }
-        if let Some(rows) = short {
+        if let Some(tail) = compact {
             return Self::Pending {
                 prefix: prefix.into_boxed_slice(),
-                tail: PanelTail::Short(rows),
+                tail,
             };
         }
         // Keep the same window for wide keys. Sort enough candidates in
@@ -1131,7 +1142,7 @@ mod tests {
             let Ranking::Pending { prefix, tail } = &cache.pages[0].ranked else {
                 panic!("a disjoint page must leave the ranking alone");
             };
-            assert!(matches!(tail, PanelTail::Short(_)));
+            assert!(matches!(tail, PanelTail::Tied(_)));
             assert_eq!(prefix.len(), MAIN_PAGE);
             assert_eq!(prefix.len() + tail.len(), PANEL_ROWS);
         }
@@ -1214,6 +1225,68 @@ mod tests {
     }
 
     #[test]
+    fn tied_panel_keeps_one_word_per_row_through_jumps_and_budget_trimming() {
+        use super::super::RankKey::Relevance;
+        let max = i64::from(u32::MAX);
+        let mut rows: Vec<_> = (0..PANEL_ROWS as i64)
+            .map(|i| {
+                let id = if i % 2 == 0 { i } else { max - i / 2 };
+                let time = if i % 3 == 0 { 0 } else { max };
+                let key = Relevance((2, 1, Reverse(1)), Reverse(3), Reverse(99), Reverse(time));
+                (key, id)
+            })
+            .collect();
+        rows.sort_unstable();
+        let expected: Vec<_> = rows.iter().map(|r| r.1).collect();
+        let tail = &mut rows[MAIN_PAGE..];
+        tail.reverse();
+        let mut ranking = Ranking::panel(expected[..MAIN_PAGE].to_vec(), tail);
+        let bytes = PANEL_ROWS * size_of::<i64>();
+        assert_eq!(ranking.bytes(), bytes);
+        ranking = ranking.fit(bytes, 8);
+        for end in [MAIN_PAGE, 161, PANEL_RETRY + 1, 401, 1281] {
+            ranking.extend_panel(end);
+            let Ranking::Pending { prefix, .. } = &ranking else {
+                panic!("expected deferred keys");
+            };
+            assert_eq!(&prefix[..end], &expected[..end]);
+            assert_eq!(ranking.bytes(), bytes);
+        }
+        let trimmed = ranking.fit(bytes - 1, 8);
+        assert!(matches!(trimmed, Ranking::Window(ids) if *ids == expected[..PANEL_ROWS - 1]));
+    }
+
+    #[test]
+    fn a_single_late_difference_keeps_the_title_or_open_history_in_the_panel() {
+        use super::super::RankKey::Relevance;
+        let row = |id, sum, count, last| {
+            (
+                Relevance(
+                    (1, sum, Reverse(0)),
+                    Reverse(count),
+                    Reverse(last),
+                    Reverse(0),
+                ),
+                id,
+            )
+        };
+        for (sum, count, last) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            let mut tail = vec![row(2, 0, 0, 0), row(3, 0, 0, 0), row(1, sum, count, last)];
+            let prefix: Vec<_> = (-(MAIN_PAGE as i64)..0).collect();
+            let mut ranking = Ranking::panel(prefix, &mut tail);
+            let Ranking::Pending { tail: keys, .. } = &ranking else {
+                panic!("expected deferred keys");
+            };
+            assert_eq!(matches!(keys, PanelTail::Short(_)), sum == 1);
+            assert_eq!(matches!(keys, PanelTail::Wide(_)), sum == 0);
+            ranking.extend_panel(PANEL_ROWS);
+            tail.sort_unstable();
+            let expected: Vec<_> = tail.iter().map(|r| r.1).collect();
+            assert!(matches!(ranking, Ranking::Window(ids) if ids[MAIN_PAGE..] == expected));
+        }
+    }
+
+    #[test]
     fn panel_retries_short_keys_only_when_the_entire_suffix_fits() {
         use super::super::RankKey::Relevance;
         for opened in [MAIN_PAGE, MAIN_PAGE + 1, PANEL_RETRY, PANEL_RETRY + 1] {
@@ -1245,7 +1318,7 @@ mod tests {
                 wide_prefix(PANEL_ROWS)
             };
             assert_eq!(&**prefix, &expected[..sorted]);
-            assert_eq!(matches!(tail, PanelTail::Short(_)), opened <= PANEL_RETRY);
+            assert_eq!(matches!(tail, PanelTail::Tied(_)), opened <= PANEL_RETRY);
             assert_eq!(tail.len(), PANEL_ROWS - sorted);
             assert!(ranking.bytes() <= MAX_ROW_BYTES / 2);
             for end in [PANEL_RETRY + 1, PANEL_ROWS / 2 + 1, PANEL_ROWS] {

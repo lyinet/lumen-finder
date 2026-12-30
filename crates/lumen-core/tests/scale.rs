@@ -787,6 +787,7 @@ fn search_cache_latency() {
         ("panel_fourth", after_panel(3, words), 0, Some(8)),
         ("panel_seventh", after_panel(6, words), 0, Some(8)),
         ("panel_eighth", after_panel(7, words), 0, Some(8)),
+        ("panel_ninth", after_panel(8, &digits), 0, Some(8)),
         ("panel_thirteenth", after_panel(12, &digits), 0, Some(8)),
         ("panel_fourteenth", after_panel(13, &digits), 0, Some(8)),
         ("panel_sixteenth", after_panel(15, &digits), 0, Some(8)),
@@ -840,6 +841,37 @@ fn search_cache_latency() {
         ("wide_thirty_second", after_panel(31, &digits), 0, Some(8)),
         ("wide_thirty_third", after_panel(32, &digits), 0, Some(8)),
     ];
+    // All ten queries match every name at the same rank. After the 320
+    // recent opens, only mtime and ID distinguish the remaining results.
+    let tied = dir.path().join("tied.db");
+    {
+        let index = Index::open(&tied).unwrap();
+        let mut files = synth(2720);
+        for (i, file) in files.iter_mut().enumerate() {
+            file.parent = format!("/docs/{i}");
+            file.name = format!("sample-0-1-2-3-4-5-6-7-8-9.{}", file.ext);
+            file.name_py = pinyin_key(&file.name);
+            file.path = format!("{}/{}", file.parent, file.name);
+        }
+        index.insert_files(&files).unwrap();
+        index
+            .conn()
+            .execute_batch(
+                "INSERT INTO opens(id, count, last)
+                 SELECT id, 3, strftime('%s','now') FROM files WHERE id <= 320;",
+            )
+            .unwrap();
+    }
+    let tied_traces = [
+        (
+            "tied_panel",
+            digits.iter().map(|q| request(q, 8)).collect(),
+            0,
+            None,
+        ),
+        ("tied_ninth", after_panel(8, &digits), 0, Some(8)),
+        ("tied_seventeenth", after_panel(16, &digits), 0, Some(8)),
+    ];
     // Four interleaved mount points. Keep the original 10k traces local.
     let drives = dir.path().join("drives.db");
     let mut files = synth(512);
@@ -859,6 +891,7 @@ fn search_cache_latency() {
         .into_iter()
         .map(|trace| (&path, trace))
         .chain(wide_traces.into_iter().map(|trace| (&wide, trace)))
+        .chain(tied_traces.into_iter().map(|trace| (&tied, trace)))
         .chain(drive_traces.into_iter().map(|trace| (&drives, trace)))
     {
         let index = Index::open(db).unwrap();

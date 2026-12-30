@@ -205,9 +205,9 @@ fn expanding_a_panel_fetches_off_page_snippets_and_honors_names_only() {
 
 #[test]
 fn wide_panel_jumps_preserve_boosts_and_invalidate_on_external_writes() {
-    // The last boosted row falls just beyond the first page or the retry
-    // boundary, exercising both compact and wide suffixes with ties.
-    for opened in [81, 641] {
+    // Exercise ties before and after the retry, a mixed wide suffix,
+    // and a window where even the open count and timestamp are constant.
+    for opened in [0, 81, 640, 641, 2583] {
         check_panel_jumps(opened);
     }
 }
