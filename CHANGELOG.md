@@ -90,6 +90,9 @@ All notable changes to Lumen are documented here. This project follows the struc
   **EN** Saving a long list of scan folders, excluded paths or exclusion rules now takes fewer memory allocations to send the list back to the window.
   **简** 保存较长的扫描目录、排除路径或排除规则列表时，应用向窗口返回列表所需的内存分配次数更少。
   **繁** 儲存較長的掃描目錄、排除路徑或排除規則清單時，應用程式將清單傳回視窗所需的記憶體配置次數更少。
+  **EN** Lumen now caches long lists of scan folders, excluded paths and exclusion rules in compact buffers. Caching a single-item list or returning it after a save takes one fewer memory allocation.
+  **简** Lumen 现在用连续缓冲区缓存较长的扫描目录、排除路径和排除规则列表。对于只有一项的列表，首次缓存和保存后返回给窗口时都能少分配一次内存。
+  **繁** Lumen 現在用連續緩衝區快取較長的掃描目錄、排除路徑和排除規則清單。對於只有一項的清單，首次快取和儲存後傳回視窗時都能各省一次記憶體配置。
   **EN** The first status refresh after startup or a settings edit can reuse the main window’s settings. After a pause or a missed edit, the window checks scan folders, excluded paths and exclusion rules separately. It fetches only the lists that changed, or all settings if it has no reliable version.
   **简** 启动或修改设置后的首次状态刷新可复用主窗口已有的设置。暂停后台任务或漏收修改后，主窗口会分别核对扫描目录、排除路径和排除规则，只重新获取有变化的列表。没有可靠的版本记录时会重新获取完整设置。
   **繁** 啟動或修改設定後首次重新整理狀態時，可沿用主視窗現有的設定。暫停背景工作或漏收變更後，主視窗會分別核對掃描目錄、排除路徑和排除規則，只重新取得有變更的清單。沒有可靠的版本記錄時會重新取得完整設定。

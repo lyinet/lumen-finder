@@ -348,11 +348,13 @@ impl SettingsEdit {
     }
 }
 
-// Holding an Arc<Config> for a list edit would make an overlapping write
-// copy unrelated presets and lists. Keep just the strings in the reply.
+// Both command replies and cached scopes must outlive the config lock.
+// Keeping an Arc<Config> here would copy unrelated presets on the next edit.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-enum PatchList<T> {
+enum ListSnapshot<T> {
+    // Keep the JSON array shape without a separate Vec allocation.
+    Single([T; 1]),
     Items(Vec<T>),
     Packed(Box<PackedStrings>),
 }
@@ -364,9 +366,24 @@ struct PackedStrings {
     ends: Vec<usize>,
 }
 
-impl<T: Clone + AsRef<std::ffi::OsStr>> PatchList<T> {
+impl ListSnapshot<PathBuf> {
+    fn paths(items: &[PathBuf]) -> Self {
+        Self::copy(items, |p| p.to_str())
+    }
+}
+
+impl ListSnapshot<String> {
+    fn names(items: &[String]) -> Self {
+        Self::copy(items, |s| Some(s.as_str()))
+    }
+}
+
+impl<T: Clone + AsRef<std::ffi::OsStr>> ListSnapshot<T> {
     fn copy(items: &[T], as_str: impl Fn(&T) -> Option<&str>) -> Self {
-        // A direct copy of up to two entries needs at most three allocations.
+        if let [item] = items {
+            return Self::Single([item.clone()]);
+        }
+        // A direct copy of two entries costs no more allocations than packing.
         if items.len() <= 2 {
             return Self::Items(items.to_vec());
         }
@@ -409,11 +426,11 @@ pub(crate) struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope_needs_review: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    roots: Option<PatchList<PathBuf>>,
+    roots: Option<ListSnapshot<PathBuf>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    excluded_paths: Option<PatchList<PathBuf>>,
+    excluded_paths: Option<ListSnapshot<PathBuf>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    excluded_names: Option<PatchList<String>>,
+    excluded_names: Option<ListSnapshot<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -460,15 +477,15 @@ impl RunningConfig {
             roots: previous
                 .roots
                 .as_ref()
-                .map(|_| PatchList::copy(&self.roots, |p| p.to_str())),
+                .map(|_| ListSnapshot::paths(&self.roots)),
             excluded_paths: previous
                 .excluded_paths
                 .as_ref()
-                .map(|_| PatchList::copy(&self.excluded_paths, |p| p.to_str())),
+                .map(|_| ListSnapshot::paths(&self.excluded_paths)),
             excluded_names: previous
                 .excluded_names
                 .as_ref()
-                .map(|_| PatchList::copy(&self.excluded_names, |s| Some(s.as_str()))),
+                .map(|_| ListSnapshot::names(&self.excluded_names)),
             hotkey: value!(hotkey),
             content_search: value!(content_search),
             ocr: value!(ocr),
@@ -574,17 +591,17 @@ impl From<&Config> for QuickSettings {
 // serialized keep the original scope after the mutex has been released.
 #[derive(Debug, Serialize)]
 struct Scope {
-    roots: Vec<PathBuf>,
-    excluded_paths: Vec<PathBuf>,
-    excluded_names: Vec<String>,
+    roots: ListSnapshot<PathBuf>,
+    excluded_paths: ListSnapshot<PathBuf>,
+    excluded_names: ListSnapshot<String>,
 }
 
 impl From<&Config> for Scope {
     fn from(c: &Config) -> Self {
         Self {
-            roots: c.roots.clone(),
-            excluded_paths: c.excluded_paths.clone(),
-            excluded_names: c.excluded_names.clone(),
+            roots: ListSnapshot::paths(&c.roots),
+            excluded_paths: ListSnapshot::paths(&c.excluded_paths),
+            excluded_names: ListSnapshot::names(&c.excluded_names),
         }
     }
 }

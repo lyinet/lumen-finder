@@ -46,7 +46,14 @@ fn snapshot_fields_match_the_full_config() {
     let mut guarded = sample(2);
     guarded.scope_needs_review = true;
     guarded.roots.clear();
-    for c in [Config::default(), sample(2), guarded] {
+    for c in [
+        Config::default(),
+        sample(0),
+        sample(1),
+        sample(2),
+        sample(3),
+        guarded,
+    ] {
         let running = RunningConfig::new(c.clone());
         let snapshot = |view| to_value(running.snapshot(view, None).0).unwrap();
         let mut expected = to_value(&c).unwrap();
@@ -318,18 +325,23 @@ fn command_patches_only_include_fields_touched_by_the_edit() {
 }
 
 #[test]
-fn list_patches_preserve_string_boundaries_and_escaping() {
+fn list_snapshots_preserve_string_boundaries_and_escaping() {
     let values = ["", "α\0β", "", "💡", "a\n\\\"", "繁體", ""].map(String::from);
     for count in 0..=values.len() {
         let items = &values[..count];
-        let patch = PatchList::copy(items, |s| Some(s.as_str()));
-        assert_eq!(to_vec(&patch).unwrap(), to_vec(items).unwrap());
+        let names = ListSnapshot::names(items);
+        assert_eq!(to_vec(&names).unwrap(), to_vec(items).unwrap());
+        let paths: Vec<_> = items.iter().map(PathBuf::from).collect();
+        assert_eq!(
+            to_vec(&ListSnapshot::paths(&paths)).unwrap(),
+            to_vec(&paths).unwrap()
+        );
     }
 }
 
 #[cfg(unix)]
 #[test]
-fn list_patches_reject_non_utf8_paths_like_the_original_list() {
+fn list_snapshots_reject_non_utf8_paths_like_the_original_list() {
     use std::os::unix::ffi::OsStrExt;
 
     let paths = [
@@ -337,11 +349,58 @@ fn list_patches_reject_non_utf8_paths_like_the_original_list() {
         PathBuf::from(std::ffi::OsStr::from_bytes(b"/bad-\xff")),
         PathBuf::from("/Downloads"),
     ];
-    let patch = PatchList::copy(&paths, |p| p.to_str());
+    for items in [&paths[1..2], &paths[..2], &paths[..]] {
+        let expected = to_vec(items).unwrap_err().to_string();
+        assert_eq!(
+            to_vec(&ListSnapshot::paths(items)).unwrap_err().to_string(),
+            expected
+        );
+        let mut c = sample(3);
+        c.roots = items.to_vec();
+        let reply = RunningConfig::new(c).settings();
+        assert_eq!(to_vec(&reply).unwrap_err().to_string(), expected);
+    }
+}
+
+#[test]
+fn cached_scope_preserves_pending_lists_across_replacement_and_rollback() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut c = sample(3);
+    c.roots = vec![
+        "/Documents//资料".into(),
+        "/Pictures".into(),
+        "/Music".into(),
+    ];
+    let mut running = RunningConfig::new(c);
+    let pending = running.settings();
+    let original = to_vec(&pending).unwrap();
+    assert!(Arc::get_mut(&mut running.config).is_some());
+    let replace = || SettingsEdit {
+        roots: Some(vec!["/Documents/资料".into()]),
+        excluded_paths: Some(vec![]),
+        excluded_names: Some(vec!["暫存".into()]),
+        ..Default::default()
+    };
+    assert!(running.apply(&dir, replace()).is_err());
+    assert_eq!(running.revision, 0);
+    assert_eq!(to_vec(&uncached_settings(&running)).unwrap(), original);
+    assert!(Arc::ptr_eq(&pending.scope, &running.settings().scope));
+    let undo = running.apply(&path, replace()).unwrap();
+    assert!(running.scope.get().is_none());
+    let replaced = running.settings();
+    running.apply(&path, replace()).unwrap();
+    assert!(Arc::ptr_eq(&replaced.scope, &running.settings().scope));
+    running.apply(&path, undo).unwrap();
+    assert_eq!(to_vec(&running.settings()).unwrap(), original);
+    assert_eq!(to_vec(&pending).unwrap(), original);
     assert_eq!(
-        to_vec(&patch).unwrap_err().to_string(),
-        to_vec(&paths).unwrap_err().to_string()
+        to_value(replaced.scope.as_ref()).unwrap(),
+        json!({
+            "roots": ["/Documents/资料"], "excluded_paths": [], "excluded_names": ["暫存"]
+        })
     );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -733,7 +792,16 @@ fn settings_sync_latency() {
         excluded_paths: Vec<PathBuf>,
     }
 
-    for (count, batch) in [(0, 1024), (100, 64)] {
+    // Isolate the three lists on a cache miss. Both sides build and drop
+    // the scope on each iteration, without preferences or preset lists.
+    #[derive(Serialize)]
+    struct OwnedScope {
+        roots: Vec<PathBuf>,
+        excluded_paths: Vec<PathBuf>,
+        excluded_names: Vec<String>,
+    }
+
+    for (count, batch) in [(0, 1024), (1, 1024), (100, 64)] {
         let running = RunningConfig::new(sample(count));
         let paths_edit = SettingsEdit {
             excluded_paths: Some(vec![]),
@@ -749,6 +817,7 @@ fn settings_sync_latency() {
         for name in [
             "reused",
             "settings",
+            "scope",
             "patch",
             "paths",
             "quick",
@@ -763,6 +832,11 @@ fn settings_sync_latency() {
                     "searches" => to_vec(&config.saved_searches.clone()),
                     "collections" => to_vec(&config.user_collections.clone()),
                     "patch" => to_vec(&uncached_settings(config)),
+                    "scope" => to_vec(&OwnedScope {
+                        roots: config.roots.clone(),
+                        excluded_paths: config.excluded_paths.clone(),
+                        excluded_names: config.excluded_names.clone(),
+                    }),
                     "paths" => to_vec(&OwnedPaths {
                         settings_revision: running.revision,
                         excluded_paths: config.excluded_paths.clone(),
@@ -787,6 +861,7 @@ fn settings_sync_latency() {
                 let view = match name {
                     "searches" => return to_vec(&running.presets::<SavedSearch>()).unwrap(),
                     "collections" => return to_vec(&running.presets::<UserCollection>()).unwrap(),
+                    "scope" => return to_vec(&Scope::from(running.config.as_ref())).unwrap(),
                     "paths" => return to_vec(&running.patch(&paths_edit)).unwrap(),
                     "patch" => {
                         let edit = SettingsEdit {
