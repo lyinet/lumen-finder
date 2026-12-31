@@ -1,7 +1,5 @@
 // Synthetic preview data, in-memory storage and a virtual dialog only.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
 import { setTimeout as wait } from 'node:timers/promises'
 import { LANG, T, setLanguage, translations } from '../app/ui/i18n.js'
 import {
@@ -116,52 +114,10 @@ assert.deepEqual(await api.recentFiles(), [newest, middle, older])
 
 // Run the actual search-page trigger, sort buttons, row handlers and
 // confirmation against the preview bridge, without booting a real window.
-let modal
+const fixture = await import('./file-list-fixture.mjs')
+const { ui } = fixture
 let deliverRecentEvents = true
-function element(html = '') {
-  const nodes = new Map(), classes = new Set()
-  const item = {
-    html, dataset: {}, handlers: {}, innerHTML: '', parentElement: null,
-    classList: { add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k) },
-    setAttribute(k, v) { this[k] = v },
-    querySelector(k) {
-      if (!nodes.has(k)) nodes.set(k, element())
-      nodes.get(k).parentElement = this
-      return nodes.get(k)
-    },
-    querySelectorAll(k) {
-      if (k !== '[data-order]') return []
-      return ['recent', 'frequent'].map(order => {
-        const btn = item.querySelector(`[data-order="${order}"]`)
-        btn.dataset.order = order
-        return btn
-      })
-    },
-    closest: () => null,
-    addEventListener(k, listener) { this.handlers[k] = listener },
-    removeEventListener(k) { delete this.handlers[k] },
-    remove() { modal = null },
-    focus() { document.activeElement = this },
-  }
-  return item
-}
-globalThis.document = {
-  body: { classList: { add() {} }, append(node) { modal = node } }, documentElement: {},
-  querySelector: () => null, getElementById: () => null,
-  createElement: () => ({ set innerHTML(html) { this.content = { firstElementChild: element(html) } } }),
-}
-const app = new URL('../app/ui/app.js', import.meta.url)
-const hooks = registerHooks({
-  load(url, context, next) {
-    if (url !== app.href) return next(url, context)
-    const source = readFileSync(app, 'utf8')
-    const end = source.indexOf('\nstartupFrame()')
-    assert.ok(end > 0)
-    return { format: 'module', shortCircuit: true, source: source.slice(0, end) + '\nexport { searchHistoryView, recentFilesDialog }' }
-  },
-})
-const ui = await import(app).finally(() => hooks.deregister())
-await api.on('app://recent-files', () => { if (deliverRecentEvents) ui.recentFilesDialog?.refresh() })
+await api.on('app://recent-files', () => { if (deliverRecentEvents) ui.fileListDialog?.recentChanged() })
 const click = button => button.onclick({ stopPropagation() {} })
 for (const locale of Object.keys(translations)) {
   setLanguage(locale)
@@ -171,6 +127,7 @@ for (const locale of Object.keys(translations)) {
   const trigger = section.querySelector('.recent-files-trigger')
   click(trigger)
   await wait(0)
+  const { modal } = fixture
   const list = modal.querySelector('.recent-files-list')
   const status = modal.querySelector('[role="status"]')
   const [recent, frequent] = modal.querySelectorAll('[data-order]')
@@ -185,9 +142,9 @@ for (const locale of Object.keys(translations)) {
   const read = api.recentFiles
   let finish
   api.recentFiles = () => new Promise(resolve => { finish = resolve })
-  const stale = ui.recentFilesDialog.refresh()
+  const stale = ui.fileListDialog.recentChanged()
   api.recentFiles = read
-  await ui.recentFilesDialog.refresh()
+  await ui.fileListDialog.recentChanged()
   finish([])
   await stale
   await action('open', 0)
@@ -221,7 +178,7 @@ for (const locale of Object.keys(translations)) {
   assert.ok(clear.hidden && list.innerHTML.includes(T.recent_files_empty))
   assert.deepEqual(await api.recentFiles(), [])
   modal.handlers.keydown({ key: 'Escape', stopPropagation() {}, preventDefault() {} })
-  assert.equal(modal, null)
+  assert.equal(fixture.modal, null)
   assert.equal(document.activeElement, trigger)
 }
 

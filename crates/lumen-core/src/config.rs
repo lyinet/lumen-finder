@@ -100,6 +100,9 @@ pub struct Config {
     /// Successful file opens only, separate from search and Finder activity.
     #[serde(default, deserialize_with = "deserialize_recent_files")]
     pub recent_files: Vec<RecentFile>,
+    /// Explicit pins, newest first. Do not check availability at load time.
+    #[serde(default, deserialize_with = "deserialize_favorites")]
+    pub favorites: Vec<String>,
 }
 
 /// A named search the user can reopen from any Lumen window.
@@ -137,6 +140,31 @@ pub struct SearchHistory {
 }
 
 pub const RECENT_FILES_LIMIT: usize = 50;
+pub const FAVORITES_LIMIT: usize = 100;
+
+/// Keep spaces and case significant, including on disconnected volumes.
+pub fn valid_file_path(path: &str) -> bool {
+    !path.contains('\0')
+        && path
+            .strip_prefix('/')
+            .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+fn deserialize_favorites<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let serde_json::Value::Array(entries) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    let mut seen = std::collections::HashSet::new();
+    Ok(entries
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|&path| valid_file_path(path) && seen.insert(path))
+        .take(FAVORITES_LIMIT)
+        .map(str::to_owned)
+        .collect())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,11 +179,7 @@ impl RecentFile {
     fn valid(&self) -> bool {
         self.open_count > 0
             && (1..=8_640_000_000_000_000).contains(&self.last_opened)
-            && !self.path.contains('\0')
-            && self
-                .path
-                .strip_prefix('/')
-                .is_some_and(|path| path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+            && valid_file_path(&self.path)
     }
 
     // Keep the latest copy of a path. Stable sorting keeps the last action
@@ -408,6 +432,7 @@ impl Config {
             user_collections: Vec::new(),
             search_history: Vec::new(),
             recent_files: Vec::new(),
+            favorites: Vec::new(),
         }
     }
 }

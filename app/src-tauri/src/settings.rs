@@ -1,7 +1,7 @@
 //! The main window starts with a full snapshot. Later replies send only
 //! the settings or preset list requested by the window.
 use lumen_core::{
-    config::{PreparedConfig, UiLanguage},
+    config::{valid_file_path, PreparedConfig, UiLanguage, FAVORITES_LIMIT},
     Config, RecentFile, SavedSearch, SearchHistory, UserCollection,
 };
 use serde::{Deserialize, Serialize, Serializer};
@@ -227,6 +227,48 @@ impl RunningConfig {
             return Err(error);
         }
         Ok(())
+    }
+
+    // Explicit membership makes a repeated request safe. Never evict a pin
+    // to make room for another one, or bump the settings revision.
+    pub(crate) fn set_favorite(
+        &mut self,
+        path: &Path,
+        file: String,
+        pinned: bool,
+    ) -> Result<bool, String> {
+        if !valid_file_path(&file) {
+            return Err("invalid_favorite".into());
+        }
+        let mut next = self.config.favorites.clone();
+        if pinned {
+            if next.contains(&file) {
+                return Ok(false);
+            }
+            if next.len() >= FAVORITES_LIMIT {
+                return Err("favorites_full".into());
+            }
+            next.insert(0, file);
+        } else {
+            next.retain(|item| item != &file);
+        }
+        self.replace_favorites(path, next)
+    }
+
+    pub(crate) fn clear_favorites(&mut self, path: &Path) -> Result<bool, String> {
+        self.replace_favorites(path, Vec::new())
+    }
+
+    fn replace_favorites(&mut self, path: &Path, next: Vec<String>) -> Result<bool, String> {
+        if self.config.favorites == next {
+            return Ok(false);
+        }
+        let previous = std::mem::replace(&mut Arc::make_mut(&mut self.config).favorites, next);
+        if let Err(error) = self.persist(path, true) {
+            Arc::make_mut(&mut self.config).favorites = previous;
+            return Err(error);
+        }
+        Ok(true)
     }
 
     /// Exchange only the requested fields while the caller holds the lock.

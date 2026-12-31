@@ -44,6 +44,7 @@ fn sample(count: usize) -> Config {
 #[test]
 fn snapshot_fields_match_the_full_config() {
     let mut guarded = sample(2);
+    guarded.favorites.push("/virtual/file".into());
     guarded.scope_needs_review = true;
     guarded.roots.clear();
     for c in [
@@ -63,6 +64,7 @@ fn snapshot_fields_match_the_full_config() {
         expected.as_object_mut().unwrap().remove("user_collections");
         expected.as_object_mut().unwrap().remove("search_history");
         expected.as_object_mut().unwrap().remove("recent_files");
+        expected.as_object_mut().unwrap().remove("favorites");
         assert_eq!(snapshot(Some(settings)), expected);
         assert_eq!(to_value(uncached_settings(&c)).unwrap(), expected);
 
@@ -75,6 +77,67 @@ fn snapshot_fields_match_the_full_config() {
         });
         assert_eq!(snapshot(Some(quick)), expected);
     }
+}
+
+#[test]
+fn favorites_persist_independently_and_roll_back_on_failure() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let first = "/virtual/first";
+    let second = "/virtual/second";
+    let mut config = sample(1);
+    RecentFile::record(&mut config.recent_files, first.into(), 100);
+    let mut running = RunningConfig::new(config);
+    let before = to_value(running.settings()).unwrap();
+    assert!(running.set_favorite(&path, first.into(), true).unwrap());
+    assert!(running.set_favorite(&path, second.into(), true).unwrap());
+    assert!(!running.set_favorite(&path, first.into(), true).unwrap());
+    let mut running = RunningConfig::new(Config::load(&path));
+    assert_eq!(running.favorites, [second, first]);
+    assert!(running.set_favorite(&path, "bad".into(), true).is_err());
+    let bad = path.join("invalid");
+    assert!(running.set_favorite(&bad, first.into(), false).is_err());
+    assert!(running.clear_favorites(&bad).is_err());
+    assert_eq!(running.favorites, [second, first]);
+    assert_eq!(Config::load(&path).favorites, running.favorites);
+    assert!(running.set_favorite(&path, first.into(), false).unwrap());
+    assert_eq!(Config::load(&path).favorites, [second]);
+    assert!(running.clear_favorites(&path).unwrap());
+    let restored = Config::load(&path);
+    assert!(restored.favorites.is_empty());
+    assert_eq!(restored.recent_files[0].path, first);
+    assert_eq!(restored.saved_searches, running.saved_searches);
+    assert_eq!(running.revision, 0);
+    assert_eq!(to_value(running.settings()).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn favorites_never_evict_a_pin_at_capacity() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(0);
+    config.favorites = (0..100).map(|i| format!("/virtual/{i}")).collect();
+    let mut running = RunningConfig::new(config);
+    assert!(!running
+        .set_favorite(&path, "/virtual/0".into(), true)
+        .unwrap());
+    assert_eq!(
+        running
+            .set_favorite(&path, "/new".into(), true)
+            .unwrap_err(),
+        "favorites_full"
+    );
+    assert_eq!(running.favorites.len(), 100);
+    assert!(running
+        .set_favorite(&path, "/virtual/1".into(), false)
+        .unwrap());
+    assert!(running.set_favorite(&path, "/new".into(), true).unwrap());
+    let restored = Config::load(&path);
+    assert_eq!(restored.favorites.len(), 100);
+    assert_eq!(restored.favorites[0], "/new");
+    assert_eq!(restored.favorites[99], "/virtual/99");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

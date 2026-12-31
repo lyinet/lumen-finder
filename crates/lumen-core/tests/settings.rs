@@ -29,6 +29,49 @@ fn settings(count: usize) -> Config {
 }
 
 #[test]
+fn favorites_preserve_exact_paths_and_skip_malformed_entries() {
+    use serde_json::json;
+    let legacy: Config = serde_json::from_value(json!({"theme": "dark"})).unwrap();
+    assert!(legacy.favorites.is_empty());
+    let invalid: Config = serde_json::from_value(json!({
+        "theme": "light", "favorites": {"path": "/virtual/one"}
+    }))
+    .unwrap();
+    assert_eq!(invalid.theme, "light");
+    assert!(invalid.favorites.is_empty());
+
+    let mut raw = json!({
+        "roots": ["/virtual"], "theme": "dark", "language": "zh-TW",
+        "recent_files": [{"path": "/virtual/r", "openCount": 2, "lastOpened": 3}],
+        "favorites": [
+            "/virtual/A", null, 0, {}, false, ["/bad"], "/", "relative", "/virtual/A",
+            "/virtual/.", "/virtual/../x", "/x//y", "/x/", "/x\0y", "/virtual/a",
+            "/Volumes/Offline/報告 ", "/virtual/other/A"
+        ]
+    });
+    let cfg: Config = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(cfg.theme, "dark");
+    assert_eq!(cfg.language, UiLanguage::Traditional);
+    assert_eq!(cfg.recent_files[0].open_count, 2);
+    assert_eq!(
+        cfg.favorites,
+        [
+            "/virtual/A",
+            "/virtual/a",
+            "/Volumes/Offline/報告 ",
+            "/virtual/other/A"
+        ]
+    );
+    raw["favorites"]
+        .as_array_mut()
+        .unwrap()
+        .extend((0..110).map(|i| json!(format!("/virtual/{i}"))));
+    let full: Config = serde_json::from_value(raw).unwrap();
+    assert_eq!(full.favorites.len(), 100);
+    assert_eq!(full.favorites.last().unwrap(), "/virtual/95");
+}
+
+#[test]
 fn recent_files_clean_individual_entries_and_keep_the_latest_fifty() {
     use serde_json::json;
     let legacy: Config = serde_json::from_value(json!({"roots": []})).unwrap();

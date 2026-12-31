@@ -7,6 +7,7 @@ import { presetInput } from './presets.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
+import { normalizeFavorites, setFavorite } from './favorites.js'
 import { normalizeRecentFiles, recordRecentFile, removeRecentFile } from './recent-files.js'
 import { normalizeSearchHistory, rememberSearchHistory, removeSearchHistory } from './search-history.js'
 
@@ -66,6 +67,9 @@ function realBridge() {
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
+    favorites: () => invoke('favorites'),
+    setFavorite: (path, pinned) => invoke('set_favorite', { path, pinned }),
+    clearFavorites: () => invoke('clear_favorites'),
     recentFiles: () => invoke('recent_files'),
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
     clearRecentFiles: () => invoke('clear_recent_files'),
@@ -251,6 +255,23 @@ function mockBridge() {
   }
   const presetKey = kind => storageKey(kind)
   const historyKey = presetKey('search_history')
+  const favoritesKey = storageKey('favorites')
+  function readFavorites() {
+    const raw = localStorage.getItem(favoritesKey)
+    return raw == null ? [] : normalizeFavorites(JSON.parse(raw))
+  }
+  function bootFavorites() {
+    // Unavailable preview storage must not block startup. Edits always
+    // read again and fail before writing if the original is unreadable.
+    try { return readFavorites() } catch { return [] }
+  }
+  function editFavorites(edit) {
+    const paths = readFavorites()
+    const next = edit(paths)
+    if (next === paths) return
+    localStorage.setItem(favoritesKey, JSON.stringify(next))
+    emit('app://favorites')
+  }
   const recentFilesKey = storageKey('recent_files')
   function readRecentFiles() {
     try {
@@ -334,6 +355,7 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === favoritesKey) emit('app://favorites')
     if (e.key === recentFilesKey) emit('app://recent-files')
     if (e.key === activityKey) emit('app://activity', readActivity().length ? 'changed' : 'cleared')
     if (e.key === presetKey('saved_searches')) { savedSearches = readPresets('saved_searches'); emit('app://presets', { kind: 'saved_searches' }) }
@@ -384,7 +406,7 @@ function mockBridge() {
     if (view === 'settings' || knownScope !== undefined) return config
     return {
       ...config, saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections),
-      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(),
+      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(), favorites: bootFavorites(),
     }
   }
 
@@ -657,6 +679,9 @@ function mockBridge() {
     savedSearches: async () => structuredClone(savedSearches),
     saveSavedSearch: async value => writePresets('saved_searches', upsertPreset(savedSearches, presetInput(value, 'search'))),
     deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
+    favorites: async () => readFavorites(),
+    setFavorite: async (path, pinned) => editFavorites(paths => setFavorite(paths, path, pinned)),
+    clearFavorites: async () => editFavorites(paths => paths.length ? [] : paths),
     recentFiles: async () => readRecentFiles(),
     deleteRecentFile: async path => writeRecentFiles(removeRecentFile(readRecentFiles(), path)),
     clearRecentFiles: async () => { readRecentFiles(); return writeRecentFiles([]) },

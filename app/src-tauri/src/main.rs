@@ -1511,6 +1511,37 @@ fn existing(state: &AppState, path: &str) -> Res<()> {
 }
 
 #[tauri::command(async)]
+fn favorites(state: State<AppState>) -> Res<Vec<String>> {
+    Ok(state.config.lock().unwrap().favorites.clone())
+}
+
+#[tauri::command(async)]
+fn set_favorite(app: AppHandle, state: State<AppState>, path: String, pinned: bool) -> Res<()> {
+    let changed = state
+        .config
+        .lock()
+        .unwrap()
+        .set_favorite(&state.config_path, path, pinned)?;
+    if changed {
+        let _ = app.emit("app://favorites", ());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn clear_favorites(app: AppHandle, state: State<AppState>) -> Res<()> {
+    let changed = state
+        .config
+        .lock()
+        .unwrap()
+        .clear_favorites(&state.config_path)?;
+    if changed {
+        let _ = app.emit("app://favorites", ());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 fn recent_files(state: State<AppState>) -> Res<Vec<RecentFile>> {
     Ok(state.config.lock().unwrap().recent_files.clone())
 }
@@ -1906,6 +1937,9 @@ fn main() {
             quick_hide,
             show_in_main,
             take_link,
+            favorites,
+            set_favorite,
+            clear_favorites,
             recent_files,
             delete_recent_file,
             clear_recent_files,

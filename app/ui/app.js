@@ -12,6 +12,7 @@ import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownManifest, selectedHits, selectionKey, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
+import { FAVORITES_LIMIT, normalizeFavorites } from './favorites.js'
 import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
 import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
@@ -86,6 +87,7 @@ const state = {
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
   savedSearches: [], userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
+  favorites: new Set(),
   resultLayout: 'list', collapsedResultGroups: new Set(),
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
@@ -144,9 +146,9 @@ const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: vi
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
 let closeResultDuplicates = null
-let recentFilesDialog = null
+let fileListDialog = null
 function render() {
-  recentFilesDialog?.close(false)
+  fileListDialog?.close(false)
   closeResultDuplicates?.(false)
   searchSelection = null
   refreshActivity = null
@@ -164,6 +166,49 @@ const volName = p => (p.match(/^\/Volumes\/([^/]+)/) || [])[1]
 function listHTML(items) {
   const format = { age: ageFormatter() }
   return items.map((f, i) => rowHTML(f, i, format)).join('')
+}
+
+function favoriteLabel(path) {
+  return state.favorites.has(path) ? T.favorite_remove : T.favorite_add
+}
+
+function favoriteButton(path, inResults = false) {
+  const label = favoriteLabel(path)
+  // Results keep one tab stop. Shift+F10 offers the same action on the row.
+  return `<button type="button" class="file-star" data-a="favorite"${inResults ? ' tabindex="-1"' : ''}
+    title="${esc(label)}" aria-label="${esc(label + ' · ' + path)}" aria-pressed="${state.favorites.has(path)}"></button>`
+}
+
+let favoritesRequest = 0, favoritesApplied = 0
+async function refreshFavorites() {
+  const id = ++favoritesRequest
+  let paths
+  try { paths = await api.favorites() }
+  catch (error) {
+    if (id !== favoritesRequest) return
+    throw error
+  }
+  if (id < favoritesApplied) return
+  favoritesApplied = id
+  state.favorites = new Set(normalizeFavorites(paths))
+  for (const button of $('#rows')?.querySelectorAll('.file-star') ?? []) {
+    const path = button.closest('.row').dataset.path
+    button.title = favoriteLabel(path)
+    button.setAttribute('aria-label', button.title + ' · ' + path)
+    button.setAttribute('aria-pressed', String(state.favorites.has(path)))
+  }
+  fileListDialog?.favoritesChanged()
+}
+
+async function changeFavorite(path, pinned, notify = toast) {
+  try {
+    await api.setFavorite(path, pinned)
+    // A local write must work even if the window misses the change event.
+    await refreshFavorites()
+    notify(pinned ? T.favorite_added : T.favorite_removed)
+  } catch (error) {
+    notify(String(error).includes('favorites_full') ? T.favorites_full(FAVORITES_LIMIT) : T.favorites_error)
+  }
 }
 
 function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
@@ -185,7 +230,7 @@ function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
     ${searchRow ? `<span class="row-check" aria-hidden="true" title="${esc(T.select_result(f.name))}"></span>` : ''}
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${mark(f.name)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
-    <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${activity ? esc(activity) : age(f.mtime)}</div>${extra}</div>`
+    <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${activity ? esc(activity) : age(f.mtime)}</div>${searchRow ? favoriteButton(f.path, true) : ''}${extra}</div>`
 }
 
 function semanticExplanation(file) {
@@ -208,12 +253,13 @@ function bindRows(container, getList) {
   container.addEventListener(singleClick ? 'click' : 'dblclick', e => {
     if (singleClick && e.detail > 1) return
     if (container.classList.contains('results') &&
-        (e.target.closest('.row-check') || e.metaKey || e.ctrlKey || e.shiftKey)) return
+        (e.target.closest('.row-check') || e.target.closest('.file-star') || e.metaKey || e.ctrlKey || e.shiftKey)) return
     const r = e.target.closest('.row')
     if (r) act('open', r.dataset.path, r.classList.contains('offline'))
   })
   container.addEventListener('focusin', e => {
-    if (e.target === searchSelection?.row) return
+    // Focusing a star must not move the active result or record a search hit.
+    if (e.target === searchSelection?.row || e.target.closest('.file-star')) return
     const r = e.target.closest('.row'); if (!r || !container.contains(r)) return
     if (!container.classList.contains('results')) return
     const index = Number(r.dataset.i)
@@ -221,6 +267,11 @@ function bindRows(container, getList) {
   })
   container.addEventListener('click', e => {
     const r = e.target.closest('.row'); if (!r || !container.classList.contains('results')) return
+    const star = e.target.closest('.file-star')
+    if (star) {
+      if (e.detail > 1) return
+      return changeFavorite(r.dataset.path, star.getAttribute('aria-pressed') !== 'true')
+    }
     const index = Number(r.dataset.i)
     const path = state.hits[index]?.path
     if (e.target.closest('.row-check') || e.metaKey || e.ctrlKey || e.shiftKey) {
@@ -465,9 +516,12 @@ function searchHistoryView() {
   const wrap = h(`<section class="search-history" aria-label="${esc(T.search_history_title)}"><div class="section-title history-title"><span>${T.search_history_title}</span>
     <button class="btn small search-history-clear" type="button">${T.search_history_clear}</button>
     <button class="btn small recent-files-trigger" type="button" aria-haspopup="dialog">${T.recent_files_title}</button>
+    <button class="btn small favorites-trigger" type="button" aria-haspopup="dialog">${T.favorites_title}</button>
     </div><div class="search-history-list"></div></section>`)
   const opener = $('.recent-files-trigger', wrap)
-  opener.onclick = () => showRecentFiles(opener)
+  opener.onclick = () => showFileList(opener)
+  const favorites = $('.favorites-trigger', wrap)
+  favorites.onclick = () => showFileList(favorites, true)
   const list = $('.search-history-list', wrap)
   renderSearchHistory(list)
   list.onclick = async e => {
@@ -496,20 +550,22 @@ function searchHistoryView() {
 }
 // Keep file opens separate from the broader activity view (which also
 // includes search hits and Finder reveals). Read on demand across windows.
-function showRecentFiles(opener) {
-  if (recentFilesDialog) return
+function showFileList(opener, favorites = false) {
+  if (fileListDialog) return
+  const errorMessage = favorites ? T.favorites_error : T.recent_files_error
+  const removeLabel = favorites ? T.favorite_remove : T.recent_files_remove
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="recent-files-title" aria-describedby="recent-files-hint">
     <div class="modal-card recent-files-card">
-      <div class="recent-files-head"><h3 id="recent-files-title">${T.recent_files_title}</h3>
+      <div class="recent-files-head"><h3 id="recent-files-title">${favorites ? T.favorites_title : T.recent_files_title}</h3>
         <button class="btn small" id="recent-files-close">${T.share_close}</button></div>
-      <p id="recent-files-hint">${T.recent_files_hint(RECENT_FILES_LIMIT)}</p>
-      <div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
+      <p id="recent-files-hint">${favorites ? T.favorites_hint(FAVORITES_LIMIT) : T.recent_files_hint(RECENT_FILES_LIMIT)}</p>
+      ${favorites ? '' : `<div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
         <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
         <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
-      </div>
+      </div>`}
       <div class="recent-files-list"></div>
       <div class="recent-files-footer"><span role="status"></span>
-        <button class="btn small danger" id="recent-files-clear" hidden>${T.recent_files_clear}</button></div>
+        <button class="btn small danger" id="recent-files-clear" hidden>${favorites ? T.favorites_clear : T.recent_files_clear}</button></div>
     </div></div>`)
   document.body.append(modal)
   const list = $('.recent-files-list', modal), status = $('[role="status"]', modal)
@@ -520,10 +576,11 @@ function showRecentFiles(opener) {
     request++
     release()
     modal.remove()
-    recentFilesDialog = null
+    fileListDialog = null
     if (restore) opener.focus()
   }
-  const release = trapFocus(modal, close, '[data-order="recent"]')
+  const initial = favorites ? '#recent-files-close' : '[data-order="recent"]'
+  const release = trapFocus(modal, close, initial)
   $('#recent-files-close', modal).onclick = () => close()
 
   function draw() {
@@ -531,34 +588,36 @@ function showRecentFiles(opener) {
     const row = active?.closest('.recent-file')
     const index = Number(row?.dataset.i)
     const path = files[index]?.path
-    files = sortRecentFiles(source, order)
+    files = favorites ? Array.from(state.favorites, path => ({ path })) : sortRecentFiles(source, order)
     clear.hidden = !files.length
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
       const name = path.split('/').pop()
-      const detail = T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
+      const detail = favorites ? '' : T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
       return `<div class="recent-file" data-i="${i}">
-        <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + ' · ' + detail)}">
-          <b>${esc(name)}</b><code>${esc(path)}</code><small>${esc(detail)}</small></button>
-        <button class="saved-act danger" data-a="remove" aria-label="${esc(T.recent_files_remove + ' · ' + path)}">${T.recent_files_remove}</button>
+        <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + (detail ? ' · ' + detail : ''))}">
+          <b>${esc(name)}</b><code>${esc(path)}</code>${detail ? `<small>${esc(detail)}</small>` : ''}</button>
+        ${favorites ? '' : favoriteButton(path)}
+        <button class="saved-act danger" data-a="remove" aria-label="${esc(removeLabel + ' · ' + path)}">${removeLabel}</button>
       </div>`
-    }).join('') || `<div class="saved-empty">${T.recent_files_empty}</div>`
+    }).join('') || `<div class="saved-empty">${favorites ? T.favorites_empty : T.recent_files_empty}</div>`
     if (row) {
       const same = files.findIndex(file => file.path === path)
       const next = same < 0 ? Math.min(index, files.length - 1) : same
       const target = $(`[data-i="${next}"] [data-a="${active.dataset.a}"]`, list)
       if (target) target.focus()
-      else orders[0].focus()
-    } else if (active === clear && clear.hidden) orders[0].focus()
+      else $(initial, modal).focus()
+    } else if (active === clear && clear.hidden) $(initial, modal).focus()
   }
   async function refresh() {
     const id = ++request
     try {
+      if (favorites) { await refreshFavorites(); return }
       const values = await api.recentFiles()
       if (id !== request) return
       source = values
       draw()
-    } catch { if (id === request) status.textContent = T.recent_files_error }
+    } catch { if (id === request) status.textContent = errorMessage }
   }
   for (const button of orders) button.onclick = () => {
     order = button.dataset.order
@@ -568,7 +627,7 @@ function showRecentFiles(opener) {
   list.onclick = async e => {
     const button = e.target.closest('[data-a]')
     const file = files[button?.closest('.recent-file')?.dataset.i]
-    if (!file || busy) return
+    if (!file || busy || e.detail > 1) return
     busy = true
     status.textContent = ''
     const opening = button.dataset.a === 'open'
@@ -576,7 +635,10 @@ function showRecentFiles(opener) {
       if (opening) {
         historyResults.cancel()
         if (await api.open(file.path) === false) status.textContent = T.recent_files_unsaved
-        else await refresh()
+        else if (!favorites) await refresh()
+      } else if (favorites || button.dataset.a === 'favorite') {
+        const pinned = !favorites && !state.favorites.has(file.path)
+        await changeFavorite(file.path, pinned, message => { status.textContent = message })
       } else {
         await api.deleteRecentFile(file.path)
         status.textContent = T.recent_files_removed
@@ -584,7 +646,7 @@ function showRecentFiles(opener) {
       }
     } catch (error) {
       const reason = String(error)
-      status.textContent = !opening ? T.recent_files_error
+      status.textContent = !opening ? errorMessage
         : reason.includes('moved') ? T.recent_files_missing(file.path.split('/').pop())
         : reason.includes('offline') ? T.offline_action : T.action_error
     } finally { busy = false }
@@ -593,14 +655,15 @@ function showRecentFiles(opener) {
     if (busy || !files.length) return
     busy = true
     try {
-      await api.clearRecentFiles()
-      status.textContent = T.recent_files_cleared
+      if (favorites) await api.clearFavorites()
+      else await api.clearRecentFiles()
+      status.textContent = favorites ? T.favorites_cleared : T.recent_files_cleared
       await refresh()
-      orders[0].focus()
-    } catch { status.textContent = T.recent_files_error }
+      $(initial, modal).focus()
+    } catch { status.textContent = errorMessage }
     finally { busy = false }
   }, '')
-  recentFilesDialog = { close, refresh }
+  fileListDialog = { close, favoritesChanged: draw, recentChanged: () => { if (!favorites) return refresh() } }
   refresh()
 }
 
@@ -2057,6 +2120,7 @@ function isOffline(path) {
   return state.hits.find(f => f.path === path)?.offline
 }
 async function act(what, path, offline = false) {
+  if (what === 'pin' || what === 'unpin') return changeFavorite(path, what === 'pin')
   const unavailable = offline || isOffline(path)
   if (unavailable && ['open', 'reveal', 'ql'].includes(what)) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
   try {
@@ -2080,7 +2144,8 @@ function menu(x, y, path, offline = false) {
   const m = h(`<div class="menu" id="menu" role="menu" aria-label="${esc(T.aria_menu)}">
     <button data-a="open">${T.menu_open}<kbd>↵</kbd></button><button data-a="reveal">${T.menu_reveal}<kbd>⌘↵</kbd></button>
     <button data-a="ql">${T.menu_ql}<kbd>${T.key_space}</kbd></button><button data-a="copy">${T.menu_copy}<kbd>⌘C</kbd></button>
-    <button data-a="copyname">${T.menu_copy_name}</button></div>`)
+    <button data-a="copyname">${T.menu_copy_name}</button>
+    <button data-a="${state.favorites.has(path) ? 'unpin' : 'pin'}">${favoriteLabel(path)}</button></div>`)
   document.body.append(m)
   const r = m.getBoundingClientRect()
   m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px'
@@ -2243,6 +2308,24 @@ function setSnapshotConfig({ settingsRevision, ...patch }) {
   if (versioned) snap.settingsRevision = settingsRevision
 }
 
+// Dedicated lists arrive at startup. Even a late full snapshot must not
+// add them to the preferences retained by the main window.
+const dedicatedLists = ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites']
+function detachConfigLists(snapshot) {
+  const source = snapshot.config
+  if (dedicatedLists.some(key => key in source)) {
+    snapshot.config = { ...source }
+    for (const key of dedicatedLists) delete snapshot.config[key]
+  }
+  return source
+}
+
+function initializeFileLists() {
+  const { search_history, favorites } = detachConfigLists(state.snapshot)
+  state.searchHistory = normalizeSearchHistory(search_history)
+  if (!favoritesApplied) state.favorites = new Set(normalizeFavorites(favorites))
+}
+
 let snapshotRequest = 0, snapshotApplied = 0, holdRevision = 0
 async function refreshSnapshot() {
   const request = ++snapshotRequest, hold = holdRevision
@@ -2273,10 +2356,7 @@ async function refreshSnapshot() {
     settingsView = Number.isSafeInteger(s.settingsRevision) && s.settingsRevision >= 0 ? { since: s.settingsRevision } : undefined
   }
   snapshotApplied = request
-  if (state.ready && s.config && ['saved_searches', 'user_collections', 'search_history', 'recent_files'].some(key => key in s.config)) {
-    const { saved_searches, user_collections, search_history, recent_files, ...config } = s.config
-    s.config = config
-  }
+  if (state.ready && s.config) detachConfigLists(s)
   state.snapshot = s; state.home = s.home
   if (hold === holdRevision) state.hold = s.hold || null
   receiveTasks(s.tasks)
@@ -2618,7 +2698,8 @@ async function boot() {
     if (state.view === 'search' || state.view === 'collections') render()
   })
   await api.on('app://presets', event => presets.refresh(event).catch(() => toast(T.action_error)))
-  await api.on('app://recent-files', () => recentFilesDialog?.refresh())
+  await api.on('app://recent-files', () => fileListDialog?.recentChanged())
+  await api.on('app://favorites', () => refreshFavorites().catch(() => toast(T.favorites_error)))
   await api.on('app://search-history', event => {
     if (event?.local) return
     api.searchHistory().then(values => {
@@ -2658,10 +2739,7 @@ async function boot() {
   await api.on('update-available', updateBanner)
   if (!isApp && location.hash.includes('update')) setTimeout(() => checkForUpdate(false), 600)
   const snap = await presets.initialize(refreshSnapshot())
-  // Keep the boot settings free of lists managed by dedicated commands.
-  const { saved_searches, user_collections, search_history, recent_files, ...config } = state.snapshot.config
-  state.searchHistory = normalizeSearchHistory(search_history)
-  state.snapshot.config = config
+  initializeFileLists()
   applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   state.ready = true

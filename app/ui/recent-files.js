@@ -2,9 +2,13 @@
 export const RECENT_FILES_LIMIT = 50
 const MAX_COUNT = 0xffffffff
 
-function valid({ path, openCount, lastOpened }) {
+export function validFilePath(path) {
   return typeof path === 'string' && path.startsWith('/') && !path.includes('\0')
     && path.slice(1).split('/').every(part => part && part !== '.' && part !== '..')
+}
+
+function valid({ path, openCount, lastOpened }) {
+  return validFilePath(path)
     && Number.isInteger(openCount) && openCount > 0 && openCount <= MAX_COUNT
     && Number.isInteger(lastOpened) && lastOpened > 0 && lastOpened <= 8_640_000_000_000_000
 }

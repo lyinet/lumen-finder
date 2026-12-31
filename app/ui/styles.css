@@ -166,6 +166,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .search-history { flex: none; margin: 10px 0 2px; }
 .section-title.history-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
 .recent-files-trigger { margin-left: auto; }
+.favorites-trigger::before { content: "★"; color: var(--accent); }
 .history-title .btn { height: 25px; padding: 0 9px; font-size: 11px; }
 .history-title .btn:disabled { opacity: .45; cursor: default; transform: none; }
 .search-history-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 144px; overflow-y: auto; }
@@ -220,7 +221,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .sel { position: absolute; left: 10px; right: 10px; top: 0; height: var(--row-height); border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line-2); transition: transform .32s var(--spring), opacity .2s; pointer-events: none; z-index: 0; box-shadow: 0 10px 30px -18px rgba(0,0,0,.6); }
 .sel::before { content: ""; position: absolute; left: -1px; top: 14px; bottom: 14px; width: 3px; border-radius: 3px; background: var(--accent-grad); }
 .row { position: relative; z-index: 1; display: grid; grid-template-columns: 36px 1fr auto auto; align-items: center; gap: 14px; height: var(--row-height, 56px); padding: 0 14px 0 12px; border-radius: 12px; animation: rowIn .45s var(--ease) both; }
-.results .row { grid-template-columns: 22px 36px minmax(0, 1fr) auto auto; }
+.results .row { grid-template-columns: 22px 36px minmax(0, 1fr) auto auto 28px; }
+.file-star { display: grid; place-items: center; flex: none; width: 28px; height: 28px; color: var(--text-2); border-radius: 7px; font-size: 19px; line-height: 1; }
+.file-star::before { content: "☆"; }
+.file-star[aria-pressed="true"]::before { content: "★"; color: var(--accent); }
+.file-star:hover, .file-star:focus-visible { background: var(--panel-2); color: var(--accent); }
+.recent-file .file-star { margin: 0 8px; }
 .row-check::before { content: ""; position: absolute; inset: -6px; }
 .row-check { width: 15px; height: 15px; border: 1px solid var(--line-2); border-radius: 4px; justify-self: center; position: relative; cursor: pointer; background: transparent; }
 .row[aria-selected="true"] .row-check { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
