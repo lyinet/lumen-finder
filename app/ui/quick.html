@@ -12,11 +12,13 @@
     <div class="qp-bar" data-tauri-drag-region>
       <span class="qp-mark" aria-hidden="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/><path class="spark" d="M10.5 7.2l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z"/></svg></span>
       <input id="qq" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="ql" aria-expanded="true" aria-label="Quick search files" />
+      <span class="qp-took" id="qstatus" role="status"></span>
       <span class="qp-took" id="qtook"></span>
     </div>
     <div class="qp-list" id="ql"></div>
     <div class="qp-preview-error" id="qerror" role="alert" hidden></div>
-    <div class="qp-foot" id="qfoot"></div>
+    <div class="qp-foot" id="qfoot" hidden></div>
+    <div class="qp-actions" id="qactions" role="menu" aria-orientation="horizontal" hidden></div>
   </div>
   <script type="module" src="quick.js"></script>
 </body>

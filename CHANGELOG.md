@@ -6,6 +6,11 @@ All notable changes to Lumen are documented here. This project follows the struc
 
 ### Added · 新增
 
+- **Quick Search actions / 快速搜索操作 / 快速搜尋操作**
+  **EN** Press ⌘K in Quick Search, click Actions or right-click a result. Use the arrow keys and Return or Space to open (↵), show in Finder (⌘↵), copy the path (⌘C) or use Quick Look (⌘Y). Esc closes the menu without clearing your search. Selected search text takes priority for ⌘C. You can still copy a path from a disconnected drive.
+  **简** 在快速搜索中按 ⌘K、点按“操作”或右键点按结果。用方向键选择，按回车或空格执行打开（↵）、在访达中显示（⌘↵）、复制路径（⌘C）或快速查看（⌘Y）。Esc 只关闭菜单，保留搜索内容。⌘C 优先复制选中的搜索文字。外置磁盘未连接时仍可复制路径。
+  **繁** 在快速搜尋中按 ⌘K、點按「操作」或右鍵點按結果。用方向鍵選擇，按 Return 或空白鍵來開啟（↵）、在 Finder 中顯示（⌘↵）、複製路徑（⌘C）或快速檢視（⌘Y）。Esc 只關閉選單，保留搜尋內容。⌘C 優先複製選取的搜尋文字。外接磁碟未連線時仍可複製路徑。
+
 - **English-first documentation**
   **EN** The repository README is now English-first, with a synchronized Simplified Chinese version at `README.zh-CN.md`, a search syntax reference, keyboard shortcuts, installation steps, FAQ and release-status notes.
   **简** 仓库 README 现在以英文为主，并提供同步的 `README.zh-CN.md`、搜索语法、快捷键、安装步骤、常见问题和发布状态说明。

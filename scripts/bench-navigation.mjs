@@ -48,6 +48,7 @@ class Element {
   removeAttribute(key) { this.attrs.delete(key) }
   getAttribute(key) { return this.attrs.get(key) ?? null }
   querySelectorAll() { return document.rows }
+  get offsetHeight() { return 400 }
   getBoundingClientRect() { return { height: 400 } }
   scrollIntoView() {}
   set innerHTML(value) { this.html = value; this.replacements++ }
@@ -93,7 +94,7 @@ async function loadUI(dir, quick) {
 
 async function fixture(dir, quick) {
   const ids = new Map()
-  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qfoot', 'qall', 'qerror', 'quick-empty-action']) {
+  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qfoot', 'qall', 'qerror', 'qactions', 'qaction-toggle', 'qstatus', 'quick-empty-action']) {
     ids.set(id, new Element(id))
   }
   const input = ids.get(quick ? 'qq' : 'q'), list = ids.get(quick ? 'ql' : 'rows')

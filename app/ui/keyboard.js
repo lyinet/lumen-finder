@@ -58,10 +58,7 @@ export function searchKeyAction(event, input, hasSelection, quick = false, selec
     return hasQuery(input, quick) ? null : 'preview'
   }
   if (key === 'Escape') return hasQuery(input, quick) ? 'clear-query' : 'close'
-  // Leave ordinary editing keys and Tab to the focused control.
-  const metaKey = event.metaKey
-  if (!metaKey && key !== 'Enter') return null
-  const action = shortcutAction(key, metaKey, hasSelection, quick)
+  const action = shortcutAction(key, event, hasSelection, quick)
   return action === 'show-all' && !hasQuery(input, quick) ? null : action
 }
 
@@ -74,14 +71,17 @@ export function keyboardAction(event, options = {}) {
     const editing = options.targetIsSearch && options.hasQuery && !options.cursorAtStart
     return options.hasSelection && (event.shiftKey || !editing) ? 'preview' : null
   }
-  const action = movementAction(key, event) || shortcutAction(key, event.metaKey, options.hasSelection, options.quick)
+  const action = movementAction(key, event) || shortcutAction(key, event, options.hasSelection, options.quick)
   return action === 'show-all' && !options.hasQuery ? null : action
 }
 
-function shortcutAction(key, metaKey, hasSelection, quick) {
+function shortcutAction(key, event, hasSelection, quick) {
+  if (quick && hasSelection && (key === 'ContextMenu' || (key === 'F10' && event.shiftKey))) return 'actions'
+  const metaKey = event.metaKey
   if (key === 'Enter') return hasSelection ? (metaKey ? 'reveal' : 'open') : null
   if (!metaKey) return null
   const letter = key.toLowerCase()
+  if (quick && letter === 'k' && hasSelection) return 'actions'
   if (quick && letter === 'o') return 'show-all'
   if (letter === 'c' && hasSelection) return 'copy'
   if (quick && letter === 'y' && hasSelection) return 'preview'

@@ -16,9 +16,11 @@ body.quick-body:not(.browser) .qp { width: 100%; border-radius: 16px; box-shadow
 .qp-mark { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--accent-grad); color: #fff; flex: none; }
 .qp-mark svg { font-size: 18px; }
 .qp-mark .spark { fill: #fff; stroke: none; }
-#qq { flex: 1; font-size: 22px; font-weight: 400; letter-spacing: -.01em; }
+#qq { flex: 1; min-width: 0; font-size: 22px; font-weight: 400; letter-spacing: -.01em; }
 #qq::placeholder { color: var(--text-3); }
 .qp-took { color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+#qstatus { max-width: 55%; color: var(--text-2); }
+#qstatus:empty, #qstatus:not(:empty) + #qtook { display: none; }
 
 .qp-list:not(:empty) { border-top: 1px solid var(--line); padding: 6px; }
 .qp-label { padding: 6px 12px 4px; font-size: 11px; color: var(--text-3); font-weight: 600; letter-spacing: .02em; }
@@ -52,6 +54,10 @@ body.quick-body:not(.browser) .qp { width: 100%; border-radius: 16px; box-shadow
 
 .qp-foot { display: flex; align-items: center; gap: 16px; height: 36px; padding: 0 18px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-3); }
 .qp-foot[hidden] { display: none; }
-.qp-foot kbd { font-family: var(--font); font-size: 10px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-2); margin-right: 5px; color: var(--text-2); }
-.qp-foot button { margin-left: auto; color: var(--text-2); font-size: 11px; }
-.qp-foot button:hover { color: var(--text); }
+.qp-foot kbd, .qp-actions kbd { font-family: var(--font); font-size: 10px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-2); margin-right: 5px; color: var(--text-2); }
+.qp-foot button { padding: 5px 7px; border-radius: 6px; color: var(--text-2); font-size: 11px; }
+.qp-foot button:first-of-type { margin-left: auto; }
+.qp-foot button:hover, .qp-foot button[aria-expanded="true"] { color: var(--text); background: var(--panel-2); }
+.qp-actions:not([hidden]) { display: flex; gap: 6px; padding: 6px; border-top: 1px solid var(--line); background: var(--panel); }
+.qp-actions button { flex: 1; padding: 7px 4px; border-radius: 7px; font-size: 12px; white-space: nowrap; }
+.qp-actions button:hover, .qp-actions button:focus { background: color-mix(in srgb, var(--accent) 22%, transparent); }

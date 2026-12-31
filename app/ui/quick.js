@@ -1,29 +1,34 @@
 // The quick panel: a Spotlight-style search box the shortcut pops up in the
-// middle of the screen. Return opens, ⌘Return reveals, and ⌘O shows every
-// result in the main window. Esc (or clicking away) hides it.
+// middle of the screen. ⌘K lists the actions for the current result.
 import { keywordRequest } from './search.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
-import { searchKeyAction } from './keyboard.js'
+import { keyboardAction, searchKeyAction } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
 const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
+const menu = $('#qactions'), status = $('#qstatus')
 const ROWS = 8
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
-let selection = null
+let selection = null, menuOrigin = null, pending = false, actionId = 0
+let menuActivationKey = null
 function clearPreviewError(resize = false) {
   previewError = null
   if (qerror.hidden) return
+  if (qerror.contains(document.activeElement)) q.focus()
   qerror.hidden = true; qerror.innerHTML = ''
   if (resize) fit()
 }
 function showPreviewError() {
+  const refocus = qerror.contains(document.activeElement)
   qerror.innerHTML = `<b>${T.preview_error_title}</b><span>${T.preview_error_sub}</span><button id="quick-preview-retry">${T.preview_retry}</button>`
   qerror.hidden = false
-  $('#quick-preview-retry').addEventListener('click', () => openSel(false, true))
+  const retry = $('#quick-preview-retry')
+  retry.addEventListener('click', () => act('preview'))
+  if (refocus) retry.focus({ preventScroll: true })
 }
 
 // Set the default English affordance before native listeners and snapshot
@@ -62,7 +67,18 @@ function row(f, mark, i, age) {
     <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${age(f.mtime)}` : `${bytes(f.size)} · ${age(f.mtime)}`}</div></div>`
 }
 
+// A command can restore focus to a row or the Actions button just before
+// a refresh replaces it. Keep keyboard focus in the panel in either case.
+function prepareResultsRedraw() {
+  const active = document.activeElement
+  if (menuOrigin || list.contains(active) || foot.contains(active)) {
+    closeActions(false, false)
+    q.focus()
+  }
+}
+
 function draw() {
+  prepareResultsRedraw()
   if (previewError && previewError.path !== hits[sel]?.path) clearPreviewError()
   const query = q.value, hasQuery = !!query.trim()
   if (!hits.length) {
@@ -89,22 +105,42 @@ function draw() {
   const allLabel = hits.length && hasQuery ? T.quick_all(total.toLocaleString(LANG)) : ''
   foot.innerHTML = hits.length
     ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
-      (hasQuery ? `<button id="qall" aria-label="${esc(allLabel)}"><kbd>⌘O</kbd>${allLabel}</button>` : '')
+      (hasQuery ? `<button id="qall" aria-label="${esc(allLabel)}"><kbd>⌘O</kbd>${allLabel}</button>` : '') +
+      `<button id="qaction-toggle" aria-haspopup="menu" aria-controls="qactions" aria-expanded="false" aria-keyshortcuts="Meta+k"><kbd aria-hidden="true">⌘K</kbd>${T.quick_actions}</button>`
     : ''
   $('#qall')?.addEventListener('click', showAll)
+  const toggle = $('#qaction-toggle')
+  toggle?.addEventListener('click', () => menuOrigin ? closeActions() : openActions(toggle))
+  toggle?.addEventListener('keydown', e => {
+    if (e.isComposing || e.defaultPrevented) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.metaKey && e.key.toLowerCase() === 'k')) {
+      e.preventDefault()
+      if (!e.repeat) openActions(toggle, e.key === 'ArrowUp')
+    }
+  })
   foot.hidden = !hits.length
   fit()
 }
 
 /** Grow or shrink the native window to the content, so the glass never shows empty space. */
 function fit() {
-  const h = Math.ceil($('#qp').getBoundingClientRect().height)
-  api.quickResize(h).catch(() => { $('#qtook').textContent = T.action_error })
+  // Measure layout before the entrance animation scales the panel.
+  api.quickResize($('#qp').offsetHeight).catch(actionFailed)
+}
+
+// Keep the old rows visible during debounce/IPC, but never act on them.
+function invalidateResults() {
+  clearTimeout(timer)
+  pending = true
+  seq++
+  if (menuOrigin) { closeActions(false); q.focus() }
+  status.textContent = ''
+  clearPreviewError(true)
 }
 
 async function run() {
-  const my = ++seq, query = q.value.trim()
-  clearPreviewError()
+  invalidateResults()
+  const my = seq, query = q.value.trim()
   try {
     if (!query) {
       const r = await api.recent(6)
@@ -117,7 +153,9 @@ async function run() {
     }
   } catch {
     if (my !== seq) return
+    pending = false
     hits = []; total = 0; sel = 0; selection = null
+    prepareResultsRedraw()
     clearPreviewError()
     q.removeAttribute('aria-activedescendant')
     list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
@@ -125,55 +163,162 @@ async function run() {
     foot.hidden = true; $('#qtook').textContent = ''; fit()
     return
   }
+  pending = false
   sel = 0; draw()
+  return true
 }
 
-const actionFailed = () => { $('#qtook').textContent = T.action_error }
+const actionFailed = () => { status.textContent = T.action_error }
 const hide = () => api.quickHide().catch(actionFailed)
-async function openSel(reveal, preview = false) {
-  const f = hits[sel]; if (!f) return
-  if (f.offline) { $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; return }
+async function act(action) {
+  const f = hits[sel]
+  if (pending || !f) return
+  const id = ++actionId, search = seq
+  const current = () => id === actionId && search === seq && hits[sel] === f
+  const preview = action === 'preview'
+  status.textContent = ''
   try {
-    if (preview) {
-      await api.quickLook(f.path)
-      if (hits[sel] === f) clearPreviewError(true)
+    // A disconnected drive still has a useful indexed path.
+    if (action === 'copy') {
+      await navigator.clipboard.writeText(f.path)
+      if (current()) status.textContent = T.copied
       return
     }
-    if (reveal) await api.reveal(f.path)
-    else await api.open(f.path)
-    hide()
+    if (f.offline) { status.textContent = preview ? T.offline_preview : T.offline_action; return }
+    if (preview) {
+      await api.quickLook(f.path)
+      if (current()) clearPreviewError(true)
+      return
+    }
+    if (action === 'reveal') await api.reveal(f.path)
+    else if (action === 'open') await api.open(f.path)
+    else return
+    if (current()) hide()
   } catch (error) {
-    if (preview && hits[sel] !== f) return
+    if (!current()) return
+    if (action === 'copy') { actionFailed(); return }
     const reason = String(error)
-    if (reason.includes('offline')) { $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; return }
-    if (reason.includes('moved')) { await run(); $('#qtook').textContent = T.moved; return }
+    if (reason.includes('offline')) {
+      clearPreviewError(true)
+      status.textContent = preview ? T.offline_preview : T.offline_action
+      return
+    }
+    if (reason.includes('moved')) { if (await run()) status.textContent = T.moved; return }
     if (preview) { previewError = { path: f.path }; showPreviewError(); fit(); return }
-    await run(); if (f.offline) $('#qtook').textContent = preview ? T.offline_preview : T.offline_action; else actionFailed()
+    actionFailed()
   }
 }
 function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
 function setSelection(next, keyboard = true, eventTarget = null) {
   // The panel has no next page to fetch or scroll position to restore.
-  if (next < 0 || next >= hits.length || next === sel || !selection) return
+  if (pending || next < 0 || next >= hits.length || next === sel || !selection) return
   const previous = selection.row
   const target = optionAt(selection, sel, next, hits.length)
   if (!target) return
-  // Keyboard events already identify the focused field or row. Keep the DOM
-  // fallback for mouse and programmatic calls.
-  const active = keyboard && (eventTarget === q || eventTarget === previous ? eventTarget : document.activeElement)
+  // After a context action, hover must move an existing row focus along
+  // with the selection. Leave focus in the search field when editing.
+  const active = keyboard && (eventTarget === q || eventTarget === previous) ? eventTarget : document.activeElement
   selectOption(q, target, previous)
   selection.row = target
   sel = next
+  actionId++
+  status.textContent = ''
   if (active && active !== q && (active === previous || active.closest('.qr'))) target.focus({ preventScroll: true })
   if (previewError) clearPreviewError(true)
 }
 
-q.addEventListener('input', () => { seq++; clearPreviewError(); clearTimeout(timer); timer = setTimeout(run, 40) })
+// An inline menu fits even a one-result window. While it has focus, crossing
+// another row with the pointer must not change the file under the commands.
+function openActions(origin, last = false) {
+  const f = hits[sel]
+  if (pending || !f) return
+  menuOrigin = origin
+  const items = [
+    ['open', T.menu_open, '↵', 'Enter'],
+    ['reveal', T.menu_reveal, '⌘↵', 'Meta+Enter'],
+    ['copy', T.menu_copy, '⌘C', 'Meta+c'],
+    ['preview', T.menu_ql, '⌘Y', 'Meta+y'],
+  ]
+  menu.setAttribute('aria-label', T.aria_menu + ' · ' + f.name)
+  menu.innerHTML = items.map(([action, label, hint, keys]) =>
+    `<button role="menuitem" tabindex="-1" data-action="${action}" aria-keyshortcuts="${keys}"><kbd aria-hidden="true">${hint}</kbd>${label}</button>`
+  ).join('')
+  $('#qaction-toggle').setAttribute('aria-expanded', 'true')
+  menu.hidden = false
+  fit()
+  menu.children[last ? items.length - 1 : 0].focus({ preventScroll: true })
+}
+
+function closeActions(restore = true, resize = true) {
+  if (!menuOrigin) return
+  const origin = menuOrigin
+  menuOrigin = null
+  menu.hidden = true
+  $('#qaction-toggle').setAttribute('aria-expanded', 'false')
+  if (restore) origin.focus({ preventScroll: true })
+  if (resize) fit()
+}
+
+function chooseAction(action) {
+  closeActions()
+  if (action === 'show-all') showAll()
+  else act(action)
+}
+
+function menuKey(e) {
+  const items = menu.children, n = items.length
+  const i = Array.prototype.indexOf.call(items, document.activeElement)
+  let next
+  switch (e.key) {
+    case 'Tab': closeActions(); return // Leave focus traversal to the browser.
+    case 'ArrowRight': case 'ArrowDown': next = (i + 1) % n; break
+    case 'ArrowLeft': case 'ArrowUp': next = (i + n - 1) % n; break
+    case 'Home': next = 0; break
+    case 'End': next = n - 1; break
+    default: {
+      const action = e.key === ' ' || (e.key === 'Enter' && !e.metaKey)
+        ? items[i]?.dataset.action
+        : keyboardAction(e, { quick: true, hasSelection: true, hasQuery: !!q.value.trim() })
+      if (!action) return
+      e.preventDefault()
+      if (e.repeat) return
+      if (e.key === 'Escape' || action === 'actions') closeActions()
+      else if (action === 'next' || action === 'previous') next = (i + (action === 'next' ? 1 : n - 1)) % n
+      else {
+        menuActivationKey = e.key
+        chooseAction(action)
+      }
+    }
+  }
+  if (next != null) {
+    e.preventDefault()
+    items[next].focus({ preventScroll: true })
+  }
+}
+
+menu.addEventListener('click', e => {
+  const item = e.target.closest('[data-action]')
+  if (menuOrigin && item) chooseAction(item.dataset.action)
+})
+addEventListener('pointerdown', e => {
+  if (menuOrigin && !menu.contains(e.target) && !$('#qaction-toggle').contains(e.target)) closeActions(false)
+})
+addEventListener('blur', () => closeActions(false))
+q.addEventListener('input', () => { invalidateResults(); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
-  const action = searchKeyAction(e, q, hits.length > 0, true, selection)
+  // Focus returns before keyup. Don't let a held menu command type into
+  // the search field or activate the trigger on the next keydown.
+  if (menuActivationKey) {
+    if (e.repeat && e.key === menuActivationKey) { e.preventDefault(); return }
+    menuActivationKey = null
+  }
+  if (menuOrigin) { menuKey(e); return }
+  const action = searchKeyAction(e, q, !pending && hits.length > 0, true, selection)
   if (!action) return
+  // One Escape press dismisses only one layer, even with key repeat.
+  if ((action === 'close' || action === 'clear-query') && e.repeat) { e.preventDefault(); return }
   if (action === 'next') { e.preventDefault(); setSelection(sel + 1, true, e.target) }
   else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1, true, e.target) }
   else if (action === 'close') { e.preventDefault(); hide() }
@@ -181,14 +326,19 @@ addEventListener('keydown', e => {
   else if (action === 'first' || action === 'last') {
     e.preventDefault()
     setSelection(action === 'first' ? 0 : hits.length - 1, true, e.isTrusted ? e.target : null)
-  } else if (action === 'preview') { e.preventDefault(); openSel(false, true) }
-  else if (action === 'open' || action === 'reveal') { e.preventDefault(); openSel(action === 'reveal') }
-  else if (action === 'show-all') { e.preventDefault(); showAll() }
-  else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); navigator.clipboard.writeText(hits[sel].path).catch(actionFailed) }
+  } else {
+    if (action === 'copy' && (getSelection().toString() || (document.activeElement === q && q.selectionStart !== q.selectionEnd))) return
+    e.preventDefault()
+    if (e.repeat) return
+    if (action === 'actions') openActions(document.activeElement === selection?.row ? selection.row : q)
+    else if (action === 'show-all') showAll()
+    else act(action)
+  }
 })
 list.setAttribute('role', 'listbox')
 list.setAttribute('aria-label', T.aria_quick_results)
 list.addEventListener('mousemove', e => {
+  if (menuOrigin) return
   const r = e.target.closest('.qr')
   if (r) setSelection(Number(r.dataset.i), false)
 })
@@ -196,7 +346,14 @@ list.addEventListener('click', e => {
   const r = e.target.closest('.qr')
   if (!r) return
   setSelection(Number(r.dataset.i), false)
-  openSel(e.metaKey)
+  act(e.metaKey ? 'reveal' : 'open')
+})
+list.addEventListener('contextmenu', e => {
+  const r = e.target.closest('.qr')
+  if (!r || pending) return
+  e.preventDefault()
+  setSelection(Number(r.dataset.i), false)
+  openActions(r)
 })
 
 function summon() {
@@ -209,6 +366,7 @@ function summon() {
   let snap, preference, theme
   function localize() {
     setLanguage(preference ?? snap.config.language, snap.systemLanguage)
+    status.textContent = ''
     q.placeholder = T.quick_ph
     q.setAttribute('aria-label', T.aria_quick_search)
     list.setAttribute('aria-label', T.aria_quick_results)

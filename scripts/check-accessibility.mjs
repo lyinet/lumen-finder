@@ -175,6 +175,7 @@ for (const quick of [false, true]) {
     ['Escape', false, false, 'clear-query'], [' ', false, false, null],
     [' ', false, true, 'preview'], ['C', true, false, 'copy'],
     ['O', true, false, quick ? 'show-all' : null], ['Y', true, false, quick ? 'preview' : null],
+    ['K', true, false, quick ? 'actions' : null],
   ]) {
     let keys = 0, metas = 0, shifts = 0
     const command = {
@@ -284,6 +285,10 @@ assert.match(main, /#q.*aria-activedescendant/u)
 assert.match(main, /moveSel\(moveSelection\(state\.sel, state\.hits\.length, delta\), true, e\.target\)/u)
 assert.match(quickMarkup, /role="combobox".*aria-controls="ql"/u)
 assert.match(quickMarkup, /id="qerror" role="alert"/u)
+assert.match(quickMarkup, /id="qstatus" role="status"/u)
+assert.match(quickMarkup, /id="qactions" role="menu" aria-orientation="horizontal" hidden/u)
+assert.match(quick, /aria-haspopup="menu" aria-controls="qactions" aria-expanded="false" aria-keyshortcuts="Meta\+k"/u)
+assert.match(quick, /role="menuitem" tabindex="-1"/u)
 assert.match(quick, /aria-activedescendant/u)
 assert.match(quick, /setSelection\(sel \+ 1, true, e\.target\)/u)
 assert.match(quick, /role="alert"/u)

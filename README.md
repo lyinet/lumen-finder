@@ -109,12 +109,14 @@ Aliases include `type:` and `is:` for `kind:`, `since:` for `after:`, and `until
 | `↑` `↓` | Move through results. |
 | `Return` | Open the selected file. |
 | `⌘ Return` | Show the selected file in Finder. |
-| `Space` | Quick Look the selected file. |
-| `⌘C` | Copy the selected path. |
-| `⌘K` | Focus the search field. |
+| `Space` | Quick Look a focused result. When typing, use `⇧ Space` to preview. |
+| `⌘C` | Copy the selected path. Selected text in the search field takes priority. |
+| `⌘K` | Focus search in the main window. In Quick Search, toggle **Actions** for the selected result. |
 | `⌘1`–`⌘9` | Switch between the app views. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
 | `⌘O` | Show the current Quick Search query in the main window. |
+
+In Quick Search, press `⌘K`, click **Actions**, or right-click a result. Choose Open, Show in Finder, Copy Path or Quick Look with the arrow keys, then press `Return` or `Space`. `Esc` closes the menu and keeps your query. Copy Path also works for disconnected drives.
 
 The app starts in English. Settings can switch to 简体中文, 繁體中文 or **Auto**. The selected preference is saved and used by the main window, Quick Search and menu bar.
 
