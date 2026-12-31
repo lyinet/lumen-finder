@@ -7,7 +7,7 @@ export let modal
 export function element(html = '') {
   const nodes = new Map(), classes = new Set()
   const item = {
-    html, dataset: {}, style: {}, handlers: {}, innerHTML: '', parentElement: null,
+    html, dataset: {}, style: {}, handlers: {}, innerHTML: '', value: '', parentElement: null,
     classList: { add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k) },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 160, height: 180 }),
     getAttribute(k) { return this[k] },
@@ -18,6 +18,22 @@ export function element(html = '') {
       return nodes.get(k)
     },
     querySelectorAll(k) {
+      // Mirror the tab order in the dialog, including the currently rendered rows.
+      if (k.includes('input:not(:disabled)') && html.includes('id="file-list-filter"')) {
+        const list = item.querySelector('.recent-files-list')
+        const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter'),
+          ...item.querySelectorAll('[data-order]')]
+        if (html.includes('id="favorites-copy-markdown"')) {
+          controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))
+        }
+        for (const [, i, row] of list.innerHTML.matchAll(/data-i="(\d+)">([\s\S]*?)<\/div>/g)) {
+          for (const [, action] of row.matchAll(/data-a="(\w+)"/g)) {
+            controls.push(list.querySelector(`[data-i="${i}"] [data-a="${action}"]`))
+          }
+        }
+        controls.push(item.querySelector('#recent-files-clear'))
+        return controls.filter(control => !control.disabled && !control.hidden)
+      }
       if (k !== '[data-order]' || !html.includes('data-order=')) return []
       return ['recent', 'frequent'].map(order => {
         const btn = item.querySelector(`[data-order="${order}"]`)

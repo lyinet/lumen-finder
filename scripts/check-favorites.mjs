@@ -196,7 +196,7 @@ for (const locale of Object.keys(translations)) {
   await ui.act('pin', offline, true)
   await ui.act('pin', missing)
   const pins = await openList(trigger)
-  assert.equal(document.activeElement, pins.modal.querySelector('#recent-files-close'))
+  assert.equal(document.activeElement, pins.modal.querySelector('#file-list-filter'))
   assert.ok(pins.modal.html.includes(T.favorites_hint(100)))
   assert.ok(!pins.modal.html.includes('data-order='))
   assert.ok(pins.list.innerHTML.includes('&lt;gone&gt;&amp;&quot;.pdf'))

@@ -131,7 +131,7 @@ for (const locale of Object.keys(translations)) {
   const list = modal.querySelector('.recent-files-list')
   const status = modal.querySelector('[role="status"]')
   const [recent, frequent] = modal.querySelectorAll('[data-order]')
-  assert.equal(document.activeElement, recent)
+  assert.equal(document.activeElement, modal.querySelector('#file-list-filter'))
   assert.ok(modal.html.includes(T.recent_files_hint(50)))
   assert.ok(list.innerHTML.includes('&lt;gone&gt;&amp;.pdf') && !list.innerHTML.includes('<gone>'))
   const action = (a, i) => {

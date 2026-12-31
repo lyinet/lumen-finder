@@ -79,6 +79,23 @@ export function markdownCell(value) {
     .replace(/\r\n|\r|\n/g, '<br>')
 }
 
+// Encode path components without normalizing the stored Unicode or losing separators.
+export function markdownLinks(files) {
+  return files.map(({ path }) => {
+    const parts = path.split('/')
+    const name = markdownCell(parts[parts.length - 1])
+    const target = parts.map(encodeURIComponent).join('/')
+      .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+    return `- [${name}](file://${target})`
+  }).join('\n')
+}
+
+export function textPaths(files) {
+  // Ordinary absolute paths start with "/". Quote multiline paths so a real
+  // line break stays distinguishable from a literal backslash followed by n.
+  return files.map(({ path }) => (/[\r\n]/.test(path) ? JSON.stringify(path) : path) + '\n').join('')
+}
+
 export function markdownManifest(rows, labels = defaultLabels) {
   const columns = manifestColumns(rows)
   const line = row => '| ' + columns.map(key => markdownCell(row[key])).join(' | ') + ' |'

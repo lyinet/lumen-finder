@@ -9,7 +9,7 @@ import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
-import { addRange, csvManifest, exportRows, markdownManifest, selectedHits, selectionKey, togglePath } from './result-selection.js'
+import { addRange, csvManifest, exportRows, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
 import { FAVORITES_LIMIT, normalizeFavorites } from './favorites.js'
@@ -30,7 +30,12 @@ let menuReturnFocus = null
 function trapFocus(root, close, initial) {
   const onKey = e => {
     e.stopPropagation()
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return }
+    if (e.isComposing) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      if (!e.repeat) close()
+      return
+    }
     if (e.key !== 'Tab') return
     const items = focusable(root)
     if (!items.length) return
@@ -554,22 +559,35 @@ function showFileList(opener, favorites = false) {
   if (fileListDialog) return
   const errorMessage = favorites ? T.favorites_error : T.recent_files_error
   const removeLabel = favorites ? T.favorite_remove : T.recent_files_remove
+  const filterLabel = esc(T.file_list_filter)
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="recent-files-title" aria-describedby="recent-files-hint">
     <div class="modal-card recent-files-card">
       <div class="recent-files-head"><h3 id="recent-files-title">${favorites ? T.favorites_title : T.recent_files_title}</h3>
         <button class="btn small" id="recent-files-close">${T.share_close}</button></div>
       <p id="recent-files-hint">${favorites ? T.favorites_hint(FAVORITES_LIMIT) : T.recent_files_hint(RECENT_FILES_LIMIT)}</p>
-      ${favorites ? '' : `<div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
+      <div class="recent-files-filter">
+        <input class="tagin" type="search" id="file-list-filter" aria-label="${filterLabel}" placeholder="${filterLabel}"
+          aria-controls="file-list-results" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <span id="file-list-count" aria-live="polite" aria-atomic="true"></span>
+      </div>
+      ${favorites ? `<div class="favorites-export" role="group" aria-label="${esc(T.favorites_export)}">
+        <button class="btn small" id="favorites-copy-markdown" disabled>${T.favorites_copy_markdown}</button>
+        <button class="btn small" id="favorites-export-text" disabled>${T.favorites_export_text}</button>
+        <span id="favorites-export-status" aria-live="polite" aria-atomic="true"></span>
+      </div>` : `<div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
         <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
         <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
       </div>`}
-      <div class="recent-files-list"></div>
+      <div class="recent-files-list" id="file-list-results"></div>
       <div class="recent-files-footer"><span role="status"></span>
         <button class="btn small danger" id="recent-files-clear" hidden>${favorites ? T.favorites_clear : T.recent_files_clear}</button></div>
     </div></div>`)
   document.body.append(modal)
   const list = $('.recent-files-list', modal), status = $('[role="status"]', modal)
+  const filter = $('#file-list-filter', modal), count = $('#file-list-count', modal)
   const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
+  const copyLinks = $('#favorites-copy-markdown', modal), exportText = $('#favorites-export-text', modal)
+  const exportStatus = $('#favorites-export-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], files = [], order = 'recent', request = 0, busy = false
   function close(restore = true) {
@@ -579,18 +597,65 @@ function showFileList(opener, favorites = false) {
     fileListDialog = null
     if (restore) opener.focus()
   }
-  const initial = favorites ? '#recent-files-close' : '[data-order="recent"]'
-  const release = trapFocus(modal, close, initial)
+  const release = trapFocus(modal, () => {
+    if (!filter.value) return close()
+    filter.value = ''
+    filter.focus()
+    applyFilter()
+  }, '#file-list-filter')
   $('#recent-files-close', modal).onclick = () => close()
+
+  function applyFilter() {
+    cancelClear()
+    draw()
+    list.scrollTop = 0
+  }
+  filter.oninput = applyFilter
+
+  // A pending clipboard write must not overwrite feedback for a newer action or filter.
+  let exportRequest = 0
+  async function exportFavorites(format) {
+    if (!files.length) return
+    cancelClear()
+    const id = ++exportRequest, visible = files
+    let message
+    try {
+      if (format === 'markdown') {
+        await navigator.clipboard.writeText(markdownLinks(visible))
+        message = T.favorites_copied(visible.length)
+      } else {
+        downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
+        message = T.selection_exported('TXT')
+      }
+    } catch {
+      message = format === 'markdown' ? T.favorites_copy_failed : T.favorites_export_failed
+    }
+    if (id === exportRequest) exportStatus.textContent = message
+  }
+  if (favorites) {
+    copyLinks.onclick = () => exportFavorites('markdown')
+    exportText.onclick = () => exportFavorites('text')
+  }
 
   function draw() {
     const active = document.activeElement
     const row = active?.closest('.recent-file')
     const index = Number(row?.dataset.i)
     const path = files[index]?.path
-    files = favorites ? Array.from(state.favorites, path => ({ path })) : sortRecentFiles(source, order)
-    clear.hidden = !files.length
+    const all = favorites ? Array.from(state.favorites, path => ({ path })) : sortRecentFiles(source, order)
+    // The full path includes the filename. Keep original paths for every row action.
+    const query = filter.value.normalize('NFC').toLowerCase()
+    files = query ? all.filter(file => file.path.normalize('NFC').toLowerCase().includes(query)) : all
+    count.textContent = T.file_list_count(fmt(files.length), fmt(all.length))
+    clear.hidden = !all.length || !!filter.value
+    if (favorites) {
+      exportRequest++
+      copyLinks.disabled = exportText.disabled = !files.length
+      exportStatus.textContent = files.length ? '' : T.favorites_export_empty
+      if (!files.length && (active === copyLinks || active === exportText)) filter.focus()
+    }
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
+    const empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
       const name = path.split('/').pop()
       const detail = favorites ? '' : T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
@@ -600,14 +665,14 @@ function showFileList(opener, favorites = false) {
         ${favorites ? '' : favoriteButton(path)}
         <button class="saved-act danger" data-a="remove" aria-label="${esc(removeLabel + ' · ' + path)}">${removeLabel}</button>
       </div>`
-    }).join('') || `<div class="saved-empty">${favorites ? T.favorites_empty : T.recent_files_empty}</div>`
+    }).join('') || `<div class="saved-empty">${empty}</div>`
     if (row) {
       const same = files.findIndex(file => file.path === path)
       const next = same < 0 ? Math.min(index, files.length - 1) : same
-      const target = $(`[data-i="${next}"] [data-a="${active.dataset.a}"]`, list)
+      const target = next >= 0 && $(`[data-i="${next}"] [data-a="${active.dataset.a}"]`, list)
       if (target) target.focus()
-      else $(initial, modal).focus()
-    } else if (active === clear && clear.hidden) $(initial, modal).focus()
+      else filter.focus()
+    } else if (active === clear && clear.hidden) filter.focus()
   }
   async function refresh() {
     const id = ++request
@@ -651,15 +716,15 @@ function showFileList(opener, favorites = false) {
         : reason.includes('offline') ? T.offline_action : T.action_error
     } finally { busy = false }
   }
-  armed(clear, T.activity_confirm, async () => {
-    if (busy || !files.length) return
+  const cancelClear = armed(clear, T.activity_confirm, async () => {
+    if (busy || clear.hidden) return
     busy = true
     try {
       if (favorites) await api.clearFavorites()
       else await api.clearRecentFiles()
       status.textContent = favorites ? T.favorites_cleared : T.recent_files_cleared
       await refresh()
-      $(initial, modal).focus()
+      filter.focus()
     } catch { status.textContent = errorMessage }
     finally { busy = false }
   }, '')
@@ -1130,26 +1195,31 @@ async function copySelected(selection = state) {
   } catch { toast(T.action_error) }
 }
 
+function downloadFile(content, type, filename) {
+  let url, link
+  try {
+    url = URL.createObjectURL(new Blob([content], { type }))
+    link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.append(link)
+    link.click()
+  } finally {
+    link?.remove()
+    if (url) setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+
 function downloadSelected(format, selection = state) {
   const rows = exportRows(selection.hits, selection.selectedPaths)
   if (!rows.length) { toast(T.selection_empty); return }
   const csv = format === 'csv'
-  let url, link
   try {
     const content = (csv ? csvManifest : markdownManifest)(rows, T.export_columns)
     const type = csv ? 'text/csv;charset=utf-8' : 'text/markdown;charset=utf-8'
-    url = URL.createObjectURL(new Blob([content], { type }))
-    link = document.createElement('a')
-    link.href = url
-    link.download = csv ? 'lumen-selection.csv' : 'lumen-selection.md'
-    document.body.append(link)
-    link.click()
+    downloadFile(content, type, csv ? 'lumen-selection.csv' : 'lumen-selection.md')
     toast(T.selection_exported(csv ? 'CSV' : 'Markdown'))
   } catch { toast(T.action_error) }
-  finally {
-    link?.remove()
-    if (url) setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
 }
 
 // The search dialog has its own path selection. Closing it preserves the
@@ -1738,17 +1808,19 @@ async function viewDupes(v) {
 /** A destructive button that needs a second click within 3 s. */
 function armed(btn, confirmText, run, icon = ICON.trash) {
   const label = btn.innerHTML; let t
+  const reset = () => { clearTimeout(t); btn.classList.remove('armed'); btn.innerHTML = label }
   btn.onclick = async e => {
     e.stopPropagation()
     if (!btn.classList.contains('armed')) {
       btn.classList.add('armed'); btn.innerHTML = `${icon}${confirmText}`
-      t = setTimeout(() => { btn.classList.remove('armed'); btn.innerHTML = label }, 3000); return
+      t = setTimeout(reset, 3000); return
     }
     clearTimeout(t); btn.disabled = true
     try { await run() }
     catch { toast(T.action_error) }
-    finally { btn.disabled = false; btn.classList.remove('armed'); btn.innerHTML = label }
+    finally { btn.disabled = false; reset() }
   }
+  return () => { if (btn.classList.contains('armed') && !btn.disabled) reset() }
 }
 
 // ---- settings
