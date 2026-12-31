@@ -113,6 +113,57 @@ fn favorites_persist_independently_and_roll_back_on_failure() {
 }
 
 #[test]
+fn favorites_import_appends_once_and_preserves_history() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(1);
+    config.favorites = (0..98).map(|i| format!("/virtual/{i}")).collect();
+    RecentFile::record(&mut config.recent_files, "/virtual/old".into(), 123);
+    let old = config.favorites.clone();
+    let recent = config.recent_files.clone();
+    let mut running = RunningConfig::new(config);
+    let files = [
+        "/virtual/1",
+        "relative",
+        "/virtual/../bad",
+        "/virtual/資料\r\n ",
+        "/virtual/資料\r\n ",
+        "/virtual/資料\\r\\n ",
+        "/virtual/overflow",
+        "/virtual/overflow",
+        "/virtual/0",
+    ]
+    .map(String::from)
+    .to_vec();
+    let bad = path.join("invalid");
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(running.import_favorites(&bad, files.clone()).is_err());
+    assert_eq!(running.favorites, old);
+    let counts = running.import_favorites(&path, files.clone()).unwrap();
+    assert_eq!(
+        to_value(counts).unwrap(),
+        json!({"added": 2, "skipped": 6, "overLimit": 1})
+    );
+    let restored = Config::load(&path);
+    assert_eq!(restored.favorites, running.favorites);
+    assert_eq!(&restored.favorites[..98], old);
+    assert_eq!(
+        &restored.favorites[98..],
+        [files[3].as_str(), files[5].as_str()]
+    );
+    assert_eq!(restored.recent_files, recent);
+    assert_eq!(running.revision, 0);
+    // A full, unchanged list must succeed without attempting the bad write.
+    let counts = running.import_favorites(&bad, files).unwrap();
+    assert_eq!(
+        to_value(counts).unwrap(),
+        json!({"added": 0, "skipped": 8, "overLimit": 1})
+    );
+    assert_eq!(running.favorites, restored.favorites);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn favorites_never_evict_a_pin_at_capacity() {
     let dir = test_dir();
     let path = dir.join("config.json");

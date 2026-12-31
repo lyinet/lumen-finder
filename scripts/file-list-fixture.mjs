@@ -25,6 +25,11 @@ export function element(html = '') {
           ...item.querySelectorAll('[data-order]')]
         if (html.includes('id="favorites-copy-markdown"')) {
           controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))
+          controls.push(item.querySelector('#favorites-import-toggle'))
+          if (!item.querySelector('#favorites-import-panel').hidden) {
+            controls.push(item.querySelector('#favorites-import-text'), item.querySelector('#favorites-import-choose'),
+              item.querySelector('#favorites-import-apply'))
+          }
         }
         for (const [, i, row] of list.innerHTML.matchAll(/data-i="(\d+)">([\s\S]*?)<\/div>/g)) {
           for (const [, action] of row.matchAll(/data-a="(\w+)"/g)) {
@@ -47,6 +52,7 @@ export function element(html = '') {
     remove() { modal = null },
     focus() { document.activeElement = this },
   }
+  if (html.includes('id="favorites-import-panel" hidden')) item.querySelector('#favorites-import-panel').hidden = true
   return item
 }
 globalThis.document = {

@@ -7,7 +7,7 @@ import { presetInput } from './presets.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
-import { normalizeFavorites, setFavorite } from './favorites.js'
+import { mergeFavorites, normalizeFavorites, setFavorite } from './favorites.js'
 import { normalizeRecentFiles, recordRecentFile, removeRecentFile } from './recent-files.js'
 import { normalizeSearchHistory, rememberSearchHistory, removeSearchHistory } from './search-history.js'
 
@@ -69,6 +69,7 @@ function realBridge() {
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
     favorites: () => invoke('favorites'),
     setFavorite: (path, pinned) => invoke('set_favorite', { path, pinned }),
+    importFavorites: paths => invoke('import_favorites', { paths }),
     clearFavorites: () => invoke('clear_favorites'),
     recentFiles: () => invoke('recent_files'),
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
@@ -268,8 +269,10 @@ function mockBridge() {
   function editFavorites(edit) {
     const paths = readFavorites()
     const next = edit(paths)
-    if (next === paths) return
-    localStorage.setItem(favoritesKey, JSON.stringify(next))
+    if (next !== paths) writeFavorites(next)
+  }
+  function writeFavorites(paths) {
+    localStorage.setItem(favoritesKey, JSON.stringify(paths))
     emit('app://favorites')
   }
   const recentFilesKey = storageKey('recent_files')
@@ -681,6 +684,11 @@ function mockBridge() {
     deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
     favorites: async () => readFavorites(),
     setFavorite: async (path, pinned) => editFavorites(paths => setFavorite(paths, path, pinned)),
+    importFavorites: async paths => {
+      const { paths: next, ...counts } = mergeFavorites(readFavorites(), paths)
+      if (counts.added) writeFavorites(next)
+      return counts
+    },
     clearFavorites: async () => editFavorites(paths => paths.length ? [] : paths),
     recentFiles: async () => readRecentFiles(),
     deleteRecentFile: async path => writeRecentFiles(removeRecentFile(readRecentFiles(), path)),

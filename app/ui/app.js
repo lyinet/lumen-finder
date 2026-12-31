@@ -12,7 +12,7 @@ import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
-import { FAVORITES_LIMIT, normalizeFavorites } from './favorites.js'
+import { FAVORITES_LIMIT, normalizeFavorites, parseFavoriteImport } from './favorites.js'
 import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
 import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
@@ -26,6 +26,7 @@ const KINDS = ['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video
 const fmt = n => Number(n).toLocaleString(LANG)
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
 const focusable = root => [...root.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')]
+  .filter(item => !item.closest('[hidden]'))
 let menuReturnFocus = null
 function trapFocus(root, close, initial) {
   const onKey = e => {
@@ -570,10 +571,22 @@ function showFileList(opener, favorites = false) {
           aria-controls="file-list-results" autocomplete="off" autocapitalize="off" spellcheck="false">
         <span id="file-list-count" aria-live="polite" aria-atomic="true"></span>
       </div>
-      ${favorites ? `<div class="favorites-export" role="group" aria-label="${esc(T.favorites_export)}">
-        <button class="btn small" id="favorites-copy-markdown" disabled>${T.favorites_copy_markdown}</button>
-        <button class="btn small" id="favorites-export-text" disabled>${T.favorites_export_text}</button>
+      ${favorites ? `<div class="favorites-tools">
+        <div class="favorites-export" role="group" aria-label="${esc(T.favorites_export)}">
+          <button class="btn small" id="favorites-copy-markdown" disabled>${T.favorites_copy_markdown}</button>
+          <button class="btn small" id="favorites-export-text" disabled>${T.favorites_export_text}</button>
+        </div>
+        <button class="btn small" id="favorites-import-toggle" aria-expanded="false" aria-controls="favorites-import-panel">${T.favorites_import}</button>
         <span id="favorites-export-status" aria-live="polite" aria-atomic="true"></span>
+      </div>
+      <div id="favorites-import-panel" hidden>
+        <label for="favorites-import-text">${T.favorites_import_hint}</label>
+        <textarea class="tagin" id="favorites-import-text" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+        <div class="favorites-tools">
+          <input type="file" id="favorites-import-file" accept=".txt,.md,.markdown,text/plain,text/markdown" hidden>
+          <button class="btn small" id="favorites-import-choose">${T.favorites_import_choose}</button>
+          <button class="btn small primary" id="favorites-import-apply">${T.favorites_import_apply}</button>
+        </div>
       </div>` : `<div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
         <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
         <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
@@ -589,9 +602,10 @@ function showFileList(opener, favorites = false) {
   const copyLinks = $('#favorites-copy-markdown', modal), exportText = $('#favorites-export-text', modal)
   const exportStatus = $('#favorites-export-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
-  let source = [], files = [], order = 'recent', request = 0, busy = false
+  let source = [], files = [], order = 'recent', request = 0, busy = false, importRequest = 0
   function close(restore = true) {
     request++
+    importRequest++
     release()
     modal.remove()
     fileListDialog = null
@@ -635,6 +649,92 @@ function showFileList(opener, favorites = false) {
   if (favorites) {
     copyLinks.onclick = () => exportFavorites('markdown')
     exportText.onclick = () => exportFavorites('text')
+
+    const toggle = $('#favorites-import-toggle', modal), panel = $('#favorites-import-panel', modal)
+    const input = $('#favorites-import-text', modal), picker = $('#favorites-import-file', modal)
+    const choose = $('#favorites-import-choose', modal), apply = $('#favorites-import-apply', modal)
+    function resetImportFeedback() {
+      cancelClear()
+      importRequest++
+      apply.disabled = false
+      status.textContent = ''
+    }
+    function showImport(open) {
+      panel.hidden = !open
+      toggle.setAttribute('aria-expanded', String(open))
+      if (open) input.focus()
+      else if (document.activeElement === input || document.activeElement === document.body) toggle.focus()
+    }
+    function savingImport(saving) {
+      busy = saving
+      input.readOnly = saving
+      choose.disabled = saving
+      apply.disabled = saving
+    }
+    toggle.onclick = () => {
+      if (busy) return
+      resetImportFeedback()
+      showImport(panel.hidden)
+    }
+    input.oninput = resetImportFeedback
+    choose.onclick = () => {
+      cancelClear()
+      picker.click()
+    }
+    // Load only the selected list for review. Typing, hiding or closing
+    // the dialog invalidates a pending read, including its error message.
+    picker.onchange = async () => {
+      const file = picker.files[0]
+      picker.value = ''
+      if (!file) return
+      resetImportFeedback()
+      const id = importRequest
+      apply.disabled = true
+      try {
+        const bytes = await file.arrayBuffer()
+        if (id !== importRequest) return
+        input.value = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        if (!input.value.trim()) status.textContent = T.favorites_import_empty
+        input.focus()
+      } catch {
+        if (id === importRequest) status.textContent = T.favorites_import_read_failed
+      } finally {
+        if (id === importRequest) apply.disabled = false
+      }
+    }
+    apply.onclick = async () => {
+      if (busy || apply.disabled || panel.hidden) return
+      resetImportFeedback()
+      // Keep keyboard focus inside the dialog while the submit button is disabled.
+      input.focus()
+      const { paths, skipped } = parseFavoriteImport(input.value)
+      if (!paths.length) {
+        status.textContent = skipped
+          ? T.favorites_import_invalid + ' ' + T.favorites_import_result(0, skipped, 0)
+          : T.favorites_import_empty
+        return
+      }
+      const id = importRequest
+      savingImport(true)
+      try {
+        const result = await api.importFavorites(paths)
+        const summary = T.favorites_import_result(result.added, skipped + result.skipped, result.overLimit)
+        if (id === importRequest) {
+          status.textContent = summary
+          if (result.added) {
+            input.value = ''
+            showImport(false)
+          }
+        }
+        // A refresh failure must not imply that the saved batch failed.
+        try { await refreshFavorites() }
+        catch { if (id === importRequest) status.textContent = summary + ' ' + T.favorites_import_refresh_failed }
+      } catch {
+        if (id === importRequest) status.textContent = errorMessage
+      } finally {
+        savingImport(false)
+      }
+    }
   }
 
   function draw() {

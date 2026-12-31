@@ -70,7 +70,7 @@ body.browser { background: #0b0b14; } /* preview outside the app: no vibrancy */
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 input { font: inherit; color: inherit; background: none; border: 0; outline: 0; }
 svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
@@ -203,7 +203,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .selection-meta { color: var(--accent-2); white-space: nowrap; }
 .batch-actions { flex-wrap: wrap; justify-content: flex-end; }
 .batch-actions .btn.small { padding: 4px 7px; font-size: 10.5px; white-space: nowrap; }
-.batch-actions .btn:disabled, .favorites-export .btn:disabled { opacity: .5; cursor: default; transform: none; border-color: var(--line); }
+.batch-actions .btn:disabled, .favorites-tools .btn:disabled { opacity: .5; cursor: default; transform: none; border-color: var(--line); }
 .result-view-actions { display: flex; align-items: center; gap: 7px; }
 .result-view-actions > .btn[aria-pressed="true"] { color: var(--text); background: var(--panel-2); border-color: var(--line-2); }
 @media (max-width: 1140px) {
@@ -619,7 +619,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 
 /* Opened files share one list, ordered by time or frequency. */
 .recent-files-card { display: flex; flex-direction: column; gap: 12px; width: min(580px, calc(100vw - 32px)); max-height: calc(100vh - 32px); background: var(--bg); }
-.recent-files-head, .recent-files-orders, .favorites-export, .recent-files-footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.recent-files-head, .recent-files-orders, .favorites-tools, .favorites-export, .recent-files-footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .recent-files-head, .recent-files-footer { justify-content: space-between; }
 .recent-files-head h3 { margin: 0; }
 #recent-files-hint { color: var(--text-2); font-size: 12px; line-height: 1.5; }
@@ -627,6 +627,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .recent-files-filter input { flex: 1 1 180px; min-width: 0; }
 #file-list-count { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 #favorites-export-status { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
+#favorites-export-status:empty { display: none; }
+.recent-files-card:has(#favorites-import-panel:not([hidden])) { overflow-y: auto; }
+#favorites-import-panel:not([hidden]) { display: grid; gap: 8px; flex: none; font-size: 12px; color: var(--text-2); }
+#favorites-import-text { height: auto; min-height: 64px; padding: 7px 10px; resize: vertical; line-height: 1.4; user-select: text; -webkit-user-select: text; }
 .recent-files-orders [aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .recent-files-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
 .recent-file { display: flex; align-items: center; border-bottom: 1px solid var(--line); }

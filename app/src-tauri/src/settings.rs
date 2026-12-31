@@ -22,6 +22,14 @@ pub(crate) struct RunningConfig {
     saved: Option<PreparedConfig>,
 }
 
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FavoritesImport {
+    pub(crate) added: usize,
+    skipped: usize,
+    over_limit: usize,
+}
+
 // A single client revision suffices, even if it missed several different edits.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct ScopeRevisions {
@@ -253,6 +261,31 @@ impl RunningConfig {
             next.retain(|item| item != &file);
         }
         self.replace_favorites(path, next)
+    }
+
+    // Merge against the latest pins under the config lock. A failed write
+    // rolls back the entire batch, just like a single star change.
+    pub(crate) fn import_favorites(
+        &mut self,
+        path: &Path,
+        files: Vec<String>,
+    ) -> Result<FavoritesImport, String> {
+        let mut counts = FavoritesImport::default();
+        let mut next = self.config.favorites.clone();
+        let mut seen: std::collections::HashSet<_> =
+            self.config.favorites.iter().map(String::as_str).collect();
+        for file in &files {
+            if !valid_file_path(file) || !seen.insert(file.as_str()) {
+                counts.skipped += 1;
+            } else if next.len() >= FAVORITES_LIMIT {
+                counts.over_limit += 1;
+            } else {
+                next.push(file.clone());
+                counts.added += 1;
+            }
+        }
+        self.replace_favorites(path, next)?;
+        Ok(counts)
     }
 
     pub(crate) fn clear_favorites(&mut self, path: &Path) -> Result<bool, String> {

@@ -1529,6 +1529,23 @@ fn set_favorite(app: AppHandle, state: State<AppState>, path: String, pinned: bo
 }
 
 #[tauri::command(async)]
+fn import_favorites(
+    app: AppHandle,
+    state: State<AppState>,
+    paths: Vec<String>,
+) -> Res<settings::FavoritesImport> {
+    let counts = state
+        .config
+        .lock()
+        .unwrap()
+        .import_favorites(&state.config_path, paths)?;
+    if counts.added > 0 {
+        let _ = app.emit("app://favorites", ());
+    }
+    Ok(counts)
+}
+
+#[tauri::command(async)]
 fn clear_favorites(app: AppHandle, state: State<AppState>) -> Res<()> {
     let changed = state
         .config
@@ -1939,6 +1956,7 @@ fn main() {
             take_link,
             favorites,
             set_favorite,
+            import_favorites,
             clear_favorites,
             recent_files,
             delete_recent_file,
