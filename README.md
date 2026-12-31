@@ -104,6 +104,15 @@ Free-text terms match the file name, parent folders and pinyin fields. When full
 
 Aliases include `type:` and `is:` for `kind:`, `since:` for `after:`, and `until:` for `before:`. Simplified and Traditional Chinese filter keys are supported, including `类型:`, `檔名:`, `副檔名:`, `資料夾:`, `雲端:` and `之後:`. The **?** button in the search bar lists the forms available in the UI language.
 
+## Saved searches and smart collections
+
+In **Search**, enter a query, select file types or do both. For example, search for `invoice after:2025`, select **PDF** and sort by **Newest**. Choose **Save search**, name the rule and check its filters and sort order.
+
+- Leave **Save to** on **Saved searches** to reopen the rule with one click below the search bar. **By meaning** searches are saved here and require a query.
+- Choose **Smart Collections · My collections** for a keyword search or a file type filter alone. Click its card in **Collections** to see current matches. **Open in Search** restores the query, types and sort order in the search bar and toolbar.
+
+Choose **Edit** on a saved search or inside a collection to rename it or change its conditions. Click **Delete** twice to confirm removal. Lumen stores these rules locally across restarts and runs them against the current index. Removing a rule leaves your files untouched.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |

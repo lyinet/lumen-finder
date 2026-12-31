@@ -1,7 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
+import { collectionCards, hasPresetConditions, presetFields, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
@@ -287,64 +287,119 @@ const presets = presetLists(api, state, (key, openId, previous) => {
     if (!state.collection) render()
   }
 })
+function canSaveSearch() {
+  return !!state.query.trim() || (!state.semantic && state.kinds.size > 0)
+}
+function presetSummary(preset, type) {
+  const { query, kinds, sort, semantic } = presetFields(preset, type)
+  const types = kinds.map(k => T.kind[k]).filter(Boolean).join(', ')
+  return [query, types, semantic ? T.sem_btn : T.sort[sort]].filter(Boolean).join(' · ')
+}
 function currentPreset() {
   return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic }
 }
-function usePreset(preset) {
-  if (preset.semantic && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
+function usePreset(preset, type) {
+  const fields = presetFields(preset, type)
+  const { query, kinds, sort, semantic } = fields
+  if (!hasPresetConditions(fields)) { toast(semantic ? T.search_save_empty : T.preset_conditions); return }
+  if (semantic && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
   historyResults.begin()
-  state.query = preset.query || ''; state.kinds = new Set(preset.kinds || []); state.sort = preset.sort || 'relevance'; state.semantic = preset.semantic === true
+  state.query = query; state.kinds = new Set(kinds); state.sort = sort; state.semantic = semantic
   state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); render()
-}
-function closePresetDialog(modal) {
-  if (!modal) return
-  modal.remove(); removeEventListener('keydown', modal._escape)
 }
 function presetDialog(type, existing = null) {
   const collection = type === 'collection'
-  const initial = existing || { ...currentPreset(), semantic: collection ? false : state.semantic }
+  // A new keyword collection must not inherit a previous meaning query.
+  const initial = existing ? presetFields(existing, type) : (collection && state.semantic ? {} : currentPreset())
+  const meaning = !collection && initial.semantic
+  const chooseDestination = !existing && !collection && !meaning
+  const title = collection ? (existing ? T.collection_edit_title : T.collection_new_title)
+    : (existing ? T.search_edit_title : T.search_save_title)
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="preset-title"><form class="modal-card preset-dialog">
-    <h3 id="preset-title">${collection ? (existing ? T.collection_edit_title : T.collection_new_title) : T.search_save_title}</h3>
+    <h3 id="preset-title">${title}</h3>
     <label class="field"><span>${collection ? T.collection_name : T.search_save_name}</span><input id="preset-name" class="tagin" required maxlength="120" placeholder="${esc(collection ? T.collection_name_ph : T.search_save_ph)}" value="${esc(existing?.name || '')}" /></label>
-    <label class="field"><span>${T.collection_rule}</span><input id="preset-query" class="tagin" required maxlength="2000" placeholder="${esc(T.search_ph2 || T.search_ph)}" value="${esc(initial.query || '')}" /></label>
+    ${chooseDestination ? `<label class="field"><span>${T.preset_destination}</span><select id="preset-destination" class="tagin">
+      <option value="search">${T.saved_searches_title}</option><option value="collection">${T.col_title} · ${T.collection_custom}</option>
+    </select></label>` : ''}
+    <label class="field"><span>${meaning ? T.sem_btn : T.collection_rule}</span><input id="preset-query" class="tagin" ${meaning ? 'required' : ''} maxlength="2000" placeholder="${esc(meaning ? T.sem_ph : T.search_ph)}" value="${esc(initial.query || '')}" /></label>
+    <fieldset class="preset-kinds"><legend>${T.aria_filter}</legend><div>${KINDS.map(k =>
+      `<label><input type="checkbox" name="kind" value="${k}" ${initial.kinds?.includes(k) ? 'checked' : ''}>${T.kind[k]}</label>`
+    ).join('')}</div></fieldset>
+    ${meaning ? '' : `<label class="field"><span>${T.aria_sort}</span><select id="preset-sort" class="tagin">${Object.entries(T.sort).map(([k, label]) =>
+      `<option value="${k}" ${initial.sort === k ? 'selected' : ''}>${label}</option>`
+    ).join('')}</select></label>`}
+    <div class="preset-error" role="alert"></div>
     <div class="modal-acts"><button type="button" class="btn" data-a="cancel">${T.cancel}</button><span class="grow"></span>${existing ? `<button type="button" class="btn danger" data-a="delete">${collection ? T.collection_delete : T.saved_search_delete}</button>` : ''}<button type="submit" class="btn primary">${collection ? T.collection_save : T.search_save_confirm}</button></div>
   </form></div>`)
+  const opener = document.activeElement
   document.body.append(modal)
-  const close = () => closePresetDialog(modal)
-  modal._escape = e => { if (e.key === 'Escape') close() }
-  addEventListener('keydown', modal._escape)
+  const form = $('form', modal)
+  const error = $('.preset-error', modal)
+  const close = () => {
+    modal.remove()
+    if (opener?.isConnected) opener.focus()
+    else if (state.view === 'search') $('#q')?.focus()
+    else ($('#edit-collection') || $('#new-collection'))?.focus()
+  }
   $('[data-a="cancel"]', modal).onclick = close
   const remove = $('[data-a="delete"]', modal)
-  if (remove) armed(remove, collection ? T.collection_delete : T.saved_search_delete, async () => {
+  const submit = $('[type="submit"]', modal)
+  if (remove) armed(remove, T.preset_confirm_delete, async () => {
     if (collection) await presets.collections(api.deleteUserCollection(existing.id))
     else await presets.saved(api.deleteSavedSearch(existing.id))
     close(); toast(collection ? T.collection_deleted : T.saved_search_deleted)
   })
-  modal.querySelector('form').onsubmit = async e => {
+  form.onsubmit = async e => {
     e.preventDefault()
+    if (submit.disabled || remove?.disabled) return
     const name = $('#preset-name', modal).value.trim()
     const query = $('#preset-query', modal).value.trim()
-    if (!name) return $('#preset-name', modal).focus()
-    if (!query) return $('#preset-query', modal).focus()
+    const kinds = [...form.querySelectorAll('input[name="kind"]:checked')].map(input => input.value)
+    if (!name) {
+      error.textContent = T.preset_name_required
+      return $('#preset-name', modal).focus()
+    }
+    if (!hasPresetConditions({ query, kinds, semantic: meaning })) {
+      error.textContent = meaning ? T.search_save_empty : T.preset_conditions
+      return $('#preset-query', modal).focus()
+    }
+    const asCollection = collection || $('#preset-destination', modal)?.value === 'collection'
+    const sort = $('#preset-sort', modal)?.value || initial.sort
+    submit.disabled = true
+    if (remove) remove.disabled = true
     try {
-      const next = presetInput({ ...initial, id: existing?.id, name, query, semantic: collection ? false : initial.semantic }, collection ? 'collection' : 'search')
-      if (collection) await presets.collections(api.saveUserCollection(next), next.id)
+      const next = presetInput({ id: existing?.id, name, query, kinds, sort, semantic: meaning }, asCollection ? 'collection' : 'search')
+      if (asCollection) await presets.collections(api.saveUserCollection(next), next.id)
       else await presets.saved(api.saveSavedSearch(next))
-      close(); toast(collection ? T.collection_save : T.search_saved)
-    } catch { toast(T.action_error) }
+      close()
+      toast(asCollection ? T.collection_saved : T.search_saved, asCollection && !collection
+        ? { label: T.collection_open, run: () => openUserCollection(next.id) } : undefined)
+    } catch {
+      error.textContent = T.action_error
+      submit.disabled = false
+      if (remove) remove.disabled = false
+    }
   }
+  form.oninput = () => { error.textContent = '' }
   trapFocus(modal, close, '#preset-name')
 }
 // Bind each rendered row once. Unchanged rows keep an equivalent preset,
 // and removed rows can be collected without rebuilding a lookup table.
 const savedByRow = new WeakMap()
 function renderSavedRows(list, previous) {
-  const html = s => `<div class="saved-item" data-id="${esc(s.id)}"><button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${esc(s.name)}</b><code>${esc(s.query)}</code></button><button class="saved-act" data-a="edit" aria-label="${esc(T.saved_search_edit)}">${T.saved_search_edit}</button><button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)}">${T.saved_search_delete}</button></div>`
+  const html = s => {
+    const summary = esc(presetSummary(s))
+    return `<div class="saved-item" data-id="${esc(s.id)}">
+      <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${esc(s.name)}</b><code title="${summary}">${summary}</code></button>
+      <button class="saved-act" data-a="edit" aria-haspopup="dialog" aria-label="${esc(T.saved_search_edit)} · ${esc(s.name)}">${T.saved_search_edit}</button>
+      <button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)} · ${esc(s.name)}">${T.saved_search_delete}</button>
+    </div>`
+  }
   const bind = (button, index) => {
     const item = button.closest('.saved-item')
     const { id } = item.dataset
     savedByRow.set(item, state.savedSearches[index])
-    armed(button, T.saved_search_delete, async () => { await presets.saved(api.deleteSavedSearch(id)); toast(T.saved_search_deleted) })
+    armed(button, T.preset_confirm_delete, async () => { await presets.saved(api.deleteSavedSearch(id)); toast(T.saved_search_deleted) })
   }
   updateSavedRows(list, previous, state.savedSearches, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
 }
@@ -379,7 +434,7 @@ function viewSearch(v) {
   v.append(h(`<div class="searchbar ${state.query ? 'has-q' : ''}" role="search" aria-label="${esc(T.aria_search)}">${state.semantic ? SPARK : ICON.search}
       <input id="q" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="true" aria-label="${esc(T.aria_search)}" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
       <span class="meta" id="meta" aria-live="polite"></span><button class="clear" id="clear" tabindex="${state.query ? 0 : -1}" aria-label="${esc(T.aria_clear)}">${ICON.x}</button>
-      <button class="save-search btn small" id="save-search" ${state.query.trim() || state.kinds.size ? '' : 'disabled'}>${ICON.plus}${T.search_save}</button>
+      <button class="save-search btn small" id="save-search" aria-haspopup="dialog" ${canSaveSearch() ? '' : 'disabled'}>${ICON.plus}${T.search_save}</button>
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
@@ -401,11 +456,11 @@ function viewSearch(v) {
     $('#find-duplicates').disabled = true
     clearResultSelection()
     state.seq++; state.more = false
-    state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !q.value.trim() && !state.kinds.size
+    state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !canSaveSearch()
     renderSyntaxWarning()
     clearTimeout(deb); deb = setTimeout(() => runSearch(true), 60)
   })
-  $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; renderSyntaxWarning(); runSearch(true); q.focus() }
+  $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   $('#find-duplicates').onclick = showResultDuplicates
   $('#result-layout').onclick = toggleResultLayout
@@ -451,7 +506,7 @@ function renderChips() {
       renderChips(); runSearch(true)
     })
   }
-  if ($('#save-search')) $('#save-search').disabled = !state.query.trim() && !state.kinds.size
+  if ($('#save-search')) $('#save-search').disabled = !canSaveSearch()
   let sum = 0
   el.querySelectorAll('.chip').forEach(c => {
     const k = c.dataset.k
@@ -1015,6 +1070,12 @@ async function viewList(kind) {
 }
 
 // ---- smart collections
+function openUserCollection(id) {
+  state.customCollection = id
+  state.collection = null
+  if (state.view === 'collections') render()
+  else go('collections')
+}
 async function viewCollections(v) {
   if (state.customCollection) return viewUserCollection(v, state.customCollection)
   if (state.collection) return viewCollection(v, state.collection)
@@ -1046,8 +1107,8 @@ async function viewCollections(v) {
     if (!sc.isConnected) return
     custom.forEach((c, i) => {
       const { total: count, latest } = summaries[i] || { total: 0, latest: 0 }
-      const card = h(`<button class="card col-card custom-col ${count ? '' : 'empty'}" style="--c:var(--accent-2);animation-delay:${i * 50}ms"><div class="glow"></div><div class="col-icon">${ICON.folder}</div><div class="col-name">${esc(c.name)}</div><div class="col-desc">${esc(c.query)}</div><div class="col-foot"><span class="n">${fmt(count)}</span><span>${count ? ago(latest) : T.col_none}</span></div></button>`)
-      card.onclick = () => { state.customCollection = c.id; state.collection = null; render() }
+      const card = h(`<button class="card col-card custom-col ${count ? '' : 'empty'}" style="--c:var(--accent-2);animation-delay:${i * 50}ms"><div class="glow"></div><div class="col-icon">${ICON.folder}</div><div class="col-name">${esc(c.name)}</div><div class="col-desc">${esc(presetSummary(c, 'collection'))}</div><div class="col-foot"><span class="n">${fmt(count)}</span><span>${count ? ago(latest) : T.col_none}</span></div></button>`)
+      card.onclick = () => openUserCollection(c.id)
       mine.append(card)
     })
   }
@@ -1055,12 +1116,14 @@ async function viewCollections(v) {
 async function viewUserCollection(v, id) {
   const c = state.userCollections.find(item => item.id === id)
   if (!c) { state.customCollection = null; return viewCollections(v) }
-  const head = h(`<div class="head"><div class="col-head" style="--c:var(--accent-2)"><button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button><div class="col-icon sm">${ICON.folder}</div><div><h1>${esc(c.name)}</h1><p id="col-count"></p></div></div><div class="head-actions"><button class="btn small" id="edit-collection">${T.saved_search_edit}</button></div></div>`)
+  const head = h(`<div class="head"><div class="col-head" style="--c:var(--accent-2)"><button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button><div class="col-icon sm">${ICON.folder}</div><div><h1>${esc(c.name)}</h1><p id="col-count"></p></div></div><div class="head-actions"><button class="btn small" id="open-collection">${T.collection_open_search}</button><button class="btn small" id="edit-collection" aria-haspopup="dialog">${T.saved_search_edit}</button></div></div>`)
   $('.back', head).onclick = () => { state.customCollection = null; render() }
+  $('#open-collection', head).onclick = () => usePreset(c, 'collection')
   $('#edit-collection', head).onclick = () => presetDialog('collection', c)
   v.append(head)
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc); bindRows(sc)
-  const result = await api.search(presetRequest(c, 300))
+  const request = presetRequest(c, 300)
+  const result = hasPresetConditions(request) ? await api.search(request) : { total: 0, hits: [] }
   $('#col-count', head).textContent = T.files(fmt(result.total))
   if (!result.hits.length) {
     $('#list', sc).innerHTML = `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div><div class="empty-actions"><button class="btn small primary" id="empty-edit">${T.collection_empty_edit}</button></div></div></div>`

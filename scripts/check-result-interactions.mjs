@@ -49,6 +49,7 @@ class Element {
   querySelectorAll(selector) {
     if (selector === '[data-match-file]') return this.fileBoxes
     if (selector === '[data-match-group]') return this.groupBoxes
+    if (this.id === 'seg' && selector === 'button') return this.children
     return selector === '.chip' ? this.children : []
   }
   closest(selector) { return this.classList.contains(selector.slice(1)) ? this : null }
@@ -105,6 +106,10 @@ function template(html) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
+    if (attr('data-s')) {
+      item.dataset.s = attr('data-s')
+      el('seg').append(item)
+    }
     item.dataset.i = attr('data-i')
     item.dataset.group = attr('data-group')
     item.tabIndex = Number(attr('tabindex'))
@@ -127,6 +132,7 @@ globalThis.document = {
     : new Element(),
 }
 new Element('stage').hidden = true
+new Element('nav')
 new Element('view')
 globalThis.addEventListener = (type, fn) => { if (type === 'keydown') keydown = fn }
 globalThis.matchMedia = () => ({ matches: true })
@@ -148,7 +154,7 @@ const hooks = registerHooks({
     const end = code.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return module(code.slice(0, end) + `
-      export { api, state, render, loadMore, runSearch }
+      export { api, state, render, loadMore, runSearch, usePreset }
       export const notices = []
       toast = text => notices.push(text)
     `)
@@ -461,6 +467,36 @@ checkFocus(1)
 check(1)
 await ui.runSearch(true)
 checkFocus(0)
+
+// Reopen stored rules through the real render and search reset, including
+// when the fallback and the next valid rule have the same sort.
+let request
+ui.api.search = async req => {
+  request = req
+  return page(files.slice(req.offset, req.offset + 3))
+}
+el('clear-selection').onclick()
+for (const [stored, expected] of [
+  ['retired', 'relevance'], ['relevance', 'relevance'], ['recent', 'recent'],
+  ['oldest', 'oldest'], ['largest', 'largest'], ['name', 'name'],
+]) {
+  await ui.loadMore()
+  assert.equal(ui.state.offset, 3)
+  // The selected path is also on the new first page. Its disappearance
+  // must be due to reopening the rule, not a missing hit.
+  click(1, { check: true })
+  check(1)
+  assert.equal(ui.state.selectionAnchor, files[1].path)
+  ui.usePreset({ query: 'fixture', kinds: ['pdf'], sort: stored })
+  await settle()
+  assert.equal(ui.state.sort, expected)
+  assert.deepEqual(el('seg').children.filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.s), [expected])
+  assert.deepEqual(request, { query: 'fixture', kinds: ['pdf'], sort: expected, limit: 80, offset: 0 })
+  assert.equal(ui.state.offset, 0)
+  assert.equal(ui.state.selectionAnchor, null)
+  checkFocus(0)
+  check()
+}
 await wait(1000)
 assert.equal(blobs.size, 0)
 assert.ok(!ui.notices.includes(T.action_error) && !ui.notices.includes(T.search_error))

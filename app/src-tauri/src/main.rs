@@ -624,14 +624,16 @@ fn collection(state: State<AppState>, id: String, limit: Option<usize>, offset: 
     state.index.collection(&id, limit.unwrap_or(200), offset.unwrap_or(0)).map_err(err)
 }
 
-fn normalize_preset(id: String, name: String, query: String, kinds: Vec<String>, sort: String) -> Res<(String, String, String, Vec<String>, String)> {
+fn normalize_preset(
+    id: String, name: String, query: String, kinds: Vec<String>, sort: String, semantic: bool,
+) -> Res<(String, String, String, Vec<String>, String)> {
     let id = id.trim().to_string();
     if id.len() > 160 || (!id.is_empty() && !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
         return Err("invalid_preset_id".into());
     }
     let name = name.trim().to_string();
     let query = query.trim().to_string();
-    if name.is_empty() || name.chars().count() > 120 || query.is_empty() || query.chars().count() > 2000 {
+    if name.is_empty() || name.chars().count() > 120 || query.chars().count() > 2000 {
         return Err("invalid_preset".into());
     }
     let mut kinds = kinds
@@ -640,10 +642,33 @@ fn normalize_preset(id: String, name: String, query: String, kinds: Vec<String>,
         .collect::<Vec<_>>();
     kinds.sort();
     kinds.dedup();
+    // Validate after dropping unknown kinds so an empty rule cannot match everything.
+    if query.is_empty() && (kinds.is_empty() || semantic) {
+        return Err("invalid_preset".into());
+    }
     if !matches!(sort.as_str(), "relevance" | "recent" | "oldest" | "largest" | "name") {
         return Err("invalid_preset_sort".into());
     }
     Ok((id, name, query, kinds, sort))
+}
+
+#[test]
+fn preset_requires_text_or_a_valid_keyword_filter() {
+    let rule = |query: &str, filters: &[&str], semantic| {
+        normalize_preset(
+            "search-1".into(), " Example ".into(), query.into(),
+            filters.iter().map(|s| s.to_string()).collect(), "recent".into(), semantic,
+        )
+    };
+    let (_, name, query, kinds, sort) = rule("  ", &["pdf", "PDF", "image"], false).unwrap();
+    assert_eq!(name, "Example");
+    assert_eq!(query, "");
+    assert_eq!(kinds, ["image", "pdf"]);
+    assert_eq!(sort, "recent");
+    assert!(rule("", &[], false).is_err());
+    assert!(rule("", &["obsolete"], false).is_err());
+    assert!(rule("", &["pdf"], true).is_err());
+    assert!(rule("example", &["pdf"], true).is_ok());
 }
 
 fn next_preset_id(prefix: &str) -> String {
@@ -673,7 +698,7 @@ fn save_saved_search(
     state: State<AppState>,
     mut search: SavedSearch,
 ) -> Res<PresetList<SavedSearch>> {
-    let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort)?;
+    let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort, search.semantic)?;
     search.id = if id.is_empty() { next_preset_id("search") } else { id };
     search.name = name;
     search.query = query;
@@ -708,7 +733,7 @@ fn save_user_collection(
     state: State<AppState>,
     mut collection: UserCollection,
 ) -> Res<PresetList<UserCollection>> {
-    let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort)?;
+    let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort, false)?;
     collection.id = if id.is_empty() { next_preset_id("collection") } else { id };
     collection.name = name;
     collection.query = query;

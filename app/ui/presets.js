@@ -4,28 +4,38 @@
 const SORTS = new Set(['relevance', 'recent', 'oldest', 'largest', 'name'])
 const KINDS = new Set(['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive'])
 
-export function presetInput({ id = '', name = '', query = '', kinds = [], sort = 'relevance', semantic = false } = {}, prefix = 'preset') {
-  const cleanName = String(name).trim()
-  const cleanQuery = String(query).trim()
-  if (!cleanName || !cleanQuery) throw new Error('invalid_preset')
+// Old snapshots and storage events bypass the write validator. Read just the
+// rule fields without generating an ID or modifying the stored preset.
+export function presetFields({ query, kinds, sort, semantic }, type = 'search') {
   return {
-    id: String(id || `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`),
-    name: cleanName.slice(0, 120),
-    query: cleanQuery.slice(0, 2000),
+    query: typeof query === 'string' ? query.trim() : '',
     kinds: [...new Set((Array.isArray(kinds) ? kinds : []).filter(kind => KINDS.has(kind)))],
     sort: SORTS.has(sort) ? sort : 'relevance',
-    semantic: semantic === true,
+    semantic: type !== 'collection' && semantic === true,
+  }
+}
+
+// Check after normalization so removing the last obsolete filter never
+// turns a keyword rule into a search over the entire index.
+export function hasPresetConditions({ query, kinds, semantic }) {
+  return !!query || (!semantic && kinds.length > 0)
+}
+
+export function presetInput({ id = '', name = '', query, kinds, sort, semantic } = {}, prefix = 'preset') {
+  const cleanName = String(name ?? '').trim()
+  const fields = presetFields({ query: String(query ?? ''), kinds, sort, semantic })
+  if (!cleanName || [...cleanName].length > 120 || [...fields.query].length > 2000 ||
+      !hasPresetConditions(fields)) throw new Error('invalid_preset')
+  return {
+    id: String(id || `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`),
+    name: cleanName,
+    ...fields,
   }
 }
 
 export function presetRequest(preset, limit = 300, offset = 0) {
-  return {
-    query: String(preset.query || '').trim(),
-    kinds: Array.isArray(preset.kinds) ? [...preset.kinds] : [],
-    sort: SORTS.has(preset.sort) ? preset.sort : 'relevance',
-    limit,
-    offset,
-  }
+  const { query, kinds, sort } = presetFields(preset)
+  return { query, kinds, sort, limit, offset }
 }
 
 // An unknown kind in an old preset would make the native decoder reject the
@@ -33,9 +43,10 @@ export function presetRequest(preset, limit = 300, offset = 0) {
 export async function collectionCards(api, presets) {
   const requests = []
   const slots = presets.map(preset => {
-    const { query, kinds } = presetRequest(preset)
-    if (!kinds.every(kind => KINDS.has(kind))) return -1
-    return requests.push({ query, kinds }) - 1
+    if (Array.isArray(preset.kinds) && preset.kinds.some(kind => !KINDS.has(kind))) return -1
+    const fields = presetFields(preset, 'collection')
+    if (!hasPresetConditions(fields)) return -1
+    return requests.push({ query: fields.query, kinds: fields.kinds }) - 1
   })
   const summaries = requests.length ? await api.collectionSummaries(requests) : []
   return slots.map(i => summaries[i] ?? null)

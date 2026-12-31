@@ -4,6 +4,10 @@ app=app/src-tauri/target/universal-apple-darwin/release/bundle/macos/Lumen.app
 exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
 log="$HOME/Library/Logs/app.lumen.desktop/Lumen.log"
 
+index_ready() {
+  grep -Eq '(^|[[:space:]])index ready in [0-9]+ ms([[:space:]]|$)' "$1"
+}
+
 cleanup() {
   status=$?
   for pid in "${first:-}" "${second:-}"; do
@@ -22,7 +26,7 @@ launch() {
   first=$!
   sleep 15
   kill -0 "$first" || { tail -n 30 "$RUNNER_TEMP/lumen-stdout.log"; exit 1; }
-  grep -q 'index open' "$RUNNER_TEMP/lumen-stdout.log"
+  index_ready "$RUNNER_TEMP/lumen-stdout.log"
 }
 
 launch 'first launch'
@@ -38,4 +42,4 @@ if kill -0 "$second" 2>/dev/null; then echo '::error::Two Lumen processes still 
 wait "$second"
 second=
 kill -0 "$first"
-grep -q 'index open' "$log"
+index_ready "$log"

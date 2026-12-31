@@ -3,6 +3,7 @@
 // every screen can be previewed without a Mac build.
 
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
+import { presetInput } from './presets.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
@@ -276,21 +277,19 @@ function mockBridge() {
       return Array.isArray(value) ? value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string') : []
     } catch { return [] }
   }
+  let savedSearches = readPresets('saved_searches')
+  let userCollections = readPresets('user_collections')
+  // Publish only after persistence succeeds, just like the native config write.
   const writePresets = (kind, values) => {
     localStorage.setItem(presetKey(kind), JSON.stringify(values))
+    if (kind === 'saved_searches') savedSearches = values
+    else userCollections = values
     emit('app://presets', { kind, local: true })
     return structuredClone(values)
   }
-  let savedSearches = readPresets('saved_searches')
-  let userCollections = readPresets('user_collections')
-  let presetSequence = 0
-  const newPresetId = prefix => `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${presetSequence++}`}`
-  const normalizePreset = (value, prefix) => {
-    const name = String(value?.name || '').trim(), query = String(value?.query || '').trim()
-    if (!name || !query || name.length > 120 || query.length > 2000) throw 'invalid_preset'
-    const kinds = [...new Set((Array.isArray(value?.kinds) ? value.kinds : []).filter(k => KINDS.includes(k)))]
-    const sort = ['relevance', 'recent', 'oldest', 'largest', 'name'].includes(value?.sort) ? value.sort : 'relevance'
-    return { id: String(value?.id || newPresetId(prefix)), name, query, kinds, sort, semantic: value?.semantic === true }
+  const upsertPreset = (values, next) => {
+    const i = values.findIndex(item => item.id === next.id)
+    return i < 0 ? [...values, next] : values.with(i, next)
   }
   addEventListener('storage', e => {
     for (const [key, event] of [['language', 'language'], ['content_search', 'content-search'], ['theme', 'theme'], ['semantic', 'semantic']]) {
@@ -616,11 +615,11 @@ function mockBridge() {
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
     savedSearches: async () => structuredClone(savedSearches),
-    saveSavedSearch: async value => { const next = normalizePreset(value, 'search'); const i = savedSearches.findIndex(x => x.id === next.id); if (i < 0) savedSearches.push(next); else savedSearches[i] = next; return writePresets('saved_searches', savedSearches) },
-    deleteSavedSearch: async id => { savedSearches = savedSearches.filter(x => x.id !== id); return writePresets('saved_searches', savedSearches) },
+    saveSavedSearch: async value => writePresets('saved_searches', upsertPreset(savedSearches, presetInput(value, 'search'))),
+    deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
     userCollections: async () => structuredClone(userCollections),
-    saveUserCollection: async value => { const next = normalizePreset({ ...value, semantic: false }, 'collection'); const i = userCollections.findIndex(x => x.id === next.id); if (i < 0) userCollections.push(next); else userCollections[i] = next; return writePresets('user_collections', userCollections) },
-    deleteUserCollection: async id => { userCollections = userCollections.filter(x => x.id !== id); return writePresets('user_collections', userCollections) },
+    saveUserCollection: async value => writePresets('user_collections', upsertPreset(userCollections, presetInput({ ...value, semantic: false }, 'collection'))),
+    deleteUserCollection: async id => writePresets('user_collections', userCollections.filter(x => x.id !== id)),
     timeline: async () => previewTimeline(visible()),
     month: async (month, kind, limit, offset) => previewMonth(visible(), month, kind, limit, offset).map(metadata),
     saveShareCard: async () => '/Users/lin/Desktop/Lumen.png',
