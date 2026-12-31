@@ -9,6 +9,7 @@ import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
+import { addRange, csvManifest, exportRows, markdownManifest, selectedHits, selectionKey, togglePath } from './result-selection.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -80,7 +81,7 @@ const state = {
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
-  savedSearches: [], userCollections: [],
+  savedSearches: [], userCollections: [], selectedPaths: new Set(), selectionAnchor: null,
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
 const historyResults = resultHistory(api, () => toast(T.activity_error))
@@ -126,7 +127,7 @@ function movePill() {
   if (on && pill) pill.style.transform = `translateY(${on.offsetTop}px)`
 }
 function go(view) {
-  if (state.view === 'search' && view !== 'search') historyResults.flush()
+  if (state.view === 'search' && view !== 'search') { historyResults.flush(); clearResultSelection() }
   if (state.view === view && view !== 'search' && !(view === 'collections' && (state.collection || state.customCollection)) && !(view === 'timeline' && state.month)) return
   if (view === 'collections' && state.view === 'collections') { state.collection = null; state.customCollection = null }
   if (view === 'timeline' && state.view === 'timeline') state.month = null
@@ -159,6 +160,7 @@ function listHTML(items) {
 function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
   const vol = f.offline ? volName(f.path) : null
   const searchRow = state.view === 'search'
+  const picked = searchRow && state.selectedPaths.has(f.path)
   const evidence = state.semantic ? semanticExplanation(f) : ''
   const parent = shortPath(f.parent)
   const label = T.aria_file_result(f.name, parent) + (evidence ? ` · ${T.sem_why} ${evidence}` : '') + (activity ? ` · ${activity}` : '')
@@ -170,7 +172,8 @@ function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
     : evidence
       ? `<div class="sem-explain"><b>${T.sem_why}</b><span>${esc(evidence)}</span></div>`
     : `<div class="path"><span>${esc(parent)}</span></div>`
-  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
+  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${picked}" aria-keyshortcuts="Space"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
+    ${searchRow ? `<span class="row-check" aria-hidden="true" title="${esc(T.select_result(f.name))}"></span>` : ''}
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${mark(f.name)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
     <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${activity ? esc(activity) : age(f.mtime)}</div>${extra}</div>`
@@ -195,6 +198,8 @@ function bindRows(container, getList) {
   const singleClick = container.classList.contains('activity')
   container.addEventListener(singleClick ? 'click' : 'dblclick', e => {
     if (singleClick && e.detail > 1) return
+    if (container.classList.contains('results') &&
+        (e.target.closest('.row-check') || e.metaKey || e.ctrlKey || e.shiftKey)) return
     const r = e.target.closest('.row')
     if (r) act('open', r.dataset.path, r.classList.contains('offline'))
   })
@@ -207,7 +212,13 @@ function bindRows(container, getList) {
   })
   container.addEventListener('click', e => {
     const r = e.target.closest('.row'); if (!r || !container.classList.contains('results')) return
-    moveSel(Number(r.dataset.i))
+    const index = Number(r.dataset.i)
+    const path = state.hits[index]?.path
+    if (e.target.closest('.row-check') || e.metaKey || e.ctrlKey || e.shiftKey) {
+      e.preventDefault()
+      selectResult(path, { range: e.shiftKey })
+    } else state.selectionAnchor = path
+    moveSel(index)
     historyResults.select(state.query, selected())
   })
   container.addEventListener('contextmenu', e => {
@@ -221,6 +232,7 @@ function bindRows(container, getList) {
     if (key !== 'Enter' && key !== ' ' && key !== 'ContextMenu' && !(key === 'F10' && e.shiftKey)) return
     const target = e.target
     const current = target === searchSelection?.row
+    if (key === ' ' && current && !e.shiftKey) return
     const r = current ? target : target.closest('.row')
     if (!r || (!current && target.closest('button'))) return
     e.preventDefault(); e.stopPropagation()
@@ -368,15 +380,21 @@ function viewSearch(v) {
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
   v.append(savedSearchesView())
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
-  v.append(h(`<div class="toolbar"><span id="count" aria-live="polite"></span><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
+  v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
+    <button class="btn small" id="copy-selected" disabled>${T.selection_copy}</button>
+    <button class="btn small" id="export-markdown" disabled>${T.export_markdown}</button>
+    <button class="btn small" id="export-csv" disabled>${T.export_csv}</button>
+    <button class="btn small" id="clear-selection" disabled>${T.selection_clear}</button>
+  </div><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
-  const res = h(`<div class="results" id="results" role="listbox" aria-label="${esc(T.aria_results)}"><div class="sel" id="sel"></div><div id="rows"></div></div>`); v.append(res)
-  v.append(h(`<div class="hint"><span><kbd>↵</kbd>${T.hint_open}</span><span><kbd>⌘↵</kbd>${T.hint_reveal}</span><span><kbd>${T.key_space}</kbd>${T.hint_ql}</span><span><kbd>⌘C</kbd>${T.hint_copy}</span></div>`))
+  const res = h(`<div class="results" id="results" role="listbox" aria-multiselectable="true" aria-label="${esc(T.aria_results)}"><div class="sel" id="sel"></div><div id="rows"></div></div>`); v.append(res)
+  v.append(h(`<div class="hint"><span><kbd>↵</kbd>${T.hint_open}</span><span><kbd>⌘↵</kbd>${T.hint_reveal}</span><span><kbd>${T.key_space}</kbd>${T.hint_select}</span><span><kbd>⇧ ${T.key_space}</kbd>${T.hint_ql}</span><span><kbd>⌘C</kbd>${T.hint_copy}</span></div>`))
 
   const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length)
   let deb
   q.addEventListener('input', () => {
     historyResults.begin()
+    clearResultSelection()
     state.seq++; state.more = false
     state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !q.value.trim() && !state.kinds.size
     renderSyntaxWarning()
@@ -384,12 +402,20 @@ function viewSearch(v) {
   })
   $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; renderSyntaxWarning(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
+  $('#copy-selected').onclick = () => copySelected()
+  $('#export-markdown').onclick = () => downloadSelected('markdown')
+  $('#export-csv').onclick = () => downloadSelected('csv')
+  $('#clear-selection').onclick = () => {
+    clearResultSelection()
+    // The clear button just became disabled. Keep keyboard focus in the list.
+    searchSelection?.row?.focus()
+  }
   const sem = $('#sem'); if (sem) sem.onclick = () => toggleSemantic()
   const sx = $('#syntax'); if (sx) sx.onclick = () => ($('#menu.syntax') ? closeMenu() : syntaxMenu(sx))
-  $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.sort = b.dataset.s; moveSeg(); runSearch(true) })
+  $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.dataset.s === state.sort) return; state.sort = b.dataset.s; moveSeg(); runSearch(true) })
   res.addEventListener('scroll', () => { if (canLoadMore() && res.scrollTop + res.clientHeight > res.scrollHeight - 300) loadMore() })
   bindRows(res)
-  renderSyntaxWarning(); renderChips(); moveSeg(); runSearch(true)
+  renderSyntaxWarning(); renderChips(); moveSeg(); renderSelectionToolbar(); runSearch(true)
 }
 function toggleSemantic(on = !state.semantic) {
   if (on && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
@@ -413,6 +439,7 @@ function renderChips() {
     el.addEventListener('click', e => {
       const b = e.target.closest('.chip'); if (!b) return
       const k = b.dataset.k
+      if (!k && !state.kinds.size) return
       if (!k) state.kinds.clear()
       else if (e.metaKey || e.shiftKey) state.kinds.has(k) ? state.kinds.delete(k) : state.kinds.add(k)
       else state.kinds = state.kinds.has(k) && state.kinds.size === 1 ? new Set() : new Set([k])
@@ -430,11 +457,13 @@ function renderChips() {
   tween($('.chip[data-k=""] b', el), sum, { dur: 500 })
 }
 async function runSearch(reset) {
+  if (reset && searchSelection?.key !== selectionKey(state)) clearResultSelection()
   const seq = ++state.seq
   try { await fetchResults(reset, seq) }
   catch {
     if (seq !== state.seq || state.view !== 'search') return
     if (reset) {
+      clearResultSelection()
       searchSelection = null
       state.hits = []; state.sel = 0; state.total = 0; state.counts = {}; state.more = false
       renderChips()
@@ -489,7 +518,16 @@ function renderRows(from) {
     : state.query || state.kinds.size ? T.matches(total, (state.took / 1000).toFixed(1)) : ''
   $('#count').textContent = T.files(total)
   // Keep the old selection valid while a replacement search is in flight.
-  if (from === 0) { state.sel = 0; searchSelection = null }
+  if (from === 0) {
+    // A same-query index refresh can remove hits. Keep the count and the
+    // exported rows in sync, including during a delayed replacement search.
+    const retained = searchSelection?.key === selectionKey(state)
+      ? new Set(state.hits.map(hit => hit.path)) : new Set()
+    for (const path of state.selectedPaths) if (!retained.has(path)) state.selectedPaths.delete(path)
+    if (!retained.has(state.selectionAnchor)) state.selectionAnchor = null
+    state.sel = 0
+    searchSelection = null
+  }
   if (!state.hits.length) {
     $('#q')?.removeAttribute('aria-activedescendant')
     const stateInfo = deriveEmptyState({ snapshot: state.snapshot, tasks: state.tasks, query: state.query, hasFilter: state.kinds.size > 0, semantic: state.semantic })
@@ -503,7 +541,7 @@ function renderRows(from) {
           <div class="tips">${T.sem_tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`
       rows.querySelectorAll('.tips button').forEach(b => b.onclick = () => { const q = $('#q'); q.value = b.textContent; q.dispatchEvent(new Event('input')) })
     } else rows.innerHTML = emptyHTML()
-    $('#sel').style.opacity = 0; return
+    $('#sel').style.opacity = 0; renderSelectionToolbar(); return
   }
   const format = { mark: state.semantic ? esc : highlighterForQuery(state.query), age: ageFormatter() }
   const markup = []
@@ -518,11 +556,13 @@ function renderRows(from) {
     // The replacement markup already sets tabIndex and aria-selected.
     const input = $('#q'), marker = $('#sel')
     searchSelection = initOptionSelection(input, 'result-', 0, state.hits.length)
+    searchSelection.key = selectionKey(state)
     searchSelection.marker = marker
     searchSelection.transforms = ['translateY(0%)']
     marker.style.opacity = 1
     marker.style.transform = searchSelection.transforms[0]
   }
+  renderSelectionToolbar()
 }
 const EMPTY_COPY = {
   'index-empty': ['index_empty_title', 'index_empty_sub'], scanning: ['scanning_empty_title', 'scanning_empty_sub'],
@@ -593,7 +633,7 @@ function moveSel(next, scroll = true, eventTarget = null) {
   // activeElement again on the movement hot path, while retaining the DOM
   // fallback for mouse and programmatic focus changes.
   const active = eventTarget === input || eventTarget === previous ? eventTarget : document.activeElement
-  selectOption(input, row, previous)
+  selectOption(input, row, previous, { multi: true })
   searchSelection.row = row
   state.sel = next
   historyResults.select(state.query, selected())
@@ -603,6 +643,71 @@ function moveSel(next, scroll = true, eventTarget = null) {
   }
 }
 const selected = () => state.hits[state.sel]
+
+function renderSelectionToolbar() {
+  const count = state.selectedPaths.size
+  const label = $('#selected-count')
+  if (label) label.textContent = count ? T.selection_count(count) : T.selection_none
+  for (const id of ['copy-selected', 'export-markdown', 'export-csv', 'clear-selection']) {
+    const button = $('#' + id)
+    if (button) button.disabled = count === 0
+  }
+  document.querySelectorAll('#rows .row').forEach(row => {
+    const path = state.hits[Number(row.dataset.i)]?.path
+    row.setAttribute('aria-selected', String(state.selectedPaths.has(path)))
+  })
+}
+
+function clearResultSelection() {
+  if (!state.selectedPaths.size && !state.selectionAnchor) return
+  state.selectedPaths.clear()
+  state.selectionAnchor = null
+  renderSelectionToolbar()
+}
+
+function selectResult(path, { range = false, all = false } = {}) {
+  // The old rows can still be visible while the next query is in flight.
+  if (!path || searchSelection?.key !== selectionKey(state)) return
+  if (range) {
+    state.selectionAnchor ??= state.hits[0].path
+    state.selectedPaths = addRange(state.selectedPaths, state.hits, state.selectionAnchor, path)
+  } else {
+    state.selectionAnchor = path
+    state.selectedPaths = all ? new Set(state.hits.map(hit => hit.path)) : togglePath(state.selectedPaths, path)
+  }
+  renderSelectionToolbar()
+}
+
+async function copySelected() {
+  const rows = selectedHits(state.hits, state.selectedPaths)
+  if (!rows.length) { toast(T.selection_empty); return }
+  try {
+    await navigator.clipboard.writeText(rows.map(row => row.path).join('\n'))
+    toast(T.selection_copied(rows.length))
+  } catch { toast(T.action_error) }
+}
+
+function downloadSelected(format) {
+  const rows = exportRows(state.hits, state.selectedPaths)
+  if (!rows.length) { toast(T.selection_empty); return }
+  const csv = format === 'csv'
+  let url, link
+  try {
+    const content = (csv ? csvManifest : markdownManifest)(rows, T.export_columns)
+    const type = csv ? 'text/csv;charset=utf-8' : 'text/markdown;charset=utf-8'
+    url = URL.createObjectURL(new Blob([content], { type }))
+    link = document.createElement('a')
+    link.href = url
+    link.download = csv ? 'lumen-selection.csv' : 'lumen-selection.md'
+    document.body.append(link)
+    link.click()
+    toast(T.selection_exported(csv ? 'CSV' : 'Markdown'))
+  } catch { toast(T.action_error) }
+  finally {
+    link?.remove()
+    if (url) setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
 
 // ---- recent and frequent
 let refreshActivity
@@ -1533,23 +1638,46 @@ addEventListener('keydown', e => {
   if (state.view !== 'search') return
   const q = searchSelection?.input ?? document.getElementById('q')
   if (!q) return
-  const action = searchKeyAction(e, q, state.hits.length > 0, false, searchSelection)
-  if (action === 'next' || action === 'previous') {
+  const focusedResult = searchSelection?.row === e.target
+  const commandKey = metaKey || e.ctrlKey
+  if (focusedResult && key === ' ' && !e.shiftKey) {
     e.preventDefault()
-    const delta = action === 'next' ? 1 : -1
-    moveSel(moveSelection(state.sel, state.hits.length, delta), true, e.target)
+    if (!e.repeat) selectResult(selected()?.path)
+    return
+  }
+  if (focusedResult && commandKey && key.toLowerCase() === 'a') {
+    e.preventDefault()
+    selectResult(selected()?.path, { all: true })
+    return
+  }
+  const action = focusedResult && e.ctrlKey && key.toLowerCase() === 'c'
+    ? 'copy' : searchKeyAction(e, q, state.hits.length > 0, false, searchSelection)
+  if (action === 'next' || action === 'previous' || action === 'first' || action === 'last') {
+    e.preventDefault()
+    const anchor = state.selectionAnchor || selected()?.path
+    if (action === 'first' || action === 'last') {
+      moveSel(action === 'first' ? 0 : state.hits.length - 1, true, e.isTrusted ? e.target : null)
+    } else {
+      const delta = action === 'next' ? 1 : -1
+      moveSel(moveSelection(state.sel, state.hits.length, delta), true, e.target)
+    }
+    const current = selected()
+    if (e.shiftKey && anchor && current) {
+      state.selectionAnchor = anchor
+      selectResult(current.path, { range: true })
+    } else if (current) state.selectionAnchor = current.path
     // Down at the last loaded row must still request the next page.
-    if (delta > 0 && canLoadMore() && state.sel > state.hits.length - 10) loadMore()
+    if (action === 'next' && canLoadMore() && state.sel > state.hits.length - 10) loadMore()
   } else if (!action) {
     // Let the field handle edits. Typing from a result returns to search.
-    if (key.length === 1 && !metaKey && !e.ctrlKey && !searchHasFocus(e, q, searchSelection)) q.focus()
-  } else if (action === 'first' || action === 'last') {
-    e.preventDefault()
-    moveSel(action === 'first' ? 0 : state.hits.length - 1, true, e.isTrusted ? e.target : null)
+    if (key.length === 1 && key !== ' ' && !metaKey && !e.ctrlKey && !searchHasFocus(e, q, searchSelection)) q.focus()
   } else if (action === 'open' || action === 'reveal') { e.preventDefault(); act(action, selected().path) }
   else if (action === 'preview') { e.preventDefault(); act('ql', selected().path) }
-  else if (action === 'copy' && !getSelection().toString() && q.selectionStart === q.selectionEnd) { e.preventDefault(); act('copy', selected().path) }
-  else if (action === 'clear-query') { e.preventDefault(); q.value = ''; q.dispatchEvent(new Event('input')) }
+  else if (action === 'copy' && !getSelection().toString() && (focusedResult || q.selectionStart === q.selectionEnd)) {
+    e.preventDefault()
+    if (state.selectedPaths.size) copySelected()
+    else act('copy', selected().path)
+  } else if (action === 'clear-query') { e.preventDefault(); q.value = ''; q.dispatchEvent(new Event('input')) }
   else if (action === 'close' && isApp) { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().hide() }
 })
 

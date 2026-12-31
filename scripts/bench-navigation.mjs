@@ -101,6 +101,10 @@ async function fixture(dir, quick) {
   const doc = {
     body: new Element('body'), activeElement: input, rows: [],
     getElementById: id => ids.get(id),
+    querySelectorAll(selector) {
+      assert.equal(selector, '#rows .row')
+      return this.rows
+    },
     querySelector(s) {
       if (s.startsWith('#rows .row')) return this.rows[Number(s.split('"')[1])]
       return ids.get(s.slice(1))
@@ -112,11 +116,15 @@ async function fixture(dir, quick) {
   let keydown, resizes = 0
   globalThis.addEventListener = (type, fn) => { if (type === 'keydown') keydown = fn }
   const ui = await loadUI(dir, quick)
+  // Main search keeps focus and multi-selection separate. Quick Search
+  // and older baselines still select exactly one option as focus moves.
+  doc.multi = !!ui.state?.selectedPaths
   const results = quick ? list : new Element('results')
   if (!quick) {
     results.classList.add('results')
     ui.bindRows(results)
   }
+  ui.api.recordSearchResult = async () => {}
   ui.api.quickResize = async () => { resizes++ }
   const draw = () => ui.draw(0)
   const press = i => keydown({ key: i % 2 ? 'ArrowUp' : 'ArrowDown', target: input, preventDefault() {} })
@@ -134,8 +142,8 @@ async function fixture(dir, quick) {
     preventDefault() { assert.fail('field Home/End intercepted') },
   })
   const edge = () => keydown({ key: 'ArrowUp', repeat: true, target: input, preventDefault() {} })
-  function focused(key, target = doc.activeElement, isTrusted = true) {
-    const event = { key, target, isTrusted, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
+  function focused(key, target = doc.activeElement, isTrusted = true, shiftKey = false) {
+    const event = { key, target, isTrusted, shiftKey, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
     results.handlers.keydown?.(event)
     keydown(event)
     return event.defaultPrevented
@@ -145,7 +153,7 @@ async function fixture(dir, quick) {
     row.container = results
     row.rowSelector = quick ? '.qr' : '.row'
     row.tabIndex = i ? -1 : 0
-    row.attrs.set('aria-selected', String(!i))
+    row.attrs.set('aria-selected', String(!doc.multi && !i))
     row.dataset = { i: String(i), path: file.path }; row.offsetTop = i * 56
     ids.set(row.id, row)
     return row
@@ -161,11 +169,11 @@ async function fixture(dir, quick) {
     }
     ui.seed(rows)
     draw()
-    const writes = doc.rows.map(r => r.writes), replacements = list.replacements, sizes = resizes
+    const writes = doc.rows.map(r => [r.writes, r.tabIndex]), replacements = list.replacements, sizes = resizes
     press(0)
     assert.equal(input.getAttribute('aria-activedescendant'), doc.rows[1].id)
     if (dir === dirs.at(-1)) {
-      assert.equal(doc.rows.filter((r, i) => r.writes !== writes[i]).length, 2)
+      assert.equal(doc.rows.filter((r, i) => r.writes !== writes[i][0] || r.tabIndex !== writes[i][1]).length, 2)
       assert.equal(list.replacements, replacements)
       assert.equal(resizes, sizes)
     }
@@ -236,7 +244,7 @@ async function fixture(dir, quick) {
     assert.equal(input.getAttribute('aria-activedescendant'), row.id)
     if (!quick && dir === dirs.at(-1)) assert.equal(ids.get('sel').style.transform, `translateY(${index * 100}%)`)
     assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0), [row])
-    assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true'), [row])
+    assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true'), doc.multi ? [] : [row])
   }
   // Hold Down while the real pagination handler waits for a short final page.
   async function pendingPage() {
@@ -371,7 +379,7 @@ async function fixture(dir, quick) {
   // Row activation stops at the list handler, before the window shortcut.
   function rowCommand(i, target = doc.activeElement) {
     const event = {
-      key: i % 3 === 2 ? ' ' : 'Enter', metaKey: i % 3 === 1, target,
+      key: i % 3 === 2 ? ' ' : 'Enter', metaKey: i % 3 === 1, shiftKey: i % 3 === 2, target,
       preventDefault() { this.defaultPrevented = true },
       stopPropagation() { this.cancelBubble = true },
     }
@@ -453,7 +461,7 @@ async function fixture(dir, quick) {
     doc.rows.at(-1).focus()
     assert.ok(focused('Enter'))
     assert.deepEqual([calls, lastAction, lastPath], [4, 'open', rows.at(-1).path])
-    assert.ok(focused(' '))
+    assert.ok(focused(' ', doc.activeElement, true, true))
     assert.deepEqual([calls, lastAction, lastPath], [5, 'quickLook', rows.at(-1).path])
     if (dir === dirs.at(-1)) assert.equal(reads, 0, 'scanned earlier results')
     // The offline flag must follow the requested path even when another
@@ -562,7 +570,7 @@ for (const quick of [false, true]) {
         assert.ok(focused(key))
         assert.equal(doc.activeElement, doc.rows[index])
         assert.equal(doc.rows[index].tabIndex, 0)
-        assert.equal(doc.rows[index].getAttribute('aria-selected'), 'true')
+        assert.equal(doc.rows[index].getAttribute('aria-selected'), String(!doc.multi))
       }
     }
     measure(label + ' focused / 行焦点 / 列焦點', fixtures, 4096, (f, i) => f.focused(i % 2 ? 'ArrowUp' : 'ArrowDown'))
@@ -571,7 +579,7 @@ for (const quick of [false, true]) {
       assert.equal(doc.activeElement, doc.rows[0])
       doc.activeElement = input
       assert.deepEqual(doc.rows.filter(r => r.tabIndex === 0).map(r => r.id), [doc.rows[0].id])
-      assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true').map(r => r.id), [doc.rows[0].id])
+      assert.deepEqual(doc.rows.filter(r => r.getAttribute('aria-selected') === 'true').map(r => r.id), doc.multi ? [] : [doc.rows[0].id])
     }
     if (n === 800 || keysOnly) continue
     if (quick) console.log('Progress list/footer/resize · 进度 列表/页脚/调高 · 進度 清單/頁尾/調高', fixtures.map(f => f.progress()).join(' → '))

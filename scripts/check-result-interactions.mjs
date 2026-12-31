@@ -1,0 +1,251 @@
+// Node 24. Exercise the main window's actual handlers with virtual rows, a
+// synthetic bridge, and in-memory clipboard and download targets only.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { setImmediate as settle, setTimeout as wait } from 'node:timers/promises'
+import { T } from '../app/ui/i18n.js'
+
+const ids = new Map(), el = id => ids.get(id)
+const downloads = [], blobs = new Map(), copied = [], previews = []
+let keydown, rows = [], rejectDownload = false
+class Element {
+  constructor(id = '', classes = '') {
+    this.id = id
+    if (id) ids.set(id, this)
+    const set = new Set(classes.split(' '))
+    this.classList = {
+      add: name => set.add(name), remove: name => set.delete(name),
+      contains: name => set.has(name), toggle: (name, on) => on ? set.add(name) : set.delete(name),
+    }
+  }
+  attrs = new Map()
+  handlers = {}
+  children = []
+  dataset = {}
+  style = {}
+  value = ''
+  get ownerDocument() { return document }
+  setAttribute(key, value) { this.attrs.set(key, String(value)) }
+  getAttribute(key) { return this.attrs.get(key) }
+  removeAttribute(key) { this.attrs.delete(key) }
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b }
+  append(item) { this.children.push(item) }
+  remove() { document.body.children = document.body.children.filter(child => child !== this) }
+  replaceChildren() { this.children = [] }
+  click() {
+    if (rejectDownload) throw new Error('simulated download failure')
+    downloads.push([this.download, blobs.get(this.href)])
+  }
+  addEventListener(type, handler) { this.handlers[type] = handler }
+  querySelector() { return new Element() }
+  querySelectorAll(selector) { return selector === '.chip' ? this.children : [] }
+  closest(selector) { return this.classList.contains(selector.slice(1)) ? this : null }
+  contains(target) { return rows.includes(target) }
+  focus() {
+    document.activeElement = this
+    if (rows.includes(this)) el('results').handlers.focusin({ target: this })
+  }
+  scrollIntoView() {}
+  set innerHTML(html) {
+    if (this.id === 'rows') { rows = []; this.insertAdjacentHTML('beforeend', html) }
+  }
+  insertAdjacentHTML(_, html) {
+    for (const [tag, index] of html.matchAll(/<div class="row [^>]*data-i="(\d+)"[^>]*>/g)) {
+      const row = new Element('result-' + index, 'row')
+      row.dataset.i = index
+      row.setAttribute('aria-selected', tag.match(/aria-selected="(true|false)"/)[1])
+      rows.push(row)
+    }
+  }
+}
+// Only the IDs, chip keys and root classes are needed from each template.
+function template(html) {
+  let root
+  for (const [tag] of html.matchAll(/<(?:div|span|button|input|section)\b[^>]*>/g)) {
+    const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
+    const item = new Element(attr('id'), attr('class'))
+    item.dataset.k = attr('data-k')
+    item.value = attr('value') || ''
+    root ??= item
+  }
+  return root
+}
+globalThis.document = {
+  body: new Element(), getElementById: el,
+  querySelector: selector => selector === '.searchbar' ? new Element() : el(selector.slice(1)),
+  querySelectorAll: selector => selector === '#rows .row' ? rows : [],
+  createElement: tag => tag === 'template'
+    ? { set innerHTML(html) { this.content = { firstElementChild: template(html) } } }
+    : new Element(),
+}
+new Element('stage').hidden = true
+new Element('view')
+globalThis.addEventListener = (type, fn) => { if (type === 'keydown') keydown = fn }
+globalThis.matchMedia = () => ({ matches: true })
+globalThis.getSelection = () => ''
+Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async text => copied.push(text) } } })
+URL.createObjectURL = blob => { const url = 'fixture:' + blobs.size; blobs.set(url, blob); return url }
+URL.revokeObjectURL = url => blobs.delete(url)
+
+// Follow bench-navigation's pattern to omit native startup without shipping
+// a test-only entry point. All search rendering and event bindings stay real.
+const entry = new URL('../app/ui/app.js', import.meta.url)
+const bridge = new URL('bridge.js', entry)
+const hooks = registerHooks({
+  load(url, context, next) {
+    const module = source => ({ format: 'module', shortCircuit: true, source })
+    if (url === bridge.href) return module('export const isApp = false, api = {}')
+    if (url !== entry.href) return next(url, context)
+    const code = readFileSync(entry, 'utf8')
+    const end = code.indexOf('\nstartupFrame()')
+    assert.ok(end > 0)
+    return module(code.slice(0, end) + `
+      export { api, state, render, loadMore, runSearch }
+      export const notices = []
+      toast = text => notices.push(text)
+    `)
+  },
+})
+const ui = await import(entry).finally(() => hooks.deregister())
+const files = ['alpha', 'beta', '資料', 'x|y', 'fifth'].map(name => ({
+  name, path: '/Fixture/' + name, parent: '/Fixture', size: 17, mtime: 1735689600, kind: 'pdf',
+}))
+const page = hits => ({ hits, total: files.length, took_us: 20, kind_counts: { pdf: files.length } })
+ui.api.search = async ({ offset }) => page(files.slice(offset, offset + 3))
+ui.api.semantic = async () => page(files)
+ui.api.recordSearchResult = async () => {}
+ui.api.quickLook = async path => previews.push(path)
+ui.state.snapshot = { config: {}, semanticReady: true, fullDiskAccess: true }
+ui.state.query = 'fixture'
+ui.render()
+await settle()
+
+function click(i, options = {}) {
+  const row = rows[i]
+  row.focus()
+  const target = options.check ? { closest: selector => selector === '.row-check' ? target : row.closest(selector) } : row
+  el('results').handlers.click({ target, preventDefault() {}, ...options })
+}
+function key(key, options = {}) {
+  const e = { key, target: document.activeElement, isTrusted: true,
+    preventDefault() { this.defaultPrevented = true }, stopPropagation() { this.stopped = true }, ...options }
+  if (rows.includes(e.target)) el('results').handlers.keydown(e)
+  if (!e.stopped) keydown(e)
+  return !!e.defaultPrevented
+}
+function check(...indices) {
+  assert.equal(el('selected-count').textContent, indices.length ? T.selection_count(indices.length) : T.selection_none)
+  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection']) {
+    assert.equal(el(id).disabled, !indices.length, id)
+  }
+  assert.deepEqual(rows.map(r => r.getAttribute('aria-selected')), rows.map((_, i) => String(indices.includes(i))))
+  assert.equal(ui.state.selectedPaths.size, indices.length)
+}
+
+assert.equal(rows.length, 3)
+check()
+click(0)
+assert.equal(key('a', { ctrlKey: true }), true)
+check(0, 1, 2)
+el('clear-selection').focus()
+el('clear-selection').onclick()
+assert.equal(document.activeElement, rows[0])
+assert.equal(key('c', { metaKey: true }), true)
+assert.equal(copied.pop(), files[0].path)
+await settle()
+click(1, { check: true })
+check(1)
+await ui.loadMore()
+assert.equal(rows.length, 5)
+check(1)
+click(3, { shiftKey: true })
+check(1, 2, 3)
+assert.equal(ui.state.selectionAnchor, files[1].path)
+click(2, { metaKey: true })
+click(0, { ctrlKey: true })
+check(0, 1, 3)
+await el('copy-selected').onclick()
+const expected = [0, 1, 3].map(i => files[i].path).join('\n')
+assert.equal(copied.pop(), expected)
+key('c', { metaKey: true })
+await settle() // The keyboard listener starts an asynchronous pasteboard write.
+assert.equal(copied.pop(), expected)
+assert.equal(ui.notices.at(-1), T.selection_copied(3))
+el('export-csv').onclick()
+el('export-markdown').onclick()
+assert.deepEqual(downloads.map(([name]) => name), ['lumen-selection.csv', 'lumen-selection.md'])
+assert.ok((await downloads[0][1].text()).includes('"/Fixture/x|y"'))
+assert.ok((await downloads[1][1].text()).includes('/Fixture/x\\|y'))
+assert.equal(document.body.children.length, 0)
+assert.deepEqual(ui.notices.slice(-2), [T.selection_exported('CSV'), T.selection_exported('Markdown')])
+rejectDownload = true
+el('export-csv').onclick()
+rejectDownload = false
+assert.equal(ui.notices.pop(), T.action_error)
+assert.equal(document.body.children.length, 0)
+const clipboard = navigator.clipboard
+navigator.clipboard = { writeText: async () => { throw new Error('simulated clipboard failure') } }
+await el('copy-selected').onclick()
+navigator.clipboard = clipboard
+assert.equal(ui.notices.pop(), T.action_error)
+check(0, 1, 3)
+el('clear-selection').onclick()
+check()
+
+key(' ')
+key(' ', { repeat: true })
+key('ArrowDown', { shiftKey: true })
+check(0, 1)
+key('ArrowDown')
+check(0, 1)
+key(' ', { shiftKey: true })
+assert.deepEqual(previews, [files[2].path])
+key('a', { metaKey: true })
+check(0, 1, 2, 3, 4)
+el('q').focus()
+el('q').setSelectionRange(0, 1)
+assert.equal(key('a', { metaKey: true }), false)
+assert.equal(key('c', { metaKey: true }), false)
+assert.deepEqual(copied, [])
+el('q').value = '"meeting: 10:30"'
+el('q').handlers.input()
+check()
+assert.equal(el('syntax-warning').hidden, true)
+click(1, { check: true }) // Stale rows before the debounced replacement.
+check()
+await wait(85)
+click(1, { check: true })
+check(1)
+el('seg').handlers.click({ target: { closest: () => ({ dataset: { s: 'name' } }) } })
+check()
+await settle()
+click(0, { check: true })
+check(0)
+el('chips').handlers.click({ target: el('chips').children[2] })
+check()
+await settle()
+click(1, { check: true })
+check(1)
+el('sem').onclick()
+await settle()
+assert.equal(ui.state.semantic, true)
+check()
+assert.equal(rows.length, files.length)
+click(1, { check: true })
+click(2, { check: true })
+check(1, 2)
+// Refresh the same search with one path missing and another moved.
+ui.api.semantic = async () => page([files[2], files[0]])
+await ui.runSearch(true)
+check(0)
+assert.equal(ui.state.selectionAnchor, files[2].path)
+rows[0].focus()
+key('c', { ctrlKey: true })
+assert.equal(copied.pop(), files[2].path)
+key(' ')
+check()
+await wait(1000)
+assert.equal(blobs.size, 0)
+assert.ok(!ui.notices.includes(T.action_error) && !ui.notices.includes(T.search_error))
+console.log('Main result handlers OK — selection, paging, focus, copy, download, resets and quoted query with virtual UI')

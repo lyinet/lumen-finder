@@ -31,15 +31,22 @@ const URL_KEYS = new Set(['http', 'https', 'file', 'mailto'])
 
 function tokensFor(query) {
   const tokens = []
-  let value = '', quoted = false, opened = false
+  let value = '', literal = false, opened = false
   const push = () => {
-    if (value || quoted) tokens.push({ value, quoted, closed: !opened })
-    value = ''; quoted = false; opened = false
+    if (value || opened) tokens.push({ value, literal, closed: !opened })
+    value = ''; literal = false
   }
   for (const char of String(query || '').normalize('NFC')) {
     if (char === '"' || char === '“' || char === '”') {
-      if (opened) opened = false
-      else { opened = true; quoted = true }
+      // Match lumen-core's tokenizer. Only a colon immediately BEFORE
+      // the opening quote introduces a quoted filter value.
+      if (opened) {
+        opened = false
+        push()
+      } else {
+        if (!/[:：]$/u.test(value)) { push(); literal = true }
+        opened = true
+      }
     } else if (/\s/u.test(char) && !opened) push()
     else value += char
   }
@@ -63,9 +70,8 @@ function validSize(value) {
 /** Return the first actionable syntax issue, or null for a valid query. */
 export function analyzeQuery(query) {
   for (const token of tokensFor(query)) {
-    const keyed = /^([^:：]+)[:：]/u.test(token.value)
-    if (token.quoted && !token.closed) return { type: 'quotes', token: token.value }
-    if (token.quoted && !keyed) continue
+    if (!token.closed) return { type: 'quotes', token: token.value }
+    if (token.literal) continue
     const match = token.value.match(/^([^:：]+)[:：](.*)$/u)
     if (match) {
       const key = match[1].toLowerCase(), value = match[2]

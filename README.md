@@ -40,6 +40,7 @@ Version `0.9.2` is in preparation. See the [changelog](CHANGELOG.md) and [candid
 - **Search supported document text and images** after the background reading pass. Text extraction covers plain text, RTF, HTML, Office Open XML, OpenDocument, EPUB and PDF text layers. Apple Vision reads images and scanned PDFs when OCR is enabled.
 - **Search by meaning with hybrid ranking** in the beta feature. A local language model supplies the meaning score while keyword evidence keeps exact and strong name matches near the top. macOS may request a language asset for a missing language.
 - **Use the app with the keyboard and assistive technology**. Main Search and Quick Search expose roving focus, active-result semantics, VoiceOver labels, visible focus, reduced-motion handling and higher-contrast states.
+- **Select and export result lists**. Click a result checkbox, use `⌘`/`Ctrl`-click or `Shift`-click, or focus a row and press `Space`. The toolbar shows how many files you selected. Copy their paths or export a Markdown or CSV list with file names, paths, sizes in bytes and ISO 8601 modification times.
 - **Keep the index current** with incremental scans and a live file watcher. New files become searchable by name as committed rows arrive during the first scan. Text, OCR and meaning indexing continue in the background.
 - **Include iCloud Drive, cloud sync folders and external drives** when enabled. Files that are online-only remain listed with a cloud or offline marker. Lumen does not open them for text, OCR or duplicate hashing.
 - **Review duplicates safely and export diagnostics**. Lumen rechecks file identity, timestamps and content before moving selected copies to the Trash. The duplicate scan can be stopped and resumed with completed hashes cached. Diagnostics include app version, index size and recent error categories without file contents, names or paths.
@@ -97,7 +98,7 @@ Free-text terms match the file name, parent folders and pinyin fields. When full
 | `cloud:dropbox` | Provider filter. Known values include `icloud`, `dropbox`, `onedrive`, `gdrive`, `box`, `baidu` and `nutstore`. A CloudStorage folder name also works. Use `cloud:any` for all cloud providers or `cloud:none` to exclude them. |
 | `>100mb` `<=2gb` | File size. Units include `b`, `kb`, `mb`, `gb` and `tb`. `>` and `<` exclude the boundary. `>=` and `<=` include it. |
 | `after:2024-03` `before:2025` | Modification date. The parser accepts `YYYY`, `YYYY-MM` and `YYYY-MM-DD`, with `/` and `.` separators. |
-| `"meeting notes"` | Exact phrase. Quoted filter values keep spaces together too. |
+| `"meeting notes"` | Exact phrase. A colon inside a quoted phrase such as `"meeting: 10:30"` is literal. A filter can also have a quoted value, as in `name:"meeting notes"`. |
 
 Aliases include `type:` and `is:` for `kind:`, `since:` for `after:`, and `until:` for `before:`. Simplified and Traditional Chinese filter keys are supported, including `类型:`, `檔名:`, `副檔名:`, `資料夾:`, `雲端:` and `之後:`. The **?** button in the search bar lists the forms available in the UI language.
 
@@ -109,14 +110,22 @@ Aliases include `type:` and `is:` for `kind:`, `since:` for `after:`, and `until
 | `↑` `↓` | Move through results. |
 | `Return` | Open the selected file. |
 | `⌘ Return` | Show the selected file in Finder. |
-| `Space` | Quick Look a focused result. When typing, use `⇧ Space` to preview. |
-| `⌘C` | Copy the selected path. Selected text in the search field takes priority. |
+| `Space` | Toggle the focused row in main search. In Quick Search, preview the focused result. |
+| `⇧ Space` | Quick Look from the search field or a result. |
+| `⇧ ↑` `⇧ ↓` | Add a range to the selection in main search. |
+| `⌘`/`Ctrl`-click, `Shift`-click | Toggle a result or add a result range to the selection. |
+| `⌘A` / `Ctrl+A` | Select all loaded results while a main search row has focus. |
+| `⌘C` | Copy selected paths in result order, one per line. With no selection, copy the focused path. Selected text in the search field takes priority. `Ctrl+C` also works on a focused main search row. |
 | `⌘K` | Focus search in the main window. In Quick Search, toggle **Actions** for the selected result. |
 | `⌘1`–`⌘9` | Switch between the app views. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
 | `⌘O` | Show the current Quick Search query in the main window. |
 
 In Quick Search, press `⌘K`, click **Actions**, or right-click a result. Choose Open, Show in Finder, Copy Path or Quick Look with the arrow keys, then press `Return` or `Space`. `Esc` closes the menu and keeps your query. Copy Path also works for disconnected drives.
+
+The main result toolbar shows the selected count. An empty selection disables batch actions. **Copy selected paths**, **Export Markdown**, **Export CSV** and **Clear selection** apply to one or more selected results. Loading more results keeps your selection. Changing the query, filters, sort order or search mode clears it.
+
+Both formats list each selected path once in result order, with localized column headings and UTC timestamps. CSV adds a leading apostrophe to names that could be read as spreadsheet formulas. Copy paths to get the original text.
 
 The app starts in English. Settings can switch to 简体中文, 繁體中文 or **Auto**. The selected preference is saved and used by the main window, Quick Search and menu bar.
 

@@ -73,7 +73,8 @@ export function optionAt(selection, from, to, count) {
   return row
 }
 
-export function selectOption(input, row, previous = null) {
+// In a multi-select listbox, moving focus must not change the checked set.
+export function selectOption(input, row, previous = null, { multi = false } = {}) {
   if (!previous) {
     const previousId = input.getAttribute('aria-activedescendant')
     if (previousId === row.id) return
@@ -81,10 +82,10 @@ export function selectOption(input, row, previous = null) {
   }
   if (previous) {
     previous.tabIndex = -1
-    previous.setAttribute('aria-selected', 'false')
+    if (!multi) previous.setAttribute('aria-selected', 'false')
   }
   row.tabIndex = 0
-  row.setAttribute('aria-selected', 'true')
+  if (!multi) row.setAttribute('aria-selected', 'true')
   input.setAttribute('aria-activedescendant', row.id)
 }
 // Latin letters without accents, lower-cased, as the engine folds names
