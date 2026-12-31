@@ -5,8 +5,9 @@ use crate::index::{now, FileRecord, Index, BULK_READ_CACHE_KIB, SUMMARY_CACHE_KI
 use crate::kind::Kind;
 use crate::version::Version;
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection, TransactionBehavior::Immediate};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior::Immediate};
 use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,6 +50,8 @@ pub struct DuplicateGroup {
     #[serde(skip)]
     pub(crate) digest: String,
 }
+
+type HashCandidate = (Version, Option<String>);
 
 /// Untouched for this long counts as forgotten.
 pub const FORGOTTEN_AFTER_SECS: i64 = 2 * 365 * 86_400;
@@ -201,7 +204,7 @@ impl Index {
     /// the next look resumes. When cancelled, the groups found so far are
     /// returned (complete groups only); the caller knows it asked to stop.
     pub fn duplicates_cancellable(&self, min_size: i64, max_groups: usize, cancel: &AtomicBool) -> Result<Vec<DuplicateGroup>> {
-        let mut conn = self.writer()?;
+        let conn = self.writer()?;
         let sizes: Vec<i64> = {
             let mut stmt = conn.prepare(
                 "SELECT size FROM files WHERE size >= ?1 AND cloud = 0 AND stamp IS NOT NULL GROUP BY size HAVING count(*) > 1
@@ -212,22 +215,64 @@ impl Index {
             let v = stmt.query_map(params![min_size.max(1), cap], |r| r.get(0))?.flatten().collect();
             v
         };
+        Self::duplicate_groups(conn, sizes, max_groups, cancel, |conn, size| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, path, size, mtime, cloud, stamp, hash FROM files
+                 WHERE size = ?1 AND cloud = 0 AND stamp IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([size], |r| Ok((Version::from_row(r)?, r.get(6)?)))?;
+            rows.collect()
+        })
+    }
+
+    /// Search results are a separate scope from the large-file cleanup view.
+    /// Only the index supplies paths to open, versions and cached fingerprints.
+    /// Never hash a same-size neighbour from outside the requested results.
+    pub fn duplicates_for_paths(&self, paths: &[String], cancel: &AtomicBool) -> Result<Vec<DuplicateGroup>> {
+        let conn = self.writer()?;
+        let mut buckets: BTreeMap<i64, Vec<HashCandidate>> = BTreeMap::new();
+        {
+            let mut seen = HashSet::new();
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, path, size, mtime, cloud, stamp, hash FROM files
+                 WHERE path = ?1 AND size > 0 AND cloud = 0 AND stamp IS NOT NULL",
+            )?;
+            for path in paths {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(Vec::new());
+                }
+                if !seen.insert(path) {
+                    continue;
+                }
+                let candidate = stmt
+                    .query_row([path.as_str()], |r| Ok((Version::from_row(r)?, r.get(6)?)))
+                    .optional()?;
+                if let Some((version, hash)) = candidate {
+                    buckets.entry(version.size).or_default().push((version, hash));
+                }
+            }
+        }
+        buckets.retain(|_, members| members.len() > 1);
+        let sizes = buckets.keys().rev().copied().collect();
+        Self::duplicate_groups(conn, sizes, usize::MAX, cancel, |_, size| Ok(buckets.remove(&size).unwrap()))
+    }
+
+    fn duplicate_groups(
+        mut conn: Connection,
+        sizes: Vec<i64>,
+        max_groups: usize,
+        cancel: &AtomicBool,
+        mut candidates: impl FnMut(&Connection, i64) -> rusqlite::Result<Vec<HashCandidate>>,
+    ) -> Result<Vec<DuplicateGroup>> {
         let mut groups = Vec::new();
         for size in sizes {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let cands: Vec<(Version, Option<String>)> = {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT id, path, size, mtime, cloud, stamp, hash FROM files
-                     WHERE size = ?1 AND cloud = 0 AND stamp IS NOT NULL",
-                )?;
-                let rows = stmt.query_map([size], |r| Ok((Version::from_row(r)?, r.get(6)?)))?;
-                rows.collect::<rusqlite::Result<_>>()?
-            };
+            let cands = candidates(&conn, size)?;
             // The cached value is the sampled fingerprint, followed by
             // ":<full hash>" once the file has matched another one's samples.
-            let mut by_sample: std::collections::HashMap<String, Vec<(Version, Option<String>)>> = Default::default();
+            let mut by_sample: std::collections::HashMap<String, Vec<HashCandidate>> = Default::default();
             for (version, hash) in cands {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -371,6 +416,60 @@ fn cache_hash(conn: &mut Connection, version: &Version, hash: &str) -> rusqlite:
     }
     tx.commit()?;
     Ok(valid)
+}
+
+#[test]
+fn search_duplicates_only_hash_matching_indexed_paths() {
+    use crate::index::NewFile;
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("index.db")).unwrap();
+    // Two groups of equal size and a same-size non-match. Even the large
+    // fixtures agree on the sampled regions and differ only in a gap.
+    let mut paths = Vec::new();
+    for (name, byte) in [("a", 1), ("b", 2), ("c", 1), ("d", 2), ("e", 3), ("outside", 1), ("unindexed", 1)] {
+        let p = dir.path().join(name);
+        let mut bytes = vec![0u8; SAMPLE as usize * 6];
+        bytes[SAMPLE as usize + 17] = byte;
+        std::fs::write(&p, bytes).unwrap();
+        if name != "unindexed" {
+            let f = NewFile::from_path(&p, Kind::Document, &p.metadata().unwrap()).unwrap();
+            index.insert_files(&[f]).unwrap();
+        }
+        if name != "outside" {
+            paths.push(p.to_str().unwrap().to_owned());
+        }
+    }
+    paths.push(paths[0].clone());
+    let stop = AtomicBool::new(true);
+    assert!(index.duplicates_for_paths(&paths, &stop).unwrap().is_empty());
+    stop.store(false, Ordering::Relaxed);
+    assert!(index.duplicates_for_paths(&paths[..2], &stop).unwrap().is_empty());
+    for _ in 0..2 {
+        let groups = index.duplicates_for_paths(&paths, &stop).unwrap();
+        let mut names: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|g| g.files.iter().map(|f| f.name.as_str()).collect())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![vec!["a", "c"], vec!["b", "d"]]);
+    }
+    let conn = index.writer().unwrap();
+    let untouched = "SELECT 1 FROM files WHERE name = 'outside' AND hash IS NULL";
+    assert!(conn.prepare(untouched).unwrap().exists([]).unwrap());
+    // Smaller than the cleanup view's 1 MiB threshold. Duplicate paths
+    // alone never qualify, and a stale member cannot survive a second scan.
+    let mut tiny = Vec::new();
+    for name in ["one", "two"] {
+        let p = dir.path().join(name);
+        std::fs::write(&p, b"abc").unwrap();
+        let f = NewFile::from_path(&p, Kind::Document, &p.metadata().unwrap()).unwrap();
+        index.insert_files(&[f]).unwrap();
+        tiny.push(p.to_str().unwrap().to_owned());
+    }
+    assert!(index.duplicates_for_paths(&[tiny[0].clone(), tiny[0].clone()], &stop).unwrap().is_empty());
+    assert_eq!(index.duplicates_for_paths(&tiny, &stop).unwrap()[0].size, 3);
+    std::fs::write(&tiny[1], b"abcd").unwrap();
+    assert!(index.duplicates_for_paths(&tiny, &stop).unwrap().is_empty());
 }
 
 #[test]

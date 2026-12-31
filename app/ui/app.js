@@ -10,6 +10,7 @@ import { LANG, T, languagePreference, setLanguage, translations } from './i18n.j
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownManifest, selectedHits, selectionKey, togglePath } from './result-selection.js'
+import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -138,7 +139,9 @@ function go(view) {
 const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
+let closeResultDuplicates = null
 function render() {
+  closeResultDuplicates?.(false)
   searchSelection = null
   refreshActivity = null
   const v = $('#view'); v.dataset.r = Number(v.dataset.r || 0) + 1; v.innerHTML = ''; v.classList.remove('view-enter', 'semantic'); void v.offsetWidth; v.classList.add('view-enter')
@@ -381,10 +384,8 @@ function viewSearch(v) {
   v.append(savedSearchesView())
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
-    <button class="btn small" id="copy-selected" disabled>${T.selection_copy}</button>
-    <button class="btn small" id="export-markdown" disabled>${T.export_markdown}</button>
-    <button class="btn small" id="export-csv" disabled>${T.export_csv}</button>
-    <button class="btn small" id="clear-selection" disabled>${T.selection_clear}</button>
+    <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
+    ${selectionButtons()}
   </div><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
   const res = h(`<div class="results" id="results" role="listbox" aria-multiselectable="true" aria-label="${esc(T.aria_results)}"><div class="sel" id="sel"></div><div id="rows"></div></div>`); v.append(res)
@@ -394,6 +395,8 @@ function viewSearch(v) {
   let deb
   q.addEventListener('input', () => {
     historyResults.begin()
+    closeResultDuplicates?.(false)
+    $('#find-duplicates').disabled = true
     clearResultSelection()
     state.seq++; state.more = false
     state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !q.value.trim() && !state.kinds.size
@@ -402,14 +405,12 @@ function viewSearch(v) {
   })
   $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; renderSyntaxWarning(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
-  $('#copy-selected').onclick = () => copySelected()
-  $('#export-markdown').onclick = () => downloadSelected('markdown')
-  $('#export-csv').onclick = () => downloadSelected('csv')
-  $('#clear-selection').onclick = () => {
+  $('#find-duplicates').onclick = showResultDuplicates
+  bindSelectionActions('', state, () => {
     clearResultSelection()
     // The clear button just became disabled. Keep keyboard focus in the list.
     searchSelection?.row?.focus()
-  }
+  })
   const sem = $('#sem'); if (sem) sem.onclick = () => toggleSemantic()
   const sx = $('#syntax'); if (sx) sx.onclick = () => ($('#menu.syntax') ? closeMenu() : syntaxMenu(sx))
   $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.dataset.s === state.sort) return; state.sort = b.dataset.s; moveSeg(); runSearch(true) })
@@ -457,6 +458,14 @@ function renderChips() {
   tween($('.chip[data-k=""] b', el), sum, { dur: 500 })
 }
 async function runSearch(reset) {
+  if (reset) {
+    if (closeResultDuplicates) {
+      closeResultDuplicates(false)
+      $('#q')?.focus()
+    }
+    const find = $('#find-duplicates')
+    if (find) find.disabled = true
+  }
   if (reset && searchSelection?.key !== selectionKey(state)) clearResultSelection()
   const seq = ++state.seq
   try { await fetchResults(reset, seq) }
@@ -512,6 +521,8 @@ async function loadMore() {
 }
 
 function renderRows(from) {
+  const find = $('#find-duplicates')
+  if (find) find.disabled = state.hits.length < 2
   const rows = $('#rows'), total = fmt(state.total)
   $('#meta').textContent = state.semantic
     ? (state.learning ? T.sem_learning(fmt(state.learning.done), fmt(state.learning.total)) : state.query ? T.sem_matches(total, (state.took / 1000).toFixed(1)) : '')
@@ -644,14 +655,31 @@ function moveSel(next, scroll = true, eventTarget = null) {
 }
 const selected = () => state.hits[state.sel]
 
-function renderSelectionToolbar() {
-  const count = state.selectedPaths.size
-  const label = $('#selected-count')
+function selectionButtons(prefix = '') {
+  return `<button class="btn small" id="${prefix}copy-selected" disabled>${T.selection_copy}</button>
+    <button class="btn small" id="${prefix}export-markdown" disabled>${T.export_markdown}</button>
+    <button class="btn small" id="${prefix}export-csv" disabled>${T.export_csv}</button>
+    <button class="btn small" id="${prefix}clear-selection" disabled>${T.selection_clear}</button>`
+}
+
+function bindSelectionActions(prefix, selection, clear) {
+  $('#' + prefix + 'copy-selected').onclick = () => copySelected(selection)
+  $('#' + prefix + 'export-markdown').onclick = () => downloadSelected('markdown', selection)
+  $('#' + prefix + 'export-csv').onclick = () => downloadSelected('csv', selection)
+  $('#' + prefix + 'clear-selection').onclick = clear
+}
+
+function renderSelectionCount(prefix, count) {
+  const label = $('#' + prefix + 'selected-count')
   if (label) label.textContent = count ? T.selection_count(count) : T.selection_none
   for (const id of ['copy-selected', 'export-markdown', 'export-csv', 'clear-selection']) {
-    const button = $('#' + id)
+    const button = $('#' + prefix + id)
     if (button) button.disabled = count === 0
   }
+}
+
+function renderSelectionToolbar() {
+  renderSelectionCount('', state.selectedPaths.size)
   document.querySelectorAll('#rows .row').forEach(row => {
     const path = state.hits[Number(row.dataset.i)]?.path
     row.setAttribute('aria-selected', String(state.selectedPaths.has(path)))
@@ -678,8 +706,8 @@ function selectResult(path, { range = false, all = false } = {}) {
   renderSelectionToolbar()
 }
 
-async function copySelected() {
-  const rows = selectedHits(state.hits, state.selectedPaths)
+async function copySelected(selection = state) {
+  const rows = selectedHits(selection.hits, selection.selectedPaths)
   if (!rows.length) { toast(T.selection_empty); return }
   try {
     await navigator.clipboard.writeText(rows.map(row => row.path).join('\n'))
@@ -687,8 +715,8 @@ async function copySelected() {
   } catch { toast(T.action_error) }
 }
 
-function downloadSelected(format) {
-  const rows = exportRows(state.hits, state.selectedPaths)
+function downloadSelected(format, selection = state) {
+  const rows = exportRows(selection.hits, selection.selectedPaths)
   if (!rows.length) { toast(T.selection_empty); return }
   const csv = format === 'csv'
   let url, link
@@ -707,6 +735,123 @@ function downloadSelected(format) {
     link?.remove()
     if (url) setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+}
+
+// The search dialog has its own path selection. Closing it preserves the
+// main list's active row, scroll position, pages and checked paths.
+async function showResultDuplicates() {
+  const opener = $('#find-duplicates')
+  if (!opener || opener.disabled || closeResultDuplicates || searchSelection?.key !== selectionKey(state)) return
+  const scope = duplicateCandidates(state.hits)
+  const more = state.more
+  const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="matches-title" aria-describedby="matches-scope">
+    <div class="modal-card matches-card">
+      <div class="matches-head"><h3 id="matches-title">${T.find_duplicates}</h3>
+        <button class="btn small" id="matches-close">${T.dupes_stop}</button></div>
+      <p id="matches-scope">${T.matches_scope(fmt(state.hits.length), fmt(state.total))}</p>
+      <div role="status" id="matches-status">${T.dupes_loading}</div>
+      <div id="matches-list"></div>
+      <div id="matches-actions" class="batch-actions" role="group" aria-label="${esc(T.selection_actions)}" hidden>
+        <span class="selection-meta" id="matches-selected-count" aria-live="polite"></span>${selectionButtons('matches-')}
+      </div>
+    </div></div>`)
+  document.body.append(modal)
+  const closeButton = $('#matches-close'), status = $('#matches-status')
+  let pending = scope.size > 0
+  const close = (restore = true) => {
+    if (closeResultDuplicates !== close) return
+    closeResultDuplicates = null
+    if (pending) api.cancelDuplicates().catch(() => toast(T.action_error))
+    release()
+    modal.remove()
+    if (restore) opener.focus()
+  }
+  closeResultDuplicates = close
+  const release = trapFocus(modal, close, '#matches-close')
+  closeButton.onclick = () => close()
+  let matches
+  try {
+    matches = pending ? await api.resultDuplicates([...scope.keys()]) : []
+  } catch (error) {
+    if (closeResultDuplicates === close) status.textContent = String(error).includes('cancelled') ? T.dupes_stopped : T.matches_error
+    return
+  } finally {
+    pending = false
+    closeButton.textContent = T.share_close
+  }
+  // Closing, navigating or replacing the search invalidates this request.
+  if (closeResultDuplicates !== close) return
+  const groups = duplicateGroups(scope, matches)
+  if (!groups.length) { status.textContent = T.matches_empty(more); return }
+  bindDuplicateGroups(modal, groups)
+}
+
+function bindDuplicateGroups(modal, groups) {
+  const selection = { hits: groups.flatMap(group => group.files), selectedPaths: new Set() }
+  $('#matches-status').textContent = T.matches_summary(groups.length, selection.hits.length)
+  const list = $('#matches-list')
+  let anchor = null
+  list.innerHTML = groups.map(({ number, size, files }) => `<section class="list match-group" aria-labelledby="match-group-${number}">
+    <label class="match-header"><input type="checkbox" data-match-group>
+      <b id="match-group-${number}">${T.matches_group(number)}</b>
+      <span>${T.dupes_copies(files.length)} · ${bytes(size)}</span></label>
+    ${files.map(file => `<label class="match-file"><input type="checkbox" data-match-file>
+      <span><b>${esc(file.name)}</b><small>${esc(file.path)}</small></span></label>`).join('')}
+  </section>`).join('')
+  const headers = [...list.querySelectorAll('[data-match-group]')]
+  const boxes = [...list.querySelectorAll('[data-match-file]')]
+  function update() {
+    const selected = selection.selectedPaths
+    boxes.forEach((box, i) => { box.checked = selected.has(selection.hits[i].path) })
+    headers.forEach((box, i) => {
+      const files = groups[i].files
+      const count = files.filter(file => selected.has(file.path)).length
+      box.checked = count === files.length
+      box.indeterminate = count > 0 && !box.checked
+    })
+    renderSelectionCount('matches-', selected.size)
+  }
+  headers.forEach((box, i) => {
+    box.onchange = () => {
+      for (const { path } of groups[i].files) {
+        if (box.checked) selection.selectedPaths.add(path)
+        else selection.selectedPaths.delete(path)
+      }
+      anchor = null
+      update()
+    }
+  })
+  boxes.forEach((box, i) => {
+    box.onclick = e => {
+      const path = selection.hits[i].path
+      if (e.shiftKey && anchor) selection.selectedPaths = addRange(selection.selectedPaths, selection.hits, anchor, path)
+      else {
+        selection.selectedPaths = togglePath(selection.selectedPaths, path)
+        anchor = path
+      }
+      update()
+    }
+  })
+  modal.addEventListener('keydown', e => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return
+    const key = e.key.toLowerCase()
+    if (key === 'a') {
+      e.preventDefault()
+      selection.selectedPaths = new Set(selection.hits.map(file => file.path))
+      update()
+    } else if (key === 'c' && selection.selectedPaths.size) {
+      e.preventDefault()
+      if (!e.repeat) copySelected(selection)
+    }
+  })
+  $('#matches-actions').hidden = false
+  bindSelectionActions('matches-', selection, () => {
+    selection.selectedPaths.clear()
+    anchor = null
+    update()
+    boxes[0].focus()
+  })
+  update()
 }
 
 // ---- recent and frequent

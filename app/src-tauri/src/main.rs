@@ -233,15 +233,40 @@ struct DuplicateScan {
     groups: Vec<DuplicateGroup>,
 }
 
-#[tauri::command]
-async fn duplicates(state: State<'_, AppState>) -> Res<DuplicateScan> {
-    let index = state.index.clone();
-    let review = state.dup_review.clone();
-    // A new look replaces (and stops) the previous one.
+fn begin_duplicate_scan(state: &AppState) -> Arc<AtomicBool> {
+    // Both views share Stop and rebuild cancellation, but only the cleanup
+    // view can create a review revision.
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(old) = state.dup_cancel.lock().unwrap().replace(cancel.clone()) {
         old.store(true, Ordering::Relaxed);
     }
+    cancel
+}
+
+#[tauri::command]
+async fn result_duplicates(state: State<'_, AppState>, paths: Vec<String>) -> Res<Vec<DuplicateGroup>> {
+    let index = state.index.clone();
+    let cancel = begin_duplicate_scan(&state);
+    // Register first so a rebuild starting after this check can stop us.
+    if state.rebuilding.load(Ordering::SeqCst) {
+        return Err("cancelled".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let groups = index.duplicates_for_paths(&paths, &cancel).map_err(err)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        Ok(groups)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn duplicates(state: State<'_, AppState>) -> Res<DuplicateScan> {
+    let index = state.index.clone();
+    let review = state.dup_review.clone();
+    let cancel = begin_duplicate_scan(&state);
     tauri::async_runtime::spawn_blocking(move || {
         let groups = index.duplicates_cancellable(1024 * 1024, 40, &cancel).map_err(err)?;
         let mut review = review.lock().map_err(err)?;
@@ -1685,6 +1710,7 @@ fn main() {
             largest,
             forgotten,
             duplicates,
+            result_duplicates,
             cancel_duplicates,
             start_scan,
             retry_indexing,

@@ -30,6 +30,7 @@ function realBridge() {
     largest: limit => invoke('largest', { limit }),
     forgotten: limit => invoke('forgotten', { limit }),
     duplicates: () => invoke('duplicates'),
+    resultDuplicates: paths => invoke('result_duplicates', { paths }),
     cancelDuplicates: () => invoke('cancel_duplicates'),
     startScan: () => invoke('start_scan'),
     retryIndexing: stage => invoke('retry_indexing', { stage }),
@@ -155,6 +156,15 @@ function mockBridge() {
     ['冬季行程-最终版', 'document', 'pages', 'Documents/个人', 360], ['ski-rental-receipt', 'pdf', 'pdf', 'Downloads', 321]]) {
     const parent = `${HOME}/${folder}`
     files.push({ id: files.length + 1, name: `${name}.${ext}`, parent, path: `${parent}/${name}.${ext}`, ext, kind, size: kind === 'video' ? 1.8e9 : kind === 'image' ? 5.2e6 : 2.1e5, mtime: now - 86400 * days })
+  }
+  // Known virtual bytes for the search preview. Distinct content with
+  // identical sizes must stay separate, just like native digest groups.
+  const fixtureBytes = new Map()
+  for (const [stem, content] of [['a', 'violet'], ['b', 'indigo'], ['c', 'violet'], ['d', 'indigo'], ['e', 'orange']]) {
+    const parent = `${HOME}/Documents/Lumen`, name = `Lumen-sample-${stem}.txt`
+    const path = `${parent}/${name}`
+    files.push({ id: files.length + 1, name, parent, path, ext: 'txt', kind: 'document', size: content.length, mtime: now - files.length })
+    fixtureBytes.set(path, content)
   }
   let scanned = !location.hash.includes('first') && location.hash !== '#scan', scanning = false
   const previewPaused = location.hash.includes('paused')
@@ -534,6 +544,16 @@ function mockBridge() {
     forgotten: async n => {
       const at = Math.floor(Date.now() / 1000)
       return visible().filter(f => forgotten(f, at)).sort((a, b) => b.size - a.size).slice(0, n ?? 40).map(metadata)
+    },
+    resultDuplicates: async paths => {
+      const requested = new Set(paths), matches = new Map()
+      for (const file of visible()) {
+        const content = fixtureBytes.get(file.path)
+        if (!content || !requested.has(file.path)) continue
+        if (!matches.has(content)) matches.set(content, [])
+        matches.get(content).push(metadata(file))
+      }
+      return [...matches.values()].filter(files => files.length > 1).map(files => ({ size: files[0].size, files }))
     },
     cancelDuplicates: async () => { dupStop = true },
     duplicates: async () => {

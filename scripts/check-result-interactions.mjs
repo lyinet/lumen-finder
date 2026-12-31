@@ -37,9 +37,20 @@ class Element {
     if (rejectDownload) throw new Error('simulated download failure')
     downloads.push([this.download, blobs.get(this.href)])
   }
-  addEventListener(type, handler) { this.handlers[type] = handler }
-  querySelector() { return new Element() }
-  querySelectorAll(selector) { return selector === '.chip' ? this.children : [] }
+  addEventListener(type, handler) {
+    const previous = this.handlers[type]
+    this.handlers[type] = previous ? e => { previous(e); handler(e) } : handler
+  }
+  removeEventListener(type) { delete this.handlers[type] }
+  querySelector(selector) {
+    if (selector === '#matches-close') return this.closeButton
+    return new Element()
+  }
+  querySelectorAll(selector) {
+    if (selector === '[data-match-file]') return this.fileBoxes
+    if (selector === '[data-match-group]') return this.groupBoxes
+    return selector === '.chip' ? this.children : []
+  }
   closest(selector) { return this.classList.contains(selector.slice(1)) ? this : null }
   contains(target) { return rows.includes(target) }
   focus() {
@@ -48,6 +59,11 @@ class Element {
   }
   scrollIntoView() {}
   set innerHTML(html) {
+    if (this.id === 'matches-list') {
+      this.markup = html
+      this.groupBoxes = [...html.matchAll(/data-match-group/g)].map(() => new Element())
+      this.fileBoxes = [...html.matchAll(/data-match-file/g)].map(() => new Element())
+    }
     if (this.id === 'rows') { rows = []; this.insertAdjacentHTML('beforeend', html) }
   }
   insertAdjacentHTML(_, html) {
@@ -67,6 +83,8 @@ function template(html) {
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
     item.value = attr('value') || ''
+    item.hidden = / hidden[ >]/.test(tag)
+    if (item.id === 'matches-close') root.closeButton = item
     root ??= item
   }
   return root
@@ -108,7 +126,7 @@ const hooks = registerHooks({
   },
 })
 const ui = await import(entry).finally(() => hooks.deregister())
-const files = ['alpha', 'beta', '資料', 'x|y', 'fifth'].map(name => ({
+const files = ['alpha', 'beta', '資料', 'x|y', '<draft>&'].map(name => ({
   name, path: '/Fixture/' + name, parent: '/Fixture', size: 17, mtime: 1735689600, kind: 'pdf',
 }))
 const page = hits => ({ hits, total: files.length, took_us: 20, kind_counts: { pdf: files.length } })
@@ -156,9 +174,103 @@ assert.equal(copied.pop(), files[0].path)
 await settle()
 click(1, { check: true })
 check(1)
+ui.api.resultDuplicates = async paths => {
+  assert.deepEqual(paths, files.slice(0, 3).map(f => f.path))
+  return []
+}
+await el('find-duplicates').onclick()
+assert.equal(el('matches-status').textContent, T.matches_empty(true))
+el('matches-close').onclick()
 await ui.loadMore()
 assert.equal(rows.length, 5)
 check(1)
+// Read-only duplicate dialog with two groups spanning both loaded pages.
+// Interact through the same modal, checkbox and toolbar handlers as the UI.
+const find = el('find-duplicates')
+const matches = [[files[0], files[3]], [files[1], files[4]]].map(files => ({ size: 17, files }))
+let cancelled = 0
+ui.api.cancelDuplicates = async () => { cancelled++ }
+ui.api.resultDuplicates = async paths => {
+  assert.deepEqual(paths, files.map(f => f.path))
+  return matches
+}
+assert.equal(find.disabled, false)
+await find.onclick()
+await wait(5)
+assert.equal(document.activeElement, el('matches-close'))
+assert.equal(el('matches-status').textContent, T.matches_summary(2, 4))
+const modal = document.body.children.at(-1)
+const { groupBoxes, fileBoxes, markup } = el('matches-list')
+assert.equal(groupBoxes.length, 2)
+assert.equal(fileBoxes.length, 4)
+assert.match(markup, /&lt;draft&gt;&amp;/)
+assert.doesNotMatch(markup, /<draft>/)
+assert.doesNotMatch(markup, /data-trash|data-keep|data-path=/)
+function marked(...indices) {
+  assert.equal(el('matches-actions').hidden, false)
+  assert.equal(el('matches-selected-count').textContent, indices.length ? T.selection_count(indices.length) : T.selection_none)
+  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection']) {
+    assert.equal(el('matches-' + id).disabled, !indices.length)
+  }
+  assert.deepEqual(fileBoxes.map(b => b.checked), fileBoxes.map((_, i) => indices.includes(i)))
+  check(1) // main search selection is independent
+}
+marked()
+fileBoxes[0].onclick({})
+marked(0)
+assert.ok(groupBoxes[0].indeterminate)
+fileBoxes[2].onclick({ shiftKey: true })
+marked(0, 1, 2)
+assert.ok(groupBoxes[0].checked)
+groupBoxes[0].checked = false
+groupBoxes[0].onchange()
+marked(2)
+groupBoxes[0].checked = true
+groupBoxes[0].onchange()
+fileBoxes[0].onclick({})
+marked(1, 2)
+await el('matches-copy-selected').onclick()
+assert.equal(copied.pop(), [files[3].path, files[1].path].join('\n'))
+modal.handlers.keydown({ key: 'c', metaKey: true, stopPropagation() {}, preventDefault() {} })
+await settle()
+assert.equal(copied.pop(), [files[3].path, files[1].path].join('\n'))
+el('matches-export-csv').onclick()
+el('matches-export-markdown').onclick()
+const [csv, md] = downloads.splice(0)
+assert.ok((await csv[1].text()).includes('"1","x|y","/Fixture/x|y"'))
+assert.ok((await md[1].text()).includes('| 2 | beta | /Fixture/beta |'))
+assert.ok(!(await csv[1].text()).includes('alpha'))
+modal.handlers.keydown({ key: 'a', ctrlKey: true, stopPropagation() {}, preventDefault() {} })
+marked(0, 1, 2, 3)
+el('matches-clear-selection').onclick()
+marked()
+assert.equal(document.activeElement, fileBoxes[0])
+modal.handlers.keydown({ key: 'Escape', stopPropagation() {}, preventDefault() {} })
+assert.equal(document.activeElement, find)
+assert.equal(document.body.children.length, 0)
+assert.equal(cancelled, 0)
+check(1)
+
+// Stop while pending, reopen, then let the old response arrive.
+let finish
+ui.api.resultDuplicates = () => new Promise(resolve => { finish = resolve })
+const pending = find.onclick()
+el('matches-close').onclick()
+assert.equal(cancelled, 1)
+ui.api.resultDuplicates = async () => []
+await find.onclick()
+finish(matches)
+await pending
+assert.equal(el('matches-status').textContent, T.matches_empty(false))
+assert.equal(el('matches-actions').hidden, true)
+el('matches-close').onclick()
+ui.api.resultDuplicates = async () => { throw new Error('simulated scan failure') }
+await find.onclick()
+assert.equal(el('matches-status').textContent, T.matches_error)
+el('matches-close').onclick()
+check(1)
+rows[1].focus()
+
 click(3, { shiftKey: true })
 check(1, 2, 3)
 assert.equal(ui.state.selectionAnchor, files[1].path)
@@ -210,6 +322,7 @@ assert.equal(key('c', { metaKey: true }), false)
 assert.deepEqual(copied, [])
 el('q').value = '"meeting: 10:30"'
 el('q').handlers.input()
+assert.equal(find.disabled, true)
 check()
 assert.equal(el('syntax-warning').hidden, true)
 click(1, { check: true }) // Stale rows before the debounced replacement.
@@ -245,7 +358,18 @@ key('c', { ctrlKey: true })
 assert.equal(copied.pop(), files[2].path)
 key(' ')
 check()
+// A replacement search invalidates a pending scan, even with the same query.
+ui.api.resultDuplicates = () => new Promise(resolve => { finish = resolve })
+const stale = el('find-duplicates').onclick()
+ui.api.semantic = async () => page([files[0]])
+await ui.runSearch(true)
+assert.equal(cancelled, 2)
+assert.equal(document.activeElement, el('q'))
+finish(matches)
+await stale
+assert.equal(document.body.children.length, 0)
+assert.equal(el('find-duplicates').disabled, true)
 await wait(1000)
 assert.equal(blobs.size, 0)
 assert.ok(!ui.notices.includes(T.action_error) && !ui.notices.includes(T.search_error))
-console.log('Main result handlers OK — selection, paging, focus, copy, download, resets and quoted query with virtual UI')
+console.log('Main result handlers OK — selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

@@ -43,6 +43,7 @@ export function exportTime(value) {
 
 export function exportRows(hits, paths) {
   return selectedHits(hits, paths).map(hit => ({
+    ...(hit.duplicateGroup != null ? { group: hit.duplicateGroup } : {}),
     name: String(hit.name ?? hit.path?.split('/').pop() ?? ''),
     path: String(hit.path ?? ''),
     size: hit.size != null && hit.size !== '' && Number.isFinite(Number(hit.size)) ? String(Number(hit.size)) : '',
@@ -57,10 +58,18 @@ export function csvCell(value) {
   return `"${prefix}${text.replaceAll('"', '""')}"`
 }
 
-export function csvManifest(rows, labels = { name: 'File name', path: 'Path', size: 'Size (bytes)', modified: 'Modified' }) {
-  const header = [labels.name, labels.path, labels.size, labels.modified].map(csvCell).join(',')
-  const body = rows.map(row => [row.name, row.path, row.size, row.modified].map(csvCell).join(','))
-  return [header, ...body].join('\r\n') + '\r\n'
+const defaultLabels = { group: 'Group', name: 'File name', path: 'Path', size: 'Size (bytes)', modified: 'Modified' }
+
+function manifestColumns(rows) {
+  const columns = ['name', 'path', 'size', 'modified']
+  if (rows[0]?.group != null) columns.unshift('group')
+  return columns
+}
+
+export function csvManifest(rows, labels = defaultLabels) {
+  const columns = manifestColumns(rows)
+  const line = row => columns.map(key => csvCell(row[key])).join(',')
+  return [labels, ...rows].map(line).join('\r\n') + '\r\n'
 }
 
 export function markdownCell(value) {
@@ -70,13 +79,9 @@ export function markdownCell(value) {
     .replace(/\r\n|\r|\n/g, '<br>')
 }
 
-export function markdownManifest(rows, labels = { name: 'File name', path: 'Path', size: 'Size (bytes)', modified: 'Modified' }) {
-  const lines = [
-    `| ${markdownCell(labels.name)} | ${markdownCell(labels.path)} | ${markdownCell(labels.size)} | ${markdownCell(labels.modified)} |`,
-    '| --- | --- | ---: | --- |',
-  ]
-  for (const row of rows) {
-    lines.push(`| ${markdownCell(row.name)} | ${markdownCell(row.path)} | ${markdownCell(row.size)} | ${markdownCell(row.modified)} |`)
-  }
-  return lines.join('\n') + '\n'
+export function markdownManifest(rows, labels = defaultLabels) {
+  const columns = manifestColumns(rows)
+  const line = row => '| ' + columns.map(key => markdownCell(row[key])).join(' | ') + ' |'
+  const rule = '| ' + columns.map(key => key === 'size' ? '---:' : '---').join(' | ') + ' |'
+  return [line(labels), rule, ...rows.map(line)].join('\n') + '\n'
 }
