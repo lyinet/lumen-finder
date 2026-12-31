@@ -52,7 +52,21 @@ class Element {
     return selector === '.chip' ? this.children : []
   }
   closest(selector) { return this.classList.contains(selector.slice(1)) ? this : null }
-  contains(target) { return rows.includes(target) }
+  contains(target) { return rows.includes(target) || target?.classList?.contains('result-group-toggle') }
+  // Synthetic layout relative to #results, including heading space and gaps.
+  get offsetTop() {
+    let top = 0, group
+    for (const row of rows) {
+      if (group !== row.dataset.group) {
+        top += (group ? 12 : 0) + 37
+        group = row.dataset.group
+      }
+      if (group && el('result-group-body-' + group).hidden) continue
+      if (row === this) return top
+      top += 56
+    }
+    return 0
+  }
   focus() {
     document.activeElement = this
     if (rows.includes(this)) el('results').handlers.focusin({ target: this })
@@ -64,14 +78,23 @@ class Element {
       this.groupBoxes = [...html.matchAll(/data-match-group/g)].map(() => new Element())
       this.fileBoxes = [...html.matchAll(/data-match-file/g)].map(() => new Element())
     }
-    if (this.id === 'rows') { rows = []; this.insertAdjacentHTML('beforeend', html) }
+    if (this.id === 'rows') {
+      if (this.contains(document.activeElement)) document.activeElement = document.body
+      for (const row of rows) ids.delete(row.id)
+      rows = []
+      this.insertAdjacentHTML('beforeend', html)
+    }
   }
   insertAdjacentHTML(_, html) {
-    for (const [tag, index] of html.matchAll(/<div class="row [^>]*data-i="(\d+)"[^>]*>/g)) {
-      const row = new Element('result-' + index, 'row')
-      row.dataset.i = index
-      row.setAttribute('aria-selected', tag.match(/aria-selected="(true|false)"/)[1])
-      rows.push(row)
+    for (const [tag] of html.matchAll(/<(?:button|div) [^>]*class="(?:row |result-group-toggle"|result-group-rows")[^>]*>/g)) {
+      const item = template(tag)
+      if (!item.classList.contains('row')) continue
+      const previous = rows.at(-1)
+      if (previous && previous.dataset.group === item.dataset.group) {
+        previous.nextElementSibling = item
+        item.previousElementSibling = previous
+      }
+      rows.push(item)
     }
   }
 }
@@ -82,6 +105,12 @@ function template(html) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
+    item.dataset.i = attr('data-i')
+    item.dataset.group = attr('data-group')
+    item.tabIndex = Number(attr('tabindex'))
+    for (const key of ['aria-selected', 'aria-controls', 'aria-expanded']) {
+      if (attr(key) !== undefined) item.setAttribute(key, attr(key))
+    }
     item.value = attr('value') || ''
     item.hidden = / hidden[ >]/.test(tag)
     if (item.id === 'matches-close') root.closeButton = item
@@ -157,7 +186,7 @@ function check(...indices) {
   for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection']) {
     assert.equal(el(id).disabled, !indices.length, id)
   }
-  assert.deepEqual(rows.map(r => r.getAttribute('aria-selected')), rows.map((_, i) => String(indices.includes(i))))
+  assert.deepEqual(rows.map(r => r.getAttribute('aria-selected')), rows.map(r => String(indices.includes(Number(r.dataset.i)))))
   assert.equal(ui.state.selectedPaths.size, indices.length)
 }
 
@@ -369,6 +398,69 @@ finish(matches)
 await stale
 assert.equal(document.body.children.length, 0)
 assert.equal(el('find-duplicates').disabled, true)
+
+// Global result IDs differ from DOM order. Page two inserts a new group
+// above the focused audio row, replacing its node and changing its offset.
+const mixed = ['image', 'audio', 'image', 'pdf', 'audio'].map((kind, i) => ({ ...files[i], kind }))
+ui.state.semantic = false
+ui.state.kinds.clear()
+ui.state.query = 'mixed'
+ui.api.search = async ({ offset }) => page(mixed.slice(offset, offset ? offset + 1 : 3))
+await ui.runSearch(true)
+function checkFocus(index) {
+  const row = el('result-' + index)
+  assert.equal(ui.state.sel, index)
+  assert.equal(el('q').getAttribute('aria-activedescendant'), row.id)
+  assert.deepEqual(rows.filter(r => r.tabIndex === 0).map(r => r.id), [row.id])
+  assert.equal(Number(el('sel').style.opacity), 1)
+  const position = ui.state.resultLayout === 'grouped' ? row.offsetTop + 'px' : index * 100 + '%'
+  assert.equal(el('sel').style.transform, 'translateY(' + position + ')')
+}
+function toggleGroup(group) {
+  const target = el('result-group-heading-' + group)
+  target.focus()
+  el('results').handlers.click({ target })
+}
+click(1, { check: true })
+checkFocus(1)
+el('result-layout').focus()
+el('result-layout').onclick()
+assert.deepEqual(rows.map(row => row.id), ['result-0', 'result-2', 'result-1'])
+const audio = el('result-1')
+audio.focus()
+const firstMarker = el('sel').style.transform
+const firstTop = audio.offsetTop
+await ui.loadMore()
+assert.notEqual(el('result-1'), audio)
+assert.notEqual(el('result-1').offsetTop, firstTop)
+assert.equal(firstMarker, 'translateY(' + firstTop + 'px)', 'the marker includes headings and earlier groups')
+checkFocus(1)
+assert.equal(document.activeElement, el('result-1'), 'paging restores keyboard focus to the replacement row')
+check(1)
+
+toggleGroup('images')
+checkFocus(1)
+toggleGroup('audio')
+assert.equal(Number(el('sel').style.opacity), 0)
+assert.equal(el('q').getAttribute('aria-activedescendant'), undefined)
+assert.equal(document.activeElement, el('result-group-heading-audio'))
+toggleGroup('audio')
+checkFocus(1)
+toggleGroup('images')
+el('q').focus()
+key('ArrowUp')
+checkFocus(0)
+await ui.loadMore()
+assert.equal(document.activeElement, el('q'), 'paging leaves the caret in the search field')
+checkFocus(0)
+key('ArrowDown')
+checkFocus(1)
+el('result-layout').focus()
+el('result-layout').onclick()
+checkFocus(1)
+check(1)
+await ui.runSearch(true)
+checkFocus(0)
 await wait(1000)
 assert.equal(blobs.size, 0)
 assert.ok(!ui.notices.includes(T.action_error) && !ui.notices.includes(T.search_error))

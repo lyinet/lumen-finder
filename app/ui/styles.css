@@ -182,6 +182,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .batch-actions { flex-wrap: wrap; justify-content: flex-end; }
 .batch-actions .btn.small { padding: 4px 7px; font-size: 10.5px; white-space: nowrap; }
 .batch-actions .btn:disabled { opacity: .5; cursor: default; transform: none; border-color: var(--line); }
+.result-view-actions { display: flex; align-items: center; gap: 7px; }
+.result-view-actions > .btn[aria-pressed="true"] { color: var(--text); background: var(--panel-2); border-color: var(--line-2); }
 @media (max-width: 1140px) {
   .batch-actions { order: 1; flex-basis: 100%; justify-content: flex-start; }
 }
@@ -218,6 +220,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .row .acts { display: none; }
 .row:hover .name { color: var(--text); }
 .row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; background: var(--panel-2); }
+.result-group + .result-group { margin-top: 12px; }
+.result-group-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border-radius: 10px; color: var(--text-2); background: var(--panel); border: 1px solid var(--line); text-align: left; font-size: 12px; font-weight: 650; }
+.result-group-toggle:hover { color: var(--text); background: var(--panel-2); border-color: var(--line-2); }
+.result-group-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.result-group-toggle b { margin-left: auto; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.result-group-chevron { width: 12px; color: var(--accent); font-size: 15px; line-height: 1; transform: rotate(0deg); transition: transform .2s var(--spring); }
+.result-group-toggle[aria-expanded="false"] .result-group-chevron { transform: rotate(-90deg); }
+.result-group-rows { padding-top: 3px; }
+.result-group-rows[hidden] { display: none; }
 
 .empty { flex: 1; display: grid; place-items: center; text-align: center; color: var(--text-3); padding-bottom: 60px; }
 .empty .big { font-size: 15px; color: var(--text-2); font-weight: 550; margin: 14px 0 6px; }

@@ -11,6 +11,7 @@ import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, sel
 import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownManifest, selectedHits, selectionKey, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
+import { groupResults } from './result-groups.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -83,6 +84,7 @@ const state = {
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
   savedSearches: [], userCollections: [], selectedPaths: new Set(), selectionAnchor: null,
+  resultLayout: 'list', collapsedResultGroups: new Set(),
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
 const historyResults = resultHistory(api, () => toast(T.activity_error))
@@ -175,7 +177,7 @@ function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
     : evidence
       ? `<div class="sem-explain"><b>${T.sem_why}</b><span>${esc(evidence)}</span></div>`
     : `<div class="path"><span>${esc(parent)}</span></div>`
-  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${picked}" aria-keyshortcuts="Space"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
+  return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${picked}" aria-keyshortcuts="Space"` : ''} data-path="${esc(f.path)}" data-i="${i}"${f.__resultGroup ? ` data-group="${esc(f.__resultGroup)}"` : ''} style="animation-delay:${Math.min(i, 14) * 18}ms">
     ${searchRow ? `<span class="row-check" aria-hidden="true" title="${esc(T.select_result(f.name))}"></span>` : ''}
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${mark(f.name)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
@@ -386,7 +388,7 @@ function viewSearch(v) {
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
     ${selectionButtons()}
-  </div><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
+  </div><div class="result-view-actions"><button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
   const res = h(`<div class="results" id="results" role="listbox" aria-multiselectable="true" aria-label="${esc(T.aria_results)}"><div class="sel" id="sel"></div><div id="rows"></div></div>`); v.append(res)
   v.append(h(`<div class="hint"><span><kbd>↵</kbd>${T.hint_open}</span><span><kbd>⌘↵</kbd>${T.hint_reveal}</span><span><kbd>${T.key_space}</kbd>${T.hint_select}</span><span><kbd>⇧ ${T.key_space}</kbd>${T.hint_ql}</span><span><kbd>⌘C</kbd>${T.hint_copy}</span></div>`))
@@ -406,6 +408,7 @@ function viewSearch(v) {
   $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; renderSyntaxWarning(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   $('#find-duplicates').onclick = showResultDuplicates
+  $('#result-layout').onclick = toggleResultLayout
   bindSelectionActions('', state, () => {
     clearResultSelection()
     // The clear button just became disabled. Keep keyboard focus in the list.
@@ -416,6 +419,7 @@ function viewSearch(v) {
   $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.dataset.s === state.sort) return; state.sort = b.dataset.s; moveSeg(); runSearch(true) })
   res.addEventListener('scroll', () => { if (canLoadMore() && res.scrollTop + res.clientHeight > res.scrollHeight - 300) loadMore() })
   bindRows(res)
+  bindResultGroups(res)
   renderSyntaxWarning(); renderChips(); moveSeg(); renderSelectionToolbar(); runSearch(true)
 }
 function toggleSemantic(on = !state.semantic) {
@@ -520,7 +524,50 @@ async function loadMore() {
   finally { state.loading = false }
 }
 
-function renderRows(from) {
+function toggleResultLayout() {
+  state.resultLayout = state.resultLayout === 'grouped' ? 'list' : 'grouped'
+  state.collapsedResultGroups.clear()
+  const button = $('#result-layout')
+  if (button) button.setAttribute('aria-pressed', String(state.resultLayout === 'grouped'))
+  if ($('#rows')) renderRows(0, { preserve: true })
+}
+
+function bindResultGroups(container) {
+  container.addEventListener('click', e => {
+    const button = e.target.closest('.result-group-toggle')
+    if (button) toggleResultGroup(button)
+  })
+}
+
+function toggleResultGroup(button) {
+  const key = button.dataset.group
+  if (!key) return
+  const collapsed = !state.collapsedResultGroups.has(key)
+  if (collapsed) state.collapsedResultGroups.add(key)
+  else state.collapsedResultGroups.delete(key)
+  button.setAttribute('aria-expanded', String(!collapsed))
+  const body = document.getElementById(button.getAttribute('aria-controls'))
+  if (body) body.hidden = collapsed
+  if (collapsed && searchSelection?.row?.dataset.group === key) {
+    searchSelection.row.tabIndex = -1
+    searchSelection.row = null
+    $('#q')?.removeAttribute('aria-activedescendant')
+    button.focus()
+  } else if (!collapsed && !searchSelection?.row) {
+    const row = document.getElementById(`result-${state.sel}`)
+    if (row?.dataset.group === key) {
+      row.tabIndex = 0
+      searchSelection.row = row
+      $('#q')?.setAttribute('aria-activedescendant', row.id)
+      row.focus()
+    }
+  }
+  // Even toggling a different group can move the active row.
+  updateGroupedMarker()
+  renderSelectionToolbar()
+}
+
+function renderRows(from, { preserve = false } = {}) {
   const find = $('#find-duplicates')
   if (find) find.disabled = state.hits.length < 2
   const rows = $('#rows'), total = fmt(state.total)
@@ -529,7 +576,7 @@ function renderRows(from) {
     : state.query || state.kinds.size ? T.matches(total, (state.took / 1000).toFixed(1)) : ''
   $('#count').textContent = T.files(total)
   // Keep the old selection valid while a replacement search is in flight.
-  if (from === 0) {
+  if (from === 0 && !preserve) {
     // A same-query index refresh can remove hits. Keep the count and the
     // exported rows in sync, including during a delayed replacement search.
     const retained = searchSelection?.key === selectionKey(state)
@@ -555,6 +602,37 @@ function renderRows(from) {
     $('#sel').style.opacity = 0; renderSelectionToolbar(); return
   }
   const format = { mark: state.semantic ? esc : highlighterForQuery(state.query), age: ageFormatter() }
+  if (state.resultLayout === 'grouped') {
+    // Appending can insert earlier groups, so every row and heading is
+    // replaced. Restore DOM focus only if it was inside the old results.
+    const focusedId = from > 0 && rows.contains(document.activeElement) ? document.activeElement.id : null
+    const groups = groupResults(state.hits)
+    rows.innerHTML = groups.map(({ key, items }) => {
+      const collapsed = state.collapsedResultGroups.has(key)
+      const headingId = `result-group-heading-${key}`
+      const bodyId = `result-group-body-${key}`
+      const groupRows = items.map(({ hit, index }) => rowHTML({ ...hit, __resultGroup: key }, index, format)).join('')
+      return `<section class="result-group" role="group" aria-labelledby="${headingId}">
+        <button type="button" class="result-group-toggle" data-group="${key}" id="${headingId}" aria-expanded="${!collapsed}" aria-controls="${bodyId}">
+          <span class="result-group-chevron" aria-hidden="true">⌄</span><span>${esc(T.result_groups[key])}</span><b>${fmt(items.length)}</b>
+        </button><div class="result-group-rows" id="${bodyId}"${collapsed ? ' hidden' : ''}>${groupRows}</div>
+      </section>`
+    }).join('')
+    const input = $('#q'), marker = $('#sel')
+    searchSelection = initOptionSelection(input, 'result-', state.sel, state.hits.length)
+    searchSelection.key = selectionKey(state)
+    searchSelection.marker = marker
+    const current = searchSelection.row
+    if (current?.dataset.group && state.collapsedResultGroups.has(current.dataset.group)) {
+      current.tabIndex = -1
+      searchSelection.row = null
+      input.removeAttribute('aria-activedescendant')
+    }
+    updateGroupedMarker()
+    if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true })
+    renderSelectionToolbar()
+    return
+  }
   const markup = []
   for (let i = from; i < state.hits.length; i++) markup.push(rowHTML(state.hits[i], i, format))
   const html = markup.join('')
@@ -566,12 +644,12 @@ function renderRows(from) {
     rows.innerHTML = html
     // The replacement markup already sets tabIndex and aria-selected.
     const input = $('#q'), marker = $('#sel')
-    searchSelection = initOptionSelection(input, 'result-', 0, state.hits.length)
+    searchSelection = initOptionSelection(input, 'result-', state.sel, state.hits.length)
     searchSelection.key = selectionKey(state)
     searchSelection.marker = marker
     searchSelection.transforms = ['translateY(0%)']
     marker.style.opacity = 1
-    marker.style.transform = searchSelection.transforms[0]
+    marker.style.transform = markerTransform(state.sel)
   }
   renderSelectionToolbar()
 }
@@ -621,7 +699,14 @@ function emptyHTML() {
   return `<div class="empty"><div><div class="orb"></div><div class="big">${T.empty_title}</div><div>${T.empty_sub}</div>
     <div class="tips">${tips.map(t => `<button>${esc(t)}</button>`).join('')}</div></div></div>`
 }
-// Rows and the marker share a height, so percentages survive resizing.
+// Grouped rows and #sel share #results as their offset parent. offsetTop
+// includes visible headings and gaps, independent of scrolling and rowIn.
+function updateGroupedMarker() {
+  const { marker, row } = searchSelection
+  marker.style.opacity = row ? 1 : 0
+  if (row) marker.style.transform = `translateY(${row.offsetTop}px)`
+}
+// List rows and the marker share a height, so percentages survive resizing.
 // Keep only visited positions in the first 1024 rows of this result list.
 function markerTransform(index) {
   const { transforms } = searchSelection
@@ -634,7 +719,11 @@ function moveSel(next, scroll = true, eventTarget = null) {
   if (!searchSelection) return
   const { input, marker, row: previous } = searchSelection
   const unchanged = next === state.sel
-  const row = unchanged && previous ? previous : optionAt(searchSelection, state.sel, next, state.hits.length)
+  // Siblings within a group need not have consecutive global result IDs.
+  const grouped = state.resultLayout === 'grouped'
+  const row = unchanged && previous ? previous
+    : grouped ? document.getElementById(`result-${next}`)
+    : optionAt(searchSelection, state.sel, next, state.hits.length)
   if (!row) return
   // Reveal even a clamped selection after manual scrolling. Scroll before
   // changing styles, and leave the marker alone on repeated boundary keys.
@@ -648,7 +737,8 @@ function moveSel(next, scroll = true, eventTarget = null) {
   searchSelection.row = row
   state.sel = next
   historyResults.select(state.query, selected())
-  marker.style.transform = markerTransform(next)
+  if (grouped) updateGroupedMarker()
+  else marker.style.transform = markerTransform(next)
   if (active && active !== input && active !== row && (active === previous || active.closest('.row'))) {
     row.focus({ preventScroll: true })
   }
