@@ -341,4 +341,18 @@ key('Escape', { repeat: true })
 await check()
 key('Escape')
 await check(hide)
+
+// A settled, deliberately selected file is recorded once. Clear notifications
+// must also cancel pending writes in a hidden Quick Search window.
+hits = files
+emit('app://query', 'virtual')
+await settle()
+key('ArrowDown')
+await new Promise(resolve => setTimeout(resolve, 650))
+await check(['record_search_result', files[1].path])
+emit('app://query', 'abandoned')
+await settle()
+emit('app://activity', 'cleared')
+await new Promise(resolve => setTimeout(resolve, 650))
+await check()
 console.log('Quick Search actions OK — keyboard, menus, focus, three locales, editing, offline, retry and stale results')

@@ -11,6 +11,7 @@ pub mod cjk;
 pub mod cleanup;
 pub mod collections;
 pub mod content;
+pub mod activity;
 pub mod index;
 pub mod insights;
 pub mod kind;

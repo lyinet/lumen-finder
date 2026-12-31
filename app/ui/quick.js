@@ -1,6 +1,7 @@
 // The quick panel: a Spotlight-style search box the shortcut pops up in the
 // middle of the screen. ⌘K lists the actions for the current result.
 import { keywordRequest } from './search.js'
+import { resultHistory } from './activity.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
@@ -10,6 +11,7 @@ import { keyboardAction, searchKeyAction } from './keyboard.js'
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
 const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
+const historyResults = resultHistory(api, () => { status.textContent = T.activity_error })
 const menu = $('#qactions'), status = $('#qstatus')
 const ROWS = 8
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
@@ -143,6 +145,7 @@ async function run() {
   const my = seq, query = q.value.trim()
   try {
     if (!query) {
+      historyResults.cancel()
       const r = await api.recent(6)
       if (my !== seq) return
       hits = r; total = r.length; $('#qtook').textContent = ''
@@ -150,6 +153,7 @@ async function run() {
       const r = await api.search(keywordRequest(query, ROWS))
       if (my !== seq) return
       hits = r.hits; total = r.total; $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
+      historyResults.results(query, hits[0])
     }
   } catch {
     if (my !== seq) return
@@ -180,16 +184,19 @@ async function act(action) {
   try {
     // A disconnected drive still has a useful indexed path.
     if (action === 'copy') {
+      historyResults.select(q.value, f)
       await navigator.clipboard.writeText(f.path)
       if (current()) status.textContent = T.copied
       return
     }
     if (f.offline) { status.textContent = preview ? T.offline_preview : T.offline_action; return }
     if (preview) {
+      historyResults.select(q.value, f)
       await api.quickLook(f.path)
       if (current()) clearPreviewError(true)
       return
     }
+    historyResults.cancel()
     if (action === 'reveal') await api.reveal(f.path)
     else if (action === 'open') await api.open(f.path)
     else return
@@ -222,6 +229,7 @@ function setSelection(next, keyboard = true, eventTarget = null) {
   selectOption(q, target, previous)
   selection.row = target
   sel = next
+  if (keyboard) historyResults.select(q.value, hits[sel])
   actionId++
   status.textContent = ''
   if (active && active !== q && (active === previous || active.closest('.qr'))) target.focus({ preventScroll: true })
@@ -305,7 +313,7 @@ addEventListener('pointerdown', e => {
   if (menuOrigin && !menu.contains(e.target) && !$('#qaction-toggle').contains(e.target)) closeActions(false)
 })
 addEventListener('blur', () => closeActions(false))
-q.addEventListener('input', () => { invalidateResults(); timer = setTimeout(run, 40) })
+q.addEventListener('input', () => { historyResults.begin(); invalidateResults(); timer = setTimeout(run, 40) })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
   // Focus returns before keyup. Don't let a held menu command type into
@@ -380,6 +388,7 @@ function summon() {
     hits = []; total = 0; sel = 0; if (snapshot) snapshot.config.content_search = enabled; draw(); run()
   })
   await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
+  await api.on('app://activity', action => { if (action === 'cleared') historyResults.cancel() })
   await api.on('index://changed', async () => {
     try { snapshot = await api.snapshot('quick'); run() } catch { draw() }
   })
@@ -391,7 +400,7 @@ function summon() {
   home = snap.home; applyTheme(theme ?? snap.config.theme); localize()
   await api.on('quick://show', summon)
   // lumen://quick?q=…
-  await api.on('app://query', v => { q.value = v; run() })
+  await api.on('app://query', v => { q.value = v; historyResults.begin(); run() })
   const hash = decodeURIComponent(location.hash.slice(1))
   if (hash.startsWith('q=')) q.value = hash.slice(2)
   summon()

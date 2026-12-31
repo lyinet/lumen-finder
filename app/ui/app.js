@@ -1,4 +1,5 @@
 import { externalSearch, keywordRequest } from './search.js'
+import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
 import { collectionCards, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
@@ -82,6 +83,7 @@ const state = {
   savedSearches: [], userCollections: [],
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
+const historyResults = resultHistory(api, () => toast(T.activity_error))
 
 // ------------------------------------------------------------ nav --------
 const NAV = [
@@ -124,6 +126,7 @@ function movePill() {
   if (on && pill) pill.style.transform = `translateY(${on.offsetTop}px)`
 }
 function go(view) {
+  if (state.view === 'search' && view !== 'search') historyResults.flush()
   if (state.view === view && view !== 'search' && !(view === 'collections' && (state.collection || state.customCollection)) && !(view === 'timeline' && state.month)) return
   if (view === 'collections' && state.view === 'collections') { state.collection = null; state.customCollection = null }
   if (view === 'timeline' && state.view === 'timeline') state.month = null
@@ -131,11 +134,12 @@ function go(view) {
 }
 
 // ------------------------------------------------------------ views ------
-const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: () => viewList('recent'), large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
+const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
 function render() {
   searchSelection = null
+  refreshActivity = null
   const v = $('#view'); v.dataset.r = Number(v.dataset.r || 0) + 1; v.innerHTML = ''; v.classList.remove('view-enter', 'semantic'); void v.offsetWidth; v.classList.add('view-enter')
   const result = VIEWS[state.view](v)
   return result?.catch(() => {
@@ -152,12 +156,12 @@ function listHTML(items) {
   return items.map((f, i) => rowHTML(f, i, format)).join('')
 }
 
-function rowHTML(f, i, { mark = esc, age, extra = '' }) {
+function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
   const vol = f.offline ? volName(f.path) : null
   const searchRow = state.view === 'search'
   const evidence = state.semantic ? semanticExplanation(f) : ''
   const parent = shortPath(f.parent)
-  const label = T.aria_file_result(f.name, parent) + (evidence ? ` · ${T.sem_why} ${evidence}` : '')
+  const label = T.aria_file_result(f.name, parent) + (evidence ? ` · ${T.sem_why} ${evidence}` : '') + (activity ? ` · ${activity}` : '')
   const title = vol ? T.offline_tip(vol) : evidence
   const offlineLabel = vol ? ` · ${title}` : ''
   const id = searchRow ? `id="result-${i}"` : ''
@@ -169,7 +173,7 @@ function rowHTML(f, i, { mark = esc, age, extra = '' }) {
   return `<div class="row ${f.snippet ? 'has-snip' : ''} ${vol ? 'offline' : ''}" ${id} role="${searchRow ? 'option' : 'button'}" tabindex="${searchRow ? (i === state.sel ? 0 : -1) : 0}" aria-label="${esc(label + offlineLabel)}"${title ? ` title="${esc(title)}"` : ''}${searchRow ? ` aria-selected="${i === state.sel}"` : ''} data-path="${esc(f.path)}" data-i="${i}" style="animation-delay:${Math.min(i, 14) * 18}ms">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="txt"><div class="name">${mark(f.name)}${vol ? `<span class="badge">${ICON.drive}${esc(T.offline(vol))}</span>` : ''}${provBadge(f)}${f.score != null ? `<span class="badge rel" style="--p:${Math.round(f.score * 100)}%">${T.sem_rel(Math.round(f.score * 100))}</span>` : ''}</div>${sub}</div>
-    <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${age(f.mtime)}</div>${extra}</div>`
+    <div class="size">${f.cloud && !f.size ? '—' : bytes(f.size)}</div><div class="date">${activity ? esc(activity) : age(f.mtime)}</div>${extra}</div>`
 }
 
 function semanticExplanation(file) {
@@ -188,7 +192,12 @@ function provBadge(f) {
 }
 
 function bindRows(container, getList) {
-  container.addEventListener('dblclick', e => { const r = e.target.closest('.row'); if (r) act('open', r.dataset.path, r.classList.contains('offline')) })
+  const singleClick = container.classList.contains('activity')
+  container.addEventListener(singleClick ? 'click' : 'dblclick', e => {
+    if (singleClick && e.detail > 1) return
+    const r = e.target.closest('.row')
+    if (r) act('open', r.dataset.path, r.classList.contains('offline'))
+  })
   container.addEventListener('focusin', e => {
     if (e.target === searchSelection?.row) return
     const r = e.target.closest('.row'); if (!r || !container.contains(r)) return
@@ -199,6 +208,7 @@ function bindRows(container, getList) {
   container.addEventListener('click', e => {
     const r = e.target.closest('.row'); if (!r || !container.classList.contains('results')) return
     moveSel(Number(r.dataset.i))
+    historyResults.select(state.query, selected())
   })
   container.addEventListener('contextmenu', e => {
     const r = e.target.closest('.row'); if (!r) return
@@ -265,6 +275,7 @@ function currentPreset() {
 }
 function usePreset(preset) {
   if (preset.semantic && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
+  historyResults.begin()
   state.query = preset.query || ''; state.kinds = new Set(preset.kinds || []); state.sort = preset.sort || 'relevance'; state.semantic = preset.semantic === true
   state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); render()
 }
@@ -365,12 +376,13 @@ function viewSearch(v) {
   const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length)
   let deb
   q.addEventListener('input', () => {
+    historyResults.begin()
     state.seq++; state.more = false
     state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !q.value.trim() && !state.kinds.size
     renderSyntaxWarning()
     clearTimeout(deb); deb = setTimeout(() => runSearch(true), 60)
   })
-  $('#clear').onclick = () => { q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; renderSyntaxWarning(); runSearch(true); q.focus() }
+  $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; renderSyntaxWarning(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   const sem = $('#sem'); if (sem) sem.onclick = () => toggleSemantic()
   const sx = $('#syntax'); if (sx) sx.onclick = () => ($('#menu.syntax') ? closeMenu() : syntaxMenu(sx))
@@ -433,7 +445,9 @@ async function runSearch(reset) {
       $('#sel').style.opacity = 0; $('#meta').textContent = ''; $('#count').textContent = ''
     }
     toast(T.search_error, { label: T.retry, run: () => runSearch(reset) })
+    return
   }
+  if (reset && seq === state.seq && state.view === 'search') historyResults.results(state.query, selected())
 }
 async function fetchResults(reset, seq) {
   if (reset) { state.offset = 0; state.more = false }
@@ -582,6 +596,7 @@ function moveSel(next, scroll = true, eventTarget = null) {
   selectOption(input, row, previous)
   searchSelection.row = row
   state.sel = next
+  historyResults.select(state.query, selected())
   marker.style.transform = markerTransform(next)
   if (active && active !== input && active !== row && (active === previous || active.closest('.row'))) {
     row.focus({ preventScroll: true })
@@ -589,10 +604,69 @@ function moveSel(next, scroll = true, eventTarget = null) {
 }
 const selected = () => state.hits[state.sel]
 
+// ---- recent and frequent
+let refreshActivity
+async function viewRecent(v) {
+  const head = h(`<div class="head activity-head"><div><h1>${T.recent_title}</h1><p>${T.recent_sub}</p></div>
+    <button class="btn danger" hidden>${ICON.trash}${T.activity_clear}</button></div>`)
+  const sc = h(`<div class="scroll activity">
+    <div class="activity-content" aria-live="polite"></div>
+    <details><summary>${T.activity_modified}</summary><div class="list"></div></details></div>`)
+  v.append(head, sc)
+  bindRows(sc)
+  const clear = $('button', head), content = $('.activity-content', sc), modified = $('details', sc)
+  let revision = 0, clearing = false
+  async function draw() {
+    const request = ++revision
+    const { recent, frequent } = await api.fileActivity()
+    if (revision !== request || !sc.isConnected) return
+    const age = ageFormatter()
+    const focused = content.contains(document.activeElement) ? document.activeElement.dataset.path : null
+    const sections = []
+    if (frequent.length) {
+      const rows = frequent.map((f, i) => rowHTML(f, i, { activity: T.activity_count(fmt(f.count)) }))
+      sections.push(`<h2 class="section-title">${T.activity_frequent}</h2><div class="list frequent">${rows.join('')}</div>`)
+    }
+    if (recent.length) {
+      const rows = recent.map((f, i) => rowHTML(f, i, {
+        activity: (f.opened ? T.activity_opened : T.activity_found) + ' · ' + age(f.at),
+      }))
+      sections.push(`<h2 class="section-title">${T.activity_recent}</h2><div class="list">${rows.join('')}</div>`)
+    }
+    clear.hidden = !sections.length
+    content.innerHTML = sections.join('') || `<div class="empty activity-empty"><div>
+      <div class="big">${T.activity_empty}</div><p>${T.activity_hint}</p>
+      <div class="empty-actions"><button class="btn">${ICON.search}${T.nav_search}</button></div></div></div>`
+    if (!sections.length) $('button', content).onclick = () => go('search')
+    if (focused) [...content.querySelectorAll('.row')].find(row => row.dataset.path === focused)?.focus({ preventScroll: true })
+  }
+  async function showModified() {
+    if (!modified.open) return
+    const items = await api.recent(60)
+    $('.list', modified).innerHTML = listHTML(items) || '<div class="empty">—</div>'
+  }
+  modified.ontoggle = () => showModified().catch(() => toast(T.action_error))
+  refreshActivity = async (indexChanged = false) => {
+    if (clearing) return
+    try {
+      await draw()
+      if (indexChanged && sc.isConnected) await showModified()
+    } catch { toast(T.action_error, { label: T.retry, run: render }) }
+  }
+  armed(clear, T.activity_confirm, async () => {
+    historyResults.cancel()
+    clearing = true
+    try { await api.clearFileActivity() } finally { clearing = false }
+    await draw()
+    $('button', content)?.focus()
+  })
+  await draw()
+}
+
 // ---- simple lists
 async function viewList(kind) {
   const v = $('#view')
-  const [title, sub, fn] = { recent: [T.recent_title, T.recent_sub, api.recent], large: [T.large_title, T.large_sub, api.largest], forgotten: [T.forgot_title, T.forgot_sub, api.forgotten] }[kind]
+  const [title, sub, fn] = { large: [T.large_title, T.large_sub, api.largest], forgotten: [T.forgot_title, T.forgot_sub, api.forgotten] }[kind]
   v.append(h(`<div class="head"><div><h1>${title}</h1><p>${sub}</p></div></div>`))
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
   bindRows(sc)
@@ -1365,6 +1439,7 @@ async function checkForUpdate(manual = false) {
 
 // ------------------------------------------------------------ actions ----
 function isOffline(path) {
+  if (state.view === 'recent') return false // The activity row has fresher metadata than a previous search.
   // Input and focused-row commands already have the matching search hit.
   // Menus and retries can target a different path after selection changes.
   const hit = state.view === 'search' && selected()
@@ -1375,6 +1450,7 @@ async function act(what, path, offline = false) {
   const unavailable = offline || isOffline(path)
   if (unavailable && ['open', 'reveal', 'ql'].includes(what)) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
   try {
+    if (what === 'open' || what === 'reveal') historyResults.cancel()
     if (what === 'open') await api.open(path)
     else if (what === 'reveal') await api.reveal(path)
     else if (what === 'ql') await api.quickLook(path)
@@ -1382,7 +1458,7 @@ async function act(what, path, offline = false) {
     else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.name_copied) }
   } catch (e) {
     if (unavailable || String(e).includes('offline')) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
-    if (String(e).includes('moved')) { toast(T.moved); if (state.view === 'search') runSearch(true) }
+    if (String(e).includes('moved')) { toast(T.moved); if (state.view === 'search') runSearch(true); refreshActivity?.(true) }
     else if (what === 'ql') toast(T.preview_error_sub, { label: T.preview_retry, run: () => act('ql', path) })
     else toast(T.action_error)
   }
@@ -1904,10 +1980,15 @@ async function boot() {
     if (state.view === 'search' || state.view === 'collections') render()
   })
   await api.on('app://presets', event => presets.refresh(event).catch(() => toast(T.action_error)))
+  await api.on('app://activity', action => {
+    if (action === 'cleared') historyResults.cancel()
+    refreshActivity?.()
+  })
   await api.on('index://changed', async b => {
     if (b.upserted || b.removed) toast(T.toast_changed(b.upserted, b.removed))
     await syncStatus()
     if ($('#stage').hidden && state.view === 'search') runSearch(true)
+    refreshActivity?.(true)
     if (b.upserted || b.removed) refreshSummary()
   })
   // ⌘J flips between keyword and meaning search.
@@ -1918,6 +1999,7 @@ async function boot() {
     if (!link) return
     if (link.mode === 'ask' && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
     Object.assign(state, externalSearch(link))
+    historyResults.begin()
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)
   }
   await api.on('app://query', query => openLink({ query }))
@@ -1937,7 +2019,7 @@ async function boot() {
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   state.ready = true
   // Reconcile notifications missed while the webview was suspended.
-  addEventListener('focus', () => syncStatus())
+  addEventListener('focus', () => { syncStatus(); refreshActivity?.() })
   if (snap.indexRebuilt) {
     render()
     toast(snap.indexRecovery?.reason === 'version-mismatch' ? T.index_rebuilt_version : T.index_rebuilt)

@@ -135,6 +135,17 @@ CREATE TABLE IF NOT EXISTS opens (
 CREATE TRIGGER IF NOT EXISTS files_ad_opens AFTER DELETE ON files BEGIN
     DELETE FROM opens WHERE id = old.id;
 END;
+
+-- Only the most recent interaction per file. Never store search text.
+CREATE TABLE IF NOT EXISTS file_activity (
+    seq     INTEGER PRIMARY KEY,
+    file_id INTEGER NOT NULL UNIQUE,
+    opened  INTEGER NOT NULL,
+    at      INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS files_ad_activity AFTER DELETE ON files BEGIN
+    DELETE FROM file_activity WHERE file_id = old.id;
+END;
 "#;
 
 // Scans can use separate version checks and inserts even when too few
@@ -692,7 +703,7 @@ impl Index {
         let vec_rev = get_meta_i64(&tx, "vec_rev")?.unwrap_or(0);
         let generation = reserve_generation(&tx)?;
         tx.execute_batch(
-            "DELETE FROM opens; DELETE FROM vectors; DELETE FROM name_vectors; DELETE FROM content;
+            "DELETE FROM file_activity; DELETE FROM opens; DELETE FROM vectors; DELETE FROM name_vectors; DELETE FROM content;
              DELETE FROM files; DELETE FROM meta WHERE key <> 'ocr_enabled';",
         )?;
         set_meta(&tx, "vec_rev", vec_rev + 1)?;
@@ -704,16 +715,6 @@ impl Index {
         self.take_ocr_writer();
         self.clear_semantic_cache();
         self.forget_memos();
-        Ok(())
-    }
-
-    /// Remember that the user opened this file from Lumen.
-    pub fn record_open(&self, path: &str) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO opens(id, count, last) SELECT id, 1, ?2 FROM files WHERE path = ?1
-             ON CONFLICT(id) DO UPDATE SET count = count + 1, last = excluded.last",
-            params![path, now()],
-        )?;
         Ok(())
     }
 
@@ -861,7 +862,21 @@ impl Index {
         {
             conn.execute("DELETE FROM meta WHERE key IN ('cjk_v1','cjk_at')", [])?;
         }
+        // Seed once on upgrade. Existing opens also drive personalized ranking.
+        let seed_activity = !fresh
+            && !conn
+                .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_activity'")?
+                .exists([])?;
         conn.execute_batch(SCHEMA).context("creating schema")?;
+        if seed_activity {
+            conn.execute(
+                "INSERT INTO file_activity(file_id, opened, at)
+                 SELECT id, 1, last FROM
+                    (SELECT id, last FROM opens ORDER BY last DESC, id DESC LIMIT 60)
+                 ORDER BY last, id",
+                [],
+            )?;
+        }
         conn.execute_batch(INSERT_TRIGGERS)?;
         // v0.7: files.cloud (iCloud files not on this Mac).
         if !fresh

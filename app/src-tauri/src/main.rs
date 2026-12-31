@@ -524,6 +524,25 @@ fn recently_opened(state: State<AppState>, limit: Option<usize>) -> Res<Vec<File
     state.index.recently_opened(limit.unwrap_or(20)).map_err(err)
 }
 
+#[tauri::command]
+fn file_activity(state: State<AppState>) -> Res<lumen_core::activity::FileActivity> {
+    state.index.file_activity().map_err(err)
+}
+
+#[tauri::command]
+fn record_search_result(app: AppHandle, state: State<AppState>, path: String) -> Res<()> {
+    state.index.record_search_result(&path).map_err(err)?;
+    let _ = app.emit("app://activity", "changed");
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_file_activity(app: AppHandle, state: State<AppState>) -> Res<()> {
+    state.index.clear_file_activity().map_err(err)?;
+    let _ = app.emit("app://activity", "cleared");
+    Ok(())
+}
+
 /// Start the index over from nothing: stop all work, forget every row, scan.
 #[tauri::command]
 async fn rebuild_index(app: AppHandle) -> Res<()> {
@@ -1363,18 +1382,22 @@ fn existing(state: &AppState, path: &str) -> Res<()> {
 }
 
 #[tauri::command]
-fn open_path(state: State<AppState>, path: String) -> Res<()> {
+fn open_path(app: AppHandle, state: State<AppState>, path: String) -> Res<()> {
     existing(&state, &path)?;
     Command::new("open").arg(&path).spawn().map_err(err)?;
-    let _ = state.index.record_open(&path);
+    if state.index.record_open(&path).is_ok() {
+        let _ = app.emit("app://activity", "changed");
+    }
     Ok(())
 }
 
 #[tauri::command]
-fn reveal(state: State<AppState>, path: String) -> Res<()> {
+fn reveal(app: AppHandle, state: State<AppState>, path: String) -> Res<()> {
     existing(&state, &path)?;
     Command::new("open").args(["-R", &path]).spawn().map_err(err)?;
-    let _ = state.index.record_open(&path);
+    if state.index.record_open(&path).is_ok() {
+        let _ = app.emit("app://activity", "changed");
+    }
     Ok(())
 }
 
@@ -1672,6 +1695,9 @@ fn main() {
             set_paused,
             suggestions,
             recently_opened,
+            file_activity,
+            record_search_result,
+            clear_file_activity,
             rebuild_index,
             set_options,
             set_hotkey,

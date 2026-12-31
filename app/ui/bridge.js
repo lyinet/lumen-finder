@@ -40,6 +40,9 @@ function realBridge() {
     setPaused: on => invoke('set_paused', { on }),
     suggestions: () => invoke('suggestions'),
     recentlyOpened: limit => invoke('recently_opened', { limit }),
+    fileActivity: () => invoke('file_activity'),
+    recordSearchResult: path => invoke('record_search_result', { path }),
+    clearFileActivity: () => invoke('clear_file_activity'),
     rebuildIndex: () => invoke('rebuild_index'),
     revealApp: () => invoke('reveal_app'),
     showLog: () => invoke('show_log'),
@@ -227,6 +230,36 @@ function mockBridge() {
     return { ...values, settingsRevision }
   }
   const presetKey = kind => storageKey(kind)
+  const activityKey = storageKey('activity')
+  function readActivity() {
+    try {
+      const entries = JSON.parse(localStorage.getItem(activityKey) || '[]')
+      if (Array.isArray(entries)) return entries.filter(e => Number.isSafeInteger(e?.id)
+        && Number.isSafeInteger(e.at) && Number.isSafeInteger(e.count) && e.count >= 0)
+    } catch {}
+    return []
+  }
+  function writeActivity(entries) {
+    localStorage.setItem(activityKey, JSON.stringify(entries))
+    emit('app://activity', entries.length ? 'changed' : 'cleared')
+  }
+  function recordActivity(file, opened) {
+    const entries = readActivity()
+    const prior = entries.find(e => e.id === file.id)
+    const at = Math.floor(Date.now() / 1000)
+    const entry = { id: file.id, at, opened, count: (prior?.count || 0) + Number(opened),
+      last: opened ? at : prior?.last }
+    const next = [entry, ...entries.filter(e => e.id !== file.id)]
+    writeActivity(next.filter((e, i) => i < 60 || e.count > 0))
+  }
+  function fileActivity() {
+    const entries = readActivity().filter(e => files[e.id - 1]?.id === e.id)
+    const recent = entries.slice(0, 60).map(e => ({ ...metadata(files[e.id - 1]), at: e.at, opened: e.opened }))
+    const frequent = entries.filter(e => e.count >= 2)
+      .sort((a, b) => b.count - a.count || b.last - a.last)
+      .slice(0, 6).map(e => ({ ...metadata(files[e.id - 1]), count: e.count }))
+    return { recent, frequent }
+  }
   const readPresets = kind => {
     try {
       const value = JSON.parse(localStorage.getItem(presetKey(kind)) || '[]')
@@ -257,6 +290,7 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === activityKey) emit('app://activity', readActivity().length ? 'changed' : 'cleared')
     if (e.key === presetKey('saved_searches')) { savedSearches = readPresets('saved_searches'); emit('app://presets', { kind: 'saved_searches' }) }
     if (e.key === presetKey('user_collections')) { userCollections = readPresets('user_collections'); emit('app://presets', { kind: 'user_collections' }) }
   })
@@ -600,15 +634,22 @@ function mockBridge() {
     },
     setPaused: async on => { if (typeof on !== 'boolean') throw 'invalid_option'; save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
-    recentlyOpened: async n => files.slice(0, n || 20),
-    rebuildIndex: async () => { cancelScan(); scanned = false; indexed = 0; startScan() },
+    recentlyOpened: async n => readActivity().filter(e => e.count && files[e.id - 1])
+      .sort((a, b) => b.last - a.last).slice(0, n || 20).map(e => metadata(files[e.id - 1])),
+    fileActivity: async () => fileActivity(),
+    recordSearchResult: async path => {
+      const file = files.find(f => f.path === path)
+      if (file) recordActivity(file, false)
+    },
+    clearFileActivity: async () => writeActivity([]),
+    rebuildIndex: async () => { writeActivity([]); cancelScan(); scanned = false; indexed = 0; startScan() },
     revealApp: async () => {},
     showLog: async () => {},
     exportDiagnostics: async () => '/Users/lin/Desktop/Lumen-Diagnostics.json',
     fullDiskAccess: async () => (fdaChecks = (fdaChecks || 0) + 1) > 3,
     relaunch: async () => location.reload(),
-    open: async path => { availableFile(path) },
-    reveal: async path => { availableFile(path) },
+    open: async path => { recordActivity(availableFile(path), true) },
+    reveal: async path => { recordActivity(availableFile(path), true) },
     // #preview-fail lets the browser preview exercise the recoverable Quick
     // Look placeholder without depending on a real macOS generator failure.
     quickLook: async path => { const file = availableFile(path); if (location.hash.includes('preview-fail')) throw 'preview_unavailable'; return file },

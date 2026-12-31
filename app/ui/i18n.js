@@ -1,6 +1,6 @@
 // UI strings shared by the main window and the quick panel.
 const zh = {
-  nav_search: '搜索', nav_recent: '最近', nav_insights: '洞察', nav_dupes: '重复文件',
+  nav_search: '搜索', nav_recent: '最近与常用', nav_insights: '洞察', nav_dupes: '重复文件',
   nav_forgotten: '被遗忘的', nav_large: '大文件', nav_settings: '设置',
   search_ph: '搜索文件名、拼音、文件夹…', all: '全部',
   kind: { document: '文档', spreadsheet: '表格', presentation: '演示', pdf: 'PDF', ebook: '电子书',
@@ -77,7 +77,12 @@ const zh = {
   ins_week: (a) => `过去 7 天创建或修改了 <b>${a}</b> 个文件`,
   ins_forgot: (n, size) => `有 <b>${n}</b> 个大文件超过两年没动过，共占 <b>${size}</b>`,
   ins_folders: '文件最多的文件夹（不含子文件夹）', ins_kinds: '按类型', in_folders: n => `${n} 个文件夹`,
-  recent_title: '最近', recent_sub: '最近修改过的文件，按时间排列',
+  recent_title: '最近与常用', recent_sub: '仅在本机记录打开、在 Finder 中显示或搜索到的文件。',
+  activity_clear: '清空记录', activity_confirm: '确认清空记录和次数？',
+  activity_recent: '最近打开或搜索到', activity_frequent: '常用文件', activity_modified: '最近修改',
+  activity_opened: '打开', activity_found: '搜索', activity_count: n => `${n} 次`,
+  activity_empty: '暂无文件记录', activity_hint: '搜索或打开文件后会显示在这里。使用两次后会加入常用文件。',
+  activity_error: '无法保存文件记录',
   large_title: '大文件', large_sub: '最占空间的个人文件',
   forgot_title: '被遗忘的', forgot_sub: '超过两年没有动过的大文件，可能早就不需要了',
   dupes_title: '重复文件', dupes_sub: '内容相同的文件（按大小和内容指纹比对）', dupes_policy: '默认选择路径排序最前的一份保留。移到废纸篓前会再次检查每个文件。',
@@ -209,7 +214,7 @@ const zh = {
 const plural = (n, one, many = one + 's') => String(n) === '1' ? one : many
 
 const en = {
-  nav_search: 'Search', nav_recent: 'Recent', nav_insights: 'Insights', nav_dupes: 'Duplicates',
+  nav_search: 'Search', nav_recent: 'Recent & Frequent', nav_insights: 'Insights', nav_dupes: 'Duplicates',
   nav_forgotten: 'Forgotten', nav_large: 'Large Files', nav_settings: 'Settings',
   search_ph: 'Search file names, folders, or pinyin…', all: 'All',
   kind: { document: 'Docs', spreadsheet: 'Sheets', presentation: 'Slides', pdf: 'PDF', ebook: 'Ebooks',
@@ -284,7 +289,12 @@ const en = {
   ins_week: a => `<b>${a}</b> ${plural(a, 'file')} created or modified in the last 7 days`,
   ins_forgot: (n, s) => `<b>${n}</b> large ${plural(n, 'file')} unchanged for over 2 years · <b>${s}</b>`,
   ins_folders: 'Folders with the most files (excluding subfolders)', ins_kinds: 'By type', in_folders: n => `${n} ${plural(n, 'folder')}`,
-  recent_title: 'Recent', recent_sub: 'Files changed most recently',
+  recent_title: 'Recent & Frequent', recent_sub: 'Files opened, shown in Finder or found in search. Stored on this Mac.',
+  activity_clear: 'Clear history', activity_confirm: 'Clear history and counts?',
+  activity_recent: 'Recently opened or found', activity_frequent: 'Frequently used', activity_modified: 'Recently modified',
+  activity_opened: 'Opened', activity_found: 'Found', activity_count: n => `${n} uses`,
+  activity_empty: 'No file history yet', activity_hint: 'Search for or open a file to see it here. Open it twice for a shortcut.',
+  activity_error: 'Couldn’t save file history',
   large_title: 'Large Files', large_sub: 'Your biggest personal files',
   forgot_title: 'Forgotten', forgot_sub: 'Large files that haven’t changed in over two years',
   dupes_title: 'Duplicates', dupes_sub: 'Files with the same size and content', dupes_policy: 'The first path is selected to keep by default. Every file is checked again before it moves to the Trash.',
@@ -413,7 +423,7 @@ const en = {
 }
 
 const zhHant = {
-  nav_search: '搜尋', nav_recent: '最近', nav_insights: '洞察', nav_dupes: '重複檔案',
+  nav_search: '搜尋', nav_recent: '最近與常用', nav_insights: '洞察', nav_dupes: '重複檔案',
   nav_forgotten: '被遺忘的', nav_large: '大檔案', nav_settings: '設定',
   search_ph: '搜尋檔名、拼音、資料夾…', all: '全部',
   kind: { document: '文件', spreadsheet: '表格', presentation: '演示', pdf: 'PDF', ebook: '電子書',
@@ -490,7 +500,12 @@ const zhHant = {
   ins_week: (a) => `過去 7 天建立或修改了 <b>${a}</b> 個檔案`,
   ins_forgot: (n, size) => `有 <b>${n}</b> 個大檔案超過兩年沒動過，共佔 <b>${size}</b>`,
   ins_folders: '檔案最多的資料夾（不含子資料夾）', ins_kinds: '按型別', in_folders: n => `${n} 個資料夾`,
-  recent_title: '最近', recent_sub: '最近修改過的檔案，按時間排列',
+  recent_title: '最近與常用', recent_sub: '僅在本機記錄開啟、在 Finder 中顯示或搜尋到的檔案。',
+  activity_clear: '清空記錄', activity_confirm: '確認清空記錄和次數？',
+  activity_recent: '最近開啟或搜尋到', activity_frequent: '常用檔案', activity_modified: '最近修改',
+  activity_opened: '開啟', activity_found: '搜尋', activity_count: n => `${n} 次`,
+  activity_empty: '尚無檔案記錄', activity_hint: '搜尋或開啟檔案後會顯示在這裡。使用兩次後會加入常用檔案。',
+  activity_error: '無法儲存檔案記錄',
   large_title: '大檔案', large_sub: '最佔空間的個人檔案',
   forgot_title: '被遺忘的', forgot_sub: '超過兩年沒有動過的大檔案，可能早就不需要了',
   dupes_title: '重複檔案', dupes_sub: '內容相同的檔案（按大小和內容指紋比對）', dupes_policy: '預設選擇路徑排序最前的一份保留。移到垃圾桶前會再次檢查每個檔案。',
