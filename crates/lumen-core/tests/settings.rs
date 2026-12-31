@@ -1,4 +1,4 @@
-use lumen_core::{config::UiLanguage, Config, SavedSearch, UserCollection};
+use lumen_core::{config::UiLanguage, Config, RecentFile, SavedSearch, UserCollection};
 use std::{fs, hint::black_box, time::Instant};
 
 fn settings(count: usize) -> Config {
@@ -26,6 +26,52 @@ fn settings(count: usize) -> Config {
         });
     }
     cfg
+}
+
+#[test]
+fn recent_files_clean_individual_entries_and_keep_the_latest_fifty() {
+    use serde_json::json;
+    let legacy: Config = serde_json::from_value(json!({"roots": []})).unwrap();
+    assert!(legacy.recent_files.is_empty());
+    let mut cfg: Config = serde_json::from_value(json!({
+        "roots": ["/virtual"],
+        "theme": "dark",
+        "recent_files": [
+            null, 123, {}, ["/bad", 2, 3],
+            {"path": "/virtual/a", "openCount": 1, "lastOpened": 1},
+            {"path": "relative", "openCount": 1, "lastOpened": 2},
+            {"path": "/virtual/../x", "openCount": 1, "lastOpened": 2},
+            {"path": "/bad", "openCount": "2", "lastOpened": 2},
+            {"path": "/bad", "openCount": 0, "lastOpened": 2},
+            {"path": "/bad", "openCount": 1, "lastOpened": 0},
+            {"path": "/bad", "openCount": 1, "lastOpened": 8640000000000001_u64},
+            {"path": "/virtual/b", "openCount": 3, "lastOpened": 2},
+            {"path": "/virtual/a", "openCount": 7, "lastOpened": 3}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(cfg.theme, "dark");
+    assert_eq!(cfg.recent_files.len(), 2);
+    let files = &mut cfg.recent_files;
+    assert_eq!(files[0].path, "/virtual/a");
+    assert_eq!(files[0].open_count, 7);
+    RecentFile::record(files, "/virtual/b".into(), 3);
+    assert_eq!(files[0].path, "/virtual/b");
+    assert_eq!(files[0].open_count, 4);
+    for i in 4..=60 {
+        RecentFile::record(files, format!("/virtual/{i}"), i);
+    }
+    assert_eq!(files.len(), 50);
+    assert_eq!(files[0].last_opened, 60);
+    assert_eq!(files[49].last_opened, 11);
+    let mut raw = serde_json::to_value(&cfg).unwrap();
+    let list = raw["recent_files"].as_array_mut().unwrap();
+    list.reverse();
+    list.push(json!({"path": "/virtual/61", "openCount": 1, "lastOpened": 61}));
+    let restored: Config = serde_json::from_value(raw).unwrap();
+    assert_eq!(restored.recent_files.len(), 50);
+    assert_eq!(restored.recent_files[0].path, "/virtual/61");
+    assert_eq!(restored.recent_files[49].last_opened, 12);
 }
 
 #[test]

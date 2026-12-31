@@ -2,7 +2,7 @@
 //! the settings or preset list requested by the window.
 use lumen_core::{
     config::{PreparedConfig, UiLanguage},
-    Config, SavedSearch, UserCollection,
+    Config, RecentFile, SavedSearch, SearchHistory, UserCollection,
 };
 use serde::{Deserialize, Serialize, Serializer};
 use std::borrow::Cow;
@@ -189,6 +189,44 @@ impl RunningConfig {
             return Err(error);
         }
         Ok(self.presets())
+    }
+
+    pub(crate) fn search_history(&self) -> Vec<SearchHistory> {
+        self.config.search_history.clone()
+    }
+
+    pub(crate) fn replace_search_history(
+        &mut self,
+        path: &Path,
+        next: Vec<SearchHistory>,
+    ) -> Result<Vec<SearchHistory>, String> {
+        let old = self.config.search_history.clone();
+        if old == next {
+            self.persist(path, false)?;
+            return Ok(old);
+        }
+        Arc::make_mut(&mut self.config).search_history = next;
+        if let Err(error) = self.persist(path, true) {
+            Arc::make_mut(&mut self.config).search_history = old;
+            return Err(error);
+        }
+        Ok(self.config.search_history.clone())
+    }
+
+    // File opens and removals share the config lock with other edits, but
+    // do not change the settings projection or its revision.
+    pub(crate) fn edit_recent_files(
+        &mut self,
+        path: &Path,
+        edit: impl FnOnce(&mut Vec<RecentFile>),
+    ) -> Result<(), String> {
+        let previous = self.config.recent_files.clone();
+        edit(&mut Arc::make_mut(&mut self.config).recent_files);
+        if let Err(error) = self.persist(path, self.config.recent_files != previous) {
+            Arc::make_mut(&mut self.config).recent_files = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Exchange only the requested fields while the caller holds the lock.

@@ -7,6 +7,8 @@ import { presetInput } from './presets.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
+import { normalizeRecentFiles, recordRecentFile, removeRecentFile } from './recent-files.js'
+import { normalizeSearchHistory, rememberSearchHistory, removeSearchHistory } from './search-history.js'
 
 const tauri = window.__TAURI__
 
@@ -64,6 +66,13 @@ function realBridge() {
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
+    recentFiles: () => invoke('recent_files'),
+    deleteRecentFile: path => invoke('delete_recent_file', { path }),
+    clearRecentFiles: () => invoke('clear_recent_files'),
+    searchHistory: () => invoke('search_history'),
+    saveSearchHistory: entry => invoke('save_search_history', { entry }),
+    deleteSearchHistory: entry => invoke('delete_search_history', { entry }),
+    clearSearchHistory: () => invoke('clear_search_history'),
     userCollections: () => invoke('user_collections'),
     saveUserCollection: collection => invoke('save_user_collection', { collection }),
     deleteUserCollection: id => invoke('delete_user_collection', { id }),
@@ -79,7 +88,7 @@ function realBridge() {
     pickFolder: async () => tauri.dialog.open({ directory: true, multiple: false }),
     on: (event, cb) => listen(event, e => {
       const payload = e.payload
-      if (event === 'app://presets' && label && payload?.source === label) return cb({ ...payload, local: true })
+      if ((event === 'app://presets' || event === 'app://search-history') && label && payload?.source === label) return cb({ ...payload, local: true })
       return cb(payload)
     }, opts),
   }
@@ -241,6 +250,20 @@ function mockBridge() {
     return { ...values, settingsRevision }
   }
   const presetKey = kind => storageKey(kind)
+  const historyKey = presetKey('search_history')
+  const recentFilesKey = storageKey('recent_files')
+  function readRecentFiles() {
+    try {
+      const raw = localStorage.getItem(recentFilesKey)
+      return raw == null ? [] : normalizeRecentFiles(JSON.parse(raw))
+    } catch (error) {
+      throw new Error('recent_files_read_failed', { cause: error })
+    }
+  }
+  function writeRecentFiles(files) {
+    localStorage.setItem(recentFilesKey, JSON.stringify(files))
+    emit('app://recent-files')
+  }
   const activityKey = storageKey('activity')
   function readActivity() {
     try {
@@ -279,6 +302,11 @@ function mockBridge() {
   }
   let savedSearches = readPresets('saved_searches')
   let userCollections = readPresets('user_collections')
+  function readSearchHistory() {
+    try { return normalizeSearchHistory(JSON.parse(localStorage.getItem(historyKey) || '[]')) }
+    catch { return [] }
+  }
+  let searchHistory = readSearchHistory()
   // Publish only after persistence succeeds, just like the native config write.
   const writePresets = (kind, values) => {
     localStorage.setItem(presetKey(kind), JSON.stringify(values))
@@ -286,6 +314,13 @@ function mockBridge() {
     else userCollections = values
     emit('app://presets', { kind, local: true })
     return structuredClone(values)
+  }
+  const writeSearchHistory = values => {
+    const clean = normalizeSearchHistory(values)
+    localStorage.setItem(historyKey, JSON.stringify(clean))
+    searchHistory = clean
+    emit('app://search-history', { local: true })
+    return structuredClone(clean)
   }
   const upsertPreset = (values, next) => {
     const i = values.findIndex(item => item.id === next.id)
@@ -299,9 +334,11 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === recentFilesKey) emit('app://recent-files')
     if (e.key === activityKey) emit('app://activity', readActivity().length ? 'changed' : 'cleared')
     if (e.key === presetKey('saved_searches')) { savedSearches = readPresets('saved_searches'); emit('app://presets', { kind: 'saved_searches' }) }
     if (e.key === presetKey('user_collections')) { userCollections = readPresets('user_collections'); emit('app://presets', { kind: 'user_collections' }) }
+    if (e.key === historyKey) { searchHistory = readSearchHistory(); emit('app://search-history', {}) }
   })
   let paused = previewPaused || opts.background_paused
 
@@ -345,7 +382,10 @@ function mockBridge() {
     config.excluded_paths = [...opts.excluded_paths]
     config.excluded_names = [...opts.excluded_names]
     if (view === 'settings' || knownScope !== undefined) return config
-    return { ...config, saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections) }
+    return {
+      ...config, saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections),
+      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(),
+    }
   }
 
   function background(key) {
@@ -617,6 +657,13 @@ function mockBridge() {
     savedSearches: async () => structuredClone(savedSearches),
     saveSavedSearch: async value => writePresets('saved_searches', upsertPreset(savedSearches, presetInput(value, 'search'))),
     deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
+    recentFiles: async () => readRecentFiles(),
+    deleteRecentFile: async path => writeRecentFiles(removeRecentFile(readRecentFiles(), path)),
+    clearRecentFiles: async () => { readRecentFiles(); return writeRecentFiles([]) },
+    searchHistory: async () => structuredClone(searchHistory),
+    saveSearchHistory: async entry => writeSearchHistory(rememberSearchHistory(searchHistory, entry)),
+    deleteSearchHistory: async entry => writeSearchHistory(removeSearchHistory(searchHistory, entry)),
+    clearSearchHistory: async () => writeSearchHistory([]),
     userCollections: async () => structuredClone(userCollections),
     saveUserCollection: async value => writePresets('user_collections', upsertPreset(userCollections, presetInput({ ...value, semantic: false }, 'collection'))),
     deleteUserCollection: async id => writePresets('user_collections', userCollections.filter(x => x.id !== id)),
@@ -667,7 +714,11 @@ function mockBridge() {
     exportDiagnostics: async () => '/Users/lin/Desktop/Lumen-Diagnostics.json',
     fullDiskAccess: async () => (fdaChecks = (fdaChecks || 0) + 1) > 3,
     relaunch: async () => location.reload(),
-    open: async path => { recordActivity(availableFile(path), true) },
+    open: async path => {
+      recordActivity(availableFile(path), true)
+      try { writeRecentFiles(recordRecentFile(readRecentFiles(), path)); return true }
+      catch { return false }
+    },
     reveal: async path => { recordActivity(availableFile(path), true) },
     // #preview-fail lets the browser preview exercise the recoverable Quick
     // Look placeholder without depending on a real macOS generator failure.

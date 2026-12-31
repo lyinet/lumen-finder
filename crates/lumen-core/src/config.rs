@@ -94,6 +94,12 @@ pub struct Config {
     /// following the index when files are added, removed or synced elsewhere.
     pub saved_searches: Vec<SavedSearch>,
     pub user_collections: Vec<UserCollection>,
+    /// The most recent search rules, kept separately from named presets.
+    #[serde(default)]
+    pub search_history: Vec<SearchHistory>,
+    /// Successful file opens only, separate from search and Finder activity.
+    #[serde(default, deserialize_with = "deserialize_recent_files")]
+    pub recent_files: Vec<RecentFile>,
 }
 
 /// A named search the user can reopen from any Lumen window.
@@ -119,6 +125,88 @@ pub struct UserCollection {
     pub sort: String,
     pub semantic: bool,
 }
+
+/// An unnamed search rule that can be reopened from the search screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchHistory {
+    pub query: String,
+    pub kinds: Vec<String>,
+    pub sort: String,
+    pub semantic: bool,
+}
+
+pub const RECENT_FILES_LIMIT: usize = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentFile {
+    pub path: String,
+    pub open_count: u32,
+    /// Unix milliseconds, also used by the browser preview.
+    pub last_opened: u64,
+}
+
+impl RecentFile {
+    fn valid(&self) -> bool {
+        self.open_count > 0
+            && (1..=8_640_000_000_000_000).contains(&self.last_opened)
+            && !self.path.contains('\0')
+            && self
+                .path
+                .strip_prefix('/')
+                .is_some_and(|path| path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+    }
+
+    // Keep the latest copy of a path. Stable sorting keeps the last action
+    // first even when two opens share the same millisecond.
+    fn normalize(files: &mut Vec<Self>) {
+        files.retain(Self::valid);
+        files.sort_by_key(|file| std::cmp::Reverse(file.last_opened));
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|file| seen.len() < RECENT_FILES_LIMIT && seen.insert(file.path.clone()));
+    }
+
+    pub fn record(files: &mut Vec<Self>, path: String, last_opened: u64) {
+        let open_count = files
+            .iter()
+            .find(|file| file.path == path)
+            .map_or(1, |file| file.open_count.saturating_add(1));
+        let entry = Self {
+            path,
+            open_count,
+            last_opened,
+        };
+        if entry.valid() {
+            files.retain(|file| file.path != entry.path);
+            files.insert(0, entry);
+            Self::normalize(files);
+        }
+    }
+}
+
+// Decode each entry separately so one bad field cannot erase its neighbours
+// or force recovery of unrelated settings. Missing paths are kept for retry.
+fn deserialize_recent_files<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<RecentFile>, D::Error> {
+    let serde_json::Value::Array(entries) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    let mut files = entries
+        .into_iter()
+        .filter(serde_json::Value::is_object)
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect();
+    RecentFile::normalize(&mut files);
+    Ok(files)
+}
+
+pub const SEARCH_HISTORY_LIMIT: usize = 20;
+const SEARCH_HISTORY_SORTS: &[&str] = &["relevance", "recent", "oldest", "largest", "name"];
+const SEARCH_HISTORY_KINDS: &[&str] = &[
+    "document", "pdf", "spreadsheet", "presentation", "image", "video", "audio", "ebook", "design", "archive",
+];
 
 pub const DEFAULT_HOTKEY: &str = "Alt+Space";
 
@@ -318,6 +406,8 @@ impl Config {
             background_paused: false,
             saved_searches: Vec::new(),
             user_collections: Vec::new(),
+            search_history: Vec::new(),
+            recent_files: Vec::new(),
         }
     }
 }
@@ -535,6 +625,7 @@ impl Config {
         // directory names such as `.git` intact. The Settings input converts
         // a newly typed `.log` to `*.log` before it reaches this config.
         cfg.clean_excluded_names();
+        cfg.clean_search_history();
         let before = cfg.excluded_paths.len();
         cfg.excluded_paths.retain(|p| Self::valid_scope_path(p));
         if cfg.scope_needs_review || cfg.excluded_paths.len() != before || cfg.roots.iter().any(|p| !Self::valid_scope_path(p)) {
@@ -610,6 +701,33 @@ impl Config {
             true
         });
         self.excluded_names.dedup();
+    }
+
+    fn clean_search_history(&mut self) {
+        let mut clean = Vec::with_capacity(self.search_history.len().min(SEARCH_HISTORY_LIMIT));
+        for mut entry in std::mem::take(&mut self.search_history) {
+            entry.query = entry.query.trim().to_owned();
+            if entry.query.chars().count() > 2000 {
+                continue;
+            }
+            entry.kinds.retain(|kind| SEARCH_HISTORY_KINDS.contains(&kind.as_str()));
+            entry.kinds.sort();
+            entry.kinds.dedup();
+            if !SEARCH_HISTORY_SORTS.contains(&entry.sort.as_str()) {
+                continue;
+            }
+            if entry.query.is_empty() && (entry.kinds.is_empty() || entry.semantic) {
+                continue;
+            }
+            if clean.iter().any(|old: &SearchHistory| old == &entry) {
+                continue;
+            }
+            clean.push(entry);
+            if clean.len() == SEARCH_HISTORY_LIMIT {
+                break;
+            }
+        }
+        self.search_history = clean;
     }
 
     pub fn valid_scope_path(p: &Path) -> bool {

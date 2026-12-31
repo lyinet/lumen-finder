@@ -92,17 +92,24 @@ assert.equal(savedPatch.semantic, false)
 assert.deepEqual(changes, [['theme', 'dark'], ['content', false]])
 
 // Status-only refreshes still reflect saved preferences, but never repeat
-// the lists that presets.initialize loads from the initial snapshot.
+// the lists loaded from the initial snapshot.
 await api.saveSavedSearch({ name: 'Work', query: 'minutes', kinds: ['pdf'] })
 await api.saveUserCollection({ name: 'Trips', query: 'itinerary', kinds: ['pdf'] })
+await api.saveSearchHistory({ query: 'minutes', kinds: ['pdf'], sort: 'recent', semantic: false })
+const [opened] = (await api.recent(100)).filter(file => !file.offline)
+await api.open(opened.path)
 const full = await api.snapshot()
-const { saved_searches, user_collections, ...settings } = full.config
+const { saved_searches, user_collections, search_history, recent_files, ...settings } = full.config
+assert.equal(recent_files.length, 1)
+assert.equal(search_history.length, 1)
 assert.equal(saved_searches.length, 1)
 assert.equal(user_collections.length, 1)
 for (const [key, value] of Object.entries(savedPatch)) assert.deepEqual(settings[key], value)
 const refresh = await api.snapshot('settings')
 assert.equal(savedRevision, 6)
 assert.equal(refresh.settingsRevision, savedRevision)
+assert.ok(!('search_history' in refresh.config))
+assert.ok(!('recent_files' in refresh.config))
 assert.deepEqual(refresh, { ...full, config: settings, settingsRevision: refresh.settingsRevision })
 assert.deepEqual(await api.snapshot('settings', refresh.settingsRevision), { ...refresh, config: null })
 assert.deepEqual(await api.snapshot(undefined, refresh.settingsRevision), full)
@@ -345,6 +352,8 @@ await pending(6)(6, null)
 assert.equal(mainWindow.snapshot.config.language, 'zh-TW')
 assert.ok(!('saved_searches' in mainWindow.snapshot.config))
 assert.ok(!('user_collections' in mainWindow.snapshot.config))
+assert.ok(!('search_history' in mainWindow.snapshot.config))
+assert.ok(!('recent_files' in mainWindow.snapshot.config))
 
 // A late preferences-only reply cannot overwrite an intervening list edit.
 const late = pending(6)

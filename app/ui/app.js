@@ -12,6 +12,8 @@ import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownManifest, selectedHits, selectionKey, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
+import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
+import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -22,7 +24,7 @@ const h = (html) => { const t = document.createElement('template'); t.innerHTML 
 const KINDS = ['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive']
 const fmt = n => Number(n).toLocaleString(LANG)
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
-const focusable = root => [...root.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')]
+const focusable = root => [...root.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')]
 let menuReturnFocus = null
 function trapFocus(root, close, initial) {
   const onKey = e => {
@@ -83,7 +85,7 @@ const state = {
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
-  savedSearches: [], userCollections: [], selectedPaths: new Set(), selectionAnchor: null,
+  savedSearches: [], userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   resultLayout: 'list', collapsedResultGroups: new Set(),
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
@@ -142,7 +144,9 @@ const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: vi
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
 let closeResultDuplicates = null
+let recentFilesDialog = null
 function render() {
+  recentFilesDialog?.close(false)
   closeResultDuplicates?.(false)
   searchSelection = null
   refreshActivity = null
@@ -298,14 +302,14 @@ function presetSummary(preset, type) {
 function currentPreset() {
   return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic }
 }
-function usePreset(preset, type) {
+function usePreset(preset, type, redraw = render) {
   const fields = presetFields(preset, type)
   const { query, kinds, sort, semantic } = fields
   if (!hasPresetConditions(fields)) { toast(semantic ? T.search_save_empty : T.preset_conditions); return }
   if (semantic && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
   historyResults.begin()
   state.query = query; state.kinds = new Set(kinds); state.sort = sort; state.semantic = semantic
-  state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); render()
+  state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); redraw()
 }
 function presetDialog(type, existing = null) {
   const collection = type === 'collection'
@@ -416,6 +420,190 @@ function savedSearchesView() {
   }
   return wrap
 }
+const searchHistoryByRow = new WeakMap()
+function renderSearchHistory(list) {
+  if (!list) return
+  const items = state.searchHistory
+  list.innerHTML = items.length ? items.map((entry, i) => {
+    const summary = presetSummary(entry)
+    const query = entry.query || T.search_history_type_only
+    return `<div class="search-history-item" data-i="${i}">
+      <button class="history-main" data-a="run" title="${esc(T.search_history_run)}"><b>${esc(query)}</b><code title="${esc(summary)}">${esc(summary)}</code></button>
+      <button class="saved-act danger" data-a="delete" aria-label="${esc(T.search_history_delete)} · ${esc(query)}">${T.search_history_delete}</button>
+    </div>`
+  }).join('') : `<div class="saved-empty">${T.search_history_empty}</div>`
+  list.querySelectorAll('.search-history-item').forEach(item => searchHistoryByRow.set(item, items[Number(item.dataset.i)]))
+  const clear = $('.search-history-clear', list.parentElement)
+  if (clear) clear.disabled = !items.length
+  renderSearchSuggestions()
+}
+function renderSearchSuggestions(onSelect = entry => usePreset(entry)) {
+  const box = $('#search-suggestions'), q = $('#q')
+  if (!box) return
+  const show = !!q && document.activeElement === q && !q.value.trim() && state.searchHistory.length > 0 && !state.searchHistorySuggestionsDismissed
+  box.hidden = !show
+  if (!show) { box.innerHTML = ''; return }
+  box.innerHTML = `<div class="search-history-suggestions-title">${esc(T.search_history_suggestions)}</div><div class="search-history-suggestion-list" role="listbox">${state.searchHistory.map((entry, i) => {
+    const query = entry.query || T.search_history_type_only
+    return `<button type="button" class="search-history-suggestion" role="option" data-history-index="${i}" aria-label="${esc(T.search_history_run + ' · ' + query)}"><b>${esc(query)}</b><code>${esc(presetSummary(entry))}</code></button>`
+  }).join('')}</div>`
+  box.onclick = e => {
+    const button = e.target.closest('[data-history-index]')
+    const entry = state.searchHistory[Number(button?.dataset.historyIndex)]
+    if (entry) onSelect(entry)
+  }
+}
+function dismissSearchHistorySuggestions(e, q = e.currentTarget) {
+  const box = $('#search-suggestions')
+  if (e.key !== 'Escape' || q?.value.trim() || box?.hidden !== false) return false
+  e.preventDefault(); e.stopPropagation()
+  state.searchHistorySuggestionsDismissed = true
+  renderSearchSuggestions()
+  return true
+}
+function searchHistoryView() {
+  const wrap = h(`<section class="search-history" aria-label="${esc(T.search_history_title)}"><div class="section-title history-title"><span>${T.search_history_title}</span>
+    <button class="btn small search-history-clear" type="button">${T.search_history_clear}</button>
+    <button class="btn small recent-files-trigger" type="button" aria-haspopup="dialog">${T.recent_files_title}</button>
+    </div><div class="search-history-list"></div></section>`)
+  const opener = $('.recent-files-trigger', wrap)
+  opener.onclick = () => showRecentFiles(opener)
+  const list = $('.search-history-list', wrap)
+  renderSearchHistory(list)
+  list.onclick = async e => {
+    const item = e.target.closest('.search-history-item'); if (!item) return
+    const entry = searchHistoryByRow.get(item)
+    const action = e.target.closest('[data-a]')?.dataset.a
+    if (!entry) return
+    try {
+      if (action === 'run') usePreset(entry)
+      else if (action === 'delete') {
+        state.searchHistory = normalizeSearchHistory(await api.deleteSearchHistory(entry))
+        renderSearchHistory(list)
+        toast(T.search_history_deleted)
+      }
+    } catch { toast(T.search_history_error) }
+  }
+  $('.search-history-clear', wrap).onclick = async () => {
+    if (!state.searchHistory.length) return
+    try {
+      state.searchHistory = normalizeSearchHistory(await api.clearSearchHistory())
+      renderSearchHistory(list)
+      toast(T.search_history_cleared)
+    } catch { toast(T.search_history_error) }
+  }
+  return wrap
+}
+// Keep file opens separate from the broader activity view (which also
+// includes search hits and Finder reveals). Read on demand across windows.
+function showRecentFiles(opener) {
+  if (recentFilesDialog) return
+  const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="recent-files-title" aria-describedby="recent-files-hint">
+    <div class="modal-card recent-files-card">
+      <div class="recent-files-head"><h3 id="recent-files-title">${T.recent_files_title}</h3>
+        <button class="btn small" id="recent-files-close">${T.share_close}</button></div>
+      <p id="recent-files-hint">${T.recent_files_hint(RECENT_FILES_LIMIT)}</p>
+      <div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
+        <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
+        <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
+      </div>
+      <div class="recent-files-list"></div>
+      <div class="recent-files-footer"><span role="status"></span>
+        <button class="btn small danger" id="recent-files-clear" hidden>${T.recent_files_clear}</button></div>
+    </div></div>`)
+  document.body.append(modal)
+  const list = $('.recent-files-list', modal), status = $('[role="status"]', modal)
+  const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
+  const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
+  let source = [], files = [], order = 'recent', request = 0, busy = false
+  function close(restore = true) {
+    request++
+    release()
+    modal.remove()
+    recentFilesDialog = null
+    if (restore) opener.focus()
+  }
+  const release = trapFocus(modal, close, '[data-order="recent"]')
+  $('#recent-files-close', modal).onclick = () => close()
+
+  function draw() {
+    const active = document.activeElement
+    const row = active?.closest('.recent-file')
+    const index = Number(row?.dataset.i)
+    const path = files[index]?.path
+    files = sortRecentFiles(source, order)
+    clear.hidden = !files.length
+    for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
+    list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
+      const name = path.split('/').pop()
+      const detail = T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
+      return `<div class="recent-file" data-i="${i}">
+        <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + ' · ' + detail)}">
+          <b>${esc(name)}</b><code>${esc(path)}</code><small>${esc(detail)}</small></button>
+        <button class="saved-act danger" data-a="remove" aria-label="${esc(T.recent_files_remove + ' · ' + path)}">${T.recent_files_remove}</button>
+      </div>`
+    }).join('') || `<div class="saved-empty">${T.recent_files_empty}</div>`
+    if (row) {
+      const same = files.findIndex(file => file.path === path)
+      const next = same < 0 ? Math.min(index, files.length - 1) : same
+      const target = $(`[data-i="${next}"] [data-a="${active.dataset.a}"]`, list)
+      if (target) target.focus()
+      else orders[0].focus()
+    } else if (active === clear && clear.hidden) orders[0].focus()
+  }
+  async function refresh() {
+    const id = ++request
+    try {
+      const values = await api.recentFiles()
+      if (id !== request) return
+      source = values
+      draw()
+    } catch { if (id === request) status.textContent = T.recent_files_error }
+  }
+  for (const button of orders) button.onclick = () => {
+    order = button.dataset.order
+    draw()
+    list.scrollTop = 0
+  }
+  list.onclick = async e => {
+    const button = e.target.closest('[data-a]')
+    const file = files[button?.closest('.recent-file')?.dataset.i]
+    if (!file || busy) return
+    busy = true
+    status.textContent = ''
+    const opening = button.dataset.a === 'open'
+    try {
+      if (opening) {
+        historyResults.cancel()
+        if (await api.open(file.path) === false) status.textContent = T.recent_files_unsaved
+        else await refresh()
+      } else {
+        await api.deleteRecentFile(file.path)
+        status.textContent = T.recent_files_removed
+        await refresh()
+      }
+    } catch (error) {
+      const reason = String(error)
+      status.textContent = !opening ? T.recent_files_error
+        : reason.includes('moved') ? T.recent_files_missing(file.path.split('/').pop())
+        : reason.includes('offline') ? T.offline_action : T.action_error
+    } finally { busy = false }
+  }
+  armed(clear, T.activity_confirm, async () => {
+    if (busy || !files.length) return
+    busy = true
+    try {
+      await api.clearRecentFiles()
+      status.textContent = T.recent_files_cleared
+      await refresh()
+      orders[0].focus()
+    } catch { status.textContent = T.recent_files_error }
+    finally { busy = false }
+  }, '')
+  recentFilesDialog = { close, refresh }
+  refresh()
+}
+
 function viewSearch(v) {
   if (!semReady()) state.semantic = false
   v.classList.toggle('semantic', state.semantic)
@@ -438,7 +626,9 @@ function viewSearch(v) {
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
+  v.append(h('<div class="search-history-suggestions" id="search-suggestions" role="region" aria-live="polite" hidden></div>'))
   v.append(savedSearchesView())
+  v.append(searchHistoryView())
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
@@ -450,17 +640,21 @@ function viewSearch(v) {
 
   const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length)
   let deb
+  q.addEventListener('focus', () => { state.searchHistorySuggestionsDismissed = false; renderSearchSuggestions() })
+  q.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== q) renderSearchSuggestions() }, 0))
+  q.addEventListener('keydown', e => dismissSearchHistorySuggestions(e, q))
   q.addEventListener('input', () => {
     historyResults.begin()
     closeResultDuplicates?.(false)
     $('#find-duplicates').disabled = true
     clearResultSelection()
     state.seq++; state.more = false
-    state.query = q.value; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !canSaveSearch()
+    state.query = q.value; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !canSaveSearch()
     renderSyntaxWarning()
+    renderSearchSuggestions()
     clearTimeout(deb); deb = setTimeout(() => runSearch(true), 60)
   })
-  $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); runSearch(true); q.focus() }
+  $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   $('#find-duplicates').onclick = showResultDuplicates
   $('#result-layout').onclick = toggleResultLayout
@@ -475,7 +669,7 @@ function viewSearch(v) {
   res.addEventListener('scroll', () => { if (canLoadMore() && res.scrollTop + res.clientHeight > res.scrollHeight - 300) loadMore() })
   bindRows(res)
   bindResultGroups(res)
-  renderSyntaxWarning(); renderChips(); moveSeg(); renderSelectionToolbar(); runSearch(true)
+  renderSyntaxWarning(); renderChips(); moveSeg(); renderSelectionToolbar(); renderSearchSuggestions(); runSearch(true)
 }
 function toggleSemantic(on = !state.semantic) {
   if (on && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
@@ -544,7 +738,20 @@ async function runSearch(reset) {
     toast(T.search_error, { label: T.retry, run: () => runSearch(reset) })
     return
   }
-  if (reset && seq === state.seq && state.view === 'search') historyResults.results(state.query, selected())
+  if (reset && seq === state.seq && state.view === 'search') {
+    await rememberSuccessfulSearch(seq)
+    historyResults.results(state.query, selected())
+  }
+}
+async function rememberSuccessfulSearch(seq) {
+  const entry = normalizeSearchHistoryEntry({ query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic })
+  if (!entry || searchHistoryKey(state.searchHistory[0]) === searchHistoryKey(entry)) return
+  try {
+    const values = await api.saveSearchHistory(entry)
+    if (seq !== state.seq || state.view !== 'search') return
+    state.searchHistory = normalizeSearchHistory(values)
+    renderSearchHistory($('.search-history-list'))
+  } catch { toast(T.search_history_error) }
 }
 async function fetchResults(reset, seq) {
   if (reset) { state.offset = 0; state.more = false }
@@ -1854,8 +2061,9 @@ async function act(what, path, offline = false) {
   if (unavailable && ['open', 'reveal', 'ql'].includes(what)) { toast(what === 'ql' ? T.offline_preview : T.offline_action); return }
   try {
     if (what === 'open' || what === 'reveal') historyResults.cancel()
-    if (what === 'open') await api.open(path)
-    else if (what === 'reveal') await api.reveal(path)
+    if (what === 'open') {
+      if (await api.open(path) === false) toast(T.recent_files_unsaved)
+    } else if (what === 'reveal') await api.reveal(path)
     else if (what === 'ql') await api.quickLook(path)
     else if (what === 'copy') { await navigator.clipboard.writeText(path); toast(T.copied) }
     else if (what === 'copyname') { await navigator.clipboard.writeText(path.split('/').pop()); toast(T.name_copied) }
@@ -2065,6 +2273,10 @@ async function refreshSnapshot() {
     settingsView = Number.isSafeInteger(s.settingsRevision) && s.settingsRevision >= 0 ? { since: s.settingsRevision } : undefined
   }
   snapshotApplied = request
+  if (state.ready && s.config && ['saved_searches', 'user_collections', 'search_history', 'recent_files'].some(key => key in s.config)) {
+    const { saved_searches, user_collections, search_history, recent_files, ...config } = s.config
+    s.config = config
+  }
   state.snapshot = s; state.home = s.home
   if (hold === holdRevision) state.hold = s.hold || null
   receiveTasks(s.tasks)
@@ -2406,6 +2618,14 @@ async function boot() {
     if (state.view === 'search' || state.view === 'collections') render()
   })
   await api.on('app://presets', event => presets.refresh(event).catch(() => toast(T.action_error)))
+  await api.on('app://recent-files', () => recentFilesDialog?.refresh())
+  await api.on('app://search-history', event => {
+    if (event?.local) return
+    api.searchHistory().then(values => {
+      state.searchHistory = normalizeSearchHistory(values)
+      renderSearchHistory($('.search-history-list'))
+    }).catch(() => toast(T.search_history_error))
+  })
   await api.on('app://activity', action => {
     if (action === 'cleared') historyResults.cancel()
     refreshActivity?.()
@@ -2438,8 +2658,9 @@ async function boot() {
   await api.on('update-available', updateBanner)
   if (!isApp && location.hash.includes('update')) setTimeout(() => checkForUpdate(false), 600)
   const snap = await presets.initialize(refreshSnapshot())
-  // Presets now own these lists. The boot settings can survive many refreshes.
-  const { saved_searches, user_collections, ...config } = state.snapshot.config
+  // Keep the boot settings free of lists managed by dedicated commands.
+  const { saved_searches, user_collections, search_history, recent_files, ...config } = state.snapshot.config
+  state.searchHistory = normalizeSearchHistory(search_history)
   state.snapshot.config = config
   applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)

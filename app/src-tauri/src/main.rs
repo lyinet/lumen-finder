@@ -12,13 +12,13 @@ use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotC
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
-use lumen_core::config::{prepare_excluded_names, volume_offline, Config as CoreConfig, UiLanguage};
+use lumen_core::config::{prepare_excluded_names, volume_offline, Config as CoreConfig, UiLanguage, SEARCH_HISTORY_LIMIT};
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
     index_content, index_semantic, semantic_search, set_embed_helper, CollectionStat, Config,
     DuplicateGroup, FileRecord, Index, IndexDiagnostics, IndexRecovery, IndexStatus, Kind,
-    MonthStat, Overview, RecoveryReason, SavedSearch, SearchRequest, SearchResponse,
+    MonthStat, Overview, RecentFile, RecoveryReason, SavedSearch, SearchHistory, SearchRequest, SearchResponse,
     SemanticRequest, SemanticResponse, Suggestion, UserCollection, Watcher,
 };
 use serde::Serialize;
@@ -684,6 +684,85 @@ fn changed_presets(app: &AppHandle, window: &tauri::Window, kind: &str) {
             "source": window.label(),
         }),
     );
+}
+
+fn changed_search_history(app: &AppHandle, window: &tauri::Window) {
+    let _ = app.emit(
+        "app://search-history",
+        serde_json::json!({ "source": window.label() }),
+    );
+}
+
+fn normalize_search_history(mut entry: SearchHistory) -> Res<SearchHistory> {
+    entry.query = entry.query.trim().to_string();
+    if entry.query.chars().count() > 2000 {
+        return Err("invalid_search_history".into());
+    }
+    let mut kinds = entry
+        .kinds
+        .into_iter()
+        .filter_map(|kind| Kind::parse(kind.trim()).map(|k| k.slug().to_string()))
+        .collect::<Vec<_>>();
+    kinds.sort();
+    kinds.dedup();
+    entry.kinds = kinds;
+    if !matches!(entry.sort.as_str(), "relevance" | "recent" | "oldest" | "largest" | "name")
+        || (entry.query.is_empty() && (entry.kinds.is_empty() || entry.semantic))
+    {
+        return Err("invalid_search_history".into());
+    }
+    Ok(entry)
+}
+
+#[tauri::command(async)]
+fn search_history(state: State<AppState>) -> Res<Vec<SearchHistory>> {
+    Ok(state.config.lock().unwrap().search_history())
+}
+
+#[tauri::command(async)]
+fn save_search_history(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    entry: SearchHistory,
+) -> Res<Vec<SearchHistory>> {
+    let entry = normalize_search_history(entry)?;
+    let mut config = state.config.lock().unwrap();
+    let mut next = config.search_history();
+    next.retain(|old| old != &entry);
+    next.insert(0, entry);
+    next.truncate(SEARCH_HISTORY_LIMIT);
+    let history = config.replace_search_history(&state.config_path, next)?;
+    changed_search_history(&app, &window);
+    Ok(history)
+}
+
+#[tauri::command(async)]
+fn delete_search_history(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    entry: SearchHistory,
+) -> Res<Vec<SearchHistory>> {
+    let entry = normalize_search_history(entry)?;
+    let mut config = state.config.lock().unwrap();
+    let mut next = config.search_history();
+    next.retain(|old| old != &entry);
+    let history = config.replace_search_history(&state.config_path, next)?;
+    changed_search_history(&app, &window);
+    Ok(history)
+}
+
+#[tauri::command(async)]
+fn clear_search_history(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+) -> Res<Vec<SearchHistory>> {
+    let mut config = state.config.lock().unwrap();
+    let history = config.replace_search_history(&state.config_path, Vec::new())?;
+    changed_search_history(&app, &window);
+    Ok(history)
 }
 
 #[tauri::command(async)]
@@ -1431,14 +1510,60 @@ fn existing(state: &AppState, path: &str) -> Res<()> {
     }
 }
 
-#[tauri::command]
-fn open_path(app: AppHandle, state: State<AppState>, path: String) -> Res<()> {
+#[tauri::command(async)]
+fn recent_files(state: State<AppState>) -> Res<Vec<RecentFile>> {
+    Ok(state.config.lock().unwrap().recent_files.clone())
+}
+
+fn edit_recent_files(
+    app: &AppHandle,
+    state: &AppState,
+    edit: impl FnOnce(&mut Vec<RecentFile>),
+) -> Res<()> {
+    state
+        .config
+        .lock()
+        .unwrap()
+        .edit_recent_files(&state.config_path, edit)?;
+    let _ = app.emit("app://recent-files", ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn delete_recent_file(app: AppHandle, state: State<AppState>, path: String) -> Res<()> {
+    edit_recent_files(&app, &state, |files| files.retain(|file| file.path != path))
+}
+
+#[tauri::command(async)]
+fn clear_recent_files(app: AppHandle, state: State<AppState>) -> Res<()> {
+    edit_recent_files(&app, &state, Vec::clear)
+}
+
+// Wait for the macOS launcher off the UI thread. A successful launch and a
+// failed config save are different outcomes: never invite a second launch.
+#[tauri::command(async)]
+fn open_path(app: AppHandle, state: State<AppState>, path: String) -> Res<bool> {
     existing(&state, &path)?;
-    Command::new("open").arg(&path).spawn().map_err(err)?;
+    if !Command::new("open")
+        .arg(&path)
+        .status()
+        .map_err(err)?
+        .success()
+    {
+        existing(&state, &path)?;
+        return Err("open_failed".into());
+    }
     if state.index.record_open(&path).is_ok() {
         let _ = app.emit("app://activity", "changed");
     }
-    Ok(())
+    Ok(edit_recent_files(&app, &state, |files| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        RecentFile::record(files, path, now);
+    })
+    .is_ok())
 }
 
 #[tauri::command]
@@ -1766,6 +1891,10 @@ fn main() {
             saved_searches,
             save_saved_search,
             delete_saved_search,
+            search_history,
+            save_search_history,
+            delete_search_history,
+            clear_search_history,
             user_collections,
             save_user_collection,
             delete_user_collection,
@@ -1777,6 +1906,9 @@ fn main() {
             quick_hide,
             show_in_main,
             take_link,
+            recent_files,
+            delete_recent_file,
+            clear_recent_files,
             open_path,
             reveal,
             quick_look

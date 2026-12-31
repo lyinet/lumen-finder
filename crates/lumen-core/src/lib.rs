@@ -23,7 +23,7 @@ pub mod timeline;
 mod version;
 pub mod watcher;
 
-pub use config::{Config, Provider, SavedSearch, UserCollection};
+pub use config::{Config, Provider, RecentFile, SavedSearch, SearchHistory, UserCollection};
 pub use collections::CollectionStat;
 pub use content::{index_content, index_content_roots, set_ocr_helper, ContentProgress, ContentReport};
 pub use index::{FileRecord, Index, IndexDiagnostics, IndexRecovery, IndexStatus, RecoveryReason, Suggestion};

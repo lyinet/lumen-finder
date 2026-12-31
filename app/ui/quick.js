@@ -198,8 +198,12 @@ async function act(action) {
     }
     historyResults.cancel()
     if (action === 'reveal') await api.reveal(f.path)
-    else if (action === 'open') await api.open(f.path)
-    else return
+    else if (action === 'open') {
+      if (await api.open(f.path) === false) {
+        if (current()) status.textContent = T.recent_files_unsaved
+        return
+      }
+    } else return
     if (current()) hide()
   } catch (error) {
     if (!current()) return

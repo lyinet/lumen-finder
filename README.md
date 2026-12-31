@@ -110,6 +110,8 @@ In **Search**, enter a query, select file types or do both. For example, search 
 
 - Leave **Save to** on **Saved searches** to reopen the rule with one click below the search bar. **By meaning** searches are saved here and require a query.
 - Choose **Smart Collections · My collections** for a keyword search or a file type filter alone. Click its card in **Collections** to see current matches. **Open in Search** restores the query, types and sort order in the search bar and toolbar.
+- The **Recent searches** section below the search bar keeps up to 20 recent conditions locally. When the empty search box is focused, it also offers clickable suggestions. It removes duplicates, moves a repeated condition to the front, and lets you run, delete one, or clear all. It restores the keyword, file types, sort order and meaning-search mode after a restart.
+- Select **Recent & Frequent** beside **Recent searches** to reopen files. Lumen keeps the path, open count and last open time of up to 50 distinct files in the local configuration. **Recently opened** shows the newest first. **Most opened** sorts by count, then by recency. Only successful opens count, including those from the quick panel. Missing files and disconnected drives show a message when you try to reopen them. Remove one entry or clear this list without deleting files or changing search history or sidebar activity.
 
 Choose **Edit** on a saved search or inside a collection to rename it or change its conditions. Click **Delete** twice to confirm removal. Lumen stores these rules locally across restarts and runs them against the current index. Removing a rule leaves your files untouched.
 

@@ -61,6 +61,8 @@ fn snapshot_fields_match_the_full_config() {
         let settings = serde_json::from_value(json!("settings")).unwrap();
         expected.as_object_mut().unwrap().remove("saved_searches");
         expected.as_object_mut().unwrap().remove("user_collections");
+        expected.as_object_mut().unwrap().remove("search_history");
+        expected.as_object_mut().unwrap().remove("recent_files");
         assert_eq!(snapshot(Some(settings)), expected);
         assert_eq!(to_value(uncached_settings(&c)).unwrap(), expected);
 
@@ -73,6 +75,36 @@ fn snapshot_fields_match_the_full_config() {
         });
         assert_eq!(snapshot(Some(quick)), expected);
     }
+}
+
+#[test]
+fn recent_files_survive_restart_and_failed_edits_without_changing_settings() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(1));
+    let file = "/virtual/example.pdf";
+    for at in [100, 200] {
+        running
+            .edit_recent_files(&path, |files| {
+                RecentFile::record(files, file.into(), at);
+            })
+            .unwrap();
+    }
+    let restored = Config::load(&path);
+    assert_eq!(restored.recent_files, running.recent_files);
+    assert_eq!(restored.recent_files.len(), 1);
+    assert_eq!(restored.recent_files[0].open_count, 2);
+    assert_eq!(restored.recent_files[0].last_opened, 200);
+    assert!(running
+        .edit_recent_files(&path.join("invalid"), Vec::clear)
+        .is_err());
+    assert_eq!(running.recent_files, restored.recent_files);
+    assert_eq!(running.revision, 0);
+    let settings = to_value(running.settings()).unwrap();
+    assert!(settings.get("recent_files").is_none());
+    running.edit_recent_files(&path, Vec::clear).unwrap();
+    assert!(Config::load(&path).recent_files.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
