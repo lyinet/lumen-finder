@@ -1,6 +1,7 @@
 // File opens only. Use exact paths, including spaces and case, and Unix ms.
 export const RECENT_FILES_LIMIT = 50
 export const recentOpenedPeriods = ['today', 'last_7_days', 'last_30_days', 'older']
+export const recentOpenCountPeriods = ['once', 'two_to_four', 'five_plus']
 const MAX_COUNT = 0xffffffff
 
 export function validFilePath(path) {
@@ -80,6 +81,15 @@ export function recentOpenedMatches(lastOpened, period, now = new Date()) {
   const start = recentOpenedStart(period === 'older' ? 'last_30_days' : period, now)
   if (!Number.isFinite(time) || start === null) return false
   return period === 'older' ? time < recentOpenedStart('last_30_days', now) : time >= start
+}
+
+export function recentOpenCountMatches(openCount, period) {
+  if (period === 'all') return true
+  const count = Number(openCount)
+  if (!Number.isInteger(count) || count < 1) return false
+  return period === 'once' ? count === 1
+    : period === 'two_to_four' ? count >= 2 && count <= 4
+      : period === 'five_plus' ? count >= 5 : false
 }
 
 // Unknown sizes sort below zero-byte files.

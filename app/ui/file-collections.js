@@ -1,6 +1,6 @@
 import { favoriteGroupFor } from './favorites.js'
 import { fileExtension, fileType, fileTypes } from './file-types.js'
-import { recentOpenedMatches, recentOpenedPeriods } from './recent-files.js'
+import { recentOpenCountMatches, recentOpenCountPeriods, recentOpenedMatches, recentOpenedPeriods } from './recent-files.js'
 
 export { fileTypes }
 export const modifiedPeriods = ['today', 'week', 'month', 'earlier']
@@ -81,9 +81,10 @@ export function filterFileList(files, rule, groups, scope = 'all') {
 
 // Count each option with the other facets applied. The optional extension
 // belongs to the open recent-files dialog, never to a saved collection rule.
-export function collectFiles(files, metadata, rule, now = new Date(), extension, recentPeriod = 'all') {
+export function collectFiles(files, metadata, rule, now = new Date(), extension, recentPeriod = 'all', openCountPeriod = 'all') {
   const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, ...sizeFacets, 'large'].map(key => [key, 0]))
   const recentCounts = Object.fromEntries(['all', ...recentOpenedPeriods].map(key => [key, 0]))
+  const openCounts = Object.fromEntries(['all', ...recentOpenCountPeriods].map(key => [key, 0]))
   const extensions = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -91,10 +92,11 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension,
   week.setDate(week.getDate() - (today.getDay() + 6) % 7)
   const month = new Date(now.getFullYear(), now.getMonth(), 1)
   let unavailable = 0
-  const matches = files.filter(({ path, lastOpened }) => {
+  const matches = files.filter(({ path, lastOpened, openCount }) => {
     const kind = fileType(path), periods = []
     const { size, mtime } = metadata.get(path) ?? {}
     const recentMatch = recentOpenedMatches(lastOpened, recentPeriod, now)
+    const openCountMatch = recentOpenCountMatches(openCount, openCountPeriod)
     const extensionMatch = extension === undefined || extension === 'all' || fileExtension(path) === extension
     const dated = Number.isFinite(mtime) && Math.abs(mtime) <= 8.64e12
     const sized = Number.isFinite(size) && size >= 0
@@ -110,13 +112,13 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension,
     const typeMatch = rule.kind === 'all' || rule.kind === kind
     const dateMatch = rule.modified === 'all' || periods.includes(rule.modified)
     const sizeMatch = rule.size === 'all' || sizeMatchesForFile[rule.size] === true
-    const matchesRule = typeMatch && dateMatch && sizeMatch && recentMatch && extensionMatch
+    const matchesRule = typeMatch && dateMatch && sizeMatch && recentMatch && openCountMatch && extensionMatch
     if (extension !== undefined) {
       const ext = fileExtension(path)
       if (typeMatch) {
         // A key means a candidate exists before the date and size checks.
         // While metadata loads, absent keys are already known to have zero matches.
-        const n = typeMatch && dateMatch && sizeMatch && recentMatch ? 1 : 0
+        const n = typeMatch && dateMatch && sizeMatch && recentMatch && openCountMatch ? 1 : 0
         extensions.set('all', (extensions.get('all') ?? 0) + n)
         extensions.set(ext, (extensions.get(ext) ?? 0) + n)
       }
@@ -124,27 +126,33 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension,
     }
     // In Recent & Frequent, only warn about paths eligible for the selected type and extension.
     if ((extension === undefined || typeMatch) && (!dated || !sized)) unavailable++
-    if (dateMatch && sizeMatch && recentMatch) {
+    if (dateMatch && sizeMatch && recentMatch && openCountMatch) {
       counts.kind++
       counts[kind]++
     }
-    if (typeMatch && sizeMatch && recentMatch) {
+    if (typeMatch && sizeMatch && recentMatch && openCountMatch) {
       counts.modified++
       for (const period of periods) counts[period]++
     }
-    if (typeMatch && dateMatch && recentMatch) {
+    if (typeMatch && dateMatch && recentMatch && openCountMatch) {
       counts.size++
       for (const key of [...sizeFacets, 'large']) {
         if (sizeMatchesForFile[key]) counts[key]++
       }
     }
-    if (typeMatch && dateMatch && sizeMatch && extensionMatch) {
+    if (typeMatch && dateMatch && sizeMatch && extensionMatch && openCountMatch) {
       recentCounts.all++
       for (const period of recentOpenedPeriods) {
         if (recentOpenedMatches(lastOpened, period, now)) recentCounts[period]++
       }
     }
+    if (typeMatch && dateMatch && sizeMatch && extensionMatch && recentMatch) {
+      openCounts.all++
+      for (const range of recentOpenCountPeriods) {
+        if (recentOpenCountMatches(openCount, range)) openCounts[range]++
+      }
+    }
     return matchesRule
   })
-  return { counts, extensions, recentCounts, matches, unavailable }
+  return { counts, extensions, recentCounts, openCounts, matches, unavailable }
 }
