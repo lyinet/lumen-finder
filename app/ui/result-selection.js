@@ -83,9 +83,9 @@ export function markdownCell(value) {
   return markdownText(value, /[\\|*_`[\]<>#~]/g)
 }
 
-// In a list both fields are plain text. Escape ASCII punctuation except path
+// In a list each field is plain text. Escape ASCII punctuation except path
 // separators and encode whitespace that could indent a bullet or split a row.
-function markdownListField(value) {
+export function markdownListField(value) {
   return markdownText(value, /[!"#$%'()*+,\-.:;<=>?@[\\\]^_`{|}~]/g)
     .replace(/[\v\f\u001c-\u001e\u0085\u2028\u2029]/g, '<br>')
     .replace(/\t/g, '&#9;')

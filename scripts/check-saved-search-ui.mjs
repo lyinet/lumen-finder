@@ -405,6 +405,7 @@ const newStatus = savedPanel.querySelector('#saved-search-transfer-status')
 assert.equal(newStatus.textContent, T.saved_search_importing)
 assert.equal(savedPanel.querySelector('#saved-search-import').disabled, true)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, true)
+assert.equal(savedPanel.querySelector('#saved-search-copy-markdown').disabled, true)
 await restoring
 api.importSavedSearches = importBatch
 assert.deepEqual(attempted, [[phrase, photos]])
@@ -412,6 +413,7 @@ assert.equal(newStatus.textContent, T.saved_search_import_result(2, 0, 0))
 assert.equal(state.savedSearches[2].name, 'Photos (2)')
 assert.equal(savedPanel.querySelector('#saved-search-import').disabled, false)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, false)
+assert.equal(savedPanel.querySelector('#saved-search-copy-markdown').disabled, false)
 assert.deepEqual(state.savedSearches[0], concurrent)
 assert.notEqual(state.savedSearches[1].id, imported[0].id)
 for (const rule of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
@@ -1163,6 +1165,129 @@ let writeResult
 Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
   writeText(text) { writes.push(text); return writeResult },
 } } })
+// Saved searches use the same visible rows for actions and Markdown. Store the
+// pins out of rank order and give recency and frequency different winners.
+{
+  state.view = 'search'
+  const special = { id: 'md-a', name: 'Plan [x]*', query: 'a\\b | `q`\r\n- <tag>&\t_',
+    kinds: ['pdf'], sort: 'recent', pinned: true, pinOrder: 1, useCount: 3, lastUsedAt: 100 }
+  const meaning = { id: 'md-b', name: 'Plan notes', query: 'forest', kinds: [], semantic: true, useCount: 1, lastUsedAt: 300 }
+  const types = { id: 'md-c', name: 'PLAN types', query: '', kinds: ['pdf'], sort: 'name', pinned: true, pinOrder: 0 }
+  const other = { id: 'md-d', name: 'Other', query: 'hidden', kinds: [], pinned: true, pinOrder: 2 }
+  const rules = [special, meaning, types, other]
+  const previousRules = state.savedSearches
+  for (const locale of ['zh', 'zh-TW', 'en']) {
+    setLanguage(locale)
+    await ui.presets.saved([])
+    savedPanel = ui.savedSearchesView()
+    const control = id => savedPanel.querySelector('#saved-search-' + id)
+    const copy = control('copy-markdown'), status = control('transfer-status')
+    const filter = control('filter'), pinned = control('pinned'), order = control('order')
+    const list = savedPanel.querySelector('.saved-search-list')
+    assert.ok(copy, 'the saved searches header must offer Markdown copy')
+    assert.equal(copy.textContent, T.saved_search_copy_markdown)
+    assert.match(copy.attrs, /aria-describedby="saved-search-transfer-status"/)
+    const checkEmpty = async () => {
+      const before = writes.length
+      assert.equal(copy.disabled, false, 'empty lists still explain why nothing was copied')
+      await click(copy)
+      assert.equal(writes.length, before)
+      assert.equal(status.textContent, T.saved_search_markdown_empty)
+    }
+    await checkEmpty()
+    await ui.presets.saved(rules)
+    const snapshot = structuredClone(state.savedSearches)
+    const stored = storage.get(storeKey)
+    const escapedQuery = 'a\\\\b \\| \\`q\\`<br>\\- \\<tag\\>&amp;&#9;\\_'
+    const lineA = `- ${T.quick_pinned} · Plan \\[x\\]\\* — ${escapedQuery} · PDF · ${T.sort.recent} · ${T.saved_search_runs(3)}`
+    const lineB = `- Plan notes — forest · ${T.sem_btn} · ${T.saved_search_runs(1)}`
+    const lineC = `- ${T.quick_pinned} · PLAN types — PDF · ${T.sort.name} · ${T.saved_search_runs(0)}`
+    const lineD = `- ${T.quick_pinned} · Other — hidden · ${T.sort.relevance} · ${T.saved_search_runs(0)}`
+    const checkCopy = async (...lines) => {
+      const before = writes.length, buttons = list.buttons
+      await click(copy)
+      assert.equal(writes.length, before + 1)
+      assert.equal(writes.at(-1), lines.join('\n'))
+      assert.equal(status.textContent, T.saved_search_markdown_copied(lines.length))
+      assert.ok(status.textContent.includes(String(lines.length)))
+      assert.equal(list.buttons, buttons, 'copy must not recreate action targets')
+      assert.deepEqual(state.savedSearches, snapshot)
+      assert.equal(storage.get(storeKey), stored)
+    }
+    await checkCopy(lineC, lineA, lineD, lineB)
+    filter.value = ' plan '
+    filter.oninput()
+    await checkCopy(lineC, lineA, lineB)
+    pinned.checked = true
+    pinned.onchange()
+    await checkCopy(lineC, lineA)
+    order.value = 'most'
+    order.onchange()
+    await checkCopy(lineA, lineC)
+    assert.deepEqual([state.savedSearchNameFilter, state.savedSearchPinnedOnly, state.savedSearchOrder], [' plan ', true, 'most'])
+    const firstRow = list.buttons[0]
+    firstRow.dataset.a = 'edit'
+    await list.onclick({ target: firstRow })
+    assert.equal(field('name').value, special.name)
+    dialog.querySelector('[data-a="cancel"]').onclick()
+    filter.value = 'notes'
+    filter.oninput()
+    await checkEmpty()
+    pinned.checked = false
+    pinned.onchange()
+    await checkCopy(lineB)
+    filter.value = 'plan'
+    filter.oninput()
+    await checkCopy(lineA, lineB, lineC)
+    order.value = 'recent'
+    order.onchange()
+    await checkCopy(lineB, lineA, lineC)
+
+    // A slow success must not hide a more recent clipboard failure.
+    const slow = Promise.withResolvers()
+    writeResult = slow.promise
+    const earlier = click(copy)
+    writeResult = Promise.reject(new Error('simulated clipboard failure'))
+    await click(copy)
+    writeResult = undefined
+    slow.resolve()
+    await earlier
+    assert.equal(status.textContent, T.file_list_copy_failed)
+
+    // Export still uses the full storage order. Both actions supersede copy feedback.
+    for (const action of ['export', 'filter']) {
+      const pending = Promise.withResolvers()
+      writeResult = pending.promise
+      const copying = click(copy)
+      writeResult = undefined
+      assert.equal(writes.at(-1), [lineB, lineA, lineC].join('\n'))
+      if (action === 'export') {
+        await click(control('export'))
+        const backup = JSON.parse(await downloads.at(-1)[1].text())
+        assert.deepEqual(backup.searches.map(s => s.name), rules.map(s => s.name))
+      } else {
+        filter.value = 'missing'
+        filter.oninput()
+      }
+      pending.resolve()
+      await copying
+      assert.equal(status.textContent, action === 'export' ? T.saved_search_exported(rules.length) : '')
+    }
+    control('clear').onclick()
+    order.value = 'original'
+    order.onchange()
+  }
+  // After a live refresh, include every match even beyond the scroll area.
+  await ui.presets.saved([...nearCapacity, meaning])
+  await click(savedPanel.querySelector('#saved-search-copy-markdown'))
+  const lines = writes.at(-1).split('\n')
+  assert.equal(lines.length, SAVED_SEARCH_LIMIT)
+  assert.match(lines[0], /^- Full 0 — /)
+  assert.match(lines.at(-1), /^- Plan notes — /)
+  savedPanel = null
+  await ui.presets.saved(previousRules)
+}
+
 state.view = 'collections'
 state.hits = [{ path: '/virtual/unrelated-search.pdf' }]
 state.selectedPaths = new Set([state.hits[0].path])
@@ -1312,4 +1437,4 @@ for (const leave of [false, true]) {
   await slow
   assert.equal(ui.messages.length, count)
 }
-console.log('Saved search UI OK — numbered pins and duplication in 3 locales, JSON backup, atomic import, numbered names, capacity, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
+console.log('Saved search UI OK — numbered pins, duplication, JSON backup, atomic import, numbered names, capacity, transfer hints, presets, filters, edits, Markdown for visible searches and collections (order, collection limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')

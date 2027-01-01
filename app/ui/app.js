@@ -13,7 +13,7 @@ import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber } from './keyboard.js'
-import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
+import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
 import {
@@ -593,15 +593,41 @@ function renderSavedRows(wrap, previous) {
   const resetPins = previous.filter(s => s.pinned === true).length !== pinnedCount
   const empty = state.savedSearches.length ? T.saved_searches_no_matches : T.saved_searches_empty
   updateSavedRows(list, resetPins ? [] : previousRows, rows, html, bind, `<div class="saved-empty">${empty}</div>`)
+  // Copy the same ordered matches, including rows below the scroll area.
+  $('#saved-search-copy-markdown', wrap).onclick = () => copySavedSearchMarkdown(wrap, rows)
+}
+function savedSearchMarkdown(rows) {
+  return rows.map(row => {
+    const pin = row.pinned === true ? T.quick_pinned + ' · ' : ''
+    const runs = T.saved_search_runs(savedSearchUsage(row).useCount)
+    return `- ${pin}${markdownListField(row.name)} — ${markdownListField(presetSummary(row))} · ${runs}`
+  }).join('\n')
 }
 // A search rerender (for example, changing language) must not start a second
 // import while the first one is still writing the saved searches.
 let importingSavedSearches = false
+// A late clipboard response must not replace newer filter or transfer feedback.
+let savedSearchTransferRevision = 0
 function syncSavedSearchTransfer(wrap, message = importingSavedSearches ? T.saved_search_importing : '') {
+  savedSearchTransferRevision++
+  $('#saved-search-copy-markdown', wrap).disabled = importingSavedSearches
   $('#saved-search-export', wrap).disabled = importingSavedSearches || !state.savedSearches.length
   $('#saved-search-import', wrap).disabled = importingSavedSearches
   const status = $('#saved-search-transfer-status', wrap)
   if (status.textContent !== message) status.textContent = message
+}
+async function copySavedSearchMarkdown(wrap, rows) {
+  if (importingSavedSearches) return
+  const revision = ++savedSearchTransferRevision
+  const status = $('#saved-search-transfer-status', wrap)
+  status.textContent = rows.length ? '' : T.saved_search_markdown_empty
+  if (!rows.length) return
+  let message
+  try {
+    await navigator.clipboard.writeText(savedSearchMarkdown(rows))
+    message = T.saved_search_markdown_copied(rows.length)
+  } catch { message = T.file_list_copy_failed }
+  if (status.isConnected && revision === savedSearchTransferRevision) status.textContent = message
 }
 async function readTransferFile(file) {
   return new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
@@ -630,6 +656,7 @@ function savedSearchesView() {
         <option value="recent">${T.saved_search_order_recent}</option>
         <option value="most">${T.saved_search_order_most}</option>
       </select>
+      <button class="btn small" type="button" id="saved-search-copy-markdown" aria-describedby="saved-search-transfer-status">${T.saved_search_copy_markdown}</button>
       <button class="btn small" type="button" id="saved-search-export" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export}</button>
       <button class="btn small" type="button" id="saved-search-import" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_import}</button>
       <input type="file" id="saved-search-import-file" accept=".json,application/json" hidden>
@@ -669,6 +696,7 @@ function savedSearchesView() {
   const status = $('#saved-search-transfer-status', wrap)
   exportButton.onclick = () => {
     if (exportButton.disabled || !state.savedSearches.length) return
+    savedSearchTransferRevision++
     try {
       downloadFile(savedSearchExport(state.savedSearches), 'application/json;charset=utf-8', 'lumen-saved-searches.json')
       status.textContent = T.saved_search_exported(state.savedSearches.length)
