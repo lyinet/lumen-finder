@@ -89,7 +89,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
     await click(button)
     assert.equal(copies.length, count + 1)
     assert.equal(copies.at(-1), lines.join('\n'))
-    assert.equal(status.textContent, T.recent_files_copied(lines.length))
+    assert.equal(status.textContent, T.file_list_copied(lines.length))
     assert.ok(status.textContent.includes(String(lines.length)))
     assert.equal(list.innerHTML, html)
     assert.equal(document.activeElement, active)
@@ -162,7 +162,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   await copy(c)
   retry.reject(new Error('superseded copy'))
   await earlier
-  assert.equal(status.textContent, T.recent_files_copied(1))
+  assert.equal(status.textContent, T.file_list_copied(1))
   if (locale === 'en') assert.equal(status.textContent, 'Markdown list copied (1 file).')
   assert.deepEqual(storage, before)
 
@@ -174,7 +174,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   late.reject(new Error('closed dialog'))
   await closing
   pending = undefined
-  assert.equal(status.textContent, T.recent_files_copied(1))
+  assert.equal(status.textContent, T.file_list_copied(1))
   storage.set(recent, '[]')
   click(trigger)
   await wait(0)

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { T, setLanguage } from '../app/ui/i18n.js'
 import { collectionCards, presetInput, presetRequest } from '../app/ui/presets.js'
+import { markdownFileList } from '../app/ui/result-selection.js'
 
 const storage = new Map()
 let failWrite = false, dialog
@@ -36,12 +37,19 @@ function element(html = '') {
     const tags = options.match(/<option [^>]+>/g)
     controls.set('#' + id, input(tags.find(tag => tag.includes(' selected')) || tags[0]))
   }
+  const copy = html.match(/<button [^>]*id="collection-copy-markdown"[^>]*>([^<]*)<\/button>/)
+  if (copy) {
+    controls.set('#collection-copy-markdown', {
+      disabled: /\sdisabled\b/.test(copy[0]), textContent: copy[1], isConnected: true,
+      focus() { document.activeElement = this },
+    })
+  }
   const root = {
-    html, kinds, children: [], dataset: {}, innerHTML: '',
+    html, kinds, children: [], dataset: {}, innerHTML: '', listeners: {},
     classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) },
     append(item) { this.children.push(item) },
     remove() { if (this === dialog) dialog = null },
-    addEventListener() {},
+    addEventListener(type, listener) { this.listeners[type] = listener },
     querySelector(selector) {
       if (selector === 'form') return this
       if (selector.startsWith('#preset-') || selector === '[data-a="delete"]' && !html.includes('data-a="delete"')) {
@@ -77,11 +85,13 @@ const hooks = registerHooks({
     const end = code.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return { format: 'module', shortCircuit: true, source: code.slice(0, end) + `
-      export { api, state, presets, presetDialog, canSaveSearch, savedSearchesView, viewUserCollection }
-      export let renders = 0, toastAction
+      export { api, state, presets, presetDialog, canSaveSearch, savedSearchesView, viewUserCollection, viewCollection }
+      export let renders = 0, toastAction, lastAction
+      export const messages = []
       render = () => { renders++ }
       movePill = () => {}
-      toast = (message, action) => { toastAction = action }
+      toast = (message, action) => { messages.push(message); toastAction = action }
+      act = (...args) => { lastAction = args }
     ` }
   },
 })
@@ -337,4 +347,160 @@ empty.children[0].querySelector('#edit-collection').onclick()
 assert.equal(field('name').value, obsolete.name)
 dialog.querySelector('[data-a="cancel"]').onclick()
 assert.deepEqual(await collectionCards(api, [obsolete, { ...obsolete, kinds: null }]), [null, null])
-console.log('Saved search UI OK — legacy rules, filter restoration, collections, rename, confirmed deletion, restart and failed writes')
+
+// Use the actual detail views and rendered row order, with an in-memory clipboard.
+const writes = []
+let writeResult
+Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
+  writeText(text) { writes.push(text); return writeResult },
+} } })
+state.view = 'collections'
+state.hits = [{ path: '/virtual/unrelated-search.pdf' }]
+state.selectedPaths = new Set([state.hits[0].path])
+
+async function collectionPage(rule) {
+  const view = element()
+  state.userCollections = rule ? [rule] : []
+  state.customCollection = rule?.id ?? null
+  state.collection = rule ? null : 'invoices'
+  const loading = rule ? ui.viewUserCollection(view, rule.id) : ui.viewCollection(view, state.collection)
+  const [header, scroll] = view.children
+  const copy = header.querySelector('#collection-copy-markdown')
+  assert.equal(copy.disabled, true, 'disabled until the current rows arrive')
+  assert.equal(copy.onclick, undefined)
+  assert.match(header.html, /aria-describedby="collection-copy-status"/)
+  assert.match(header.html, /id="collection-copy-status" role="status"/)
+  await loading
+  const list = scroll.querySelector('#list')
+  const paths = [...list.innerHTML.matchAll(/data-path="([^"]*)"/g)].map(m => decode(m[1]))
+  const status = header.querySelector('#collection-copy-status').textContent
+  return { header, scroll, list, copy, paths, status }
+}
+
+async function checkCopy({ copy, list, paths }, expected) {
+  const before = structuredClone(state), renders = ui.renders, html = list.innerHTML
+  const count = writes.length, messages = ui.messages.length
+  assert.equal(copy.disabled, false)
+  copy.focus()
+  await click(copy)
+  assert.equal(writes.length, count + 1)
+  assert.equal(writes.at(-1), expected)
+  assert.equal(writes.at(-1).split('\n').length, paths.length)
+  assert.equal(ui.messages.length, messages + 1)
+  assert.equal(ui.messages.at(-1), T.file_list_copied(paths.length))
+  assert.equal(document.activeElement, copy)
+  assert.equal(ui.renders, renders)
+  assert.equal(list.innerHTML, html)
+  assert.deepEqual(state, before, 'copy leaves search, selection and collection rules intact')
+}
+
+// The preview bridge filters and orders its synthetic index. The same query
+// without the PDF filter also exercises a total larger than the displayed page.
+const contracts = { ...invoice, query: '合同', kinds: ['pdf'], sort: 'oldest' }
+for (const rule of [contracts, { ...contracts, kinds: [], sort: 'name' }]) {
+  const expected = await search(presetRequest(rule))
+  if (rule.kinds.length) {
+    assert.ok(expected.hits.length > 1 && expected.hits.every(f => f.kind === 'pdf'))
+  } else {
+    assert.ok(expected.total > 300)
+    assert.equal(expected.hits.length, 300)
+  }
+  let queries = 0
+  api.search = request => { queries++; return search(request) }
+  const page = await collectionPage(rule)
+  assert.deepEqual(page.paths, expected.hits.map(f => f.path))
+  assert.equal(page.header.querySelector('#col-count').textContent, T.files(String(expected.total)))
+  if (expected.total > 300) assert.equal(page.status, T.collection_copy_limit(300))
+  await checkCopy(page, markdownFileList(expected.hits))
+  assert.equal(queries, 1, 'copy must not repeat or expand the collection search')
+  api.search = search
+}
+
+// Identical names, different paths, non-alphabetic order and a newline in
+// each filename. Check literal Markdown independently of the formatter.
+const fileName = '[A] *x_1*\n&.pdf'
+const escapedName = '\\[A\\] \\*x\\_1\\*<br>&amp;\\.pdf'
+const rows = ['/virtual/Z & <報告>', '/virtual/A|B'].map(parent => ({
+  name: fileName, path: parent + '/' + fileName, parent, kind: 'pdf', size: 42, mtime: 1234,
+}))
+const expectedList = ['Z &amp; \\<報告\\>', 'A\\|B'].map(folder =>
+  '- ' + escapedName + ' — /virtual/' + folder + '/' + escapedName).join('\n')
+let items = rows
+api.collection = async (id, limit) => {
+  assert.equal(id, 'invoices')
+  assert.equal(limit, 300)
+  return items
+}
+api.collections = async () => [{ id: 'invoices', files: 401 }]
+const labels = {
+  en: ['Copy Markdown list', 'No files to copy in this collection.', 'Only the 2 files shown will be copied.'],
+  zh: ['复制 Markdown 清单', '此合集中没有可复制的文件。', '仅复制当前显示的 2 个文件。'],
+  'zh-TW': ['複製 Markdown 清單', '此合集中沒有可複製的檔案。', '僅複製目前顯示的 2 個檔案。'],
+}
+for (const [locale, [label, hint, limit]] of Object.entries(labels)) {
+  setLanguage(locale)
+  items = rows
+  const page = await collectionPage()
+  assert.equal(page.copy.textContent, label)
+  assert.equal(page.status, limit)
+  assert.deepEqual(page.paths, rows.map(f => f.path))
+  await checkCopy(page, expectedList)
+  const row = element()
+  row.dataset.path = page.paths[1]
+  page.scroll.listeners.dblclick({ target: { closest: () => row } })
+  assert.deepEqual(ui.lastAction, ['open', page.paths[1], false])
+  writeResult = Promise.reject(new Error('simulated clipboard failure'))
+  await click(page.copy)
+  assert.equal(ui.messages.at(-1), T.file_list_copy_failed)
+  assert.equal(document.activeElement, page.copy)
+  writeResult = undefined
+  await checkCopy(page, expectedList)
+
+  items = []
+  const count = writes.length
+  for (const rule of [null, { ...contracts, query: 'missing-synthetic-contract-9f2' }]) {
+    const blank = await collectionPage(rule)
+    assert.equal(blank.copy.textContent, label)
+    assert.equal(blank.copy.disabled, true)
+    assert.equal(blank.copy.onclick, undefined)
+    assert.equal(blank.status, hint)
+    assert.ok(blank.list.innerHTML.includes(T.collection_empty_title))
+    assert.equal(blank.list.innerHTML.includes('id="empty-edit"'), !!rule)
+    if (rule) {
+      blank.scroll.querySelector('#empty-edit').onclick()
+      assert.equal(field('query').value, rule.query)
+      dialog.querySelector('[data-a="cancel"]').onclick()
+    }
+  }
+  assert.equal(writes.length, count)
+}
+
+// An unavailable summary must not disable the visible rows.
+setLanguage('en')
+api.collections = async () => { throw new Error('simulated summary failure') }
+items = rows.slice(0, 1)
+const single = await collectionPage()
+assert.equal(single.header.querySelector('#col-count').textContent, T.files('1'))
+assert.ok(!single.status)
+await checkCopy(single, expectedList.split('\n')[0])
+assert.equal(ui.messages.at(-1), 'Markdown list copied (1 file).')
+
+// Old clipboard responses must not replace newer feedback or follow navigation.
+items = rows
+const current = await collectionPage()
+for (const leave of [false, true]) {
+  const delayed = Promise.withResolvers()
+  writeResult = delayed.promise
+  const slow = click(current.copy)
+  writeResult = undefined
+  if (leave) {
+    current.header.querySelector('.back').onclick()
+    assert.equal(state.collection, null)
+    current.copy.isConnected = false
+  } else await checkCopy(current, expectedList)
+  const count = ui.messages.length
+  delayed.reject(new Error('outdated write'))
+  await slow
+  assert.equal(ui.messages.length, count)
+}
+console.log('Saved search UI OK — presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')

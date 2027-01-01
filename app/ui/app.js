@@ -660,7 +660,7 @@ function showFileList(opener, favorites = false, saved = null) {
           <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
           <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
         </div>
-        <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_markdown}</button>
+        <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.file_list_copy_markdown}</button>
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
@@ -1020,14 +1020,14 @@ function showFileList(opener, favorites = false, saved = null) {
       if (format === 'markdown') {
         const markdown = favorites ? markdownLinks : markdownFileList
         await navigator.clipboard.writeText(markdown(visible))
-        message = favorites ? T.favorites_copied(visible.length) : T.recent_files_copied(visible.length)
+        message = favorites ? T.favorites_copied(visible.length) : T.file_list_copied(visible.length)
       } else {
         downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
         message = T.selection_exported('TXT')
       }
     } catch {
       message = format === 'text' ? T.favorites_export_failed
-        : favorites ? T.favorites_copy_failed : T.recent_files_copy_failed
+        : favorites ? T.favorites_copy_failed : T.file_list_copy_failed
     }
     if (id === exportRequest) exportStatus.textContent = message
   }
@@ -2108,29 +2108,67 @@ async function viewCollections(v) {
     })
   }
 }
+function collectionHead(name, color, icon, actions = '') {
+  return h(`<div class="head collection-detail">
+    <div class="col-head" style="--c:${color}">
+      <button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button>
+      <div class="col-icon sm">${icon}</div>
+      <div><h1>${esc(name)}</h1><p><span id="col-count"></span> <span id="collection-copy-status" role="status"></span></p></div>
+    </div>
+    <div class="head-actions">${actions}
+      <button type="button" class="btn small" id="collection-copy-markdown" aria-describedby="collection-copy-status" disabled>${T.file_list_copy_markdown}</button>
+    </div>
+  </div>`)
+}
+
+// The header counts all matches. The rows and clipboard share just the visible page.
+function showCollectionFiles(head, sc, files, total, edit) {
+  $('#col-count', head).textContent = T.files(fmt(total))
+  const list = $('#list', sc)
+  const copy = $('#collection-copy-markdown', head)
+  const status = $('#collection-copy-status', head)
+  if (!files.length) {
+    status.textContent = T.collection_copy_empty
+    list.innerHTML = `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div>
+      ${edit ? `<div class="empty-actions"><button class="btn small primary" id="empty-edit">${T.collection_empty_edit}</button></div>` : ''}
+    </div></div>`
+    if (edit) $('#empty-edit', sc).onclick = edit
+    return
+  }
+  list.innerHTML = listHTML(files)
+  if (files.length < total) status.textContent = T.collection_copy_limit(files.length)
+  copy.disabled = false
+  let request = 0
+  copy.onclick = async () => {
+    const id = ++request
+    let message
+    try {
+      await navigator.clipboard.writeText(markdownFileList(files))
+      message = T.file_list_copied(files.length)
+    } catch { message = T.file_list_copy_failed }
+    if (copy.isConnected && id === request) toast(message)
+  }
+}
+
 async function viewUserCollection(v, id) {
   const c = state.userCollections.find(item => item.id === id)
   if (!c) { state.customCollection = null; return viewCollections(v) }
-  const head = h(`<div class="head"><div class="col-head" style="--c:var(--accent-2)"><button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button><div class="col-icon sm">${ICON.folder}</div><div><h1>${esc(c.name)}</h1><p id="col-count"></p></div></div><div class="head-actions"><button class="btn small" id="open-collection">${T.collection_open_search}</button><button class="btn small" id="edit-collection" aria-haspopup="dialog">${T.saved_search_edit}</button></div></div>`)
+  const head = collectionHead(c.name, 'var(--accent-2)', ICON.folder, `
+    <button class="btn small" id="open-collection">${T.collection_open_search}</button>
+    <button class="btn small" id="edit-collection" aria-haspopup="dialog">${T.saved_search_edit}</button>`)
   $('.back', head).onclick = () => { state.customCollection = null; render() }
   $('#open-collection', head).onclick = () => usePreset(c, 'collection')
-  $('#edit-collection', head).onclick = () => presetDialog('collection', c)
+  const edit = () => presetDialog('collection', c)
+  $('#edit-collection', head).onclick = edit
   v.append(head)
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc); bindRows(sc)
   const request = presetRequest(c, 300)
   const result = hasPresetConditions(request) ? await api.search(request) : { total: 0, hits: [] }
-  $('#col-count', head).textContent = T.files(fmt(result.total))
-  if (!result.hits.length) {
-    $('#list', sc).innerHTML = `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div><div class="empty-actions"><button class="btn small primary" id="empty-edit">${T.collection_empty_edit}</button></div></div></div>`
-    $('#empty-edit', sc).onclick = () => presetDialog('collection', c)
-  } else {
-    $('#list', sc).innerHTML = listHTML(result.hits)
-  }
+  showCollectionFiles(head, sc, result.hits, result.total, edit)
 }
 async function viewCollection(v, id) {
   const color = Object.fromEntries(COLLECTIONS)[id]
-  const head = h(`<div class="head"><div class="col-head" style="--c:${color}"><button class="back" aria-label="${esc(T.aria_back)}">${ICON.back}</button><div class="col-icon sm">${ICON.c[id]}</div>
-    <div><h1>${T.col[id][0]}</h1><p id="col-count"></p></div></div></div>`)
+  const head = collectionHead(T.col[id][0], color, ICON.c[id])
   $('.back', head).onclick = () => { state.collection = null; render() }
   v.append(head)
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
@@ -2138,8 +2176,7 @@ async function viewCollection(v, id) {
   const [items, stats] = await Promise.all([api.collection(id, 300), api.collections().catch(() => [])])
   // The list is the newest 300; the count is the whole collection (it said "300 files").
   const total = stats.find(s => s.id === id)?.files ?? 0
-  $('#col-count', head).textContent = T.files(fmt(Math.max(total, items.length)))
-  $('#list', sc).innerHTML = listHTML(items) || `<div class="empty collection-empty"><div><div class="orb"></div><div class="big">${T.collection_empty_title}</div><div>${T.collection_empty_sub}</div></div></div>`
+  showCollectionFiles(head, sc, items, Math.max(total, items.length))
 }
 
 // ---- timeline and insights
