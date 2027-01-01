@@ -189,6 +189,75 @@ pub(crate) enum SavedSearchMove {
     Stale(PresetList<SavedSearch>),
 }
 
+// Match SAVED_SEARCH_LIMIT in app/ui/presets.js. Never truncate old configs.
+const SAVED_SEARCH_LIMIT: usize = 1000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedSearchImport {
+    searches: PresetList<SavedSearch>,
+    pub(crate) added: usize,
+    invalid: usize,
+    over_limit: usize,
+}
+
+// Ignore IDs, pin ranks and usage even if a caller sends them directly via IPC.
+#[derive(Deserialize)]
+struct ImportedSearch {
+    name: String,
+    query: String,
+    kinds: Vec<String>,
+    sort: String,
+    semantic: bool,
+}
+
+impl ImportedSearch {
+    fn parse(value: serde_json::Value) -> Option<SavedSearch> {
+        // Serde also accepts positional arrays for structs. The file format
+        // only permits objects, with an optional boolean pin flag.
+        if value
+            .as_object()?
+            .get("pinned")
+            .is_some_and(|pin| !pin.is_boolean())
+        {
+            return None;
+        }
+        let fields: Self = serde_json::from_value(value).ok()?;
+        fields.into_search()
+    }
+
+    fn into_search(self) -> Option<SavedSearch> {
+        // Normal saves accept aliases and discard unknown kinds. An import
+        // must not silently broaden a filter by dropping one of its kinds.
+        if self.name.chars().count() > 120
+            || self.query.chars().count() > 2000
+            || self
+                .kinds
+                .iter()
+                .any(|kind| lumen_core::Kind::parse(kind).is_none_or(|k| k.slug() != kind.as_str()))
+        {
+            return None;
+        }
+        let (_, name, query, kinds, sort) = crate::normalize_preset(
+            String::new(),
+            self.name,
+            self.query,
+            self.kinds,
+            self.sort,
+            self.semantic,
+        )
+        .ok()?;
+        Some(SavedSearch {
+            name,
+            query,
+            kinds,
+            sort,
+            semantic: self.semantic,
+            ..SavedSearch::default()
+        })
+    }
+}
+
 // Match String.trim() in presetNameKey, including BOM but excluding NEXT LINE.
 pub(crate) fn trim_preset_name(name: &str) -> &str {
     name.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
@@ -196,6 +265,25 @@ pub(crate) fn trim_preset_name(name: &str) -> &str {
 
 fn saved_search_name_key(name: &str) -> Cow<'_, str> {
     lumen_core::nfc(trim_preset_name(name))
+}
+
+fn fresh_saved_search_id(searches: &[SavedSearch]) -> String {
+    let mut id = crate::next_preset_id("search");
+    while searches.iter().any(|row| row.id == id) {
+        id = crate::next_preset_id("search");
+    }
+    id
+}
+
+// Reserve space for the complete suffix, counting Unicode scalar values.
+fn suffixed_search_name(name: &str, tail: &str) -> Result<String, String> {
+    let limit = 120usize.saturating_sub(tail.chars().count());
+    let base: String = trim_preset_name(name).chars().take(limit).collect();
+    let base = trim_preset_name(&base);
+    if base.is_empty() {
+        return Err("invalid_preset".into());
+    }
+    Ok(format!("{base}{tail}"))
 }
 
 fn saved_search_copy_name(
@@ -218,14 +306,7 @@ fn saved_search_copy_name(
         } else {
             format!(" {suffix} {number}")
         };
-        // Reserve space for the complete suffix, including any extra digits.
-        let limit = 120usize.saturating_sub(tail.chars().count());
-        let base: String = trim_preset_name(name).chars().take(limit).collect();
-        let base = trim_preset_name(&base);
-        if base.is_empty() {
-            return Err("invalid_preset".into());
-        }
-        let candidate = format!("{base}{tail}");
+        let candidate = suffixed_search_name(name, &tail)?;
         if !names.contains(&saved_search_name_key(&candidate)) {
             return Ok(candidate);
         }
@@ -318,6 +399,9 @@ impl RunningConfig {
             search.use_count = old.use_count;
             *old = search;
         } else {
+            if next.len() >= SAVED_SEARCH_LIMIT {
+                return Err("saved_search_limit".into());
+            }
             search.last_used_at = 0;
             search.use_count = 0;
             search.pin_order = search
@@ -328,6 +412,52 @@ impl RunningConfig {
         normalize_saved_search_pin_order(&mut next);
         self.save_saved_searches(path, next)
             .map(SavedSearchWrite::Saved)
+    }
+
+    // The caller holds the config lock for this entire operation. Never
+    // accept a replacement list or resolve collisions against a UI snapshot.
+    pub(crate) fn import_saved_searches(
+        &mut self,
+        path: &Path,
+        searches: Vec<serde_json::Value>,
+    ) -> Result<SavedSearchImport, String> {
+        let mut next = self.saved_searches.clone();
+        let mut names = next
+            .iter()
+            .map(|row| saved_search_name_key(&row.name).into_owned())
+            .collect::<std::collections::HashSet<_>>();
+        let mut invalid = 0;
+        let mut over_limit = 0;
+        for value in searches {
+            let Some(mut row) = ImportedSearch::parse(value) else {
+                invalid += 1;
+                continue;
+            };
+            if next.len() >= SAVED_SEARCH_LIMIT {
+                over_limit += 1;
+                continue;
+            }
+            let base = row.name.clone();
+            let mut number = 2;
+            while !names.insert(saved_search_name_key(&row.name).into_owned()) {
+                row.name = suffixed_search_name(&base, &format!(" ({number})"))?;
+                number += 1;
+            }
+            row.id = fresh_saved_search_id(&next);
+            next.push(row);
+        }
+        let added = next.len() - self.saved_searches.len();
+        let searches = if added == 0 {
+            self.presets()
+        } else {
+            self.save_saved_searches(path, next)?
+        };
+        Ok(SavedSearchImport {
+            searches,
+            added,
+            invalid,
+            over_limit,
+        })
     }
 
     // Check the rule and pin state under the config lock. Usage can advance
@@ -377,11 +507,11 @@ impl RunningConfig {
         if self.saved_search_index(expected).is_none() {
             return Ok(SavedSearchWrite::Stale(self.presets()));
         }
-        let name = saved_search_copy_name(&self.saved_searches, &expected.name, suffix)?;
-        let mut id = crate::next_preset_id("search");
-        while self.saved_searches.iter().any(|row| row.id == id) {
-            id = crate::next_preset_id("search");
+        if self.saved_searches.len() >= SAVED_SEARCH_LIMIT {
+            return Err("saved_search_limit".into());
         }
+        let name = saved_search_copy_name(&self.saved_searches, &expected.name, suffix)?;
+        let id = fresh_saved_search_id(&self.saved_searches);
         // Append to the current list without reordering any existing pins.
         let mut next = self.saved_searches.clone();
         next.push(SavedSearch {

@@ -3,7 +3,7 @@ import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
 import { collectionCards, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchUsage, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
-import { parseSavedSearchImport, savedSearchExport, savedSearchInput } from './saved-search-transfer.js'
+import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
 import { favoriteGroupExport, mergeFavoriteGroups, parseFavoriteGroupImport } from './favorite-group-transfer.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
@@ -479,8 +479,8 @@ function presetDialog(type, existing = null) {
       close()
       toast(asCollection ? T.collection_saved : T.search_saved, asCollection && !collection
         ? { label: T.collection_open, run: () => openUserCollection(next.id) } : undefined)
-    } catch {
-      error.textContent = T.action_error
+    } catch (reason) {
+      error.textContent = (reason?.message ?? reason) === 'saved_search_limit' ? T.saved_search_limit : T.action_error
     } finally {
       submit.disabled = false
       if (remove) remove.disabled = false
@@ -513,8 +513,8 @@ async function duplicateSavedSearch(preset, button) {
     toast(status === 'saved'
       ? T.saved_search_copy_success((await pending).searches.at(-1).name)
       : T.saved_search_copy_conflict)
-  } catch {
-    toast(T.saved_search_copy_error)
+  } catch (reason) {
+    toast((reason?.message ?? reason) === 'saved_search_limit' ? T.saved_search_limit : T.saved_search_copy_error)
   } finally {
     button.disabled = false
   }
@@ -593,22 +593,14 @@ async function readTransferFile(file) {
 }
 async function importSavedSearches(file) {
   const text = await readTransferFile(file)
-  const parsed = parseSavedSearchImport(text, state.savedSearches)
+  const parsed = parseSavedSearchImport(text)
   if (parsed.error === 'invalid_json') return T.saved_search_import_invalid_json
   if (parsed.error === 'invalid_format') return T.saved_search_import_invalid_format
-  let added = 0, duplicate = parsed.duplicate, failed = 0
-  for (const fields of parsed.searches) {
-    // Another window can add a name while a previous write is in flight.
-    const name = presetNameKey(fields.name)
-    if (state.savedSearches.some(item => presetNameKey(item.name) === name)) { duplicate++; continue }
-    try {
-      const status = await presets.saved(api.saveSavedSearch(savedSearchInput(fields)))
-      if (status === 'saved') added++
-      else if (status === 'duplicate') duplicate++
-      else failed++
-    } catch { failed++ }
-  }
-  return T.saved_search_import_result(added, duplicate, parsed.invalid, failed)
+  try {
+    const result = await presets.imported(api.importSavedSearches(parsed.searches))
+    const summary = T.saved_search_import_result(result.added, parsed.invalid + result.invalid, result.overLimit)
+    return result.refreshFailed ? summary + ' ' + T.saved_search_import_refresh_failed : summary
+  } catch { return T.saved_search_import_save_failed }
 }
 function savedSearchesView() {
   const wrap = h(`<section class="saved-searches" aria-label="${esc(T.saved_searches_title)}">

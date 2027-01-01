@@ -794,6 +794,23 @@ fn save_saved_search(
 }
 
 #[tauri::command(async)]
+fn import_saved_searches(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    searches: Vec<serde_json::Value>,
+) -> Res<settings::SavedSearchImport> {
+    let result = state.config.lock().unwrap().import_saved_searches(
+        &state.config_path,
+        searches,
+    )?;
+    if result.added > 0 {
+        changed_presets(&app, &window, "saved_searches");
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
 fn record_saved_search_use(
     app: AppHandle,
     window: tauri::Window,
@@ -2191,6 +2208,7 @@ fn main() {
             collection,
             saved_searches,
             save_saved_search,
+            import_saved_searches,
             record_saved_search_use,
             duplicate_saved_search,
             set_saved_search_pinned,

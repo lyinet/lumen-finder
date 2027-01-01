@@ -1131,6 +1131,151 @@ fn repeated_saves_recheck_disk_and_only_reuse_successful_edits() {
 }
 
 #[test]
+fn saved_search_import_appends_to_latest_rows_and_drops_local_fields() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(2));
+    let stale = running.saved_searches.clone();
+    let mut renamed = stale[0].clone();
+    renamed.name = "Café".into();
+    running.save_saved_search(&path, renamed.clone()).unwrap();
+    running
+        .record_saved_search_use(&path, &renamed, 500)
+        .unwrap();
+    running
+        .set_saved_search_pinned(&path, &renamed, true)
+        .unwrap();
+    running
+        .delete_saved_search(&path, &stale[1].id, Some(&stale[1]))
+        .unwrap();
+    let latest = running.saved_searches[0].clone();
+    let mut row = to_value(&latest).unwrap();
+    row["name"] = json!(" Cafe\u{301} ");
+    row["query"] = json!(" imported ");
+    let mut bad_filter = row.clone();
+    bad_filter["kinds"] = json!(["image", "obsolete"]);
+    let mut empty = row.clone();
+    empty["query"] = json!(" ");
+    empty["semantic"] = json!(true);
+    let rows = vec![row.clone(), json!(null), bad_filter, empty, row];
+    let result = running.import_saved_searches(&path, rows).unwrap();
+    assert_eq!((result.added, result.invalid, result.over_limit), (2, 3, 0));
+    let searches = &running.saved_searches;
+    assert_eq!(searches.len(), 3);
+    assert_eq!(searches[0], latest);
+    assert_eq!(searches[1].name, "Cafe\u{301} (2)");
+    assert_eq!(searches[2].name, "Cafe\u{301} (3)");
+    assert_ne!(searches[1].id, searches[2].id);
+    for copy in &searches[1..] {
+        assert!(copy.id.starts_with("search-"));
+        assert_eq!(copy.query, "imported");
+        assert!(!copy.pinned && copy.pin_order.is_none());
+        assert_eq!((copy.use_count, copy.last_used_at), (0, 0));
+    }
+    assert_eq!(
+        to_value(result).unwrap(),
+        json!({"searches": searches, "added": 2, "invalid": 3, "overLimit": 0})
+    );
+    assert_eq!(&Config::load(&path).saved_searches, searches);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_import_rejects_positional_rules_and_invalid_pin_types() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(0));
+    let mut rule = to_value(&sample(1).saved_searches[0]).unwrap();
+    let mut rows = vec![json!(["Array", "q", [], "name", false])];
+    for pin in [json!("true"), json!(null), json!(true)] {
+        rule["pinned"] = pin;
+        rows.push(rule.clone());
+    }
+    let result = running.import_saved_searches(&path, rows).unwrap();
+    assert_eq!((result.added, result.invalid, result.over_limit), (1, 3, 0));
+    assert_eq!(running.saved_searches[0].name, "Project 0");
+    assert!(!running.saved_searches[0].pinned);
+    assert_eq!(Config::load(&path).saved_searches, running.saved_searches);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_import_shares_capacity_and_skips_empty_writes() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let bad = path.join("unwritable");
+    let mut config = sample(1);
+    let mut row = config.saved_searches[0].clone();
+    row.name = "🔍".repeat(120);
+    config.saved_searches = (0..SAVED_SEARCH_LIMIT - 1)
+        .map(|i| SavedSearch {
+            id: format!("s{i}"),
+            name: if i == 0 {
+                row.name.clone()
+            } else {
+                format!("R{i}")
+            },
+            ..row.clone()
+        })
+        .collect();
+    let mut running = RunningConfig::new(config);
+    let valid = to_value(&row).unwrap();
+    let batch = vec![valid.clone(), json!({}), valid.clone()];
+    let result = running.import_saved_searches(&path, batch).unwrap();
+    assert_eq!((result.added, result.invalid, result.over_limit), (1, 1, 1));
+    assert_eq!(running.saved_searches.len(), SAVED_SEARCH_LIMIT);
+    assert_eq!(
+        running.saved_searches.last().unwrap().name,
+        format!("{} (2)", "🔍".repeat(116))
+    );
+    let before = std::fs::read(&path).unwrap();
+    let result = running.import_saved_searches(&bad, vec![valid]).unwrap();
+    assert_eq!((result.added, result.over_limit), (0, 1));
+    let new = SavedSearch {
+        id: "extra".into(),
+        name: "Extra".into(),
+        ..row.clone()
+    };
+    assert_eq!(
+        running.save_saved_search(&path, new).err().as_deref(),
+        Some("saved_search_limit")
+    );
+    assert_eq!(
+        running
+            .duplicate_saved_search(&path, &row, "copy")
+            .err()
+            .as_deref(),
+        Some("saved_search_limit")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    row.name = "Renamed".into();
+    running.save_saved_search(&path, row.clone()).unwrap();
+    assert_eq!(running.saved_searches[0], row);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_import_rolls_back_the_entire_batch_on_failure() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let config = sample(1);
+    config.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut running = RunningConfig::new(config.clone());
+    let batch = sample(3)
+        .saved_searches
+        .into_iter()
+        .map(|row| to_value(row).unwrap())
+        .collect();
+    assert!(running
+        .import_saved_searches(&path.join("blocked"), batch)
+        .is_err());
+    assert_eq!(running.saved_searches, config.saved_searches);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn saved_search_usage_loads_legacy_and_survives_restart() {
     let dir = test_dir();
     let path = dir.join("config.json");

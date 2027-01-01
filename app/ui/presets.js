@@ -3,6 +3,8 @@
 
 import { transferNameKey as presetNameKey } from './named-transfer.js'
 
+// Keep in sync with SAVED_SEARCH_LIMIT in the native settings writer.
+export const SAVED_SEARCH_LIMIT = 1000
 export const SORTS = new Set(['relevance', 'recent', 'oldest', 'largest', 'name'])
 export const KINDS = new Set(['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive'])
 
@@ -57,11 +59,15 @@ export function savedSearchCopy(stored, source, suffix) {
     name = stem + tail
     if (!names.has(presetNameKey(name))) break
   }
+  const { query, kinds, sort, semantic } = source
+  return { id: freshSavedSearchId(stored), name, query, kinds: structuredClone(kinds), sort, semantic }
+}
+
+export function freshSavedSearchId(stored) {
   const seed = newPresetId('search')
   let id = seed
   for (let n = 2; stored.some(row => row?.id === id); n++) id = `${seed}-${n}`
-  const { query, kinds, sort, semantic } = source
-  return { id, name, query, kinds: structuredClone(kinds), sort, semantic }
+  return id
 }
 
 export function presetRequest(preset, limit = 300, offset = 0) {
@@ -186,6 +192,25 @@ export function presetLists(api, state, changed) {
     savedWrites.add(write)
     return write.finally(() => savedWrites.delete(write))
   }
+  async function imported(pending) {
+    // Local IPC calls can acquire the config lock in a different order from
+    // dispatch. If writes overlap, neither reply alone proves which ran last.
+    const overlapped = savedWrites.size > 0
+    const write = saved(pending)
+    const revision = revisions.savedSearches
+    try {
+      await write
+      if (overlapped || revisions.savedSearches !== revision) {
+        await refresh({ kind: 'saved_searches' })
+      }
+    } catch {
+      // A rejected write still throws. If only the display or refresh failed,
+      // preserve the committed counts so the user won't import a second copy.
+      const result = await pending
+      return { ...result, refreshFailed: true }
+    }
+    return pending
+  }
   const collections = (pending, openId) => apply('userCollections', pending, openId)
   async function refresh(event) {
     if (event?.local) return
@@ -212,5 +237,5 @@ export function presetLists(api, state, changed) {
     }
     return snap
   }
-  return { saved, collections, refresh, initialize }
+  return { saved, imported, collections, refresh, initialize }
 }

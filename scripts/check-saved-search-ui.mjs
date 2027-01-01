@@ -5,7 +5,7 @@ import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { T, setLanguage } from '../app/ui/i18n.js'
-import { collectionCards, presetInput, presetRequest } from '../app/ui/presets.js'
+import { SAVED_SEARCH_LIMIT, collectionCards, presetInput, presetRequest } from '../app/ui/presets.js'
 import { markdownFileList } from '../app/ui/result-selection.js'
 
 const storage = new Map()
@@ -176,6 +176,7 @@ for (const locale of ['zh', 'zh-TW', 'en']) {
   const status = savedPanel.querySelector('#saved-search-transfer-status')
   assert.ok(hint && status, 'the transfer hint and live status must be rendered inside the saved searches section')
   assert.equal(hint.textContent, T.saved_search_transfer_hint)
+  assert.match(T.saved_search_import_result(14, 25, 36), /14.*25.*36/)
   assert.ok(savedPanel.querySelector('.saved-search-list').innerHTML.includes(T.saved_searches_empty))
   assert.match(T.saved_searches_empty, /JSON/)
   assert.match(status.attrs, /role="status" aria-live="polite"/)
@@ -201,7 +202,16 @@ await click(exportButton)
 assert.equal(downloads.length, 0)
 await click(importButton)
 assert.equal(opened, 1)
+const importBatch = api.importSavedSearches
+const searchBackup = searches => JSON.stringify({ format: 'lumen-finder.saved-searches', version: 1, searches })
+const phrase = { name: 'Café', query: 'coffee <&>', kinds: [], sort: 'relevance', semantic: true }
+const photos = { name: 'Photos', query: '', kinds: ['image'], sort: 'recent', semantic: false }
+let batchAttempts = 0
+api.importSavedSearches = searches => { batchAttempts++; return importBatch(searches) }
 for (const [payload, expected] of [
+  [searchBackup([phrase]) + '}', T.saved_search_import_invalid_json],
+  [JSON.stringify({ ...JSON.parse(searchBackup([phrase])), version: 99 }), T.saved_search_import_invalid_format],
+  [searchBackup({ first: phrase }), T.saved_search_import_invalid_format],
   ['{', T.saved_search_import_invalid_json], [transferPayload(), T.saved_search_import_invalid_format],
   [Uint8Array.of(0xff).buffer, T.saved_search_import_read_failed],
 ]) {
@@ -212,16 +222,16 @@ for (const [payload, expected] of [
   assert.equal(exportButton.disabled, true)
   assert.deepEqual(await api.savedSearches(), [])
 }
-const searchBackup = searches => JSON.stringify({ format: 'lumen-finder.saved-searches', version: 1, searches })
-const phrase = { name: 'Café', query: 'coffee <&>', kinds: [], sort: 'relevance', semantic: true }
-const photos = { name: 'Photos', query: '', kinds: ['image'], sort: 'recent', semantic: false }
+assert.equal(batchAttempts, 0, 'reject the whole file before sending any entries to the writer')
+api.importSavedSearches = importBatch
 failWrite = true
-await selectFile(searchBackup([phrase]))
+await selectFile(searchBackup([phrase, photos]))
 failWrite = false
-assert.equal(status.textContent, T.saved_search_import_result(0, 0, 0, 1))
+assert.equal(status.textContent, T.saved_search_import_save_failed)
 assert.deepEqual(state.savedSearches, [])
+assert.deepEqual(await api.savedSearches(), [])
 const importing = selectFile(searchBackup([
-  { ...phrase, id: 'foreign' }, { ...phrase, name: 'Cafe\u0301', query: 'ignored' }, { ...phrase, query: '' }, photos,
+  { ...phrase, id: 'foreign', pinned: true, useCount: 20, lastUsedAt: 123 }, { ...phrase, name: 'Cafe\u0301', query: 'next' }, { ...phrase, query: '' }, photos,
 ]))
 assert.equal(importButton.disabled, true)
 assert.equal(exportButton.disabled, true)
@@ -229,18 +239,25 @@ assert.equal(status.textContent, T.saved_search_importing)
 await click(importButton)
 assert.equal(opened, 1)
 await importing
-assert.equal(status.textContent, T.saved_search_import_result(2, 1, 1, 0))
-assert.match(status.textContent, /2 added.*1 duplicate name skipped.*1 invalid entry skipped/)
+assert.equal(status.textContent, T.saved_search_import_result(3, 1, 0))
+assert.match(status.textContent, /3 added.*1 invalid entry skipped.*0 over the limit/)
 assert.equal(exportButton.disabled, false)
 assert.equal(importButton.disabled, false)
 const imported = await (await reopen('import')).savedSearches()
 assert.deepEqual(imported, state.savedSearches)
 assert.ok(imported.every(search => search.id.startsWith('search-')))
-assert.deepEqual(imported.map(({ id, ...fields }) => fields), [phrase, photos])
+assert.deepEqual(imported.map(({ id, ...fields }) => fields), [
+  phrase, { ...phrase, name: 'Cafe\u0301 (2)', query: 'next' }, photos,
+])
 assert.match(savedPanel.querySelector('.saved-search-list').innerHTML, /coffee &lt;&amp;&gt;/)
 await selectFile(searchBackup([{ ...phrase, id: imported[1].id, query: 'changed' }]))
-assert.equal(status.textContent, T.saved_search_import_result(0, 1, 0, 0))
-assert.deepEqual(await api.savedSearches(), imported)
+assert.equal(status.textContent, T.saved_search_import_result(1, 0, 0))
+const afterCollision = await api.savedSearches()
+assert.deepEqual(afterCollision.slice(0, 3), imported)
+assert.equal(afterCollision[3].name, 'Café (3)')
+assert.equal(afterCollision[3].query, 'changed')
+await ui.presets.saved(api.deleteSavedSearch(afterCollision[3].id, afterCollision[3]))
+await ui.presets.saved(api.deleteSavedSearch(imported[1].id, imported[1]))
 failDownload = true
 await click(exportButton)
 failDownload = false
@@ -252,42 +269,66 @@ assert.equal(downloads.length, 1)
 const [[filename, blob]] = downloads
 assert.equal(filename, 'lumen-saved-searches.json')
 assert.equal(blob.type, 'application/json;charset=utf-8')
-assert.deepEqual(JSON.parse(await blob.text()), JSON.parse(searchBackup([phrase, photos])))
-for (const rule of imported) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
+assert.deepEqual(JSON.parse(await blob.text()), JSON.parse(searchBackup([phrase, photos].map(row => ({ ...row, pinned: false })))))
+for (const rule of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
 assert.equal(exportButton.disabled, true, 'deleting the last search disables export without rebuilding the view')
 assert.equal(status.textContent, '')
 
-// Interleave on the *current* row, after the UI check, before the store
-// accepts it. The second bridge has independent state and no storage events.
+// A write in another window while the file is being read wins its name.
+// Only one batch crosses the bridge and its reply refreshes the entire panel.
 const saveSearch = api.saveSavedSearch
 const peer = await reopen('concurrent-writer')
 for (const [write, name] of [[saveSearch, 'Café'], [peer.saveSavedSearch, 'Cafe\u0301']]) {
   const winner = { ...phrase, id: 'original', name, query: 'from the other window' }
   const attempts = []
-  api.saveSavedSearch = async search => {
-    attempts.push(search.name)
-    if (attempts.length === 1) {
-      assert.deepEqual(state.savedSearches, [])
-      await write(winner)
-    }
-    return saveSearch(search)
+  api.importSavedSearches = async searches => {
+    attempts.push(searches)
+    assert.deepEqual(state.savedSearches, [])
+    await write(winner)
+    return importBatch(searches)
   }
   try {
     await selectFile(searchBackup([phrase, photos]))
   } finally {
-    api.saveSavedSearch = saveSearch
+    api.importSavedSearches = importBatch
   }
-  assert.deepEqual(attempts, [phrase.name, photos.name])
-  assert.equal(status.textContent, T.saved_search_import_result(1, 1, 0, 0))
+  assert.deepEqual(attempts, [[phrase, photos]])
+  assert.equal(status.textContent, T.saved_search_import_result(2, 0, 0))
   const persisted = await (await reopen('same-row-' + name)).savedSearches()
-  assert.equal(persisted.length, 2)
-  assert.deepEqual(persisted, [winner, { ...photos, id: persisted[1].id }])
+  assert.deepEqual(persisted, [winner, { ...phrase, name: 'Café (2)', id: persisted[1].id },
+    { ...photos, id: persisted[2].id }])
   assert.deepEqual(state.savedSearches, persisted)
   for (const rule of persisted) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
 }
 
-// The current list must be read *after* acquiring the lock. No later row
-// or storage notification can refresh the UI for this duplicate-only import.
+// A committed import still reports its counts when a follow-up read fails.
+// Retrying the import in response to a false save error would create copies.
+{
+  const started = Promise.withResolvers(), resume = Promise.withResolvers()
+  const read = api.savedSearches
+  api.importSavedSearches = async entries => {
+    started.resolve()
+    await resume.promise
+    return importBatch(entries)
+  }
+  try {
+    const importing = selectFile(searchBackup([phrase, null]))
+    await started.promise
+    await ui.presets.saved(api.saveSavedSearch(photos))
+    api.savedSearches = async () => { throw new Error('simulated refresh failure') }
+    resume.resolve()
+    await importing
+    assert.equal(status.textContent, T.saved_search_import_result(1, 1, 0) + ' ' + T.saved_search_import_refresh_failed)
+    assert.deepEqual((await read()).map(row => row.name), [photos.name, phrase.name])
+  } finally {
+    api.importSavedSearches = importBatch
+    api.savedSearches = read
+  }
+  await ui.presets.refresh({ kind: 'saved_searches' })
+  for (const row of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(row.id, row))
+}
+
+// Read the current list after acquiring the lock, even with a stale empty view.
 const storeKey = 'lumen.preview.saved_searches'
 const held = { ...phrase, name: ' Cafe\u0301 ', id: 'lock-holder', query: 'winner' }
 const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
@@ -300,11 +341,15 @@ try {
       return run()
     },
   } })
-  failWrite = true
-  await selectFile(searchBackup([phrase]))
-  assert.equal(status.textContent, T.saved_search_import_result(0, 1, 0, 0))
-  assert.deepEqual(state.savedSearches, [held])
+  await selectFile(JSON.stringify([phrase]))
+  assert.equal(status.textContent, T.saved_search_import_result(1, 0, 0))
+  assert.deepEqual(state.savedSearches[0], held)
+  assert.equal(state.savedSearches[1].name, 'Café (2)')
   assert.equal(exportButton.disabled, false)
+  const added = state.savedSearches[1]
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+  await ui.presets.saved(api.deleteSavedSearch(added.id, added))
+  failWrite = true
 
   // Simulate a caller changing a nested field while waiting for the lock.
   // The captured rule must still differ from the one in storage.
@@ -330,7 +375,7 @@ try {
     storage.set(key, JSON.stringify([held]))
   }
   await selectFile(searchBackup([photos]))
-  assert.equal(status.textContent, T.saved_search_import_result(0, 0, 0, 1))
+  assert.equal(status.textContent, T.saved_search_import_save_failed)
   assert.deepEqual(await api.savedSearches(), [held])
 } finally {
   if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks)
@@ -341,13 +386,12 @@ try {
 await ui.presets.saved(api.deleteSavedSearch(held.id, held))
 
 // Restore the actual download while the UI is rebuilt in another language.
-// The first write returns the latest list, including a concurrent addition.
 const concurrent = { ...photos, id: 'other-window', sort: 'largest' }
 const attempted = []
-api.saveSavedSearch = async search => {
-  attempted.push(search.name)
-  if (attempted.length === 1) await saveSearch(concurrent)
-  return saveSearch(search)
+api.importSavedSearches = async searches => {
+  attempted.push(searches)
+  await saveSearch(concurrent)
+  return importBatch(searches)
 }
 const restoring = selectFile(await blob.text())
 setLanguage('zh-TW')
@@ -357,14 +401,40 @@ assert.equal(newStatus.textContent, T.saved_search_importing)
 assert.equal(savedPanel.querySelector('#saved-search-import').disabled, true)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, true)
 await restoring
-api.saveSavedSearch = saveSearch
-assert.deepEqual(attempted, [phrase.name])
-assert.equal(newStatus.textContent, T.saved_search_import_result(1, 1, 0, 0))
+api.importSavedSearches = importBatch
+assert.deepEqual(attempted, [[phrase, photos]])
+assert.equal(newStatus.textContent, T.saved_search_import_result(2, 0, 0))
+assert.equal(state.savedSearches[2].name, 'Photos (2)')
 assert.equal(savedPanel.querySelector('#saved-search-import').disabled, false)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, false)
 assert.deepEqual(state.savedSearches[0], concurrent)
 assert.notEqual(state.savedSearches[1].id, imported[0].id)
 for (const rule of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
+// The picker, manual form and Duplicate button must all enforce the same
+// limit. Count invalid entries even after the final slot has been filled.
+const nearCapacity = Array.from({ length: SAVED_SEARCH_LIMIT - 1 },
+  (_, i) => ({ ...photos, id: 'full-' + i, name: 'Full ' + i }))
+storage.set(storeKey, JSON.stringify(nearCapacity))
+const fullPicker = savedPanel.querySelector('#saved-search-import-file')
+fullPicker.files = [{ arrayBuffer: async () => new TextEncoder().encode(searchBackup([phrase, photos, null])).buffer }]
+await fullPicker.onchange()
+assert.equal(newStatus.textContent, T.saved_search_import_result(1, 1, 1))
+assert.equal(state.savedSearches.length, SAVED_SEARCH_LIMIT)
+const fullBytes = storage.get(storeKey)
+const fullList = savedPanel.querySelector('.saved-search-list')
+const duplicateAtLimit = fullList.buttons[0]
+duplicateAtLimit.dataset.a = 'duplicate'
+await fullList.onclick({ target: duplicateAtLimit })
+assert.equal(messages.at(-1), T.saved_search_limit)
+ui.presetDialog('search')
+field('name').value = 'One more'
+field('query').value = 'virtual'
+await save()
+assert.equal(dialog.querySelector('.preset-error').textContent, T.saved_search_limit)
+await click(dialog.querySelector('[data-a="cancel"]'))
+assert.equal(storage.get(storeKey), fullBytes)
+storage.set(storeKey, '[]')
+await ui.presets.refresh({ kind: 'saved_searches' })
 setLanguage('en')
 savedPanel = null
 
@@ -693,7 +763,7 @@ await refreshMain()
 assert.deepEqual(displayedIds(), [pinB.id, pinA.id])
 await click(savedPanel.querySelector('#saved-search-export'))
 const exportedPins = JSON.parse(await downloads.at(-1)[1].text()).searches
-assert.deepEqual(exportedPins, [pinA, pinB].map(({ id, ...fields }) => fields))
+assert.deepEqual(exportedPins, [pinA, pinB].map(({ id, ...fields }) => ({ ...fields, pinned: id === pinB.id })))
 assert.ok(pinnedList.innerHTML.includes(T.quick_pinned))
 assert.match(pinnedList.innerHTML, /data-a="move-up"[^>]*disabled/)
 assert.match(pinnedList.innerHTML, /data-a="move-down"[^>]*disabled/)
@@ -1091,4 +1161,4 @@ for (const leave of [false, true]) {
   await slow
   assert.equal(ui.messages.length, count)
 }
-console.log('Saved search UI OK — duplication in 3 locales, JSON backup, restore, conflict counts, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
+console.log('Saved search UI OK — duplication in 3 locales, JSON backup, atomic import, numbered names, capacity, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')

@@ -10,7 +10,7 @@ function validText(value, limit) {
     !/[\uD800-\uDFFF]/u.test(value) && [...value].length <= limit
 }
 
-function importedPreset(value, isSearch) {
+export function importedPreset(value, isSearch) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return
   const { name, query, kinds, sort } = value
   const semantic = isSearch ? value.semantic : false

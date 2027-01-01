@@ -4,8 +4,9 @@
 
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
+import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
+import { appendSavedSearches } from './saved-search-transfer.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference, T } from './i18n.js'
 import { textSnippet } from './common.js'
@@ -67,6 +68,7 @@ function realBridge() {
     collectionSummaries: requests => invoke('collection_summaries', { requests }),
     collection: (id, limit) => invoke('collection', { id, limit }),
     savedSearches: () => invoke('saved_searches'),
+    importSavedSearches: searches => invoke('import_saved_searches', { searches }),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     recordSavedSearchUse: expected => invoke('record_saved_search_use', { expected }),
     duplicateSavedSearch: expected => invoke('duplicate_saved_search', { expected, suffix: T.saved_search_copy_suffix }),
@@ -772,13 +774,24 @@ function mockBridge() {
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
     savedSearches: async () => readPresets('saved_searches'),
+    importSavedSearches: async searches => {
+      const batch = structuredClone(searches)
+      let counts
+      const result = await editSavedSearches((current, stored) => {
+        const { next, ...summary } = appendSavedSearches(stored, batch)
+        counts = summary
+        return summary.added ? next : current
+      })
+      return { searches: result.searches, ...counts }
+    },
     saveSavedSearch: async value => {
       const input = presetInput(value, 'search')
       const name = presetNameKey(input.name)
-      return editSavedSearches(current => {
+      return editSavedSearches((current, stored) => {
         if (current.some(item => item.id !== input.id && presetNameKey(item.name) === name)) return null
         // The edit form owns only the rule. Keep the latest pins and usage.
         const old = current.find(item => item.id === input.id)
+        if (!old && stored.length >= SAVED_SEARCH_LIMIT) throw new Error('saved_search_limit')
         const next = { ...old, ...input }
         if (next.pinned !== true) delete next.pinned
         return normalizeSavedSearches(upsertPreset(current, next))
@@ -807,6 +820,7 @@ function mockBridge() {
         // The display filter can hide an ambiguous ID or normalize legacy
         // pin ranks. Append directly to storage without rewriting those rows.
         if (!row || stored.filter(item => item?.id === row.id).length !== 1) return current
+        if (stored.length >= SAVED_SEARCH_LIMIT) throw new Error('saved_search_limit')
         return [...stored, savedSearchCopy(stored, row, suffix)]
       })
     },
