@@ -5,6 +5,7 @@
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
 import { presetInput } from './presets.js'
+import { presetNameKey } from './preset-transfer.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
@@ -355,13 +356,13 @@ function mockBridge() {
       .slice(0, 6).map(e => ({ ...metadata(files[e.id - 1]), count: e.count }))
     return { recent, frequent }
   }
-  const readPresets = kind => {
-    try {
-      const value = JSON.parse(localStorage.getItem(presetKey(kind)) || '[]')
-      return Array.isArray(value) ? value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string') : []
-    } catch { return [] }
+  const loadPresets = kind => {
+    const value = JSON.parse(localStorage.getItem(presetKey(kind)) ?? '[]')
+    return value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string')
   }
-  let savedSearches = readPresets('saved_searches')
+  const readPresets = kind => {
+    try { return loadPresets(kind) } catch { return [] }
+  }
   let userCollections = readPresets('user_collections')
   function readSearchHistory() {
     try { return normalizeSearchHistory(JSON.parse(localStorage.getItem(historyKey) || '[]')) }
@@ -369,10 +370,11 @@ function mockBridge() {
   }
   let searchHistory = readSearchHistory()
   // Publish only after persistence succeeds, just like the native config write.
-  const writePresets = (kind, values) => {
-    localStorage.setItem(presetKey(kind), JSON.stringify(values))
-    if (kind === 'saved_searches') savedSearches = values
-    else userCollections = values
+  const writePresets = (kind, values, verify = false) => {
+    const key = presetKey(kind), json = JSON.stringify(values)
+    localStorage.setItem(key, json)
+    if (verify && localStorage.getItem(key) !== json) throw new Error('preset_write_conflict')
+    if (kind === 'user_collections') userCollections = values
     emit('app://presets', { kind, local: true })
     return structuredClone(values)
   }
@@ -387,6 +389,23 @@ function mockBridge() {
     const i = values.findIndex(item => item.id === next.id)
     return i < 0 ? [...values, next] : values.with(i, next)
   }
+  // Both saves and deletes must read inside the same cross-tab lock. A
+  // delayed storage event must never make an edit replace a newer list.
+  const editSavedSearches = edit => {
+    const kind = 'saved_searches'
+    const run = verify => {
+      const current = loadPresets(kind)
+      const next = edit(current)
+      if (!next) return { status: 'duplicate', searches: current }
+      return { status: 'saved', searches: writePresets(kind, next, verify) }
+    }
+    if (globalThis.navigator?.locks?.request) {
+      return navigator.locks.request(presetKey(kind), async () => run(false))
+    }
+    // Preview on insecure origins lacks Web Locks. Verify immediately and
+    // report a lost write without overwriting another tab's data on rollback.
+    return run(true)
+  }
   addEventListener('storage', e => {
     for (const [key, event] of [['language', 'language'], ['content_search', 'content-search'], ['theme', 'theme'], ['semantic', 'semantic']]) {
       if (e.key === storageKey(key)) {
@@ -399,7 +418,7 @@ function mockBridge() {
     if (e.key === favoritesKey) emit('app://favorites')
     if (e.key === recentFilesKey) emit('app://recent-files')
     if (e.key === activityKey) emit('app://activity', readActivity().length ? 'changed' : 'cleared')
-    if (e.key === presetKey('saved_searches')) { savedSearches = readPresets('saved_searches'); emit('app://presets', { kind: 'saved_searches' }) }
+    if (e.key === presetKey('saved_searches')) emit('app://presets', { kind: 'saved_searches' })
     if (e.key === presetKey('user_collections')) { userCollections = readPresets('user_collections'); emit('app://presets', { kind: 'user_collections' }) }
     if (e.key === historyKey) { searchHistory = readSearchHistory(); emit('app://search-history', {}) }
   })
@@ -446,7 +465,7 @@ function mockBridge() {
     config.excluded_names = [...opts.excluded_names]
     if (view === 'settings' || knownScope !== undefined) return config
     return {
-      ...config, saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections),
+      ...config, saved_searches: readPresets('saved_searches'), user_collections: structuredClone(userCollections),
       search_history: structuredClone(searchHistory), recent_files: readRecentFiles(), ...bootFavorites(), ...bootFileCollections(),
     }
   }
@@ -717,9 +736,16 @@ function mockBridge() {
     },
     collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
-    savedSearches: async () => structuredClone(savedSearches),
-    saveSavedSearch: async value => writePresets('saved_searches', upsertPreset(savedSearches, presetInput(value, 'search'))),
-    deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
+    savedSearches: async () => readPresets('saved_searches'),
+    saveSavedSearch: async value => {
+      const next = presetInput(value, 'search')
+      const name = presetNameKey(next.name)
+      return editSavedSearches(current => {
+        if (current.some(item => item.id !== next.id && presetNameKey(item.name) === name)) return null
+        return upsertPreset(current, next)
+      })
+    },
+    deleteSavedSearch: async id => (await editSavedSearches(current => current.filter(x => x.id !== id))).searches,
     fileCollections: async () => readFileCollections(),
     replaceFileCollectionsIfUnchanged: async (expected, next) => {
       // Serialize the preview's read/check/write across tabs when supported.

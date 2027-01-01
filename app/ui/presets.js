@@ -93,12 +93,16 @@ export function presetLists(api, state, changed) {
   const applied = { ...revisions }
   async function apply(key, pending, openId) {
     const revision = ++revisions[key]
-    const values = await pending
-    if (revision < applied[key]) return
-    applied[key] = revision
-    const previous = state[key]
-    state[key] = Array.isArray(values) ? values : []
-    changed(key, openId, previous)
+    const result = await pending
+    if (revision >= applied[key]) {
+      applied[key] = revision
+      const previous = state[key]
+      const values = result?.searches ?? result
+      state[key] = Array.isArray(values) ? values : []
+      changed(key, openId, previous)
+    }
+    // Even when a newer list won the race, the caller needs its own outcome.
+    return result?.status
   }
   const saved = pending => apply('savedSearches', pending)
   const collections = (pending, openId) => apply('userCollections', pending, openId)

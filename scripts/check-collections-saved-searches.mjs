@@ -80,6 +80,18 @@ storage.set('lumen.preview.saved_searches', JSON.stringify([changed, external]))
 for (const callback of listeners.storage) callback({ key: 'lumen.preview.saved_searches', newValue: storage.get('lumen.preview.saved_searches') })
 assert.deepEqual(await reopened.savedSearches(), [changed, external])
 
+// Renaming into another ID's name must not write or broadcast. A search
+// can still keep its own name or differ only in case.
+const eventCount = events.length
+assert.deepEqual(await api.saveSavedSearch({ ...changed, name: ' Contracts ' }), {
+  status: 'duplicate', searches: [changed, external],
+})
+assert.equal(events.length, eventCount)
+assert.deepEqual(await reopened.savedSearches(), [changed, external])
+const lower = { ...changed, name: 'contracts' }
+assert.deepEqual(await api.saveSavedSearch(lower), { status: 'saved', searches: [lower, external] })
+assert.equal((await api.saveSavedSearch({ ...lower, query: 'edited' })).status, 'saved')
+
 await api.deleteSavedSearch('search-1')
 await api.deleteUserCollection('collection-1')
 assert.deepEqual(await api.savedSearches(), [external])
@@ -115,6 +127,11 @@ await lists.saved([saved])
 resolveOld([external])
 await old
 assert.deepEqual(state.savedSearches, [saved])
+const lateConflict = lists.saved(new Promise(resolve => { resolveOld = resolve }))
+await lists.saved([saved, external])
+resolveOld({ status: 'duplicate', searches: [external] })
+assert.equal(await lateConflict, 'duplicate', 'a stale list must not hide the save outcome')
+assert.deepEqual(state.savedSearches, [saved, external])
 const boot = lists.initialize(Promise.resolve({ config: { saved_searches: [], user_collections: [empty] } }))
 await lists.saved([changed])
 await boot

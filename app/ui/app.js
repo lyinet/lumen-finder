@@ -2,6 +2,8 @@ import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
 import { collectionCards, hasPresetConditions, presetFields, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
+import { presetNameKey } from './preset-transfer.js'
+import { parseSavedSearchImport, savedSearchExport, savedSearchInput } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
@@ -369,8 +371,8 @@ const presets = presetLists(api, state, (key, openId, previous) => {
   if (!state.ready) return
   if (key === 'savedSearches') {
     // Keep the current results, selection, scroll and semantic search intact.
-    const list = state.view === 'search' && $('.saved-search-list')
-    if (list) renderSavedRows(list, previous)
+    const wrap = state.view === 'search' && $('.saved-searches')
+    if (wrap) renderSavedRows(wrap, previous)
   } else if (state.view === 'collections') {
     if (openId) { state.customCollection = openId; state.collection = null }
     if (!state.collection) render()
@@ -459,12 +461,16 @@ function presetDialog(type, existing = null) {
     try {
       const next = presetInput({ id: existing?.id, name, query, kinds, sort, semantic: meaning }, asCollection ? 'collection' : 'search')
       if (asCollection) await presets.collections(api.saveUserCollection(next), next.id)
-      else await presets.saved(api.saveSavedSearch(next))
+      else if (await presets.saved(api.saveSavedSearch(next)) === 'duplicate') {
+        error.textContent = T.saved_search_duplicate
+        return
+      }
       close()
       toast(asCollection ? T.collection_saved : T.search_saved, asCollection && !collection
         ? { label: T.collection_open, run: () => openUserCollection(next.id) } : undefined)
     } catch {
       error.textContent = T.action_error
+    } finally {
       submit.disabled = false
       if (remove) remove.disabled = false
     }
@@ -475,7 +481,9 @@ function presetDialog(type, existing = null) {
 // Bind each rendered row once. Unchanged rows keep an equivalent preset,
 // and removed rows can be collected without rebuilding a lookup table.
 const savedByRow = new WeakMap()
-function renderSavedRows(list, previous) {
+function renderSavedRows(wrap, previous) {
+  const list = $('.saved-search-list', wrap)
+  syncSavedSearchTransfer(wrap)
   const html = s => {
     const summary = esc(presetSummary(s))
     return `<div class="saved-item" data-id="${esc(s.id)}">
@@ -492,10 +500,76 @@ function renderSavedRows(list, previous) {
   }
   updateSavedRows(list, previous, state.savedSearches, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
 }
+// A search rerender (for example, changing language) must not start a second
+// import while the first one is still writing the saved searches.
+let importingSavedSearches = false
+function syncSavedSearchTransfer(wrap, message = importingSavedSearches ? T.saved_search_importing : '') {
+  $('#saved-search-export', wrap).disabled = importingSavedSearches || !state.savedSearches.length
+  $('#saved-search-import', wrap).disabled = importingSavedSearches
+  const status = $('#saved-search-transfer-status', wrap)
+  if (status.textContent !== message) status.textContent = message
+}
+async function importSavedSearches(file) {
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+  const parsed = parseSavedSearchImport(text, state.savedSearches)
+  if (parsed.error === 'invalid_json') return T.saved_search_import_invalid_json
+  if (parsed.error === 'invalid_format') return T.saved_search_import_invalid_format
+  let added = 0, duplicate = parsed.duplicate, failed = 0
+  for (const fields of parsed.searches) {
+    // Another window can add a name while a previous write is in flight.
+    const name = presetNameKey(fields.name)
+    if (state.savedSearches.some(item => presetNameKey(item.name) === name)) { duplicate++; continue }
+    try {
+      const status = await presets.saved(api.saveSavedSearch(savedSearchInput(fields)))
+      if (status === 'saved') added++
+      else if (status === 'duplicate') duplicate++
+      else failed++
+    } catch { failed++ }
+  }
+  return T.saved_search_import_result(added, duplicate, parsed.invalid, failed)
+}
 function savedSearchesView() {
-  const wrap = h(`<section class="saved-searches" aria-label="${esc(T.saved_searches_title)}"><div class="section-title">${T.saved_searches_title}</div><div class="saved-search-list"></div></section>`)
+  const wrap = h(`<section class="saved-searches" aria-label="${esc(T.saved_searches_title)}">
+    <div class="saved-search-header">
+      <span class="section-title">${T.saved_searches_title}</span>
+      <button class="btn small" type="button" id="saved-search-export" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export}</button>
+      <button class="btn small" type="button" id="saved-search-import" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_import}</button>
+      <input type="file" id="saved-search-import-file" accept=".json,application/json" hidden>
+      <span id="saved-search-transfer-hint">${T.saved_search_transfer_hint}</span>
+    </div>
+    <div id="saved-search-transfer-status" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div class="saved-search-list"></div>
+  </section>`)
+  const exportButton = $('#saved-search-export', wrap)
+  const importButton = $('#saved-search-import', wrap)
+  const picker = $('#saved-search-import-file', wrap)
+  const status = $('#saved-search-transfer-status', wrap)
+  exportButton.onclick = () => {
+    if (exportButton.disabled || !state.savedSearches.length) return
+    try {
+      downloadFile(savedSearchExport(state.savedSearches), 'application/json;charset=utf-8', 'lumen-saved-searches.json')
+      status.textContent = T.saved_search_exported(state.savedSearches.length)
+    } catch { status.textContent = T.saved_search_export_failed }
+  }
+  importButton.onclick = () => { if (!importButton.disabled) picker.click() }
+  picker.onchange = async () => {
+    const file = picker.files[0]
+    picker.value = ''
+    if (!file || importingSavedSearches) return
+    importingSavedSearches = true
+    syncSavedSearchTransfer(wrap)
+    let message
+    try { message = await importSavedSearches(file) }
+    catch { message = T.saved_search_import_read_failed }
+    finally {
+      importingSavedSearches = false
+      const current = wrap.isConnected ? wrap : $('.saved-searches')
+      if (current) syncSavedSearchTransfer(current, message)
+      else toast(message)
+    }
+  }
   const list = $('.saved-search-list', wrap)
-  renderSavedRows(list, [])
+  renderSavedRows(wrap, [])
   list.onclick = async e => {
     const item = e.target.closest('.saved-item'); if (!item) return
     const preset = savedByRow.get(item); if (!preset) return
@@ -2105,8 +2179,8 @@ async function viewCollections(v) {
       let added = 0, duplicate = parsed.duplicate, invalid = parsed.invalid
       for (const fields of parsed.collections) {
         if (id !== transferRequest) return
-        const name = fields.name.normalize('NFC')
-        if (state.userCollections.some(item => item.name.normalize('NFC') === name)) { duplicate++; continue }
+        const name = presetNameKey(fields.name)
+        if (state.userCollections.some(item => presetNameKey(item.name) === name)) { duplicate++; continue }
         try {
           const next = smartCollectionInput(fields)
           await presets.collections(api.saveUserCollection(next), next.id)

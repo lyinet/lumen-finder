@@ -1,6 +1,7 @@
 // Node 24. Run the main window's preset form and click handlers against the
 // browser bridge with an in-memory store. No native startup or real files.
 import assert from 'node:assert/strict'
+import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { T, setLanguage } from '../app/ui/i18n.js'
@@ -8,7 +9,8 @@ import { collectionCards, presetInput, presetRequest } from '../app/ui/presets.j
 import { markdownFileList } from '../app/ui/result-selection.js'
 
 const storage = new Map()
-let failWrite = false, dialog
+let failWrite = false, failDownload = false, dialog, savedPanel
+const downloads = []
 globalThis.window = {}
 globalThis.location = { hash: '' }
 globalThis.localStorage = {
@@ -24,6 +26,17 @@ globalThis.addEventListener = () => {}
 // Derive defaults from the HTML so a missing checked/selected flag fails.
 const decode = s => s.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>')
   .replaceAll('&#39;', "'").replaceAll('&amp;', '&')
+// Model h() for the nested section/div fixtures. Siblings after the root
+// closing tag must not appear in the returned element's controls.
+function firstElement(html) {
+  const tag = html.match(/^<([\w-]+)/)?.[1]
+  let depth = 0
+  for (const match of html.matchAll(new RegExp('<(/?)' + tag + '\\b[^>]*>', 'g'))) {
+    depth += match[1] ? -1 : 1
+    if (!depth) return element(html.slice(0, match.index + match[0].length))
+  }
+  return element(html)
+}
 function element(html = '') {
   const controls = new Map(), classes = new Set()
   const input = tag => ({ value: decode(tag.match(/value="([^"]*)"/)?.[1] ?? ''), focus() {} })
@@ -32,6 +45,9 @@ function element(html = '') {
     const item = input(tag)
     if (tag.includes('name="kind"')) kinds.push({ ...item, checked: tag.includes(' checked') })
     else controls.set('#' + tag.match(/id="([^"]*)"/)[1], item)
+  }
+  for (const [, tag, attrs, id, text] of html.matchAll(/<(button|span|div|p)\b([^>]* id="((?:saved-search|smart-collection)-[^"]+)"[^>]*)>([^<]*)<\/\1>/g)) {
+    controls.set('#' + id, { tag, attrs, textContent: decode(text), disabled: /\sdisabled\b/.test(attrs), isConnected: true })
   }
   for (const [, id, options] of html.matchAll(/<select id="([^"]+)"[^>]*>(.*?)<\/select>/gs)) {
     const tags = options.match(/<option [^>]+>/g)
@@ -47,11 +63,14 @@ function element(html = '') {
   const root = {
     html, kinds, children: [], dataset: {}, innerHTML: '', listeners: {},
     classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) },
-    append(item) { this.children.push(item) },
+    append(...items) { this.children.push(...items) },
     remove() { if (this === dialog) dialog = null },
     addEventListener(type, listener) { this.listeners[type] = listener },
     querySelector(selector) {
       if (selector === 'form') return this
+      if (/^#(?:saved-search|smart-collection)-/.test(selector)) {
+        return controls.get(selector) ?? this.children.map(child => child.querySelector(selector)).find(Boolean) ?? null
+      }
       if (selector.startsWith('#preset-') || selector === '[data-a="delete"]' && !html.includes('data-a="delete"')) {
         return controls.get(selector) ?? null
       }
@@ -74,8 +93,15 @@ function element(html = '') {
 }
 globalThis.document = {
   body: { classList: { add() {} }, append(modal) { dialog = modal } },
-  documentElement: {}, getElementById: () => null, querySelector: () => null,
-  createElement: () => ({ set innerHTML(html) { this.content = { firstElementChild: element(html) } } }),
+  documentElement: {}, getElementById: () => null,
+  querySelector: selector => selector === '.saved-searches' ? savedPanel : null,
+  createElement: tag => tag === 'a' ? {
+    click() {
+      if (failDownload) throw new Error('simulated download failure')
+      downloads.push([this.download, resolveObjectURL(this.href)])
+    },
+    remove() { dialog = null },
+  } : { set innerHTML(html) { this.content = { firstElementChild: firstElement(html) } } },
 }
 const entry = new URL('../app/ui/app.js', import.meta.url)
 const hooks = registerHooks({
@@ -110,6 +136,7 @@ const transferLoad = ui.viewCollections(transferView)
 const transferHead = transferView.children[0]
 assert.match(transferHead.html, /id="smart-collection-export"[^>]* disabled/)
 assert.match(transferHead.html, /id="smart-collection-import"/)
+assert.equal(transferView.querySelector('#smart-collection-transfer-hint').textContent, T.collection_transfer_hint)
 await transferLoad
 const transferPicker = transferView.querySelector('#smart-collection-import-file')
 const transferPayload = () => JSON.stringify({
@@ -128,6 +155,195 @@ const field = key => dialog.querySelector('#preset-' + key)
 const save = () => dialog.onsubmit({ preventDefault() {} })
 const click = button => button.onclick({ stopPropagation() {} })
 const reopen = async id => (await import('../app/ui/bridge.js?reload-' + id)).api
+// These selectors can only find controls within h()'s first element or in
+// explicitly appended siblings. A missing hint must fail even in the mock DOM.
+const hintId = '#saved-search-transfer-hint'
+assert.equal(firstElement('<section></section><span id="saved-search-transfer-hint">lost</span>').querySelector(hintId), null)
+for (const locale of ['zh', 'zh-TW', 'en']) {
+  setLanguage(locale)
+  savedPanel = ui.savedSearchesView()
+  const hint = savedPanel.querySelector(hintId)
+  const status = savedPanel.querySelector('#saved-search-transfer-status')
+  assert.ok(hint && status, 'the transfer hint and live status must be rendered inside the saved searches section')
+  assert.equal(hint.textContent, T.saved_search_transfer_hint)
+  assert.ok(savedPanel.querySelector('.saved-search-list').innerHTML.includes(T.saved_searches_empty))
+  assert.match(T.saved_searches_empty, /JSON/)
+  assert.match(status.attrs, /role="status" aria-live="polite"/)
+  for (const action of ['export', 'import']) {
+    const button = savedPanel.querySelector('#saved-search-' + action)
+    assert.equal(button.textContent, T['saved_search_' + action])
+    assert.match(button.attrs, /aria-describedby="saved-search-transfer-hint saved-search-transfer-status"/)
+    assert.equal(button.disabled, action === 'export')
+  }
+}
+const exportButton = savedPanel.querySelector('#saved-search-export')
+const importButton = savedPanel.querySelector('#saved-search-import')
+const picker = savedPanel.querySelector('#saved-search-import-file')
+const status = savedPanel.querySelector('#saved-search-transfer-status')
+const selectFile = payload => {
+  picker.value = 'virtual.json'
+  picker.files = [{ arrayBuffer: async () => typeof payload === 'string' ? new TextEncoder().encode(payload).buffer : payload }]
+  return picker.onchange()
+}
+let opened = 0
+picker.click = () => { opened++ }
+await click(exportButton)
+assert.equal(downloads.length, 0)
+await click(importButton)
+assert.equal(opened, 1)
+for (const [payload, expected] of [
+  ['{', T.saved_search_import_invalid_json], [transferPayload(), T.saved_search_import_invalid_format],
+  [Uint8Array.of(0xff).buffer, T.saved_search_import_read_failed],
+]) {
+  await selectFile(payload)
+  assert.equal(picker.value, '')
+  assert.equal(status.textContent, expected)
+  assert.equal(importButton.disabled, false)
+  assert.equal(exportButton.disabled, true)
+  assert.deepEqual(await api.savedSearches(), [])
+}
+const searchBackup = searches => JSON.stringify({ format: 'lumen-finder.saved-searches', version: 1, searches })
+const phrase = { name: 'Café', query: 'coffee <&>', kinds: [], sort: 'relevance', semantic: true }
+const photos = { name: 'Photos', query: '', kinds: ['image'], sort: 'recent', semantic: false }
+failWrite = true
+await selectFile(searchBackup([phrase]))
+failWrite = false
+assert.equal(status.textContent, T.saved_search_import_result(0, 0, 0, 1))
+assert.deepEqual(state.savedSearches, [])
+const importing = selectFile(searchBackup([
+  { ...phrase, id: 'foreign' }, { ...phrase, name: 'Cafe\u0301', query: 'ignored' }, { ...phrase, query: '' }, photos,
+]))
+assert.equal(importButton.disabled, true)
+assert.equal(exportButton.disabled, true)
+assert.equal(status.textContent, T.saved_search_importing)
+await click(importButton)
+assert.equal(opened, 1)
+await importing
+assert.equal(status.textContent, T.saved_search_import_result(2, 1, 1, 0))
+assert.match(status.textContent, /2 added.*1 duplicate name skipped.*1 invalid entry skipped/)
+assert.equal(exportButton.disabled, false)
+assert.equal(importButton.disabled, false)
+const imported = await (await reopen('import')).savedSearches()
+assert.deepEqual(imported, state.savedSearches)
+assert.ok(imported.every(search => search.id.startsWith('search-')))
+assert.deepEqual(imported.map(({ id, ...fields }) => fields), [phrase, photos])
+assert.match(savedPanel.querySelector('.saved-search-list').innerHTML, /coffee &lt;&amp;&gt;/)
+await selectFile(searchBackup([{ ...phrase, id: imported[1].id, query: 'changed' }]))
+assert.equal(status.textContent, T.saved_search_import_result(0, 1, 0, 0))
+assert.deepEqual(await api.savedSearches(), imported)
+failDownload = true
+await click(exportButton)
+failDownload = false
+assert.equal(status.textContent, T.saved_search_export_failed)
+assert.equal(dialog, null, 'the temporary download link was removed')
+await click(exportButton)
+assert.equal(status.textContent, T.saved_search_exported(2))
+assert.equal(downloads.length, 1)
+const [[filename, blob]] = downloads
+assert.equal(filename, 'lumen-saved-searches.json')
+assert.equal(blob.type, 'application/json;charset=utf-8')
+assert.deepEqual(JSON.parse(await blob.text()), JSON.parse(searchBackup([phrase, photos])))
+for (const { id } of imported) await ui.presets.saved(api.deleteSavedSearch(id))
+assert.equal(exportButton.disabled, true, 'deleting the last search disables export without rebuilding the view')
+assert.equal(status.textContent, '')
+
+// Interleave on the *current* row, after the UI check, before the store
+// accepts it. The second bridge has independent state and no storage events.
+const saveSearch = api.saveSavedSearch
+const peer = await reopen('concurrent-writer')
+for (const [write, name] of [[saveSearch, 'Café'], [peer.saveSavedSearch, 'Cafe\u0301']]) {
+  const winner = { ...phrase, id: 'original', name, query: 'from the other window' }
+  const attempts = []
+  api.saveSavedSearch = async search => {
+    attempts.push(search.name)
+    if (attempts.length === 1) {
+      assert.deepEqual(state.savedSearches, [])
+      await write(winner)
+    }
+    return saveSearch(search)
+  }
+  try {
+    await selectFile(searchBackup([phrase, photos]))
+  } finally {
+    api.saveSavedSearch = saveSearch
+  }
+  assert.deepEqual(attempts, [phrase.name, photos.name])
+  assert.equal(status.textContent, T.saved_search_import_result(1, 1, 0, 0))
+  const persisted = await (await reopen('same-row-' + name)).savedSearches()
+  assert.equal(persisted.length, 2)
+  assert.deepEqual(persisted, [winner, { ...photos, id: persisted[1].id }])
+  assert.deepEqual(state.savedSearches, persisted)
+  for (const { id } of persisted) await ui.presets.saved(api.deleteSavedSearch(id))
+}
+
+// The current list must be read *after* acquiring the lock. No later row
+// or storage notification can refresh the UI for this duplicate-only import.
+const storeKey = 'lumen.preview.saved_searches'
+const held = { ...phrase, name: ' Cafe\u0301 ', id: 'lock-holder', query: 'winner' }
+const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+const originalSetItem = localStorage.setItem
+try {
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    async request(key, run) {
+      assert.equal(key, storeKey)
+      storage.set(key, JSON.stringify([held]))
+      return run()
+    },
+  } })
+  failWrite = true
+  await selectFile(searchBackup([phrase]))
+  assert.equal(status.textContent, T.saved_search_import_result(0, 1, 0, 0))
+  assert.deepEqual(state.savedSearches, [held])
+  assert.equal(exportButton.disabled, false)
+
+  // Without Web Locks, recheck the live list and report a lost write.
+  Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true })
+  const conflict = await saveSearch(phrase)
+  assert.deepEqual(conflict, { status: 'duplicate', searches: [held] })
+  failWrite = false
+  localStorage.setItem = (key, value) => {
+    originalSetItem(key, value)
+    storage.set(key, JSON.stringify([held]))
+  }
+  await selectFile(searchBackup([photos]))
+  assert.equal(status.textContent, T.saved_search_import_result(0, 0, 0, 1))
+  assert.deepEqual(await api.savedSearches(), [held])
+} finally {
+  if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks)
+  else delete navigator.locks
+  localStorage.setItem = originalSetItem
+  failWrite = false
+}
+await ui.presets.saved(api.deleteSavedSearch(held.id))
+
+// Restore the actual download while the UI is rebuilt in another language.
+// The first write returns the latest list, including a concurrent addition.
+const concurrent = { ...photos, id: 'other-window', sort: 'largest' }
+const attempted = []
+api.saveSavedSearch = async search => {
+  attempted.push(search.name)
+  if (attempted.length === 1) await saveSearch(concurrent)
+  return saveSearch(search)
+}
+const restoring = selectFile(await blob.text())
+setLanguage('zh-TW')
+savedPanel = ui.savedSearchesView()
+const newStatus = savedPanel.querySelector('#saved-search-transfer-status')
+assert.equal(newStatus.textContent, T.saved_search_importing)
+assert.equal(savedPanel.querySelector('#saved-search-import').disabled, true)
+assert.equal(savedPanel.querySelector('#saved-search-export').disabled, true)
+await restoring
+api.saveSavedSearch = saveSearch
+assert.deepEqual(attempted, [phrase.name])
+assert.equal(newStatus.textContent, T.saved_search_import_result(1, 1, 0, 0))
+assert.equal(savedPanel.querySelector('#saved-search-import').disabled, false)
+assert.equal(savedPanel.querySelector('#saved-search-export').disabled, false)
+assert.deepEqual(state.savedSearches[0], concurrent)
+assert.notEqual(state.savedSearches[1].id, imported[0].id)
+for (const { id } of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(id))
+setLanguage('en')
+savedPanel = null
+
 assert.equal(ui.canSaveSearch(), false)
 state.query = '  "sample" after:2025 <tag>  '
 state.kinds = new Set(['pdf', 'image'])
@@ -149,6 +365,20 @@ const first = state.savedSearches[0]
 assert.deepEqual(first, { id: first.id, name: 'Test <&>', query: state.query.trim(), kinds: ['pdf', 'image'], sort: 'recent', semantic: false })
 assert.deepEqual(await (await reopen(1)).savedSearches(), [first])
 assert.equal(dialog, null)
+
+// A manual conflict must leave the form editable, with no success message.
+for (const locale of ['zh', 'zh-TW', 'en']) {
+  setLanguage(locale)
+  ui.presetDialog('search')
+  field('name').value = ' ' + first.name
+  const count = messages.length
+  await save()
+  assert.equal(messages.length, count)
+  assert.equal(dialog.querySelector('.preset-error').textContent, T.saved_search_duplicate)
+  assert.equal(dialog.querySelector('[type="submit"]').disabled, false)
+  assert.deepEqual(await api.savedSearches(), [first])
+  await click(dialog.querySelector('[data-a="cancel"]'))
+}
 
 // Click through the saved row, then rename without reading the active search.
 state.query = 'unrelated'
@@ -527,4 +757,4 @@ for (const leave of [false, true]) {
   await slow
   assert.equal(ui.messages.length, count)
 }
-console.log('Saved search UI OK — presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
+console.log('Saved search UI OK — JSON backup, restore, conflict counts, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')

@@ -634,7 +634,7 @@ fn normalize_preset(
     if id.len() > 160 || (!id.is_empty() && !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
         return Err("invalid_preset_id".into());
     }
-    let name = name.trim().to_string();
+    let name = settings::trim_preset_name(&name).to_string();
     let query = query.trim().to_string();
     if name.is_empty() || name.chars().count() > 120 || query.chars().count() > 2000 {
         return Err("invalid_preset".into());
@@ -779,16 +779,18 @@ fn save_saved_search(
     window: tauri::Window,
     state: State<AppState>,
     mut search: SavedSearch,
-) -> Res<PresetList<SavedSearch>> {
+) -> Res<settings::SavedSearchWrite> {
     let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort, search.semantic)?;
     search.id = if id.is_empty() { next_preset_id("search") } else { id };
     search.name = name;
     search.query = query;
     search.kinds = kinds;
     search.sort = sort;
-    let searches = state.config.lock().unwrap().save_preset(&state.config_path, search)?;
-    changed_presets(&app, &window, "saved_searches");
-    Ok(searches)
+    let result = state.config.lock().unwrap().save_saved_search(&state.config_path, search)?;
+    if matches!(result, settings::SavedSearchWrite::Saved(_)) {
+        changed_presets(&app, &window, "saved_searches");
+    }
+    Ok(result)
 }
 
 #[tauri::command(async)]
@@ -825,7 +827,7 @@ fn save_user_collection(
     // presets remain supported as saved searches, while a collection must
     // stay countable and browsable across every index refresh.
     collection.semantic = false;
-    let collections = state.config.lock().unwrap().save_preset(&state.config_path, collection)?;
+    let collections = state.config.lock().unwrap().save_user_collection(&state.config_path, collection)?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }

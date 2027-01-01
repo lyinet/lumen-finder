@@ -167,6 +167,22 @@ impl Preset for UserCollection {
 /// Keep the source alive, but send only the requested array to the window.
 pub(crate) struct PresetList<T>(Option<Arc<Config>>, PhantomData<T>);
 
+#[derive(Serialize)]
+#[serde(tag = "status", content = "searches", rename_all = "lowercase")]
+pub(crate) enum SavedSearchWrite {
+    Saved(PresetList<SavedSearch>),
+    Duplicate(PresetList<SavedSearch>),
+}
+
+// Match String.trim() in presetNameKey, including BOM but excluding NEXT LINE.
+pub(crate) fn trim_preset_name(name: &str) -> &str {
+    name.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+}
+
+fn saved_search_name_key(name: &str) -> Cow<'_, str> {
+    lumen_core::nfc(trim_preset_name(name))
+}
+
 impl<T: Preset + Serialize> Serialize for PresetList<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0
@@ -211,13 +227,35 @@ impl RunningConfig {
         PresetList(source, PhantomData)
     }
 
-    // Presets use their own change events. Leave the settings projection
-    // and revision intact, even when the saved JSON changes.
-    pub(crate) fn save_preset<T: Preset>(
+    pub(crate) fn save_saved_search(
         &mut self,
         path: &Path,
-        preset: T,
-    ) -> Result<PresetList<T>, String> {
+        search: SavedSearch,
+    ) -> Result<SavedSearchWrite, String> {
+        // The config lock covers both the latest name check and persistence.
+        // A conflict returns that same snapshot without writing or notifying.
+        let key = saved_search_name_key(&search.name);
+        if self
+            .saved_searches
+            .iter()
+            .any(|old| old.id != search.id && saved_search_name_key(&old.name) == key)
+        {
+            return Ok(SavedSearchWrite::Duplicate(self.presets()));
+        }
+        self.save_preset(path, search).map(SavedSearchWrite::Saved)
+    }
+
+    pub(crate) fn save_user_collection(
+        &mut self,
+        path: &Path,
+        collection: UserCollection,
+    ) -> Result<PresetList<UserCollection>, String> {
+        self.save_preset(path, collection)
+    }
+
+    // Keep the raw upsert private so callers cannot bypass saved-search
+    // uniqueness. Presets have their own events and leave settings intact.
+    fn save_preset<T: Preset>(&mut self, path: &Path, preset: T) -> Result<PresetList<T>, String> {
         let items = T::list(&self.config);
         let index = items
             .iter()

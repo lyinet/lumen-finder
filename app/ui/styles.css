@@ -160,7 +160,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .searchbar .save-search svg { width: 13px; height: 13px; }
 .searchbar .save-search:disabled { opacity: .35; cursor: default; }
 .saved-searches { flex: none; margin: 12px 0 2px; }
-.saved-searches .section-title { margin: 0 0 6px; }
+.saved-searches .section-title { margin: 0; }
+.saved-search-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 6px; }
+#saved-search-transfer-hint, #saved-search-transfer-status { color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
+#saved-search-transfer-status:not(:empty) { margin-bottom: 6px; }
 .saved-search-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 112px; overflow-y: auto; }
 .saved-item { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; overflow: hidden; }
 .saved-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 10px; text-align: left; }
@@ -174,8 +177,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .section-title.history-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
 .recent-files-trigger { margin-left: auto; }
 .favorites-trigger::before { content: "★"; color: var(--accent); }
-.history-title .btn { height: 25px; padding: 0 9px; font-size: 11px; }
-.history-title .btn:disabled { opacity: .45; cursor: default; transform: none; }
+.history-title .btn, .saved-search-header .btn { height: 25px; padding: 0 9px; font-size: 11px; }
+.history-title .btn:disabled, .saved-search-header .btn:disabled { opacity: .45; cursor: default; transform: none; }
 .search-history-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 144px; overflow-y: auto; }
 .search-history-item { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; overflow: hidden; }
 .history-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: min(390px, 70vw); padding: 7px 10px; text-align: left; }

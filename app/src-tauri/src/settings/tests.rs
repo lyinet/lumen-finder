@@ -1014,6 +1014,68 @@ fn repeated_saves_recheck_disk_and_only_reuse_successful_edits() {
 }
 
 #[test]
+fn saved_search_write_rechecks_the_current_row_and_preserves_the_winner() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(0));
+    let winner = SavedSearch {
+        id: "other-window".into(),
+        name: "Cafe\u{301}".into(),
+        query: "original".into(),
+        sort: "recent".into(),
+        ..Default::default()
+    };
+    let imported = SavedSearch {
+        id: "import".into(),
+        name: "\u{feff} Café\u{a0}".into(),
+        query: "must not replace original".into(),
+        ..winner.clone()
+    };
+    let photos = SavedSearch {
+        id: "photos".into(),
+        name: "Photos".into(),
+        query: "pictures".into(),
+        ..winner.clone()
+    };
+
+    // The importer has already checked its empty snapshot. Another window
+    // commits this very name before the importer enters the config lock.
+    let stale = running.presets::<SavedSearch>();
+    running.save_saved_search(&path, winner.clone()).unwrap();
+    assert_eq!(to_value(stale).unwrap(), json!([]));
+    let before = std::fs::read(&path).unwrap();
+    let conflict = running.save_saved_search(&path, imported).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let saved = running.save_saved_search(&path, photos.clone()).unwrap();
+    assert_eq!(
+        to_value(conflict).unwrap(),
+        json!({"status": "duplicate", "searches": [winner]})
+    );
+    assert_eq!(
+        to_value(saved).unwrap(),
+        json!({"status": "saved", "searches": [winner, photos]})
+    );
+    let mut edit = photos.clone();
+    edit.name = "Café".into();
+    // A name conflict never reaches the filesystem, even on a rename.
+    assert!(matches!(
+        running.save_saved_search(&path.join("bad"), edit).unwrap(),
+        SavedSearchWrite::Duplicate(_)
+    ));
+    assert_eq!(running.saved_searches, [winner.clone(), photos.clone()]);
+    assert_eq!(std::fs::read(&path).unwrap(), to_vec(&*running).unwrap());
+
+    let mut edit = winner;
+    edit.query = "same id".into();
+    running.save_saved_search(&path, edit.clone()).unwrap();
+    let mut distinct = photos;
+    distinct.name = "café".into();
+    running.save_saved_search(&path, distinct.clone()).unwrap();
+    assert_eq!(running.saved_searches, [edit, distinct]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn empty_preset_replies_do_not_retain_the_config() {
     let dir = test_dir();
     let path = dir.join("config.json");
