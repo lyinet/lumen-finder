@@ -39,7 +39,7 @@ const { ui } = fixture
 let history
 api.recentFiles = async () => history
 api.fileListMetadata = async () => metadata
-api.missingRecentPaths = async () => []
+api.checkRecentPaths = async files => files.map(() => 'present')
 
 const click = button => button.onclick({ stopPropagation() {} })
 const choose = (field, value) => { field.value = value; field.onchange() }

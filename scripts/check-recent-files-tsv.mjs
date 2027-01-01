@@ -94,7 +94,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   const initial = Promise.withResolvers()
   api.recentFiles = () => initial.promise
   api.fileListMetadata = async () => metadata
-  api.missingRecentPaths = async () => []
+  api.checkRecentPaths = async files => files.map(() => 'present')
   const trigger = ui.searchHistoryView().querySelector('.recent-files-trigger')
   click(trigger)
   const { modal } = fixture

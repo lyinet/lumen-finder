@@ -5,6 +5,7 @@ import {
 } from './recent-files.js'
 
 export { fileTypes }
+export const availabilityStates = ['present', 'missing', 'offline', 'unknown']
 export const modifiedPeriods = ['today', 'week', 'month', 'earlier']
 export const megabyte = 1024 ** 2
 export const largeBytes = 100 * megabyte
@@ -85,10 +86,12 @@ export function filterFileList(files, rule, groups, scope = 'all') {
 // belong to the open recent-files dialog, never to a saved collection rule.
 export function collectFiles(
   files, metadata, rule, now = new Date(), extension, recentPeriod = 'all', openCountPeriod = 'all', folder,
+  availability = 'all', pathStates,
 ) {
   const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, ...sizeFacets, 'large'].map(key => [key, 0]))
   const recentCounts = Object.fromEntries(['all', ...recentOpenedPeriods].map(key => [key, 0]))
   const openCounts = Object.fromEntries(['all', ...recentOpenCountPeriods].map(key => [key, 0]))
+  const availabilityCounts = Object.fromEntries(['all', ...availabilityStates].map(key => [key, 0]))
   const extensions = new Map(), folderCounts = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -117,8 +120,17 @@ export function collectFiles(
     const dateMatch = rule.modified === 'all' || periods.includes(rule.modified)
     const sizeMatch = rule.size === 'all' || sizeMatchesForFile[rule.size] === true
     const matchesRule = typeMatch && dateMatch && sizeMatch && recentMatch && openCountMatch && extensionMatch
+    const parent = folder === undefined ? null : recentFileFolder(path)
+    const folderMatch = folder === undefined || folder === 'all' || folder === parent
+    const state = pathStates?.get(path)
+    // Count each state across the selected folder, then constrain every other
+    // facet (including folder counts) to the selected state.
+    if (matchesRule && folderMatch) {
+      availabilityCounts.all++
+      if (state) availabilityCounts[state]++
+    }
+    if (availability !== 'all' && availability !== state) return false
     if (folder !== undefined) {
-      const parent = recentFileFolder(path)
       // Count before restricting the other facets to the selected folder.
       // A key with zero matches can still be waiting for size or date metadata.
       if (typeMatch && extensionMatch && recentMatch && openCountMatch) {
@@ -126,7 +138,7 @@ export function collectFiles(
         folderCounts.set('all', (folderCounts.get('all') ?? 0) + n)
         folderCounts.set(parent, (folderCounts.get(parent) ?? 0) + n)
       }
-      if (folder !== 'all' && folder !== parent) return false
+      if (!folderMatch) return false
     }
     if (extension !== undefined) {
       const ext = fileExtension(path)
@@ -169,5 +181,5 @@ export function collectFiles(
     }
     return matchesRule
   })
-  return { counts, extensions, recentCounts, openCounts, folderCounts, matches, unavailable }
+  return { counts, extensions, recentCounts, openCounts, folderCounts, availabilityCounts, matches, unavailable }
 }

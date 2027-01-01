@@ -48,7 +48,7 @@ async function exercise(locale, labels) {
   let history = rows, reads = 0, batches = 0
   api.recentFiles = async () => { reads++; return history }
   api.fileListMetadata = async () => { batches++; return metadata }
-  api.missingRecentPaths = async () => []
+  api.checkRecentPaths = async files => files.map(() => 'present')
   const modal = await open()
   const get = id => modal.querySelector('#' + id)
   const list = modal.querySelector('.recent-files-list'), input = get('file-list-filter')

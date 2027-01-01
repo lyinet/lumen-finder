@@ -85,7 +85,7 @@ const indexPaths = list => visiblePaths(list).map(path => paths.indexOf(path))
 let history = rows
 api.recentFiles = async () => history
 api.fileListMetadata = async () => metadata
-api.missingRecentPaths = async () => []
+api.checkRecentPaths = async files => files.map(() => 'present')
 
 async function exercise(locale) {
   setLanguage(locale)

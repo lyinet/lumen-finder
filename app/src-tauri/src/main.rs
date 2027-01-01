@@ -1719,7 +1719,7 @@ fn file_list_metadata(
 fn check_favorite_paths(
     state: State<AppState>,
     paths: Vec<String>,
-) -> Res<Vec<settings::FavoritePathState>> {
+) -> Res<Vec<settings::PathState>> {
     // Only probe saved pins. Release the lock before touching any volume.
     if state.config.lock().unwrap().favorites != paths {
         return Err("favorites_changed".into());
@@ -1889,8 +1889,11 @@ fn delete_recent_file(app: AppHandle, state: State<AppState>, path: String) -> R
 }
 
 #[tauri::command(async)]
-fn missing_recent_paths(state: State<AppState>, expected: Vec<RecentFile>) -> Res<Vec<String>> {
-    settings::missing_recent_paths(&state.config, &expected)
+fn check_recent_paths(
+    state: State<AppState>,
+    expected: Vec<RecentFile>,
+) -> Res<Vec<settings::PathState>> {
+    settings::check_recent_paths(&state.config, &expected)
 }
 
 #[tauri::command(async)]
@@ -2305,7 +2308,7 @@ fn main() {
             set_recent_file_pinned,
             move_recent_file_pin,
             delete_recent_file,
-            missing_recent_paths,
+            check_recent_paths,
             remove_missing_recent_files,
             clear_recent_files,
             open_path,

@@ -42,7 +42,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard } })
 const { api } = await import('../app/ui/bridge.js')
 const fixture = await import('./file-list-fixture.mjs')
 const { ui } = fixture
-api.missingRecentPaths = async () => []
+api.checkRecentPaths = async files => files.map(() => 'present')
 const labels = {
   en: ['Recently used', 'Most opened', 'Name A–Z', 'Size (largest first)', 'Group by date', 'Size unknown'],
   zh: ['最近使用', '常用文件', '名称 A–Z', '大小从大到小', '按日期分组', '大小未知'],

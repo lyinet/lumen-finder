@@ -66,7 +66,7 @@ const visiblePaths = list => [...list.innerHTML.matchAll(/<code>([^<]+)<\/code>/
 let history = rows
 api.recentFiles = async () => history
 api.fileListMetadata = async () => metadata
-api.missingRecentPaths = async () => []
+api.checkRecentPaths = async files => files.map(() => 'present')
 
 async function openList() {
   click(ui.searchHistoryView().querySelector('.recent-files-trigger'))

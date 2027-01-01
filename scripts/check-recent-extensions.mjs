@@ -57,7 +57,7 @@ async function exercise(locale, [label, any, none, clear]) {
   storage.set(key, JSON.stringify(rows))
   const before = new Map(storage)
   api.fileListMetadata = async () => metadata
-  api.missingRecentPaths = async files => files.filter(row => row.path === paths[0]).map(row => row.path)
+  api.checkRecentPaths = async files => files.map(row => row.path === paths[0] ? 'missing' : 'present')
   const trigger = ui.searchHistoryView().querySelector('.recent-files-trigger')
   click(trigger)
   await wait(0)
@@ -244,7 +244,7 @@ async function checkRefresh(locale) {
     if (failRead) throw new Error('synthetic reread failure')
     return history.slice()
   }
-  api.missingRecentPaths = async () => []
+  api.checkRecentPaths = async files => files.map(() => 'present')
   api.fileListMetadata = async () => [metadata[0]]
   const trigger = ui.searchHistoryView().querySelector('.recent-files-trigger')
   click(trigger)

@@ -83,50 +83,62 @@ pub(crate) struct FavoritesImport {
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum FavoritePathState {
+pub(crate) enum PathState {
     Present,
     Missing,
     Offline,
+    Unknown,
 }
 
-// One result per pin, in request order. Never open files or prune the index.
-// An I/O error must not turn into a negative existence answer.
-pub(crate) fn check_favorite_paths(paths: &[String]) -> Result<Vec<FavoritePathState>, String> {
+// Never treat an I/O error or an unmounted drive as evidence of removal.
+fn path_state(path: &str) -> PathState {
+    let path = Path::new(path);
+    if volume_offline(path) {
+        return PathState::Offline;
+    }
+    match path.try_exists() {
+        Ok(true) => PathState::Present,
+        Ok(false) => PathState::Missing,
+        Err(_) => PathState::Unknown,
+    }
+}
+
+// Favorites still require a successful check for every pin.
+pub(crate) fn check_favorite_paths(paths: &[String]) -> Result<Vec<PathState>, String> {
     paths
         .iter()
-        .map(|file| {
-            let path = Path::new(file);
-            if volume_offline(path) {
-                return Ok(FavoritePathState::Offline);
-            }
-            match path.try_exists() {
-                Ok(true) => Ok(FavoritePathState::Present),
-                Ok(false) => Ok(FavoritePathState::Missing),
-                Err(_) => Err("favorites_check_failed".into()),
-            }
+        .map(|file| match path_state(file) {
+            PathState::Unknown => Err("favorites_check_failed".into()),
+            state => Ok(state),
         })
         .collect()
 }
 
-// An unreadable path or an unmounted volume is not evidence that the file
-// has disappeared.
 pub(crate) fn recent_path_missing(path: &str) -> bool {
-    let path = Path::new(path);
-    !volume_offline(path) && matches!(path.try_exists(), Ok(false))
+    path_state(path) == PathState::Missing
 }
 
 // Only probe the stored history. Drop the lock before touching any volume.
-pub(crate) fn missing_recent_paths(
+// Keep one result per entry in snapshot order, including unreadable paths.
+pub(crate) fn check_recent_paths(
     config: &Mutex<RunningConfig>,
     expected: &[RecentFile],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<PathState>, String> {
     if config.lock().unwrap().recent_files != expected {
         return Err("recent_files_changed".into());
     }
+    Ok(expected.iter().map(|file| path_state(&file.path)).collect())
+}
+
+fn missing_recent_paths(
+    config: &Mutex<RunningConfig>,
+    expected: &[RecentFile],
+) -> Result<Vec<String>, String> {
     Ok(expected
         .iter()
-        .filter(|file| recent_path_missing(&file.path))
-        .map(|file| file.path.clone())
+        .zip(check_recent_paths(config, expected)?)
+        .filter(|(_, state)| *state == PathState::Missing)
+        .map(|(file, _)| file.path.clone())
         .collect())
 }
 

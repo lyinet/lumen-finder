@@ -94,7 +94,7 @@ function realBridge() {
     moveRecentFilePin: (path, neighbor, expectedOrder, expectedNeighborOrder) =>
       invoke('move_recent_file_pin', { path, neighbor, expectedOrder, expectedNeighborOrder }),
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
-    missingRecentPaths: expected => invoke('missing_recent_paths', { expected }),
+    checkRecentPaths: expected => invoke('check_recent_paths', { expected }),
     removeMissingRecentFiles: (expected, missing) => invoke('remove_missing_recent_files', { expected, missing }),
     clearRecentFiles: () => invoke('clear_recent_files'),
     searchHistory: () => invoke('search_history'),
@@ -352,15 +352,16 @@ function mockBridge() {
   }
   // The preview simulates disconnected external drives. Even an unlisted
   // path on one of them might return when the drive is reconnected.
-  const recentPathMissing = path => !path.startsWith('/Volumes/') && !files.some(file => file.path === path)
-  function missingRecentPaths(expected) {
+  const recentPathState = path => path.startsWith('/Volumes/') ? 'offline'
+    : files.some(file => file.path === path) ? 'present' : 'missing'
+  function checkRecentPaths(expected) {
     const saved = readRecentFiles()
     if (saved.length !== expected.length || saved.some(({ path, openCount, lastOpened, pinned, pinOrder }, i) => {
       const row = expected[i]
       return path !== row.path || openCount !== row.openCount || lastOpened !== row.lastOpened ||
         pinned !== row.pinned || pinOrder !== row.pinOrder
     })) throw new Error('recent_files_changed')
-    return saved.map(file => file.path).filter(recentPathMissing)
+    return saved.map(file => recentPathState(file.path))
   }
   const activityKey = storageKey('activity')
   function readActivity() {
@@ -949,7 +950,7 @@ function mockBridge() {
     recentFiles: async () => {
       const saved = readRecentFiles()
       // In the preview only the synthetic catalog can confirm a moved file.
-      const missing = saved.filter(f => f.pinned && recentPathMissing(f.path))
+      const missing = saved.filter(f => f.pinned && recentPathState(f.path) === 'missing')
       if (missing.length) {
         for (const file of missing) delete file.pinned
         const cleaned = normalizeRecentFiles(saved)
@@ -981,9 +982,11 @@ function mockBridge() {
       return saved
     },
     deleteRecentFile: async path => writeRecentFiles(removeRecentFile(readRecentFiles(), path)),
-    missingRecentPaths: async expected => missingRecentPaths(expected),
+    checkRecentPaths: async expected => checkRecentPaths(expected),
     removeMissingRecentFiles: async (expected, missing) => {
-      if (!missing.length || !sameFavorites(missingRecentPaths(expected), missing)) {
+      const states = checkRecentPaths(expected)
+      const confirmed = expected.filter((_, i) => states[i] === 'missing').map(file => file.path)
+      if (!missing.length || !sameFavorites(confirmed, missing)) {
         throw new Error('recent_files_changed')
       }
       const kept = normalizeRecentFiles(expected.filter(file => !missing.includes(file.path)))

@@ -503,6 +503,22 @@ fn recent_files_survive_restart_and_failed_edits_without_changing_settings() {
 }
 
 #[test]
+fn recent_check_keeps_offline_entries_out_of_cleanup() {
+    let mut config = sample(0);
+    // An impossible mount name cannot overlap a real drive.
+    let offline = format!("/Volumes/{}/report.pdf", "v".repeat(5000));
+    RecentFile::record(&mut config.recent_files, offline, 1);
+    let snapshot = config.recent_files.clone();
+    let state = Mutex::new(RunningConfig::new(config));
+    assert_eq!(
+        to_value(check_recent_paths(&state, &snapshot).unwrap()).unwrap(),
+        json!(["offline"])
+    );
+    assert!(missing_recent_paths(&state, &snapshot).unwrap().is_empty());
+    assert_eq!(state.lock().unwrap().recent_files, snapshot);
+}
+
+#[test]
 fn recent_cleanup_rechecks_paths_and_commits_only_the_confirmed_history() {
     let dir = test_dir();
     let path = dir.join("config.json");
@@ -522,6 +538,16 @@ fn recent_cleanup_rechecks_paths_and_commits_only_the_confirmed_history() {
         .set_recent_file_pinned(&path, &present, true)
         .unwrap();
     let state = Mutex::new(running);
+    let states = check_recent_paths(&state, &snapshot).unwrap();
+    assert_eq!(
+        to_value(&states).unwrap(),
+        json!(["missing", "missing", "present", "unknown"])
+    );
+    assert_eq!(state.lock().unwrap().recent_files, snapshot);
+    assert_eq!(
+        check_recent_paths(&state, &snapshot[1..]).unwrap_err(),
+        "recent_files_changed"
+    );
     let missing = missing_recent_paths(&state, &snapshot).unwrap();
     assert_eq!(missing, [gone.clone(), other.clone()]);
     let cleanup = |path: &std::path::Path, targets: &[String]| {

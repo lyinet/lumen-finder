@@ -245,9 +245,10 @@ api.fileListMetadata = async () => []
 const unlistedDrive = { ...entry('/Volumes/OfflineFixture/unlisted.pdf', 1, 1), pinned: true, pinOrder: 0 }
 storage.set(key, JSON.stringify([unlistedDrive]))
 assert.deepEqual(await api.recentFiles(), [unlistedDrive])
-assert.deepEqual(await api.missingRecentPaths([unlistedDrive]), [])
+assert.deepEqual(await api.checkRecentPaths([unlistedDrive]), ['offline'])
 storage.set(key, JSON.stringify(expected))
-assert.deepEqual(await api.missingRecentPaths(expected), targets)
+assert.deepEqual(await api.checkRecentPaths(expected), expected.map(({ path }) =>
+  targets.includes(path) ? 'missing' : path === offline.path ? 'offline' : 'present'))
 for (const wrong of [[], [missing], [first, b], [missing, missing], [offline.path, b]]) {
   await assert.rejects(api.removeMissingRecentFiles(expected, wrong), /recent_files_changed/)
 }
@@ -344,7 +345,7 @@ storage.set(key, JSON.stringify([entry(missing, 1, 1)]))
 click(ui.searchHistoryView().querySelector('.recent-files-trigger'))
 await wait(0)
 const cleanup = fixture.modal.querySelector('#recent-files-cleanup')
-const probe = api.missingRecentPaths
+const probe = api.checkRecentPaths
 const reload = () => ui.fileListDialog.recentChanged()
 // A read failure invalidates all badges from the previous check.
 failRead = true
@@ -357,7 +358,7 @@ assert.ok(!fixture.modal.querySelector('.recent-files-list').innerHTML.includes(
 // A missed change between reading the history and probing it needs one
 // fresh snapshot. Continuous changes must not cause a reload loop.
 let probes = 0
-api.missingRecentPaths = async snapshot => {
+api.checkRecentPaths = async snapshot => {
   if (++probes === 1) storage.set(key, JSON.stringify(kept))
   return probe(snapshot)
 }
@@ -367,7 +368,7 @@ assert.equal(fixture.modal.querySelector('[role="status"]').textContent, T.recen
 assert.equal(cleanup.textContent, T.recent_files_cleanup(0))
 assert.ok(cleanup.disabled)
 probes = 0
-api.missingRecentPaths = async () => {
+api.checkRecentPaths = async () => {
   if (++probes > 2) throw new Error('excessive retries')
   throw new Error('recent_files_changed')
 }
@@ -377,20 +378,20 @@ assert.ok(cleanup.disabled)
 assert.equal(cleanup.textContent, T.recent_files_check_failed)
 storage.set(key, JSON.stringify([entry(missing, 1, 1)]))
 let finishProbe
-api.missingRecentPaths = () => new Promise(resolve => { finishProbe = resolve })
+api.checkRecentPaths = () => new Promise(resolve => { finishProbe = resolve })
 const staleProbe = reload()
 await wait(0)
 assert.ok(cleanup.disabled)
-api.missingRecentPaths = async () => [first]
+api.checkRecentPaths = async () => [first]
 await reload()
 assert.equal(cleanup.textContent, T.recent_files_check_failed)
-api.missingRecentPaths = async () => { throw new Error('synthetic probe failure') }
+api.checkRecentPaths = async () => { throw new Error('synthetic probe failure') }
 await reload()
-finishProbe([missing])
+finishProbe(['missing'])
 await staleProbe
 assert.ok(cleanup.disabled)
 assert.equal(cleanup.textContent, T.recent_files_check_failed)
-api.missingRecentPaths = probe
+api.checkRecentPaths = probe
 await reload()
 await click(cleanup)
 await reload()
@@ -495,7 +496,7 @@ await native.setRecentFilePinned(a, true)
 await native.moveRecentFilePin(a, b, 2, 0)
 await native.setRecentFilePinned(a, false)
 await native.deleteRecentFile(a)
-await native.missingRecentPaths(expected)
+await native.checkRecentPaths(expected)
 await native.removeMissingRecentFiles(expected, targets)
 await native.clearRecentFiles()
 assert.deepEqual(calls, [
@@ -504,7 +505,7 @@ assert.deepEqual(calls, [
   ['move_recent_file_pin', { path: a, neighbor: b, expectedOrder: 2, expectedNeighborOrder: 0 }],
   ['set_recent_file_pinned', { path: a, pinned: false }],
   ['delete_recent_file', { path: a }],
-  ['missing_recent_paths', { expected }], ['remove_missing_recent_files', { expected, missing: targets }],
+  ['check_recent_paths', { expected }], ['remove_missing_recent_files', { expected, missing: targets }],
   ['clear_recent_files', undefined],
 ])
 console.log('Recent files OK — pins, opens, counts, 50-file cap, sorting, restart, rollback, 3 locales, missing cleanup, stale checks, offline files, remove, clear and IPC')
