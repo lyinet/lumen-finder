@@ -70,10 +70,10 @@ for (const locale of Object.keys(translations)) {
   assert.ok(modal.html.includes('id="favorites-copy-markdown" disabled>' + T.favorites_copy_markdown))
   assert.ok(modal.html.includes('id="favorites-export-text" disabled>' + T.favorites_export_text))
   assert.match(modal.html, /id="favorites-export-status" aria-live="polite" aria-atomic="true"/)
-  assert.deepEqual(modal.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled)').slice(1, 12),
+  assert.deepEqual(modal.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled)').slice(1, 13),
     [input, modal.querySelector('#file-rule-save'), modal.querySelector('#file-list-collection'),
       modal.querySelector('#file-list-modified'), modal.querySelector('#file-list-size'), modal.querySelector('#favorites-group'), modal.querySelector('#favorites-group-new'),
-      ...modal.querySelectorAll('[data-order]'), copy, text])
+      modal.querySelector('#favorites-group-import'), ...modal.querySelectorAll('[data-order]'), copy, text])
 
   function available() {
     assert.equal(copy.disabled, false)

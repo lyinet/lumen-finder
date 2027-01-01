@@ -1,8 +1,7 @@
 import { hasPresetConditions, KINDS, SORTS } from './presets.js'
+import { parseNamedImport } from './named-transfer.js'
 
-export function presetNameKey(name) {
-  return name.trim().normalize('NFC')
-}
+export { transferNameKey as presetNameKey } from './named-transfer.js'
 
 // Match presetInput and the native validator's character limits, including
 // supplementary characters. Unpaired surrogates cannot cross the native bridge.
@@ -23,28 +22,6 @@ function importedPreset(value, isSearch) {
   return fields
 }
 
-// Reject a foreign or unsupported file before accepting any rows. Only valid
-// entries reserve a name, so an invalid row cannot mask a later valid one.
-export function parsePresetImport(text, existing, { format, version, key }) {
-  const result = { [key]: [], invalid: 0, duplicate: 0, error: null }
-  let data
-  try {
-    data = JSON.parse(String(text).replace(/^\uFEFF/, ''))
-  } catch {
-    return { ...result, error: 'invalid_json' }
-  }
-  if (!data || typeof data !== 'object' || Array.isArray(data) ||
-      data.format !== format || data.version !== version || !Array.isArray(data[key])) {
-    return { ...result, error: 'invalid_format' }
-  }
-  const names = new Set(existing.filter(item => typeof item?.name === 'string').map(item => presetNameKey(item.name)))
-  for (const value of data[key]) {
-    const item = importedPreset(value, key === 'searches')
-    if (!item) { result.invalid++; continue }
-    const name = presetNameKey(item.name)
-    if (names.has(name)) { result.duplicate++; continue }
-    names.add(name)
-    result[key].push(item)
-  }
-  return result
+export function parsePresetImport(text, existing, schema) {
+  return parseNamedImport(text, existing, schema, value => importedPreset(value, schema.key === 'searches'))
 }

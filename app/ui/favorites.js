@@ -49,7 +49,7 @@ export function setFavorite(paths, path, pinned) {
 
 // Keep group membership separate from the ordered pins. A path can occur
 // in only one group, and a group can outlive all its members.
-function groupName(name) {
+export function favoriteGroupName(name) {
   if (typeof name !== 'string' || /[\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]/u.test(name)) return ''
   return name.trim()
 }
@@ -58,7 +58,7 @@ export function normalizeFavoriteGroups(values, paths) {
   const unassigned = new Set(paths), names = new Set(), groups = []
   if (!Array.isArray(values)) return groups
   for (const value of values) {
-    const name = groupName(value?.name)
+    const name = favoriteGroupName(value?.name)
     if (!name || names.has(name)) continue
     names.add(name)
     const members = Array.isArray(value.paths) ? value.paths.filter(path => unassigned.delete(path)) : []
@@ -74,7 +74,7 @@ export function sameFavoriteGroups(a, b) {
 
 // null denotes a new group. Names are unique within this local list.
 export function saveFavoriteGroup(groups, original, input) {
-  const name = groupName(input).normalize('NFC')
+  const name = favoriteGroupName(input).normalize('NFC')
   if (!name) throw new Error('invalid_group_name')
   if (groups.some(group => group.name !== original && group.name.normalize('NFC') === name)) {
     throw new Error('duplicate_group')
@@ -109,14 +109,18 @@ function importPath(line) {
   }
 }
 
+// JSON may contain lone surrogates that can't be sent to Rust or re-exported.
+export function validFavoriteImportPath(path) {
+  return validFilePath(path) && !/[\uD800-\uDFFF]/u.test(path)
+}
+
 export function parseFavoriteImport(text) {
   const paths = []
   let skipped = 0
   for (const line of text.replace(/^\uFEFF/, '').split(/\r\n?|\n/)) {
     if (!line.trim()) continue
     const path = importPath(line)
-    // JSON may contain lone surrogates that can't be sent to Rust or re-exported.
-    if (validFilePath(path) && !/[\uD800-\uDFFF]/u.test(path)) paths.push(path)
+    if (validFavoriteImportPath(path)) paths.push(path)
     else skipped++
   }
   return { paths, skipped }

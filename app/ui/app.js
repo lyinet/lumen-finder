@@ -5,6 +5,7 @@ import { collectionCards, hasPresetConditions, presetFields, presetInput, preset
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport, savedSearchInput } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
+import { favoriteGroupExport, mergeFavoriteGroups, parseFavoriteGroupImport } from './favorite-group-transfer.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
@@ -199,9 +200,17 @@ function favoriteButton(path, inResults = false) {
     title="${esc(label)}" aria-label="${esc(label + ' · ' + path)}" aria-pressed="${state.favorites.has(path)}"></button>`
 }
 
-let favoritesRequest = 0, favoritesApplied = 0
+let favoritesRequest = 0, favoritesApplied = 0, favoritesRevision = 0
+function applyFavorites(paths, groups) {
+  state.favorites = new Set(normalizeFavorites(paths))
+  state.favoriteGroups = normalizeFavoriteGroups(groups, state.favorites)
+  favoritesRevision++
+}
 async function refreshFavorites(savedPaths, savedGroups) {
   const id = ++favoritesRequest
+  // Invalidate transfers as soon as a refresh starts. Applying its result
+  // also invalidates transfers started while the read was pending.
+  favoritesRevision++
   let snapshot
   try { snapshot = await api.favorites({ withGroups: true }) }
   catch (error) {
@@ -212,8 +221,7 @@ async function refreshFavorites(savedPaths, savedGroups) {
       // revive stale rows or destructive actions.
       if (id >= favoritesApplied) {
         favoritesApplied = id
-        state.favorites = new Set()
-        state.favoriteGroups = []
+        applyFavorites([], [])
         fileListDialog?.favoritesChanged()
       }
       throw error
@@ -224,8 +232,7 @@ async function refreshFavorites(savedPaths, savedGroups) {
   }
   if (id < favoritesApplied) return
   favoritesApplied = id
-  state.favorites = new Set(normalizeFavorites(Array.isArray(snapshot) ? snapshot : snapshot.paths))
-  state.favoriteGroups = normalizeFavoriteGroups(snapshot.groups, state.favorites)
+  applyFavorites(Array.isArray(snapshot) ? snapshot : snapshot.paths, snapshot.groups)
   for (const button of $('#rows')?.querySelectorAll('.file-star') ?? []) {
     const path = button.closest('.row').dataset.path
     button.title = favoriteLabel(path)
@@ -509,8 +516,11 @@ function syncSavedSearchTransfer(wrap, message = importingSavedSearches ? T.save
   const status = $('#saved-search-transfer-status', wrap)
   if (status.textContent !== message) status.textContent = message
 }
+async function readTransferFile(file) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+}
 async function importSavedSearches(file) {
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+  const text = await readTransferFile(file)
   const parsed = parseSavedSearchImport(text, state.savedSearches)
   if (parsed.error === 'invalid_json') return T.saved_search_import_invalid_json
   if (parsed.error === 'invalid_format') return T.saved_search_import_invalid_format
@@ -700,6 +710,12 @@ function showFileList(opener, favorites = false, saved = null) {
         <button class="btn small" id="favorites-group-new" aria-controls="favorites-group-editor">${T.favorites_group_new}</button>
         <button class="btn small" id="favorites-group-rename" aria-controls="favorites-group-editor" hidden>${T.favorites_group_rename}</button>
         <button class="btn small danger" id="favorites-group-delete" hidden>${T.favorites_group_delete}</button>
+        <div class="favorites-export">
+          <button class="btn small" id="favorites-group-export" aria-describedby="favorites-group-transfer-hint" disabled>${T.favorites_group_export}</button>
+          <button class="btn small" id="favorites-group-import" aria-describedby="favorites-group-transfer-hint">${T.favorites_group_import}</button>
+          <input type="file" id="favorites-group-import-file" accept=".json,application/json" hidden>
+        </div>
+        <span id="favorites-group-transfer-hint">${T.favorites_group_transfer_hint}</span>
       </div>
       <form class="favorites-tools" id="favorites-group-editor" hidden>
         <input class="tagin" id="favorites-group-name" aria-label="${esc(T.favorites_group_name)}" placeholder="${esc(T.favorites_group_name)}" autocomplete="off">
@@ -766,6 +782,7 @@ function showFileList(opener, favorites = false, saved = null) {
   const groupFilter = $('#favorites-group', modal), editor = $('#favorites-group-editor', modal)
   const groupName = $('#favorites-group-name', modal), rename = $('#favorites-group-rename', modal)
   const deleteGroup = $('#favorites-group-delete', modal)
+  const exportGroups = $('#favorites-group-export', modal), importGroups = $('#favorites-group-import', modal)
   filter.value = saved?.query ?? ''
   let selectedGroup = favorites ? saved?.group ?? null : null, editingGroup = null, cancelDelete
   // A named rule retains a missing group until the user explicitly changes
@@ -964,7 +981,15 @@ function showFileList(opener, favorites = false, saved = null) {
       `<option value="g:${esc(name)}"${current === name ? ' selected' : ''}>${esc(name)}</option>`).join('')
     return ungrouped + (named ? `<optgroup label="${esc(T.favorites_groups)}">${named}</optgroup>` : '')
   }
+  function syncGroupTransfer() {
+    const hasGroups = state.favoriteGroups.length > 0
+    if (!hasGroups && document.activeElement === exportGroups) groupFilter.focus()
+    exportGroups.disabled = !hasGroups || importGroups.disabled
+    $('#favorites-group-transfer-hint', modal).textContent = hasGroups
+      ? T.favorites_group_transfer_hint : T.favorites_group_export_empty
+  }
   function drawGroups() {
+    syncGroupTransfer()
     const missing = selectedGroup && !state.favoriteGroups.some(group => group.name === selectedGroup)
     const keepMissing = missing && (selectedGroup === savedGroup || selectedGroup === editingRule?.rule.group)
     if (missing) {
@@ -996,18 +1021,26 @@ function showFileList(opener, favorites = false, saved = null) {
   function groupTarget(name) {
     return { name, groups: state.favoriteGroups }
   }
+  function groupSnapshot(groups = state.favoriteGroups) {
+    return { paths: [...state.favorites], groups, revision: favoritesRevision }
+  }
+  function sameSnapshot(a, b) {
+    return sameFavorites(a.paths, b.paths) && sameFavoriteGroups(a.groups, b.groups)
+  }
+  async function persistGroups(expected, next, onSaved) {
+    await api.replaceFavoritesIfUnchanged(expected.paths, next.paths, { expected: expected.groups, next: next.groups })
+    if (!sameFavoriteGroups(expected.groups, next.groups)) setUndo([])
+    if (fileListDialog?.close === close) onSaved?.()
+    await refreshFavorites(next.paths, next.groups)
+  }
   async function changeGroups(update, message, onSaved, target) {
     if (busy) return
     cancelClear()
     busy = true
-    const paths = [...state.favorites], expected = target?.groups ?? state.favoriteGroups
+    const expected = groupSnapshot(target?.groups)
     try {
-      if (target && !sameFavoriteGroups(expected, state.favoriteGroups)) throw new Error('favorites_changed')
-      const next = update(expected)
-      await api.replaceFavoritesIfUnchanged(paths, paths, { expected, next })
-      if (!sameFavoriteGroups(expected, next)) setUndo([])
-      if (fileListDialog?.close === close) onSaved?.()
-      await refreshFavorites(paths, next)
+      if (target && !sameFavoriteGroups(expected.groups, state.favoriteGroups)) throw new Error('favorites_changed')
+      await persistGroups(expected, { paths: expected.paths, groups: update(expected.groups) }, onSaved)
       status.textContent = message
     } catch (error) {
       if (error?.message === 'invalid_group_name' || error?.message === 'duplicate_group') {
@@ -1144,11 +1177,97 @@ function showFileList(opener, favorites = false, saved = null) {
       if (open) input.focus()
       else if (document.activeElement === input || document.activeElement === document.body) toggle.focus()
     }
-    function savingImport(saving) {
+    function setTransferBusy(saving) {
+      // Some browsers keep focus on the previous button after a mouse click.
+      if (saving && [choose, apply, importGroups, exportGroups].includes(document.activeElement)) groupFilter.focus()
       busy = saving
       input.readOnly = saving
       choose.disabled = saving
       apply.disabled = saving
+      importGroups.disabled = saving
+      syncGroupTransfer()
+    }
+    const groupFile = $('#favorites-group-import-file', modal)
+    let pickerSnapshot
+    exportGroups.onclick = () => {
+      if (exportGroups.disabled || !state.favoriteGroups.length) return
+      return transferGroups(groupSnapshot())
+    }
+    importGroups.onclick = () => {
+      if (busy || fileListDialog?.close !== close) return
+      cancelClear()
+      pickerSnapshot = groupSnapshot()
+      groupFile.click()
+    }
+    groupFile.oncancel = () => { pickerSnapshot = null }
+    groupFile.onchange = () => {
+      const file = groupFile.files[0], expected = pickerSnapshot ?? groupSnapshot()
+      groupFile.value = ''
+      pickerSnapshot = null
+      if (file) return transferGroups(expected, file)
+    }
+    async function importFavoriteGroups(text, expected) {
+      const parsed = parseFavoriteGroupImport(text, expected.groups)
+      if (parsed.error === 'invalid_json') return T.favorites_group_import_invalid_json
+      if (parsed.error === 'invalid_format') return T.favorites_group_import_invalid_format
+      const merged = mergeFavoriteGroups(expected.paths, expected.groups, parsed.groups)
+      if (parsed.groups.length) await persistGroups(expected, merged)
+      return T.favorites_group_import_result(parsed.groups.length, parsed.duplicate, parsed.invalid,
+        merged.assigned, merged.skipped, merged.overLimit)
+    }
+    async function transferGroups(expected, file) {
+      if (busy || fileListDialog?.close !== close) return
+      resetImportFeedback()
+      const id = importRequest
+      function canceled() {
+        if (id !== importRequest) return true
+        if (expected.revision === favoritesRevision) return false
+        // A refresh can replace the view with identical data, including
+        // after a deletion and restoration. Keep the newer view intact.
+        if (sameSnapshot(expected, groupSnapshot())) status.textContent = T.favorites_group_transfer_changed
+        else reportFavoritesChanged()
+        return true
+      }
+      if (file) groupFilter.focus()
+      setTransferBusy(true)
+      try {
+        let text
+        if (file) {
+          if (canceled()) return
+          status.textContent = T.favorites_group_importing
+          try { text = await readTransferFile(file) }
+          catch {
+            if (!canceled()) status.textContent = T.favorites_group_import_read_failed
+            return
+          }
+          if (canceled()) return
+        }
+        // A notification can be missed, or a newer one can arrive during the
+        // read. Exports and duplicate-only imports never reach the write guard.
+        let latest
+        try { latest = await api.favorites({ withGroups: true }) }
+        catch (error) {
+          if (canceled()) return
+          throw error
+        }
+        if (canceled()) return
+        if (!sameSnapshot(expected, latest) || !sameSnapshot(expected, groupSnapshot())) {
+          throw new Error('favorites_changed')
+        }
+        if (file) {
+          const summary = await importFavoriteGroups(text, expected)
+          if (id === importRequest) status.textContent = summary
+        } else {
+          try {
+            downloadFile(favoriteGroupExport(expected.groups), 'application/json;charset=utf-8', 'lumen-favorite-groups.json')
+            status.textContent = T.favorites_group_exported(expected.groups.length)
+          } catch { status.textContent = T.favorites_group_export_failed }
+        }
+      } catch (error) {
+        if (id === importRequest) await favoriteWriteError(error)
+      } finally {
+        if (fileListDialog?.close === close) setTransferBusy(false)
+      }
     }
     toggle.onclick = () => {
       if (busy) return
@@ -1165,14 +1284,14 @@ function showFileList(opener, favorites = false, saved = null) {
     picker.onchange = async () => {
       const file = picker.files[0]
       picker.value = ''
-      if (!file) return
+      if (!file || busy || fileListDialog?.close !== close) return
       resetImportFeedback()
       const id = importRequest
       apply.disabled = true
       try {
-        const bytes = await file.arrayBuffer()
+        const text = await readTransferFile(file)
         if (id !== importRequest) return
-        input.value = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        input.value = text
         if (!input.value.trim()) status.textContent = T.favorites_import_empty
         input.focus()
       } catch {
@@ -1194,7 +1313,7 @@ function showFileList(opener, favorites = false, saved = null) {
         return
       }
       const id = importRequest
-      savingImport(true)
+      setTransferBusy(true)
       try {
         const result = await api.importFavorites(paths)
         if (result.added) setUndo([])
@@ -1212,7 +1331,7 @@ function showFileList(opener, favorites = false, saved = null) {
       } catch {
         if (id === importRequest) status.textContent = errorMessage
       } finally {
-        savingImport(false)
+        setTransferBusy(false)
       }
     }
   }
@@ -2172,7 +2291,7 @@ async function viewCollections(v) {
     exportButton.disabled = true
     importButton.disabled = true
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      const text = await readTransferFile(file)
       const parsed = parseSmartCollectionImport(text, state.userCollections)
       if (parsed.error === 'invalid_json') { reportTransfer(T.collection_import_invalid_json); return }
       if (parsed.error === 'invalid_format') { reportTransfer(T.collection_import_invalid_format); return }
@@ -3223,10 +3342,7 @@ function initializeFileLists() {
   const { search_history, favorites, favorite_groups, file_collections } = detachConfigLists(state.snapshot)
   savedFiles.initialize(file_collections)
   state.searchHistory = normalizeSearchHistory(search_history)
-  if (!favoritesApplied) {
-    state.favorites = new Set(normalizeFavorites(favorites))
-    state.favoriteGroups = normalizeFavoriteGroups(favorite_groups, state.favorites)
-  }
+  if (!favoritesApplied) applyFavorites(favorites, favorite_groups)
 }
 
 let snapshotRequest = 0, snapshotApplied = 0, holdRevision = 0

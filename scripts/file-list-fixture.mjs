@@ -35,7 +35,8 @@ export function element(html = '') {
         }
         if (html.includes('id="favorites-group"')) {
           controls.push(item.querySelector('#favorites-group'), item.querySelector('#favorites-group-new'),
-            item.querySelector('#favorites-group-rename'), item.querySelector('#favorites-group-delete'))
+            item.querySelector('#favorites-group-rename'), item.querySelector('#favorites-group-delete'),
+            item.querySelector('#favorites-group-export'), item.querySelector('#favorites-group-import'))
           if (!item.querySelector('#favorites-group-editor').hidden) {
             controls.push(item.querySelector('#favorites-group-name'), item.querySelector('#favorites-group-editor [type="submit"]'),
               item.querySelector('#favorites-group-cancel'))

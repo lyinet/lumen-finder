@@ -301,17 +301,28 @@ function mockBridge() {
     } catch { return { favorites: [] } }
   }
   function editFavorites(edit, groupEdit) {
-    const { paths, groups } = readFavorites()
-    if (groupEdit && !sameFavoriteGroups(groups, groupEdit.expected)) throw new Error('favorites_changed')
-    const next = edit(paths)
-    const updated = normalizeFavoriteGroups(groupEdit?.next ?? groups, next)
-    if (groupEdit && !sameFavoriteGroups(updated, groupEdit.next)) throw new Error('invalid_favorite')
-    if (next !== paths || !sameFavoriteGroups(groups, updated)) writeFavorites(next, updated)
-  }
-  function writeFavorites(paths, groups) {
-    // One storage event and one atomic write for both pins and memberships.
-    localStorage.setItem(favoritesKey, JSON.stringify(groups.length ? { paths, groups } : paths))
-    emit('app://favorites')
+    // Pins and memberships share one key. Every writer must read and check
+    // both lists after acquiring the same cross-tab lock.
+    const run = verify => {
+      const { paths, groups } = readFavorites()
+      if (groupEdit && !sameFavoriteGroups(groups, groupEdit.expected)) throw new Error('favorites_changed')
+      const { paths: next, result } = edit(paths, groups)
+      const updated = normalizeFavoriteGroups(groupEdit?.next ?? groups, next)
+      if (groupEdit && !sameFavoriteGroups(updated, groupEdit.next)) throw new Error('invalid_favorite')
+      if (!sameFavorites(paths, next) || !sameFavoriteGroups(groups, updated)) {
+        const json = JSON.stringify(updated.length ? { paths: next, groups: updated } : next)
+        localStorage.setItem(favoritesKey, json)
+        // Without Web Locks, detect an immediate overwrite before publishing.
+        // Rolling back here would overwrite the other tab's newer favorites.
+        if (verify && localStorage.getItem(favoritesKey) !== json) throw new Error('favorites_changed')
+        emit('app://favorites')
+      }
+      return result
+    }
+    if (globalThis.navigator?.locks?.request) {
+      return navigator.locks.request(favoritesKey, async () => run(false))
+    }
+    return run(true)
   }
   const recentFilesKey = storageKey('recent_files')
   function readRecentFiles() {
@@ -770,23 +781,19 @@ function mockBridge() {
     replaceFavoritesIfUnchanged: async (expected, paths, groupEdit) => editFavorites(current => {
       if (!sameFavorites(current, expected)) throw new Error('favorites_changed')
       if (!sameFavorites(normalizeFavorites(paths), paths)) throw new Error('invalid_favorite')
-      return sameFavorites(current, paths) ? current : paths
+      return { paths }
     }, groupEdit),
-    setFavorite: async (path, pinned) => editFavorites(paths => setFavorite(paths, path, pinned)),
-    importFavorites: async (paths, { onlyIfEmpty = false } = {}) => {
-      const { paths: current, groups } = readFavorites()
+    setFavorite: async (path, pinned) => editFavorites(paths => ({ paths: setFavorite(paths, path, pinned) })),
+    importFavorites: async (paths, { onlyIfEmpty = false } = {}) => editFavorites(current => {
       if (onlyIfEmpty && current.length) throw new Error('favorites_changed')
       const { paths: next, ...counts } = mergeFavorites(current, paths)
       if (onlyIfEmpty && counts.added !== paths.length) throw new Error('invalid_favorite')
-      if (counts.added) writeFavorites(next, groups)
-      return counts
-    },
-    clearFavorites: async expectedGroups => {
-      const { paths: previous, groups } = readFavorites()
+      return { paths: next, result: counts }
+    }),
+    clearFavorites: async expectedGroups => editFavorites((previous, groups) => {
       if (expectedGroups && !sameFavoriteGroups(groups, expectedGroups)) throw new Error('favorites_changed')
-      if (previous.length) writeFavorites([], normalizeFavoriteGroups(groups, []))
-      return previous
-    },
+      return { paths: [], result: previous }
+    }),
     recentFiles: async () => readRecentFiles(),
     deleteRecentFile: async path => writeRecentFiles(removeRecentFile(readRecentFiles(), path)),
     clearRecentFiles: async () => { readRecentFiles(); return writeRecentFiles([]) },
