@@ -500,6 +500,52 @@ const final = await reopen(5)
 assert.deepEqual(await final.userCollections(), [])
 assert.deepEqual(await final.savedSearches(), [])
 
+// Exercise the delegated row action in each language. The active search and
+// the snapshot held by the other window differ from the rule being copied.
+for (const [locale, label, suffix] of [
+  ['en', 'Duplicate', 'copy'], ['zh', '复制一份', '副本'], ['zh-TW', '複製一份', '副本'],
+]) {
+  setLanguage(locale)
+  const source = { id: 'original', name: 'A <B>', query: 'report', kinds: ['pdf', 'image'], sort: 'oldest', semantic: true }
+  await ui.presets.saved(api.saveSavedSearch(source))
+  const panel = ui.savedSearchesView().querySelector('.saved-search-list')
+  assert.ok(panel.innerHTML.includes(`data-a="duplicate" aria-label="${label} · A &lt;B&gt;">${label}</button>`))
+  const button = panel.buttons[0]
+  button.dataset.a = 'duplicate'
+  const duplicate = () => panel.onclick({ target: button })
+  const active = [state.query, [...state.kinds], state.sort, state.semantic]
+  failWrite = true
+  await duplicate()
+  assert.equal(messages.at(-1), T.saved_search_copy_error)
+  assert.equal(button.disabled, false)
+  assert.deepEqual(state.savedSearches, [source])
+  failWrite = false
+  const firstClick = duplicate()
+  assert.equal(button.disabled, true)
+  await duplicate()
+  await firstClick
+  assert.equal(button.disabled, false)
+  assert.equal(state.savedSearches.length, 2)
+  const copy = state.savedSearches[1]
+  assert.deepEqual(copy, { ...source, id: copy.id, name: `${source.name} ${suffix}` })
+  assert.notEqual(copy.id, source.id)
+  assert.equal(messages.at(-1), T.saved_search_copy_success(copy.name))
+  assert.deepEqual([state.query, [...state.kinds], state.sort, state.semantic], active)
+  assert.deepEqual(await peer.savedSearches(), state.savedSearches)
+
+  const updated = { ...source, name: 'Renamed elsewhere' }
+  await peer.saveSavedSearch(updated)
+  for (const removed of [false, true]) {
+    if (removed) await peer.deleteSavedSearch(updated.id, updated)
+    const before = storage.get(storeKey)
+    await duplicate()
+    assert.equal(messages.at(-1), T.saved_search_copy_conflict)
+    assert.equal(storage.get(storeKey), before)
+    assert.deepEqual(state.savedSearches, removed ? [copy] : [updated, copy])
+  }
+  await ui.presets.saved(api.deleteSavedSearch(copy.id, copy))
+}
+
 // Save a genuine keyword search as a collection. Keep terms, multiple kinds
 // and sort when editing its name, even with a different search now active.
 setLanguage('en')
@@ -668,6 +714,11 @@ armedBeforeRefresh.dataset.a = 'edit'
 const beforeEdit = dialog
 await pinnedList.onclick({ target: armedBeforeRefresh })
 assert.equal(dialog, beforeEdit, 'a detached row must not reopen its stale edit dialog')
+armedBeforeRefresh.dataset.a = 'duplicate'
+const beforeDetachedCopy = storage.get(storeKey)
+await pinnedList.onclick({ target: armedBeforeRefresh })
+assert.equal(messages.at(-1), T.saved_search_copy_conflict)
+assert.equal(storage.get(storeKey), beforeDetachedCopy, 'a detached copy button must never copy the replacement row')
 pinnedList.buttons[1].dataset.a = 'run'
 await pinnedList.onclick({ target: pinnedList.buttons[1] })
 assert.equal(state.query, pinEdit.query, 'the replacement row must still work')
@@ -964,4 +1015,4 @@ for (const leave of [false, true]) {
   await slow
   assert.equal(ui.messages.length, count)
 }
-console.log('Saved search UI OK — JSON backup, restore, conflict counts, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
+console.log('Saved search UI OK — duplication in 3 locales, JSON backup, restore, conflict counts, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')

@@ -4,10 +4,10 @@
 
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch } from './presets.js'
+import { normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch, savedSearchCopy } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { previewSearch } from './preview-search.js'
-import { languagePreference } from './i18n.js'
+import { languagePreference, T } from './i18n.js'
 import { textSnippet } from './common.js'
 import { mergeFavorites, normalizeFavoriteGroups, normalizeFavorites, sameFavoriteGroups, sameFavorites, setFavorite } from './favorites.js'
 import { normalizeRecentFiles, recordRecentFile, removeRecentFile } from './recent-files.js'
@@ -68,6 +68,7 @@ function realBridge() {
     collection: (id, limit) => invoke('collection', { id, limit }),
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
+    duplicateSavedSearch: expected => invoke('duplicate_saved_search', { expected, suffix: T.saved_search_copy_suffix }),
     setSavedSearchPinned: (expected, pinned) => invoke('set_saved_search_pinned', { expected, pinned }),
     moveSavedSearchPin: (expected, neighbor) => invoke('move_saved_search_pin', { expected, neighbor }),
     deleteSavedSearch: (id, expected) => invoke('delete_saved_search', { id, expected }),
@@ -372,13 +373,13 @@ function mockBridge() {
       .slice(0, 6).map(e => ({ ...metadata(files[e.id - 1]), count: e.count }))
     return { recent, frequent }
   }
-  const loadPresets = kind => {
-    const value = JSON.parse(localStorage.getItem(presetKey(kind)) ?? '[]')
+  const visiblePresets = (kind, value) => {
     const valid = value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string')
     return kind === 'saved_searches' ? normalizeSavedSearches(valid) : valid
   }
   const readPresets = kind => {
-    try { return loadPresets(kind) } catch { return [] }
+    try { return visiblePresets(kind, JSON.parse(localStorage.getItem(presetKey(kind)) ?? '[]')) }
+    catch { return [] }
   }
   let userCollections = readPresets('user_collections')
   function readSearchHistory() {
@@ -387,8 +388,12 @@ function mockBridge() {
   }
   let searchHistory = readSearchHistory()
   // Publish only after persistence succeeds, just like the native config write.
-  const writePresets = (kind, values, verify = false) => {
+  const writePresets = (kind, values, expected) => {
     const key = presetKey(kind), json = JSON.stringify(values)
+    // Without Web Locks compare the original bytes after serialization.
+    // A mismatch before setItem is safe to retry. A lost write after it isn't.
+    const verify = expected !== undefined
+    if (verify && localStorage.getItem(key) !== expected) return null
     localStorage.setItem(key, json)
     if (verify && localStorage.getItem(key) !== json) throw new Error('preset_write_conflict')
     if (kind === 'user_collections') userCollections = values
@@ -412,22 +417,27 @@ function mockBridge() {
     if (matches.length !== 1 || !sameSearch(matches[0], expected)) return null
     return matches[0]
   }
-  // Saves, deletes and pins must read inside the same cross-tab lock. A
+  // All saved-search edits must read inside the same cross-tab lock. A
   // delayed storage event must never make an edit replace a newer list.
   const editSavedSearches = edit => {
     const kind = 'saved_searches'
+    const key = presetKey(kind)
     const run = verify => {
-      const current = loadPresets(kind)
-      const next = edit(current)
-      if (!next) return { status: 'duplicate', searches: current }
-      if (next === current) return { status: 'stale', searches: current }
-      return { status: 'saved', searches: writePresets(kind, next, verify) }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const before = localStorage.getItem(key)
+        const stored = JSON.parse(before ?? '[]')
+        const current = visiblePresets(kind, stored)
+        const next = edit(current, stored)
+        if (!next) return { status: 'duplicate', searches: current }
+        if (next === current) return { status: 'stale', searches: current }
+        const written = writePresets(kind, next, verify ? before : undefined)
+        if (written) return { status: 'saved', searches: visiblePresets(kind, written) }
+      }
+      throw new Error('preset_write_conflict')
     }
     if (globalThis.navigator?.locks?.request) {
-      return navigator.locks.request(presetKey(kind), async () => run(false))
+      return navigator.locks.request(key, async () => run(false))
     }
-    // Preview on insecure origins lacks Web Locks. Verify immediately and
-    // report a lost write without overwriting another tab's data on rollback.
     return run(true)
   }
   addEventListener('storage', e => {
@@ -762,9 +772,10 @@ function mockBridge() {
     collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
     savedSearches: async () => readPresets('saved_searches'),
     saveSavedSearch: async value => {
-      const next = presetInput(value, 'search')
-      const name = presetNameKey(next.name)
+      const input = presetInput(value, 'search')
+      const name = presetNameKey(input.name)
       return editSavedSearches(current => {
+        const next = { ...input }
         if (current.some(item => item.id !== next.id && presetNameKey(item.name) === name)) return null
         const old = current.find(item => item.id === next.id)
         if (old) {
@@ -777,6 +788,17 @@ function mockBridge() {
           }
         }
         return normalizeSavedSearches(upsertPreset(current, next))
+      })
+    },
+    duplicateSavedSearch: async expected => {
+      const original = structuredClone(expected)
+      const suffix = T.saved_search_copy_suffix
+      return editSavedSearches((current, stored) => {
+        const row = matchingSavedSearch(current, original)
+        // The display filter can hide an ambiguous ID or normalize legacy
+        // pin ranks. Append directly to storage without rewriting those rows.
+        if (!row || stored.filter(item => item?.id === row.id).length !== 1) return current
+        return [...stored, savedSearchCopy(stored, row, suffix)]
       })
     },
     setSavedSearchPinned: async (expected, pinned) => {

@@ -1,6 +1,8 @@
 // Search-backed user data. Keeping the shape in one place makes the native
 // bridge and browser preview agree on what survives a restart or window handoff.
 
+import { transferNameKey as presetNameKey } from './named-transfer.js'
+
 export const SORTS = new Set(['relevance', 'recent', 'oldest', 'largest', 'name'])
 export const KINDS = new Set(['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive'])
 
@@ -21,16 +23,45 @@ export function hasPresetConditions({ query, kinds, semantic }) {
   return !!query || (!semantic && kinds.length > 0)
 }
 
+function newPresetId(prefix) {
+  return `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
+}
+
 export function presetInput({ id = '', name = '', query, kinds, sort, semantic } = {}, prefix = 'preset') {
   const cleanName = String(name ?? '').trim()
   const fields = presetFields({ query: String(query ?? ''), kinds, sort, semantic })
   if (!cleanName || [...cleanName].length > 120 || [...fields.query].length > 2000 ||
       !hasPresetConditions(fields)) throw new Error('invalid_preset')
   return {
-    id: String(id || `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`),
+    id: String(id || newPresetId(prefix)),
     name: cleanName,
     ...fields,
   }
+}
+
+// Called under the preview's saved-search lock, after checking the original row.
+export function savedSearchCopy(stored, source, suffix) {
+  suffix = suffix.trim()
+  if (!suffix) throw new Error('invalid_preset')
+  const names = new Set()
+  for (const row of stored) {
+    if (typeof row?.name === 'string') names.add(presetNameKey(row.name))
+  }
+  const base = [...source.name.trim()]
+  let name
+  for (let number = 1; ; number++) {
+    const tail = number === 1 ? ` ${suffix}` : ` ${suffix} ${number}`
+    const limit = Math.max(0, 120 - [...tail].length)
+    const stem = base.slice(0, limit).join('').trimEnd()
+    if (!stem) throw new Error('invalid_preset')
+    name = stem + tail
+    if (!names.has(presetNameKey(name))) break
+  }
+  const seed = newPresetId('search')
+  let id = seed
+  for (let n = 2; stored.some(row => row?.id === id); n++) id = `${seed}-${n}`
+  const { query, kinds, sort, semantic } = source
+  return { id, name, query, kinds: structuredClone(kinds), sort, semantic }
 }
 
 export function presetRequest(preset, limit = 300, offset = 0) {

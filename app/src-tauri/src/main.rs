@@ -794,6 +794,25 @@ fn save_saved_search(
 }
 
 #[tauri::command(async)]
+fn duplicate_saved_search(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    expected: SavedSearch,
+    suffix: String,
+) -> Res<settings::SavedSearchWrite> {
+    let result = state.config.lock().unwrap().duplicate_saved_search(
+        &state.config_path,
+        &expected,
+        &suffix,
+    )?;
+    if matches!(result, settings::SavedSearchWrite::Saved(_)) {
+        changed_presets(&app, &window, "saved_searches");
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
 fn set_saved_search_pinned(
     app: AppHandle,
     window: tauri::Window,
@@ -2151,6 +2170,7 @@ fn main() {
             collection,
             saved_searches,
             save_saved_search,
+            duplicate_saved_search,
             set_saved_search_pinned,
             move_saved_search_pin,
             delete_saved_search,

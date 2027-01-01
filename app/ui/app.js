@@ -495,6 +495,23 @@ async function deleteSavedSearch(preset) {
   }
 }
 
+async function duplicateSavedSearch(preset, button) {
+  if (button.disabled) return
+  button.disabled = true
+  try {
+    const pending = api.duplicateSavedSearch(preset)
+    const status = await presets.saved(pending)
+    // Read the name from this append, even if a newer list is now visible.
+    toast(status === 'saved'
+      ? T.saved_search_copy_success((await pending).searches.at(-1).name)
+      : T.saved_search_copy_conflict)
+  } catch {
+    toast(T.saved_search_copy_error)
+  } finally {
+    button.disabled = false
+  }
+}
+
 async function moveSavedSearch(preset, delta) {
   const rows = orderedSavedSearches(state.savedSearches)
   const index = rows.findIndex(row => row.id === preset.id)
@@ -532,6 +549,7 @@ function renderSavedRows(wrap, previous) {
       <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${s.pinned === true ? esc(T.quick_pinned) + ' · ' : ''}${esc(s.name)}</b><code title="${summary}">${summary}</code></button>
       ${move}
       <button class="saved-act" data-a="edit" aria-haspopup="dialog" aria-label="${esc(T.saved_search_edit)} · ${esc(s.name)}">${T.saved_search_edit}</button>
+      <button class="saved-act" data-a="duplicate" aria-label="${esc(T.saved_search_copy)} · ${esc(s.name)}">${T.saved_search_copy}</button>
       <button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)} · ${esc(s.name)}">${T.saved_search_delete}</button>
     </div>`
   }
@@ -620,12 +638,17 @@ function savedSearchesView() {
   const list = $('.saved-search-list', wrap)
   renderSavedRows(wrap, [])
   list.onclick = async e => {
+    const button = e.target.closest('[data-a]')
+    const action = button?.dataset.a
     const preset = currentSavedSearch(e.target.closest('.saved-item'))
-    if (!preset) return
-    const action = e.target.closest('[data-a]')?.dataset.a
+    if (!preset) {
+      if (action === 'duplicate') toast(T.saved_search_copy_conflict)
+      return
+    }
     if (action === 'move-up' || action === 'move-down') await moveSavedSearch(preset, action === 'move-up' ? -1 : 1)
     else if (action === 'run') usePreset(preset)
     else if (action === 'edit') presetDialog('search', preset)
+    else if (action === 'duplicate') await duplicateSavedSearch(preset, button)
   }
   return wrap
 }

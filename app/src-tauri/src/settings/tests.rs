@@ -1293,6 +1293,89 @@ fn saved_search_delete_checks_the_confirmed_rule_before_writing() {
 }
 
 #[test]
+fn saved_search_duplicate_appends_an_unpinned_copy_of_the_current_rule() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(2);
+    let source = &mut config.saved_searches[0];
+    source.name = "Café".into();
+    source.semantic = true;
+    source.kinds.push("image".into());
+    source.pinned = true;
+    source.pin_order = Some(0);
+    let mut running = RunningConfig::new(config);
+    let original = running.saved_searches[0].clone();
+    // Another window reserves the first name after the original was displayed.
+    let mut other = running.saved_searches[1].clone();
+    other.name = " Cafe\u{301} copy ".into();
+    running.save_saved_search(&path, other).unwrap();
+    let before = running.saved_searches.clone();
+    let result = running
+        .duplicate_saved_search(&path, &original, "copy")
+        .unwrap();
+    assert_eq!(
+        to_value(result).unwrap(),
+        json!({
+            "status": "saved", "searches": running.saved_searches
+        })
+    );
+    assert_eq!(running.saved_searches[..2], before);
+    let copy = &running.saved_searches[2];
+    assert!(!copy.id.is_empty() && before.iter().all(|row| row.id != copy.id));
+    assert_eq!(
+        *copy,
+        SavedSearch {
+            id: copy.id.clone(),
+            name: "Café copy 2".into(),
+            pinned: false,
+            pin_order: None,
+            ..original.clone()
+        }
+    );
+    assert_eq!(Config::load(&path).saved_searches, running.saved_searches);
+    let committed = running.saved_searches.clone();
+    assert!(running
+        .duplicate_saved_search(&path.join("bad"), &original, "copy")
+        .is_err());
+    assert_eq!(running.saved_searches, committed);
+
+    let mut renamed = original.clone();
+    renamed.name = "Updated".into();
+    running.save_saved_search(&path, renamed.clone()).unwrap();
+    for deleted in [false, true] {
+        if deleted {
+            running
+                .delete_saved_search(&path, &renamed.id, Some(&renamed))
+                .unwrap();
+        }
+        let latest = running.saved_searches.clone();
+        let stale = running
+            .duplicate_saved_search(&path.join("bad"), &original, "copy")
+            .unwrap();
+        assert_eq!(
+            to_value(stale).unwrap(),
+            json!({"status": "stale", "searches": latest})
+        );
+        assert_eq!(running.saved_searches, latest);
+        assert_eq!(Config::load(&path).saved_searches, latest);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_duplicate_preserves_the_suffix_at_the_name_limit() {
+    let name = "🔍".repeat(120);
+    let taken = SavedSearch {
+        name: format!("{} 副本", "🔍".repeat(117)),
+        ..Default::default()
+    };
+    let next = saved_search_copy_name(&[taken], &name, "副本").unwrap();
+    assert_eq!(next, format!("{} 副本 2", "🔍".repeat(115)));
+    assert!(saved_search_copy_name(&[], &name, "").is_err());
+    assert!(saved_search_copy_name(&[], &name, &name).is_err());
+}
+
+#[test]
 fn saved_search_pin_and_delete_reject_ambiguous_or_blank_ids_without_writing() {
     let dir = test_dir();
     let path = dir.join("config.json");
@@ -1302,6 +1385,10 @@ fn saved_search_pin_and_delete_reject_ambiguous_or_blank_ids_without_writing() {
         let original = config.saved_searches.clone();
         let mut running = RunningConfig::new(config);
         for row in original.iter().filter(|row| row.id == id) {
+            assert!(matches!(
+                running.duplicate_saved_search(&path, row, "copy").unwrap(),
+                SavedSearchWrite::Stale(_)
+            ));
             assert!(matches!(
                 running.delete_saved_search(&path, &row.id, Some(row)),
                 Err(error) if error == "saved_search_changed"

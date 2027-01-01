@@ -179,6 +179,7 @@ pub(crate) struct PresetList<T>(Option<Arc<Config>>, PhantomData<T>);
 pub(crate) enum SavedSearchWrite {
     Saved(PresetList<SavedSearch>),
     Duplicate(PresetList<SavedSearch>),
+    Stale(PresetList<SavedSearch>),
 }
 
 #[derive(Serialize)]
@@ -195,6 +196,41 @@ pub(crate) fn trim_preset_name(name: &str) -> &str {
 
 fn saved_search_name_key(name: &str) -> Cow<'_, str> {
     lumen_core::nfc(trim_preset_name(name))
+}
+
+fn saved_search_copy_name(
+    searches: &[SavedSearch],
+    name: &str,
+    suffix: &str,
+) -> Result<String, String> {
+    let names: std::collections::HashSet<_> = searches
+        .iter()
+        .map(|row| saved_search_name_key(&row.name))
+        .collect();
+    let suffix = trim_preset_name(suffix);
+    if suffix.is_empty() {
+        return Err("invalid_preset".into());
+    }
+    let mut number = 1;
+    loop {
+        let tail = if number == 1 {
+            format!(" {suffix}")
+        } else {
+            format!(" {suffix} {number}")
+        };
+        // Reserve space for the complete suffix, including any extra digits.
+        let limit = 120usize.saturating_sub(tail.chars().count());
+        let base: String = trim_preset_name(name).chars().take(limit).collect();
+        let base = trim_preset_name(&base);
+        if base.is_empty() {
+            return Err("invalid_preset".into());
+        }
+        let candidate = format!("{base}{tail}");
+        if !names.contains(&saved_search_name_key(&candidate)) {
+            return Ok(candidate);
+        }
+        number += 1;
+    }
 }
 
 fn normalize_saved_search_pin_order(searches: &mut [SavedSearch]) {
@@ -300,12 +336,39 @@ impl RunningConfig {
     }
 
     // Check the full original row while holding the config lock. A delayed
-    // pin or delete must not affect a replacement with the same ID.
+    // action must not affect a replacement with the same ID.
     fn matches_saved_search(&self, expected: &SavedSearch) -> bool {
         let mut matches = self.saved_searches.iter().filter(|s| s.id == expected.id);
         !trim_preset_name(&expected.id).is_empty()
             && matches.next() == Some(expected)
             && matches.next().is_none()
+    }
+
+    pub(crate) fn duplicate_saved_search(
+        &mut self,
+        path: &Path,
+        expected: &SavedSearch,
+        suffix: &str,
+    ) -> Result<SavedSearchWrite, String> {
+        if !self.matches_saved_search(expected) {
+            return Ok(SavedSearchWrite::Stale(self.presets()));
+        }
+        let name = saved_search_copy_name(&self.saved_searches, &expected.name, suffix)?;
+        let mut id = crate::next_preset_id("search");
+        while self.saved_searches.iter().any(|row| row.id == id) {
+            id = crate::next_preset_id("search");
+        }
+        // Append to the current list without reordering any existing pins.
+        let mut next = self.saved_searches.clone();
+        next.push(SavedSearch {
+            id,
+            name,
+            pinned: false,
+            pin_order: None,
+            ..expected.clone()
+        });
+        self.save_saved_searches(path, next)
+            .map(SavedSearchWrite::Saved)
     }
 
     pub(crate) fn delete_saved_search(
