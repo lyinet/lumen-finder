@@ -100,7 +100,10 @@ The full list opens in **Recently used** order, grouped by local date. **Most op
 
 **Name A–Z** sorts by filename, so `file2.pdf` comes before `file10.pdf`. **Size (largest first)** puts files with unknown sizes after zero-byte files. Both options sort all visible files unless you turn on **Group by date** to sort within each date group. Ties keep the most recently opened file first.
 
-**Copy Markdown list** and **Copy JSON list** copy only visible files in display order, including when extension and size filters are combined. An empty history and a filter with no matches have different messages. Both copy buttons are disabled in either case. JSON includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields. Copying reports the file count and leaves files, favorites and history untouched.
+**Copy Markdown list**, **Copy JSON list** and **Copy TSV list** copy only visible files in display order. The list reflects the current search, extension, size, recent open time and other filters, including the sort order within each date group. An empty history and a filter with no matches show different messages. Both states disable copying and leave the clipboard untouched. A successful copy reports the file count and leaves files, favorites and history untouched.
+
+- Use **Copy TSV list** to paste into a spreadsheet. The header is `name`, `path` (full path), `openCount` and `lastOpenedUtc` (ISO 8601 in UTC). Each file occupies one row. Tabs, carriage returns, line feeds, backslashes and double quotes appear as `\t`, `\r`, `\n`, `\\` and `\"`. Filenames that could be read as formulas get a leading apostrophe.
+- JSON includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields.
 
 In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
 

@@ -58,6 +58,7 @@ export function element(html = '') {
         if (html.includes('id="recent-files-group-date"')) controls.push(item.querySelector('#recent-files-group-date'))
         if (html.includes('id="recent-files-copy-markdown"')) controls.push(item.querySelector('#recent-files-copy-markdown'))
         if (html.includes('id="recent-files-copy-json"')) controls.push(item.querySelector('#recent-files-copy-json'))
+        if (html.includes('id="recent-files-copy-tsv"')) controls.push(item.querySelector('#recent-files-copy-tsv'))
         if (html.includes('id="favorites-copy-markdown"')) {
           controls.push(item.querySelector('#favorites-cleanup'))
           controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))

@@ -21,7 +21,7 @@ import {
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
 } from './favorites.js'
 import { RECENT_FILES_LIMIT, normalizeRecentFiles, recentFileHeadings, recentFileSize, recentOpenedPeriods, sortRecentMatches } from './recent-files.js'
-import { recentFileJson } from './recent-file-transfer.js'
+import { recentFileJson, recentFileTsv } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
 import {
   collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection, sizeFacets,
@@ -1074,6 +1074,7 @@ function showFileList(opener, favorites = false, saved = null) {
         <button class="btn small" id="recent-files-group-date" aria-controls="file-list-results" aria-pressed="false" hidden>${T.recent_files_group_date}</button>
         <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.file_list_copy_markdown}</button>
         <button class="btn small" id="recent-files-copy-json" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_json}</button>
+        <button class="btn small" id="recent-files-copy-tsv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_tsv}</button>
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
@@ -1102,7 +1103,9 @@ function showFileList(opener, favorites = false, saved = null) {
   const checkStatus = $('#favorites-check-status', modal)
   const copyMarkdown = $(favorites ? '#favorites-copy-markdown' : '#recent-files-copy-markdown', modal)
   const copyJson = favorites ? null : $('#recent-files-copy-json', modal)
+  const copyTsv = favorites ? null : $('#recent-files-copy-tsv', modal)
   const exportText = favorites ? $('#favorites-export-text', modal) : null
+  const exportButtons = favorites ? [copyMarkdown, exportText] : [copyMarkdown, copyJson, copyTsv]
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
@@ -1534,7 +1537,7 @@ function showFileList(opener, favorites = false, saved = null) {
   // A pending clipboard write must not overwrite feedback for a newer action or filter.
   let exportRequest = 0
   async function exportVisible(format) {
-    if (!files.length) return
+    if (!files.length || fileListDialog?.close !== close) return
     cancelClear()
     const id = ++exportRequest, visible = files
     let message
@@ -1546,19 +1549,25 @@ function showFileList(opener, favorites = false, saved = null) {
       } else if (format === 'json' && !favorites) {
         await navigator.clipboard.writeText(recentFileJson(visible))
         message = T.recent_files_json_copied(visible.length)
+      } else if (format === 'tsv' && !favorites) {
+        exportStatus.textContent = ''
+        await navigator.clipboard.writeText(recentFileTsv(visible))
+        message = T.recent_files_tsv_copied(visible.length)
       } else {
         downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
         message = T.selection_exported('TXT')
       }
     } catch {
-      message = format === 'text' ? T.favorites_export_failed
-        : format === 'json' ? T.recent_files_json_copy_failed
-          : favorites ? T.favorites_copy_failed : T.file_list_copy_failed
+      if (format === 'text') message = T.favorites_export_failed
+      else if (format === 'json') message = T.recent_files_json_copy_failed
+      else if (format === 'tsv') message = T.recent_files_tsv_copy_failed
+      else message = favorites ? T.favorites_copy_failed : T.file_list_copy_failed
     }
     if (id === exportRequest) exportStatus.textContent = message
   }
   copyMarkdown.onclick = () => exportVisible('markdown')
   if (copyJson) copyJson.onclick = () => exportVisible('json')
+  if (copyTsv) copyTsv.onclick = () => exportVisible('tsv')
   if (favorites) {
     exportText.onclick = () => exportVisible('text')
     undo.onclick = async () => {
@@ -1835,7 +1844,7 @@ function showFileList(opener, favorites = false, saved = null) {
     }
     const grouped = order === 'recent' || (canGroup && groupByDate)
     const headings = grouped && !waiting ? recentFileHeadings(matches, now) : null
-    // Rows, actions and both clipboard formats share this exact snapshot.
+    // Rows, actions and all clipboard formats share this exact snapshot.
     files = waiting ? [] : favorites ? matches : sortRecentMatches(matches, order, { locale: LANG, metadata, headings })
     list.setAttribute('aria-busy', String(waiting))
     count.textContent = historyState === 'error' ? ''
@@ -1858,10 +1867,8 @@ function showFileList(opener, favorites = false, saved = null) {
       exportStatus.textContent = historyState === 'error' || waiting || files.length ? ''
         : favorites ? T.favorites_export_empty : T.recent_files_copy_empty
     }
-    copyMarkdown.disabled = !files.length
-    if (copyJson) copyJson.disabled = !files.length
-    if (favorites) exportText.disabled = !files.length
-    if (!files.length && (active === copyMarkdown || active === copyJson || (favorites && active === exportText))) filter.focus()
+    for (const button of exportButtons) button.disabled = !files.length
+    if (!files.length && exportButtons.includes(active)) filter.focus()
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     let empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
     if (historyState === 'loading') empty = T.recent_files_loading

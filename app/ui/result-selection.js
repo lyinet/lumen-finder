@@ -51,11 +51,21 @@ export function exportRows(hits, paths) {
   }))
 }
 
-export function csvCell(value) {
+function spreadsheetText(value) {
   const text = String(value ?? '')
-  // Quoting a CSV field alone does not prevent spreadsheet formula evaluation.
-  const prefix = /^\s*[=+\-@＝＋－＠]/u.test(text) ? "'" : ''
-  return `"${prefix}${text.replaceAll('"', '""')}"`
+  // Quoting a field alone does not prevent spreadsheet formula evaluation.
+  return /^\s*[=+\-@＝＋－＠]/u.test(text) ? "'" + text : text
+}
+
+export function csvCell(value) {
+  return `"${spreadsheetText(value).replaceAll('"', '""')}"`
+}
+
+export function tsvCell(value) {
+  // Use visible escapes so even a plain split on tabs/newlines keeps the grid.
+  // Escape literal backslashes too, to distinguish a tab from the text "\t".
+  return JSON.stringify(spreadsheetText(value)).slice(1, -1)
+    .replaceAll('\u0085', '\\u0085').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
 }
 
 const defaultLabels = { group: 'Group', name: 'File name', path: 'Path', size: 'Size (bytes)', modified: 'Modified' }
