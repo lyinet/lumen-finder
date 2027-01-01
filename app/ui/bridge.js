@@ -4,7 +4,7 @@
 
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { presetInput, sameSearch } from './presets.js'
+import { normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
@@ -69,6 +69,7 @@ function realBridge() {
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     setSavedSearchPinned: (expected, pinned) => invoke('set_saved_search_pinned', { expected, pinned }),
+    moveSavedSearchPin: (expected, neighbor) => invoke('move_saved_search_pin', { expected, neighbor }),
     deleteSavedSearch: (id, expected) => invoke('delete_saved_search', { id, expected }),
     favorites: options => options?.withGroups ? invoke('favorite_snapshot') : invoke('favorites'),
     fileCollections: () => invoke('file_collections'),
@@ -373,7 +374,8 @@ function mockBridge() {
   }
   const loadPresets = kind => {
     const value = JSON.parse(localStorage.getItem(presetKey(kind)) ?? '[]')
-    return value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string')
+    const valid = value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string')
+    return kind === 'saved_searches' ? normalizeSavedSearches(valid) : valid
   }
   const readPresets = kind => {
     try { return loadPresets(kind) } catch { return [] }
@@ -765,17 +767,43 @@ function mockBridge() {
       return editSavedSearches(current => {
         if (current.some(item => item.id !== next.id && presetNameKey(item.name) === name)) return null
         const old = current.find(item => item.id === next.id)
-        if (old?.pinned === true) next.pinned = true
-        return upsertPreset(current, next)
+        if (old) {
+          if (old.pinned === true) {
+            next.pinned = true
+            next.pinOrder = old.pinOrder
+          } else {
+            delete next.pinned
+            delete next.pinOrder
+          }
+        }
+        return normalizeSavedSearches(upsertPreset(current, next))
       })
     },
     setSavedSearchPinned: async (expected, pinned) => {
       const result = await editSavedSearches(current => {
         const row = matchingSavedSearch(current, expected)
         if (!row || (row.pinned === true) === pinned) return current
-        return upsertPreset(current, { ...row, pinned })
+        return normalizeSavedSearches(upsertPreset(current, {
+          ...row, pinned, pinOrder: pinned ? current.filter(item => item.pinned === true).length : undefined,
+        }))
       })
       return result.status === 'saved'
+    },
+    moveSavedSearchPin: async (expected, neighbor) => {
+      const result = await editSavedSearches(current => {
+        const row = matchingSavedSearch(current, expected)
+        const other = matchingSavedSearch(current, neighbor)
+        if (!row || !other || row.id === other.id || !row.pinned || !other.pinned) return current
+        const ordered = orderedSavedSearches(current)
+        const i = ordered.findIndex(item => item.id === row.id)
+        const j = ordered.findIndex(item => item.id === other.id)
+        if (i < 0 || j < 0 || Math.abs(i - j) !== 1) return current
+        const next = current.map(item => item.id === row.id
+          ? { ...item, pinOrder: other.pinOrder }
+          : item.id === other.id ? { ...item, pinOrder: row.pinOrder } : item)
+        return normalizeSavedSearches(next)
+      })
+      return { ...result, status: result.status === 'saved' ? 'moved' : 'stale' }
     },
     deleteSavedSearch: async (id, expected) => {
       // Capture the confirmation before waiting, just as IPC serializes it.
@@ -783,7 +811,7 @@ function mockBridge() {
       const result = await editSavedSearches(current => {
         const row = matchingSavedSearch(current, confirmed)
         if (!row || row.id !== id) throw new Error('saved_search_changed')
-        return current.filter(item => item !== row)
+        return normalizeSavedSearches(current.filter(item => item !== row))
       })
       return result.searches
     },

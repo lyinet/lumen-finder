@@ -495,6 +495,21 @@ async function deleteSavedSearch(preset) {
   }
 }
 
+async function moveSavedSearch(preset, delta) {
+  const rows = orderedSavedSearches(state.savedSearches)
+  const index = rows.findIndex(row => row.id === preset.id)
+  const neighbor = rows[index + delta]
+  if (index < 0 || !preset.pinned || !neighbor?.pinned) return
+  try {
+    const status = await presets.saved(api.moveSavedSearchPin(preset, neighbor))
+    toast(status === 'moved'
+      ? T.saved_search_move_success(orderedSavedSearches(state.savedSearches).findIndex(row => row.id === preset.id) + 1)
+      : T.saved_search_move_conflict)
+  } catch {
+    toast(T.saved_search_move_error)
+  }
+}
+
 // Bind each rendered row once. Unchanged rows keep an equivalent preset,
 // and removed rows can be collected without rebuilding a lookup table.
 const savedByRow = new WeakMap()
@@ -505,11 +520,17 @@ function currentSavedSearch(item) {
 function renderSavedRows(wrap, previous) {
   const list = $('.saved-search-list', wrap)
   const rows = orderedSavedSearches(state.savedSearches)
+  const pinnedCount = rows.filter(row => row.pinned === true).length
   syncSavedSearchTransfer(wrap)
-  const html = s => {
+  const html = (s, index) => {
     const summary = esc(presetSummary(s))
+    const pinnedIndex = s.pinned === true ? index : -1
+    const move = s.pinned === true ? `
+      <button class="saved-act saved-move" data-a="move-up" ${pinnedIndex === 0 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_up)}" title="${esc(T.saved_search_move_up)}">↑</button>
+      <button class="saved-act saved-move" data-a="move-down" ${pinnedIndex === pinnedCount - 1 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_down)}" title="${esc(T.saved_search_move_down)}">↓</button>` : ''
     return `<div class="saved-item" data-id="${esc(s.id)}">
       <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${s.pinned === true ? esc(T.quick_pinned) + ' · ' : ''}${esc(s.name)}</b><code title="${summary}">${summary}</code></button>
+      ${move}
       <button class="saved-act" data-a="edit" aria-haspopup="dialog" aria-label="${esc(T.saved_search_edit)} · ${esc(s.name)}">${T.saved_search_edit}</button>
       <button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)} · ${esc(s.name)}">${T.saved_search_delete}</button>
     </div>`
@@ -602,7 +623,8 @@ function savedSearchesView() {
     const preset = currentSavedSearch(e.target.closest('.saved-item'))
     if (!preset) return
     const action = e.target.closest('[data-a]')?.dataset.a
-    if (action === 'run') usePreset(preset)
+    if (action === 'move-up' || action === 'move-down') await moveSavedSearch(preset, action === 'move-up' ? -1 : 1)
+    else if (action === 'run') usePreset(preset)
     else if (action === 'edit') presetDialog('search', preset)
   }
   return wrap

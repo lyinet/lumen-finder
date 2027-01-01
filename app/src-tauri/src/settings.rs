@@ -181,6 +181,13 @@ pub(crate) enum SavedSearchWrite {
     Duplicate(PresetList<SavedSearch>),
 }
 
+#[derive(Serialize)]
+#[serde(tag = "status", content = "searches", rename_all = "lowercase")]
+pub(crate) enum SavedSearchMove {
+    Moved(PresetList<SavedSearch>),
+    Stale(PresetList<SavedSearch>),
+}
+
 // Match String.trim() in presetNameKey, including BOM but excluding NEXT LINE.
 pub(crate) fn trim_preset_name(name: &str) -> &str {
     name.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
@@ -188,6 +195,22 @@ pub(crate) fn trim_preset_name(name: &str) -> &str {
 
 fn saved_search_name_key(name: &str) -> Cow<'_, str> {
     lumen_core::nfc(trim_preset_name(name))
+}
+
+fn normalize_saved_search_pin_order(searches: &mut [SavedSearch]) {
+    let mut pinned: Vec<(usize, Option<u32>)> = searches
+        .iter()
+        .enumerate()
+        .filter(|(_, search)| search.pinned)
+        .map(|(index, search)| (index, search.pin_order))
+        .collect();
+    pinned.sort_by_key(|&(index, order)| (order.unwrap_or(u32::MAX), index));
+    for (order, (index, _)) in pinned.into_iter().enumerate() {
+        searches[index].pin_order = Some(order as u32);
+    }
+    for search in searches.iter_mut().filter(|search| !search.pinned) {
+        search.pin_order = None;
+    }
 }
 
 impl<T: Preset + Serialize> Serialize for PresetList<T> {
@@ -201,7 +224,8 @@ impl<T: Preset + Serialize> Serialize for PresetList<T> {
 }
 
 impl RunningConfig {
-    pub(crate) fn new(config: Config) -> Self {
+    pub(crate) fn new(mut config: Config) -> Self {
+        normalize_saved_search_pin_order(&mut config.saved_searches);
         Self {
             config: Arc::new(config),
             revision: 0,
@@ -249,13 +273,30 @@ impl RunningConfig {
         {
             return Ok(SavedSearchWrite::Duplicate(self.presets()));
         }
-        // An edit dialog can predate a pin change in the other window.
-        search.pinned = self
-            .saved_searches
-            .iter()
-            .find(|old| old.id == search.id)
-            .is_some_and(|old| old.pinned);
-        self.save_preset(path, search).map(SavedSearchWrite::Saved)
+        // An edit dialog can predate a pin or order change in the other window.
+        if let Some(old) = self.saved_searches.iter().find(|old| old.id == search.id) {
+            search.pinned = old.pinned;
+            search.pin_order = old.pin_order;
+        } else if search.pinned {
+            search.pin_order = Some(
+                self.saved_searches
+                    .iter()
+                    .filter(|old| old.pinned)
+                    .count() as u32,
+            );
+        } else {
+            search.pin_order = None;
+        }
+        let mut next = self.saved_searches.clone();
+        let index = next.iter().position(|old| old.id == search.id);
+        if let Some(index) = index {
+            next[index] = search;
+        } else {
+            next.push(search);
+        }
+        normalize_saved_search_pin_order(&mut next);
+        self.save_saved_searches(path, next)
+            .map(SavedSearchWrite::Saved)
     }
 
     // Check the full original row while holding the config lock. A delayed
@@ -278,7 +319,14 @@ impl RunningConfig {
         if !expected.is_some_and(|row| row.id == id && self.matches_saved_search(row)) {
             return Err("saved_search_changed".into());
         }
-        self.delete_preset(path, id)
+        let mut next = self
+            .saved_searches
+            .iter()
+            .filter(|search| search.id != id)
+            .cloned()
+            .collect::<Vec<_>>();
+        normalize_saved_search_pin_order(&mut next);
+        self.save_saved_searches(path, next)
     }
 
     pub(crate) fn set_saved_search_pinned(
@@ -292,7 +340,68 @@ impl RunningConfig {
         }
         let mut next = expected.clone();
         next.pinned = pinned;
-        self.save_preset(path, next)?;
+        next.pin_order = pinned.then(|| {
+            self.saved_searches
+                .iter()
+                .filter(|old| old.pinned)
+                .count() as u32
+        });
+        let mut searches = self.saved_searches.clone();
+        let index = searches
+            .iter()
+            .position(|old| old.id == expected.id)
+            .ok_or_else(|| "saved_search_changed".to_string())?;
+        searches[index] = next;
+        normalize_saved_search_pin_order(&mut searches);
+        self.save_saved_searches(path, searches)?;
+        Ok(true)
+    }
+
+    pub(crate) fn move_saved_search_pin(
+        &mut self,
+        path: &Path,
+        expected: &SavedSearch,
+        neighbor: &SavedSearch,
+    ) -> Result<bool, String> {
+        if expected.id == neighbor.id
+            || !expected.pinned
+            || !neighbor.pinned
+            || !self.matches_saved_search(expected)
+            || !self.matches_saved_search(neighbor)
+        {
+            return Ok(false);
+        }
+        let mut pinned: Vec<usize> = self
+            .saved_searches
+            .iter()
+            .enumerate()
+            .filter(|(_, search)| search.pinned)
+            .map(|(index, _)| index)
+            .collect();
+        pinned.sort_by_key(|&index| {
+            (self.saved_searches[index].pin_order.unwrap_or(u32::MAX), index)
+        });
+        let expected_index = self
+            .saved_searches
+            .iter()
+            .position(|search| search.id == expected.id)
+            .unwrap();
+        let neighbor_index = self
+            .saved_searches
+            .iter()
+            .position(|search| search.id == neighbor.id)
+            .unwrap();
+        let i = pinned.iter().position(|&index| index == expected_index).unwrap();
+        let j = pinned.iter().position(|&index| index == neighbor_index).unwrap();
+        if i.abs_diff(j) != 1 {
+            return Ok(false);
+        }
+        let mut searches = self.saved_searches.clone();
+        let (left, right) = (pinned[i], pinned[j]);
+        (searches[left].pin_order, searches[right].pin_order) =
+            (searches[right].pin_order, searches[left].pin_order);
+        normalize_saved_search_pin_order(&mut searches);
+        self.save_saved_searches(path, searches)?;
         Ok(true)
     }
 
@@ -330,6 +439,24 @@ impl RunningConfig {
             } else {
                 items.pop();
             }
+            return Err(error);
+        }
+        Ok(self.presets())
+    }
+
+    fn save_saved_searches(
+        &mut self,
+        path: &Path,
+        searches: Vec<SavedSearch>,
+    ) -> Result<PresetList<SavedSearch>, String> {
+        let previous = self.saved_searches.clone();
+        if searches == previous {
+            self.persist(path, false)?;
+            return Ok(self.presets());
+        }
+        Arc::make_mut(&mut self.config).saved_searches = searches;
+        if let Err(error) = self.persist(path, true) {
+            Arc::make_mut(&mut self.config).saved_searches = previous;
             return Err(error);
         }
         Ok(self.presets())

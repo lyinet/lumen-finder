@@ -16,6 +16,7 @@ fn settings(count: usize) -> Config {
             sort: "recent".into(),
             semantic: i % 2 == 0,
             pinned: false,
+            pin_order: None,
         });
         cfg.user_collections.push(UserCollection {
             id: format!("collection-{i}"),

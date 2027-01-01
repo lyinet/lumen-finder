@@ -29,6 +29,7 @@ fn sample(count: usize) -> Config {
             sort: "recent".into(),
             semantic: false,
             pinned: false,
+            pin_order: None,
         });
         c.user_collections.push(UserCollection {
             id: format!("c{i}"),
@@ -1169,6 +1170,71 @@ fn saved_search_pin_is_conditional_persistent_and_independent_of_edits() {
     assert!(!running.set_saved_search_pinned(&path, &old, true).unwrap());
     assert_eq!(running.saved_searches.len(), 1);
     assert!(!running.saved_searches[0].pinned);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_pin_order_moves_only_adjacent_current_pins() {
+    use std::fs;
+
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(4));
+    for index in [0, 1, 2] {
+        let row = running.saved_searches[index].clone();
+        assert!(running.set_saved_search_pinned(&path, &row, true).unwrap());
+    }
+    let ranks = |config: &RunningConfig| {
+        config
+            .saved_searches
+            .iter()
+            .map(|row| (row.id.clone(), row.pin_order))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranks(&running), vec![
+        ("s0".into(), Some(0)),
+        ("s1".into(), Some(1)),
+        ("s2".into(), Some(2)),
+        ("s3".into(), None),
+    ]);
+    let first = running.saved_searches[0].clone();
+    let third = running.saved_searches[2].clone();
+    let before = fs::read(&path).unwrap();
+    assert!(!running
+        .move_saved_search_pin(&path, &first, &third)
+        .unwrap());
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let second = running.saved_searches[1].clone();
+    assert!(running
+        .move_saved_search_pin(&path, &first, &second)
+        .unwrap());
+    assert_eq!(ranks(&running)[..3], [
+        ("s0".into(), Some(1)),
+        ("s1".into(), Some(0)),
+        ("s2".into(), Some(2)),
+    ]);
+    let stale = first;
+    let before_stale = fs::read(&path).unwrap();
+    assert!(!running
+        .move_saved_search_pin(&path, &stale, &second)
+        .unwrap());
+    assert_eq!(fs::read(&path).unwrap(), before_stale);
+
+    let current_first = running.saved_searches[0].clone();
+    let current_third = running.saved_searches[2].clone();
+    assert!(running
+        .move_saved_search_pin(&path, &current_first, &current_third)
+        .unwrap());
+    let current_first = running.saved_searches[0].clone();
+    assert!(running
+        .set_saved_search_pinned(&path, &current_first, false)
+        .unwrap());
+    assert_eq!(ranks(&running)[..3], [
+        ("s0".into(), None),
+        ("s1".into(), Some(0)),
+        ("s2".into(), Some(1)),
+    ]);
     fs::remove_dir_all(dir).unwrap();
 }
 

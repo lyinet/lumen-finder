@@ -641,6 +641,8 @@ await click(savedPanel.querySelector('#saved-search-export'))
 const exportedPins = JSON.parse(await downloads.at(-1)[1].text()).searches
 assert.deepEqual(exportedPins, [pinA, pinB].map(({ id, ...fields }) => fields))
 assert.ok(pinnedList.innerHTML.includes(T.quick_pinned))
+assert.match(pinnedList.innerHTML, /data-a="move-up"[^>]*disabled/)
+assert.match(pinnedList.innerHTML, /data-a="move-down"[^>]*disabled/)
 pinnedList.buttons[0].dataset.a = 'run'
 await pinnedList.onclick({ target: pinnedList.buttons[0] })
 assert.equal(state.query, 'beta')
@@ -650,9 +652,9 @@ const armedBeforeRefresh = pinnedList.buttons[0]
 await click(armedBeforeRefresh)
 const pinEdit = { ...pinB, name: 'Edited' }
 await api.saveSavedSearch(pinEdit)
-assert.deepEqual(await otherWindow.savedSearches(), [pinA, { ...pinEdit, pinned: true }])
-assert.equal(await otherWindow.setSavedSearchPinned({ ...pinB, pinned: true }, false), false)
-assert.equal(await otherWindow.setSavedSearchPinned({ ...pinEdit, pinned: true }, false), true)
+assert.deepEqual(await otherWindow.savedSearches(), [pinA, { ...pinEdit, pinned: true, pinOrder: 0 }])
+assert.equal(await otherWindow.setSavedSearchPinned({ ...pinB, pinned: true, pinOrder: 0 }, false), false)
+assert.equal(await otherWindow.setSavedSearchPinned({ ...pinEdit, pinned: true, pinOrder: 0 }, false), true)
 await refreshMain()
 assert.deepEqual(displayedIds(), [pinA.id, pinB.id])
 assert.ok(!pinnedList.innerHTML.includes(T.quick_pinned))
@@ -709,11 +711,11 @@ try {
   if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks)
   else delete navigator.locks
 }
-assert.deepEqual(await api.savedSearches(), [pinA, { ...latest, pinned: true }])
+assert.deepEqual(await api.savedSearches(), [pinA, { ...latest, pinned: true, pinOrder: 0 }])
 assert.deepEqual(state.savedSearches, await api.savedSearches())
 assert.deepEqual(displayedIds(), [pinB.id, pinA.id])
 assert.deepEqual(messages.slice(beforeLock), [T.saved_search_delete_conflict])
-assert.equal(await otherWindow.setSavedSearchPinned({ ...latest, pinned: true }, false), true)
+assert.equal(await otherWindow.setSavedSearchPinned({ ...latest, pinned: true, pinOrder: 0 }, false), true)
 await refreshMain()
 pinnedList.buttons[1].dataset.a = 'edit'
 await pinnedList.onclick({ target: pinnedList.buttons[1] })

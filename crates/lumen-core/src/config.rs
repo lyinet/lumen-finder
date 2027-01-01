@@ -132,6 +132,9 @@ pub struct SavedSearch {
     /// A display preference. The stored list always retains its original order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// The position within the pinned display group. Unpinned searches omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<u32>,
 }
 
 /// A dynamic collection backed by the same search rule as the search screen.
@@ -1354,6 +1357,7 @@ mod tests {
                 sort: "recent".into(),
                 semantic: false,
                 pinned: true,
+                pin_order: Some(0),
             }],
             user_collections: vec![UserCollection {
                 id: "collection-1".into(),

@@ -52,16 +52,36 @@ export async function collectionCards(api, presets) {
   return slots.map(i => summaries[i] ?? null)
 }
 
+// Normalize legacy pinned rows without changing the unpinned storage order.
+// Stable ties preserve the order used before pinOrder was introduced.
+export function normalizeSavedSearches(searches) {
+  if (!Array.isArray(searches)) return []
+  const pinned = searches.map((search, index) => ({ search, index }))
+    .filter(({ search }) => search?.pinned === true)
+    .sort((a, b) => (a.search.pinOrder ?? Infinity) - (b.search.pinOrder ?? Infinity) || a.index - b.index)
+  const ranks = new Map(pinned.map(({ index }, rank) => [index, rank]))
+  return searches.map((search, index) => {
+    if (search?.pinned === true) return { ...search, pinOrder: ranks.get(index) }
+    if (!Object.hasOwn(search || {}, 'pinOrder')) return search
+    const next = { ...search }
+    delete next.pinOrder
+    return next
+  })
+}
+
 // Partition for display only. Keep the original order for edits and export.
 export function orderedSavedSearches(searches) {
   if (!searches.some(s => s.pinned === true)) return searches
-  return searches.filter(s => s.pinned === true).concat(searches.filter(s => s.pinned !== true))
+  const pinned = searches.filter(s => s.pinned === true)
+    .sort((a, b) => (a.pinOrder ?? Infinity) - (b.pinOrder ?? Infinity))
+  return pinned.concat(searches.filter(s => s.pinned !== true))
 }
 
 // Native writes and storage events return fresh objects. Only reuse a row
 // (including a pending delete confirmation) if the entire preset is unchanged.
 export function sameSearch(a, b) {
   return (a.pinned === true) === (b.pinned === true) &&
+    (a.pinOrder ?? null) === (b.pinOrder ?? null) &&
     a.id === b.id && a.name === b.name && a.query === b.query &&
     a.sort === b.sort && a.semantic === b.semantic &&
     (a.kinds === b.kinds || (Array.isArray(a.kinds) && Array.isArray(b.kinds) &&
