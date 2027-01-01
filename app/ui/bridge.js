@@ -83,6 +83,8 @@ function realBridge() {
       ? invoke('clear_favorites', { expectedGroups }) : invoke('clear_favorites'),
     recentFiles: () => invoke('recent_files'),
     setRecentFilePinned: (path, pinned) => invoke('set_recent_file_pinned', { path, pinned }),
+    moveRecentFilePin: (path, neighbor, expectedOrder, expectedNeighborOrder) =>
+      invoke('move_recent_file_pin', { path, neighbor, expectedOrder, expectedNeighborOrder }),
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
     clearRecentFiles: () => invoke('clear_recent_files'),
     searchHistory: () => invoke('search_history'),
@@ -801,7 +803,9 @@ function mockBridge() {
       const missing = saved.filter(f => f.pinned && !files.some(file => file.path === f.path))
       if (missing.length) {
         for (const file of missing) delete file.pinned
-        writeRecentFiles(saved)
+        const cleaned = normalizeRecentFiles(saved)
+        writeRecentFiles(cleaned)
+        return cleaned
       }
       return saved
     },
@@ -813,6 +817,17 @@ function mockBridge() {
         actionFile(path)
         file.pinned = true
       } else delete file.pinned
+      const next = normalizeRecentFiles(saved)
+      writeRecentFiles(next)
+      return next
+    },
+    moveRecentFilePin: async (path, neighbor, expectedOrder, expectedNeighborOrder) => {
+      const saved = readRecentFiles()
+      const file = saved.find(f => f.pinned && f.path === path)
+      const other = saved.find(f => f.pinned && f.path === neighbor)
+      if (!file || !other || file === other ||
+          file.pinOrder !== expectedOrder || other.pinOrder !== expectedNeighborOrder) return saved
+      ;[file.pinOrder, other.pinOrder] = [other.pinOrder, file.pinOrder]
       writeRecentFiles(saved)
       return saved
     },

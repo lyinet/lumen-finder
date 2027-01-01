@@ -54,6 +54,7 @@ class Element {
       item.dataset = { action, type, i: attr('data-i') }
       item.hidden = tag.includes(' hidden')
       item.button = tag.startsWith('<button')
+      item.disabled = tag.includes(' disabled')
       for (const key of ['role', 'aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-controls', 'tabindex', 'title']) {
         if (attr(key) != null) item.setAttribute(key, attr(key))
       }
@@ -81,9 +82,14 @@ const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i
   return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
 })
 const mock = { hits: files, opened: files }, requests = []
+function pinPaths() {
+  return mock.opened.filter(f => f.pinned)
+    .sort((a, b) => (a.pinOrder ?? Infinity) - (b.pinOrder ?? Infinity)).map(f => f.path)
+}
 function savedFiles() {
+  const pins = pinPaths()
   return mock.opened.map(({ path, lastOpened, pinned }, i) =>
-    ({ path, openCount: 1, lastOpened: lastOpened ?? 1000 - i, ...(pinned ? { pinned } : {}) }))
+    ({ path, openCount: 1, lastOpened: lastOpened ?? 1000 - i, ...(pinned ? { pinned, pinOrder: pins.indexOf(path) } : {}) }))
 }
 async function invoke(cmd, args) {
   if (['recent', 'recent_files', 'recently_opened', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
@@ -102,10 +108,23 @@ async function invoke(cmd, args) {
   }
   calls.push([cmd, args?.path ?? args?.query])
   if (failure) throw failure
-  if (cmd === 'set_recent_file_pinned') {
-    assert.equal(typeof args.pinned, 'boolean')
+  if (cmd === 'move_recent_file_pin' || cmd === 'set_recent_file_pinned') {
     if (pause) await pause.promise
-    mock.opened = mock.opened.map(file => file.path === args.path ? { ...file, pinned: args.pinned } : file)
+    const pins = pinPaths()
+    const i = pins.indexOf(args.path)
+    if (cmd === 'move_recent_file_pin') {
+      const j = pins.indexOf(args.neighbor)
+      if (i < 0 || j < 0 || i === j || i !== args.expectedOrder || j !== args.expectedNeighborOrder) return savedFiles()
+      ;[pins[i], pins[j]] = [pins[j], pins[i]]
+    } else {
+      assert.equal(typeof args.pinned, 'boolean')
+      if (args.pinned && i < 0) pins.push(args.path)
+      if (!args.pinned && i >= 0) pins.splice(i, 1)
+    }
+    mock.opened = mock.opened.map(f => {
+      const pinOrder = pins.indexOf(f.path)
+      return { ...f, pinned: pinOrder >= 0, pinOrder: pinOrder >= 0 ? pinOrder : undefined }
+    })
     return savedFiles()
   }
   if (cmd === 'delete_recent_file') {

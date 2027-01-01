@@ -165,9 +165,11 @@ Choose **Edit** on a saved search or inside a collection to rename it or change 
 | `⌘O` | Show the current Quick Search query in the main window. |
 | `Esc` | Close Quick Search. |
 
-In **Quick Search** (`⌥ Space`), leave the search field empty to see up to eight **Recently opened** files. Select a file and choose **Actions → Pin** (`⌘K` or right-click). **Pinned** comes first, followed by **Today**, **Yesterday** and **Earlier**. Pinned files count toward the same eight slots. For example, two pins leave room for six other files. Each group shows the most recently opened files first. Quick Search fills the eight slots before applying the type filter.
+In **Quick Search** (`⌥ Space`), leave the search field empty to see up to eight **Recently opened** files. Select a file and choose **Actions → Pin** (`⌘K` or right-click). **Pinned** comes first, followed by **Today**, **Yesterday** and **Earlier**. Pinned files count toward the same eight slots. For example, two pins leave room for six other files. Within each date group, the most recently opened files come first. Quick Search fills the eight slots before applying the type filter.
 
-Choose **Actions → Unpin** to return a file to its original date group if it still fits in the list. Pinning preserves the last open time and open count. Pins survive restarts in the local **Recent & Frequent** history and are independent of **Favorites**. Removing a record, clearing the list or falling out of the 50-file history also removes the pin. When Quick Search confirms a file is missing, it clears the pin and keeps the history entry. Disconnecting a drive keeps its pins.
+Select a pinned file and press `Alt+↑` or `Alt+↓` (`⌥↑` or `⌥↓` on Mac) to move it one place. You can also choose **Move up** or **Move down** in **Actions**. The file stays selected. With a type filter active, the two adjacent visible pins swap places and hidden pins keep their positions. Reopening a file or restarting Lumen preserves the pin order.
+
+Choose **Actions → Unpin** to return a file to its original date group if it still fits in the list. Pin it again to put it at the end of **Pinned**. Pinning and reordering preserve the last open time and open count. Pins are saved in the local **Recent & Frequent** history and are independent of **Favorites**. Removing a record, clearing the list or falling out of the 50-file history also removes the pin. When Quick Search confirms a file is missing, it clears the pin and keeps the history entry. Disconnecting a drive keeps its pins.
 
 Dates use your current time zone and update at local midnight. Empty groups disappear. Headings don’t count toward the eight files, and `↑` and `↓` skip them.
 

@@ -360,6 +360,37 @@ impl RunningConfig {
         Ok(self.recent_files.clone())
     }
 
+    // Compare both persisted ranks under the same lock as the swap. Visible
+    // neighbors can have hidden pins between them, so ranks need not be adjacent.
+    pub(crate) fn move_recent_file_pin(
+        &mut self,
+        config_path: &Path,
+        path: &str,
+        neighbor: &str,
+        expected_order: u32,
+        expected_neighbor_order: u32,
+    ) -> Result<bool, String> {
+        let index = |path: &str, order| {
+            self.recent_files
+                .iter()
+                .position(|f| f.pinned && f.path == path && f.pin_order == Some(order))
+        };
+        let (Some(i), Some(j)) = (
+            index(path, expected_order),
+            index(neighbor, expected_neighbor_order),
+        ) else {
+            return Ok(false);
+        };
+        if i == j {
+            return Ok(false);
+        }
+        self.edit_recent_files(config_path, |files| {
+            files[i].pin_order = Some(expected_neighbor_order);
+            files[j].pin_order = Some(expected_order);
+        })?;
+        Ok(true)
+    }
+
     // Match the entire sampled record so a concurrent reopen wins over a
     // stale filesystem check. Keep the ordinary history entry for retry.
     pub(crate) fn clear_missing_recent_pins(
@@ -385,7 +416,9 @@ impl RunningConfig {
         edit: impl FnOnce(&mut Vec<RecentFile>),
     ) -> Result<(), String> {
         let previous = self.config.recent_files.clone();
-        edit(&mut Arc::make_mut(&mut self.config).recent_files);
+        let files = &mut Arc::make_mut(&mut self.config).recent_files;
+        edit(files);
+        RecentFile::normalize_pin_order(files);
         if let Err(error) = self.persist(path, self.config.recent_files != previous) {
             Arc::make_mut(&mut self.config).recent_files = previous;
             return Err(error);

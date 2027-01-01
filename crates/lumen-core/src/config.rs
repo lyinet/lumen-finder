@@ -297,6 +297,9 @@ pub struct RecentFile {
     /// Quick Search only. History order and eviction still use last_opened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Zero-based Quick Search position, independent of the open history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<u32>,
 }
 
 impl RecentFile {
@@ -313,6 +316,24 @@ impl RecentFile {
         files.sort_by_key(|file| std::cmp::Reverse(file.last_opened));
         let mut seen = std::collections::HashSet::new();
         files.retain(|file| seen.len() < RECENT_FILES_LIMIT && seen.insert(file.path.clone()));
+        Self::normalize_pin_order(files);
+    }
+
+    /// Stable ties preserve history order for legacy pins. A newly pinned
+    /// entry has no rank yet, so it follows all existing pins.
+    pub fn normalize_pin_order(files: &mut [Self]) {
+        let mut pins = Vec::new();
+        for file in files {
+            if file.pinned {
+                pins.push(file);
+            } else {
+                file.pin_order = None;
+            }
+        }
+        pins.sort_by_key(|file| file.pin_order.unwrap_or(u32::MAX));
+        for (index, file) in pins.into_iter().enumerate() {
+            file.pin_order = Some(index as u32);
+        }
     }
 
     pub fn record(files: &mut Vec<Self>, path: String, last_opened: u64) {
@@ -322,6 +343,7 @@ impl RecentFile {
             open_count: previous.map_or(1, |file| file.open_count.saturating_add(1)),
             last_opened,
             pinned: previous.is_some_and(|file| file.pinned),
+            pin_order: previous.and_then(|file| file.pin_order),
         };
         if entry.valid() {
             files.retain(|file| file.path != entry.path);
@@ -342,10 +364,12 @@ fn deserialize_recent_files<'de, D: serde::Deserializer<'de>>(
     let mut files = entries
         .into_iter()
         .filter_map(|mut value| {
-            // A malformed optional flag must not discard a valid open.
-            value
-                .as_object_mut()?
-                .retain(|key, v| key != "pinned" || v.is_boolean());
+            // Malformed optional pin fields must not discard a valid open.
+            value.as_object_mut()?.retain(|key, v| match key.as_str() {
+                "pinned" => v.is_boolean(),
+                "pinOrder" => v.as_u64().is_some_and(|n| n < RECENT_FILES_LIMIT as u64),
+                _ => true,
+            });
             serde_json::from_value(value).ok()
         })
         .collect();

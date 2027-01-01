@@ -73,4 +73,5 @@ body.quick-body:not(.browser) .qp { width: 100%; max-height: 640px; overflow-y: 
 .qp-foot button:hover, .qp-foot button[aria-expanded="true"] { color: var(--text); background: var(--panel-2); }
 .qp-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-top: 1px solid var(--line); background: var(--panel); }
 .qp-actions button { flex: 1; padding: 7px 4px; border-radius: 7px; font-size: 12px; white-space: nowrap; }
-.qp-actions button:hover, .qp-actions button:focus { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.qp-actions button:disabled { opacity: .45; cursor: default; }
+.qp-actions button:enabled:hover, .qp-actions button:focus { background: color-mix(in srgb, var(--accent) 22%, transparent); }

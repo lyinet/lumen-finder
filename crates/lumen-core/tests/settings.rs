@@ -158,6 +158,35 @@ fn recent_files_clean_individual_entries_and_keep_the_latest_fifty() {
 }
 
 #[test]
+fn recent_pin_order_migrates_and_survives_reopening() {
+    let mut cfg: Config = serde_json::from_value(serde_json::json!({
+        "roots": [],
+        "recent_files": [
+            {"path": "/a", "openCount": 2, "lastOpened": 6, "pinned": true},
+            {"path": "/b", "openCount": 1, "lastOpened": 5, "pinned": true, "pinOrder": "bad"},
+            {"path": "/c", "openCount": 1, "lastOpened": 4, "pinned": true, "pinOrder": 0},
+            {"path": "/d", "openCount": 1, "lastOpened": 3, "pinned": true, "pinOrder": 0},
+            {"path": "/e", "openCount": 1, "lastOpened": 2, "pinOrder": 2}
+        ]
+    }))
+    .unwrap();
+    let ranks = |cfg: &Config| {
+        cfg.recent_files
+            .iter()
+            .map(|f| f.pin_order)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranks(&cfg), [Some(2), Some(3), Some(0), Some(1), None]);
+    RecentFile::record(&mut cfg.recent_files, "/b".into(), 7);
+    let json = serde_json::to_value(cfg).unwrap();
+    assert_eq!(json["recent_files"][0]["pinOrder"], 3);
+    assert!(json["recent_files"][4].get("pinOrder").is_none());
+    let loaded: Config = serde_json::from_value(json).unwrap();
+    assert_eq!(loaded.recent_files[0].path, "/b");
+    assert_eq!(ranks(&loaded), [Some(3), Some(2), Some(0), Some(1), None]);
+}
+
+#[test]
 fn recent_file_pins_survive_reopening_but_not_history_eviction() {
     let mut cfg: Config = serde_json::from_value(serde_json::json!({
         "roots": [],

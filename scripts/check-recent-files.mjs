@@ -21,7 +21,7 @@ const raw = Object.freeze([older, ...invalid, entry(a, 20, 50), { ...newest, ext
 assert.deepEqual(normalizeRecentFiles(raw), [newest, middle, older])
 assert.deepEqual(normalizeRecentFiles({ files: raw }), [])
 assert.deepEqual(normalizeRecentFiles([{ ...older, pinned: 'true' }, { ...newest, pinned: false }]), [newest, older])
-assert.deepEqual(sortRecentFiles([{ ...older, pinned: true }, newest], 'recent'), [newest, { ...older, pinned: true }])
+assert.deepEqual(sortRecentFiles([{ ...older, pinned: true }, newest], 'recent'), [newest, { ...older, pinned: true, pinOrder: 0 }])
 assert.deepEqual(sortRecentFiles(raw, 'frequent'), [middle, older, newest])
 assert.deepEqual(sortRecentFiles(raw, 'recent'), [newest, middle, older])
 const reopened = recordRecentFile(raw, a, 300)
@@ -35,6 +35,15 @@ for (let i = 2; i <= 65; i++) many = recordRecentFile(many, '/virtual/' + i, i)
 assert.deepEqual(many.map(f => f.lastOpened), Array.from({ length: 50 }, (_, i) => 65 - i))
 assert.equal(sortRecentFiles([older, ...many, entry(a, 999, 1)], 'recent').length, 50)
 assert.equal(sortRecentFiles([...many, entry(a, 999, 1)], 'frequent')[0].path, '/virtual/65')
+
+// Removing a pin cannot bring an already evicted record back into history.
+const overflow = [...many, { ...entry(a, 3, 1), pinned: true }]
+assert.deepEqual(normalizeRecentFiles(overflow), many)
+assert.deepEqual(removeRecentFile(overflow, many[0].path), many.slice(1))
+const tiedPins = [newest, middle, older].map((f, i) => ({ ...f, pinned: true, pinOrder: [2, 0, 0][i] }))
+assert.deepEqual(normalizeRecentFiles(tiedPins).map(f => f.pinOrder), [2, 0, 1])
+assert.deepEqual(removeRecentFile(tiedPins, b).map(f => f.pinOrder), [1, 0])
+assert.deepEqual(normalizeRecentFiles([{ ...older, pinOrder: 0 }]), [older])
 
 const key = 'lumen.preview.recent_files'
 const storage = new Map(), listeners = []
@@ -93,11 +102,11 @@ assert.equal((await cold.recentFiles())[1].pinned, true, 'lost pin on restart')
 await cold.setRecentFilePinned(second, false)
 assert.deepEqual(await api.recentFiles(), stored)
 await api.setRecentFilePinned(second, true)
-assert.deepEqual(await restarted.recentFiles(), [stored[0], { ...stored[1], pinned: true }])
+assert.deepEqual(await restarted.recentFiles(), [stored[0], { ...stored[1], pinned: true, pinOrder: 0 }])
 failWrite = true
 await assert.rejects(cold.setRecentFilePinned(second, false), /synthetic write failed/)
 await assert.rejects(cold.setRecentFilePinned(first, true), /synthetic write failed/)
-assert.deepEqual(await api.recentFiles(), [stored[0], { ...stored[1], pinned: true }])
+assert.deepEqual(await api.recentFiles(), [stored[0], { ...stored[1], pinned: true, pinOrder: 0 }])
 failWrite = false
 await cold.open(second)
 const [reopenedPin] = await restarted.recentFiles()
@@ -113,8 +122,8 @@ assert.ok(!(await restarted.recentFiles())[0].pinned)
 const gonePin = { ...entry(missing, 1, 3), pinned: true }
 const offlinePin = { ...entry(offline.path, 1, 2), pinned: true }
 storage.set(key, JSON.stringify([gonePin, offlinePin]))
-assert.deepEqual(await api.recentFiles(), [entry(missing, 1, 3), offlinePin])
-assert.deepEqual(JSON.parse(storage.get(key)), [entry(missing, 1, 3), offlinePin])
+assert.deepEqual(await api.recentFiles(), [entry(missing, 1, 3), { ...offlinePin, pinOrder: 0 }])
+assert.deepEqual(JSON.parse(storage.get(key)), [entry(missing, 1, 3), { ...offlinePin, pinOrder: 0 }])
 await assert.rejects(cold.setRecentFilePinned(missing, true), e => e === 'moved')
 await api.clearRecentFiles()
 assert.deepEqual(await restarted.recentFiles(), [])
@@ -225,19 +234,67 @@ for (const locale of Object.keys(translations)) {
   assert.equal(document.activeElement, trigger)
 }
 
+// Pin order belongs to the entry, independently of history order or the window.
+const [aPin, bPin, cPin] = paths
+const base = [aPin, bPin, cPin].map((path, i) => entry(path, 5 - i, 300 - i))
+const pinPaths = rows => rows.filter(f => f.pinned).sort((a, b) => a.pinOrder - b.pinOrder).map(f => f.path)
+storage.set(key, JSON.stringify(base.map((f, i) => ({ ...f, pinned: true, pinOrder: [null, 'bad', -1][i] }))))
+assert.deepEqual((await api.recentFiles()).map(f => f.pinOrder), [0, 1, 2])
+storage.set(key, JSON.stringify(base.map(f => ({ ...f, pinned: true }))))
+const ordered = await api.moveRecentFilePin(cPin, bPin, 2, 1)
+assert.deepEqual(pinPaths(ordered), [aPin, cPin, bPin])
+assert.deepEqual(ordered.map(({ path, openCount, lastOpened }) => ({ path, openCount, lastOpened })), base)
+const again = await bridge('pin-order')
+assert.deepEqual(await again.recentFiles(), ordered)
+// The same request from another window must not undo the first one.
+let moveNotifications = 0
+await again.on('app://recent-files', () => moveNotifications++)
+assert.deepEqual(await again.moveRecentFilePin(cPin, bPin, 2, 1), ordered, 'replayed move swapped pins back')
+assert.deepEqual(await api.recentFiles(), ordered)
+// Reject stale ranks independently, without even attempting a write.
+failWrite = true
+assert.deepEqual(await again.moveRecentFilePin(cPin, bPin, 0, 2), ordered)
+assert.deepEqual(await again.moveRecentFilePin(cPin, bPin, 1, 0), ordered)
+assert.deepEqual(await again.moveRecentFilePin(bPin, bPin, 2, 2), ordered)
+assert.deepEqual(await again.moveRecentFilePin(cPin, bPin), ordered)
+failWrite = false
+failRead = true
+await assert.rejects(again.moveRecentFilePin(cPin, aPin, 1, 0), /recent_files_read_failed/)
+failRead = false
+failWrite = true
+await assert.rejects(again.moveRecentFilePin(cPin, aPin, 1, 0), /synthetic write failed/)
+failWrite = false
+assert.equal(moveNotifications, 0)
+assert.deepEqual(await api.recentFiles(), ordered)
+assert.equal(await again.open(bPin), true)
+assert.equal(moveNotifications, 1)
+const reopenedPins = await api.recentFiles()
+assert.equal(reopenedPins[0].path, bPin)
+assert.deepEqual(pinPaths(reopenedPins), [aPin, cPin, bPin])
+await api.setRecentFilePinned(aPin, false)
+assert.deepEqual(pinPaths(await again.moveRecentFilePin(aPin, bPin, 0, 2)), [cPin, bPin])
+assert.deepEqual(pinPaths(await again.setRecentFilePinned(aPin, true)), [cPin, bPin, aPin])
+assert.deepEqual(pinPaths(await again.setRecentFilePinned(cPin, true)), [cPin, bPin, aPin])
+await api.deleteRecentFile(cPin)
+assert.deepEqual(pinPaths(await again.moveRecentFilePin(aPin, cPin, 2, 0)), [bPin, aPin])
+await api.clearRecentFiles()
+assert.deepEqual(await again.moveRecentFilePin(bPin, aPin, 0, 1), [])
+
 const calls = []
 window.__TAURI__ = { core: { invoke: async (cmd, args) => calls.push([cmd, args]) }, event: {} }
 const native = await bridge('native')
 await native.open(a)
 await native.recentFiles()
 await native.setRecentFilePinned(a, true)
+await native.moveRecentFilePin(a, b, 2, 0)
 await native.setRecentFilePinned(a, false)
 await native.deleteRecentFile(a)
 await native.clearRecentFiles()
 assert.deepEqual(calls, [
   ['open_path', { path: a }], ['recent_files', undefined],
   ['set_recent_file_pinned', { path: a, pinned: true }],
+  ['move_recent_file_pin', { path: a, neighbor: b, expectedOrder: 2, expectedNeighborOrder: 0 }],
   ['set_recent_file_pinned', { path: a, pinned: false }],
   ['delete_recent_file', { path: a }], ['clear_recent_files', undefined],
 ])
-console.log('Recent files OK — successful opens, counts, 50-file cap, both orders, restart, invalid entries, rollback, 3 locales, missing and offline files, remove, clear and IPC')
+console.log('Recent files OK — pin ordering, successful opens, counts, 50-file cap, both orders, restart, invalid entries, rollback, 3 locales, missing and offline files, remove, clear and IPC')

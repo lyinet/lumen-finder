@@ -1701,6 +1701,32 @@ fn set_recent_file_pinned(
     Ok(files)
 }
 
+#[tauri::command(async)]
+fn move_recent_file_pin(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    neighbor: String,
+    expected_order: u32,
+    expected_neighbor_order: u32,
+) -> Res<Vec<RecentFile>> {
+    let (files, moved) = {
+        let mut config = state.config.lock().unwrap();
+        let moved = config.move_recent_file_pin(
+            &state.config_path,
+            &path,
+            &neighbor,
+            expected_order,
+            expected_neighbor_order,
+        )?;
+        (config.recent_files.clone(), moved)
+    };
+    if moved {
+        let _ = app.emit("app://recent-files", ());
+    }
+    Ok(files)
+}
+
 fn edit_recent_files(
     app: &AppHandle,
     state: &AppState,
@@ -2104,6 +2130,7 @@ fn main() {
             clear_favorites,
             recent_files,
             set_recent_file_pinned,
+            move_recent_file_pin,
             delete_recent_file,
             clear_recent_files,
             open_path,

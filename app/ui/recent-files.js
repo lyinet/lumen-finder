@@ -13,19 +13,35 @@ function valid({ path, openCount, lastOpened }) {
     && Number.isInteger(lastOpened) && lastOpened > 0 && lastOpened <= 8_640_000_000_000_000
 }
 
+// Keep the history array chronological. Stable ties retain the order of
+// legacy pins and a new pin without a position joins the end.
+export function orderedRecentPins(files) {
+  return files.filter(f => f.pinned).sort((a, b) =>
+    (a.pinOrder ?? RECENT_FILES_LIMIT) - (b.pinOrder ?? RECENT_FILES_LIMIT))
+}
+
+// Renumber the full history in place, preserving any display metadata.
+export function reindexRecentPins(files) {
+  orderedRecentPins(files).forEach((file, index) => { file.pinOrder = index })
+  return files
+}
+
 export function normalizeRecentFiles(values) {
   if (!Array.isArray(values)) return []
   const sorted = values.filter(item => item && !Array.isArray(item) && valid(item))
     .sort((a, b) => b.lastOpened - a.lastOpened)
   const unique = new Map()
-  for (const { path, openCount, lastOpened, pinned } of sorted) {
+  for (const { path, openCount, lastOpened, pinned, pinOrder } of sorted) {
     if (unique.has(path)) continue
     const file = { path, openCount, lastOpened }
-    if (pinned === true) file.pinned = true
+    if (pinned === true) {
+      file.pinned = true
+      if (Number.isInteger(pinOrder) && pinOrder >= 0 && pinOrder < RECENT_FILES_LIMIT) file.pinOrder = pinOrder
+    }
     unique.set(path, file)
     if (unique.size === RECENT_FILES_LIMIT) break
   }
-  return [...unique.values()]
+  return reindexRecentPins([...unique.values()])
 }
 
 export function recordRecentFile(values, path, lastOpened = Date.now()) {
@@ -33,13 +49,16 @@ export function recordRecentFile(values, path, lastOpened = Date.now()) {
   const previous = files.find(file => file.path === path)
   const openCount = Math.min(MAX_COUNT, (previous?.openCount ?? 0) + 1)
   const entry = { path, openCount, lastOpened }
-  if (previous?.pinned) entry.pinned = true
+  if (previous?.pinned) {
+    entry.pinned = true
+    entry.pinOrder = previous.pinOrder
+  }
   if (!valid(entry)) return files
   return normalizeRecentFiles([entry, ...files.filter(file => file.path !== path)])
 }
 
 export function removeRecentFile(values, path) {
-  return normalizeRecentFiles(values).filter(file => file.path !== path)
+  return reindexRecentPins(normalizeRecentFiles(values).filter(file => file.path !== path))
 }
 
 export function sortRecentFiles(values, order) {

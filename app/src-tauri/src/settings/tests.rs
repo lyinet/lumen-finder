@@ -500,6 +500,74 @@ fn recent_files_survive_restart_and_failed_edits_without_changing_settings() {
 }
 
 #[test]
+fn recent_pin_moves_persist_without_reordering_history() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(1));
+    running
+        .edit_recent_files(&path, |files| {
+            files.clear();
+            RecentFile::record(files, "/a".into(), 1);
+            RecentFile::record(files, "/b".into(), 2);
+            RecentFile::record(files, "/c".into(), 3);
+        })
+        .unwrap();
+    for file in ["/b", "/c", "/a", "/b"] {
+        running.set_recent_file_pinned(&path, file, true).unwrap();
+    }
+    let ranks = |files: &[RecentFile]| files.iter().map(|f| f.pin_order).collect::<Vec<_>>();
+    let previous = running.recent_files.clone();
+    assert_eq!(ranks(&previous), [Some(1), Some(0), Some(2)]);
+    assert!(running
+        .move_recent_file_pin(&path.join("invalid"), "/a", "/c", 2, 1)
+        .is_err());
+    assert_eq!(running.recent_files, previous);
+    assert!(running
+        .move_recent_file_pin(&path, "/a", "/c", 2, 1)
+        .unwrap());
+    let moved = running.recent_files.clone();
+    assert_eq!(ranks(&moved), [Some(2), Some(0), Some(1)]);
+    for (before, after) in previous.iter().zip(&moved) {
+        assert_eq!(before.path, after.path);
+        assert_eq!(before.last_opened, after.last_opened);
+        assert_eq!(before.open_count, after.open_count);
+    }
+    assert_eq!(Config::load(&path).recent_files, moved);
+    // Replays and single-sided conflicts must skip persistence altogether.
+    let invalid = path.join("invalid");
+    for (from, to) in [(2, 1), (0, 2), (1, 0)] {
+        assert!(!running
+            .move_recent_file_pin(&invalid, "/a", "/c", from, to)
+            .unwrap());
+    }
+    assert!(!running
+        .move_recent_file_pin(&invalid, "/a", "/a", 1, 1)
+        .unwrap());
+    assert_eq!(running.recent_files, moved);
+    // A type filter can make nonconsecutive ranks visible neighbors.
+    assert!(running
+        .move_recent_file_pin(&path, "/b", "/c", 0, 2)
+        .unwrap());
+    assert_eq!(
+        ranks(&Config::load(&path).recent_files),
+        [Some(0), Some(2), Some(1)]
+    );
+    assert!(running
+        .move_recent_file_pin(&path, "/b", "/c", 2, 0)
+        .unwrap());
+    running.set_recent_file_pinned(&path, "/b", false).unwrap();
+    assert!(!running
+        .move_recent_file_pin(&path, "/b", "/a", 0, 1)
+        .unwrap());
+    assert_eq!(ranks(&running.recent_files), [Some(1), None, Some(0)]);
+    let again = running.set_recent_file_pinned(&path, "/b", true).unwrap();
+    assert_eq!(ranks(&again), [Some(1), Some(2), Some(0)]);
+    assert_eq!(Config::load(&path).recent_files, again);
+    assert_eq!(running.revision, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn recent_file_pins_commit_or_roll_back_and_ignore_stale_cleanup() {
     let dir = test_dir();
     let path = dir.join("config.json");
