@@ -17,6 +17,7 @@ fn settings(count: usize) -> Config {
             semantic: i % 2 == 0,
             pinned: false,
             pin_order: None,
+            ..SavedSearch::default()
         });
         cfg.user_collections.push(UserCollection {
             id: format!("collection-{i}"),
@@ -254,6 +255,8 @@ fn editing_a_preference_preserves_the_scan_guard_and_saved_rules() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
     let mut legacy = settings(2);
+    legacy.saved_searches[1].last_used_at = 1_800_000_000_500;
+    legacy.saved_searches[1].use_count = 9;
     legacy.roots = vec!["relative".into()];
     fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
     let mut cfg = Config::load(&path);

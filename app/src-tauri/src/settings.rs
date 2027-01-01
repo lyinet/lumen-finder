@@ -309,25 +309,20 @@ impl RunningConfig {
         {
             return Ok(SavedSearchWrite::Duplicate(self.presets()));
         }
-        // An edit dialog can predate a pin or order change in the other window.
-        if let Some(old) = self.saved_searches.iter().find(|old| old.id == search.id) {
+        // Usage belongs to the stored rule, never to an edit dialog or import.
+        let mut next = self.saved_searches.clone();
+        if let Some(old) = next.iter_mut().find(|old| old.id == search.id) {
             search.pinned = old.pinned;
             search.pin_order = old.pin_order;
-        } else if search.pinned {
-            search.pin_order = Some(
-                self.saved_searches
-                    .iter()
-                    .filter(|old| old.pinned)
-                    .count() as u32,
-            );
+            search.last_used_at = old.last_used_at;
+            search.use_count = old.use_count;
+            *old = search;
         } else {
-            search.pin_order = None;
-        }
-        let mut next = self.saved_searches.clone();
-        let index = next.iter().position(|old| old.id == search.id);
-        if let Some(index) = index {
-            next[index] = search;
-        } else {
+            search.last_used_at = 0;
+            search.use_count = 0;
+            search.pin_order = search
+                .pinned
+                .then(|| next.iter().filter(|old| old.pinned).count() as u32);
             next.push(search);
         }
         normalize_saved_search_pin_order(&mut next);
@@ -335,13 +330,42 @@ impl RunningConfig {
             .map(SavedSearchWrite::Saved)
     }
 
-    // Check the full original row while holding the config lock. A delayed
-    // action must not affect a replacement with the same ID.
-    fn matches_saved_search(&self, expected: &SavedSearch) -> bool {
-        let mut matches = self.saved_searches.iter().filter(|s| s.id == expected.id);
-        !trim_preset_name(&expected.id).is_empty()
-            && matches.next() == Some(expected)
+    // Check the rule and pin state under the config lock. Usage can advance
+    // independently in another window without invalidating the displayed rule.
+    fn saved_search_index(&self, expected: &SavedSearch) -> Option<usize> {
+        let mut matches = self
+            .saved_searches
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.id == expected.id);
+        let (index, row) = matches.next()?;
+        (!trim_preset_name(&expected.id).is_empty()
             && matches.next().is_none()
+            && row.name == expected.name
+            && row.query == expected.query
+            && row.kinds == expected.kinds
+            && row.sort == expected.sort
+            && row.semantic == expected.semantic
+            && row.pinned == expected.pinned
+            && row.pin_order == expected.pin_order)
+            .then_some(index)
+    }
+
+    pub(crate) fn record_saved_search_use(
+        &mut self,
+        path: &Path,
+        expected: &SavedSearch,
+        now_ms: u64,
+    ) -> Result<SavedSearchWrite, String> {
+        let Some(index) = self.saved_search_index(expected) else {
+            return Ok(SavedSearchWrite::Stale(self.presets()));
+        };
+        let mut next = self.saved_searches.clone();
+        let row = &mut next[index];
+        row.last_used_at = row.last_used_at.max(now_ms);
+        row.use_count = row.use_count.saturating_add(1);
+        self.save_saved_searches(path, next)
+            .map(SavedSearchWrite::Saved)
     }
 
     pub(crate) fn duplicate_saved_search(
@@ -350,7 +374,7 @@ impl RunningConfig {
         expected: &SavedSearch,
         suffix: &str,
     ) -> Result<SavedSearchWrite, String> {
-        if !self.matches_saved_search(expected) {
+        if self.saved_search_index(expected).is_none() {
             return Ok(SavedSearchWrite::Stale(self.presets()));
         }
         let name = saved_search_copy_name(&self.saved_searches, &expected.name, suffix)?;
@@ -365,6 +389,8 @@ impl RunningConfig {
             name,
             pinned: false,
             pin_order: None,
+            last_used_at: 0,
+            use_count: 0,
             ..expected.clone()
         });
         self.save_saved_searches(path, next)
@@ -379,7 +405,7 @@ impl RunningConfig {
     ) -> Result<PresetList<SavedSearch>, String> {
         // An older window may send only an ID. It cannot confirm which
         // version was displayed, so treat that like a stale confirmation.
-        if !expected.is_some_and(|row| row.id == id && self.matches_saved_search(row)) {
+        if !expected.is_some_and(|row| row.id == id && self.saved_search_index(row).is_some()) {
             return Err("saved_search_changed".into());
         }
         let mut next = self
@@ -398,23 +424,16 @@ impl RunningConfig {
         expected: &SavedSearch,
         pinned: bool,
     ) -> Result<bool, String> {
-        if expected.pinned == pinned || !self.matches_saved_search(expected) {
+        let Some(index) = self.saved_search_index(expected) else {
+            return Ok(false);
+        };
+        if expected.pinned == pinned {
             return Ok(false);
         }
-        let mut next = expected.clone();
-        next.pinned = pinned;
-        next.pin_order = pinned.then(|| {
-            self.saved_searches
-                .iter()
-                .filter(|old| old.pinned)
-                .count() as u32
-        });
         let mut searches = self.saved_searches.clone();
-        let index = searches
-            .iter()
-            .position(|old| old.id == expected.id)
-            .ok_or_else(|| "saved_search_changed".to_string())?;
-        searches[index] = next;
+        searches[index].pinned = pinned;
+        searches[index].pin_order =
+            pinned.then(|| self.saved_searches.iter().filter(|old| old.pinned).count() as u32);
         normalize_saved_search_pin_order(&mut searches);
         self.save_saved_searches(path, searches)?;
         Ok(true)
@@ -426,14 +445,15 @@ impl RunningConfig {
         expected: &SavedSearch,
         neighbor: &SavedSearch,
     ) -> Result<bool, String> {
-        if expected.id == neighbor.id
-            || !expected.pinned
-            || !neighbor.pinned
-            || !self.matches_saved_search(expected)
-            || !self.matches_saved_search(neighbor)
-        {
+        if expected.id == neighbor.id || !expected.pinned || !neighbor.pinned {
             return Ok(false);
         }
+        let (Some(left), Some(right)) = (
+            self.saved_search_index(expected),
+            self.saved_search_index(neighbor),
+        ) else {
+            return Ok(false);
+        };
         let mut pinned: Vec<usize> = self
             .saved_searches
             .iter()
@@ -441,26 +461,13 @@ impl RunningConfig {
             .filter(|(_, search)| search.pinned)
             .map(|(index, _)| index)
             .collect();
-        pinned.sort_by_key(|&index| {
-            (self.saved_searches[index].pin_order.unwrap_or(u32::MAX), index)
-        });
-        let expected_index = self
-            .saved_searches
-            .iter()
-            .position(|search| search.id == expected.id)
-            .unwrap();
-        let neighbor_index = self
-            .saved_searches
-            .iter()
-            .position(|search| search.id == neighbor.id)
-            .unwrap();
-        let i = pinned.iter().position(|&index| index == expected_index).unwrap();
-        let j = pinned.iter().position(|&index| index == neighbor_index).unwrap();
+        pinned.sort_by_key(|&index| self.saved_searches[index].pin_order.unwrap_or(u32::MAX));
+        let i = pinned.iter().position(|&index| index == left).unwrap();
+        let j = pinned.iter().position(|&index| index == right).unwrap();
         if i.abs_diff(j) != 1 {
             return Ok(false);
         }
         let mut searches = self.saved_searches.clone();
-        let (left, right) = (pinned[i], pinned[j]);
         (searches[left].pin_order, searches[right].pin_order) =
             (searches[right].pin_order, searches[left].pin_order);
         normalize_saved_search_pin_order(&mut searches);

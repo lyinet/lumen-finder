@@ -416,7 +416,7 @@ function refreshResults() {
   return run(pending ? recentRead ?? {} : { keepRecentSelection: !!shortcuts })
 }
 
-async function run({ keepRecentSelection = false, returnTo = null } = {}) {
+async function run({ keepRecentSelection = false, returnTo = null, savedSource = null } = {}) {
   // When a background refresh dismisses Actions, restore its trigger before
   // the pending read replaces the list. Fresh queries still start in search.
   if (keepRecentSelection && menuOrigin) closeActions()
@@ -446,7 +446,6 @@ async function run({ keepRecentSelection = false, returnTo = null } = {}) {
       else draw()
       return true
     }
-    let r
     if (preset?.semantic) {
       // The panel can outlive a change to Search by Meaning in Settings.
       const next = await api.snapshot('quick')
@@ -460,8 +459,19 @@ async function run({ keepRecentSelection = false, returnTo = null } = {}) {
         draw()
         return
       }
-      r = await api.semantic({ query, kinds: preset.kinds, limit: ROWS })
-    } else r = await api.search(preset ? presetRequest(preset, ROWS) : keywordRequest(query, ROWS))
+    }
+    // Only an explicit launch counts, after the semantic availability check.
+    // Keep the original row for validation, including obsolete filters.
+    if (savedSource) {
+      const write = api.recordSavedSearchUse(savedSource)
+      savedWrite = write
+      write.catch(() => {
+        if (my === seq) status.textContent = T.saved_search_usage_error
+      }).finally(() => { if (savedWrite === write) savedWrite = null })
+    }
+    const r = preset?.semantic
+      ? await api.semantic({ query, kinds: preset.kinds, limit: ROWS })
+      : await api.search(preset ? presetRequest(preset, ROWS) : keywordRequest(query, ROWS))
     if (my !== seq) return
     setQuickResults(r.hits, r.total ?? r.hits.length)
     $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
@@ -500,7 +510,7 @@ function showAll() {
   return panelCommand(api.showInMain(q.value.trim()))
 }
 
-function runPreset(preset) {
+function runPreset({ preset, source }) {
   if (!hasPresetConditions(preset)) {
     status.textContent = preset.semantic ? T.search_save_empty : T.preset_conditions
     return
@@ -511,7 +521,7 @@ function runPreset(preset) {
   q.focus()
   drawBack()
   historyResults.begin()
-  run()
+  run({ savedSource: source })
 }
 
 function leavePreset() {
@@ -697,7 +707,7 @@ async function act(action) {
   const f = hits[sel]
   if (pending || !f) return
   if (f.preset) {
-    if (action === 'open') runPreset(f.preset)
+    if (action === 'open') runPreset(f)
     else if (action === 'pin-saved' || action === 'unpin-saved') return editSavedPin(f, action === 'pin-saved')
     return
   }

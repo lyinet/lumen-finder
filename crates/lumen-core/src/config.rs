@@ -135,6 +135,16 @@ pub struct SavedSearch {
     /// The position within the pinned display group. Unpinned searches omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_order: Option<u32>,
+    /// Local usage only. Older rules and unused searches omit both fields.
+    /// Unix milliseconds, matching Date.now() in the preview.
+    #[serde(skip_serializing_if = "zero_usage")]
+    pub last_used_at: u64,
+    #[serde(skip_serializing_if = "zero_usage")]
+    pub use_count: u64,
+}
+
+fn zero_usage(value: &u64) -> bool {
+    *value == 0
 }
 
 /// A dynamic collection backed by the same search rule as the search screen.
@@ -1344,6 +1354,7 @@ mod tests {
         let path = dir.path().join("config.json");
         let legacy: SavedSearch = serde_json::from_str(r#"{"id":"old","name":"Plans"}"#).unwrap();
         assert!(!legacy.pinned);
+        assert_eq!((legacy.last_used_at, legacy.use_count), (0, 0));
         assert!(serde_json::to_value(legacy)
             .unwrap()
             .get("pinned")
@@ -1358,6 +1369,8 @@ mod tests {
                 semantic: false,
                 pinned: true,
                 pin_order: Some(0),
+                last_used_at: 1_800_000_000_123,
+                use_count: 7,
             }],
             user_collections: vec![UserCollection {
                 id: "collection-1".into(),

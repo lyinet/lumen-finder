@@ -1,7 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
+import { collectionCards, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchUsage, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport, savedSearchInput } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
@@ -103,7 +103,7 @@ const state = {
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
-  savedSearches: [], userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
+  savedSearches: [], savedSearchOrder: 'original', userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   favorites: new Set(),
   favoriteGroups: [],
   resultLayout: 'list', collapsedResultGroups: new Set(),
@@ -399,6 +399,14 @@ function usePreset(preset, type, redraw = render) {
   historyResults.begin()
   state.query = query; state.kinds = new Set(kinds); state.sort = sort; state.semantic = semantic
   state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); redraw()
+  return true
+}
+
+async function runSavedSearch(preset) {
+  if (!usePreset(preset)) return
+  // Preserve the search even if the local settings file cannot be written.
+  try { await presets.saved(api.recordSavedSearchUse(preset)) }
+  catch { toast(T.saved_search_usage_error) }
 }
 function presetDialog(type, existing = null) {
   const collection = type === 'collection'
@@ -536,17 +544,22 @@ function currentSavedSearch(item) {
 }
 function renderSavedRows(wrap, previous) {
   const list = $('.saved-search-list', wrap)
-  const rows = orderedSavedSearches(state.savedSearches)
+  const order = state.savedSearchOrder
+  const rows = orderedSavedSearches(state.savedSearches, order)
   const pinnedCount = rows.filter(row => row.pinned === true).length
+  const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'short' })
   syncSavedSearchTransfer(wrap)
   const html = (s, index) => {
     const summary = esc(presetSummary(s))
-    const pinnedIndex = s.pinned === true ? index : -1
-    const move = s.pinned === true ? `
-      <button class="saved-act saved-move" data-a="move-up" ${pinnedIndex === 0 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_up)}" title="${esc(T.saved_search_move_up)}">↑</button>
-      <button class="saved-act saved-move" data-a="move-down" ${pinnedIndex === pinnedCount - 1 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_down)}" title="${esc(T.saved_search_move_down)}">↓</button>` : ''
+    const { lastUsedAt, useCount } = savedSearchUsage(s)
+    const usage = esc(lastUsedAt
+      ? T.saved_search_usage(fmt(useCount), dates.format(lastUsedAt))
+      : T.saved_search_unused)
+    const move = order === 'original' && s.pinned === true ? `
+      <button class="saved-act saved-move" data-a="move-up" ${index === 0 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_up)}" title="${esc(T.saved_search_move_up)}">↑</button>
+      <button class="saved-act saved-move" data-a="move-down" ${index === pinnedCount - 1 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_down)}" title="${esc(T.saved_search_move_down)}">↓</button>` : ''
     return `<div class="saved-item" data-id="${esc(s.id)}">
-      <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${s.pinned === true ? esc(T.quick_pinned) + ' · ' : ''}${esc(s.name)}</b><code title="${summary}">${summary}</code></button>
+      <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${s.pinned === true ? esc(T.quick_pinned) + ' · ' : ''}${esc(s.name)}</b><code title="${summary}">${summary}</code><small title="${usage}">${usage}</small></button>
       ${move}
       <button class="saved-act" data-a="edit" aria-haspopup="dialog" aria-label="${esc(T.saved_search_edit)} · ${esc(s.name)}">${T.saved_search_edit}</button>
       <button class="saved-act" data-a="duplicate" aria-label="${esc(T.saved_search_copy)} · ${esc(s.name)}">${T.saved_search_copy}</button>
@@ -562,7 +575,9 @@ function renderSavedRows(wrap, previous) {
       toast(await deleteSavedSearch(preset))
     })
   }
-  updateSavedRows(list, orderedSavedSearches(previous), rows, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
+  // Changing the size of the pinned group also changes its boundary buttons.
+  const resetPins = order === 'original' && previous.filter(s => s.pinned === true).length !== pinnedCount
+  updateSavedRows(list, resetPins ? [] : orderedSavedSearches(previous, order), rows, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
 }
 // A search rerender (for example, changing language) must not start a second
 // import while the first one is still writing the saved searches.
@@ -599,6 +614,11 @@ function savedSearchesView() {
   const wrap = h(`<section class="saved-searches" aria-label="${esc(T.saved_searches_title)}">
     <div class="saved-search-header">
       <span class="section-title">${T.saved_searches_title}</span>
+      <select id="saved-search-order" aria-label="${esc(T.saved_search_order)}">
+        <option value="original">${T.saved_search_order_original}</option>
+        <option value="recent">${T.saved_search_order_recent}</option>
+        <option value="most">${T.saved_search_order_most}</option>
+      </select>
       <button class="btn small" type="button" id="saved-search-export" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export}</button>
       <button class="btn small" type="button" id="saved-search-import" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_import}</button>
       <input type="file" id="saved-search-import-file" accept=".json,application/json" hidden>
@@ -607,6 +627,12 @@ function savedSearchesView() {
     <div id="saved-search-transfer-status" role="status" aria-live="polite" aria-atomic="true"></div>
     <div class="saved-search-list"></div>
   </section>`)
+  const order = $('#saved-search-order', wrap)
+  order.value = state.savedSearchOrder
+  order.onchange = () => {
+    state.savedSearchOrder = order.value
+    renderSavedRows(wrap, [])
+  }
   const exportButton = $('#saved-search-export', wrap)
   const importButton = $('#saved-search-import', wrap)
   const picker = $('#saved-search-import-file', wrap)
@@ -646,7 +672,7 @@ function savedSearchesView() {
       return
     }
     if (action === 'move-up' || action === 'move-down') await moveSavedSearch(preset, action === 'move-up' ? -1 : 1)
-    else if (action === 'run') usePreset(preset)
+    else if (action === 'run') await runSavedSearch(preset)
     else if (action === 'edit') presetDialog('search', preset)
     else if (action === 'duplicate') await duplicateSavedSearch(preset, button)
   }

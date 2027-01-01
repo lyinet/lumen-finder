@@ -82,7 +82,7 @@ const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i
   const parent = i === 2 ? '/Volumes/Test' : '/Fixture'
   return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
 })
-const mock = { hits: files, opened: files, searches: [], savedReads: 0 }, requests = []
+const mock = { hits: files, opened: files, searches: [], savedReads: 0, savedUses: [] }, requests = []
 function pinPaths() {
   return mock.opened.filter(f => f.pinned)
     .sort((a, b) => (a.pinOrder ?? Infinity) - (b.pinOrder ?? Infinity)).map(f => f.path)
@@ -112,6 +112,10 @@ async function invoke(cmd, args) {
     sizes.push(args.height)
     const resize = mock.resizeQueue?.length ? mock.resizeQueue.shift() : mock.pendingResize
     return resize?.promise ?? resize
+  }
+  if (cmd === 'record_saved_search_use') {
+    mock.savedUses.push(structuredClone(args.expected))
+    return mock.pendingUse?.promise ?? { status: 'saved', searches: structuredClone(mock.searches) }
   }
   if (cmd === 'set_saved_search_pinned') {
     const { expected, pinned } = args

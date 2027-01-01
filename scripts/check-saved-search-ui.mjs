@@ -166,6 +166,12 @@ assert.equal(firstElement('<section></section><span id="saved-search-transfer-hi
 for (const locale of ['zh', 'zh-TW', 'en']) {
   setLanguage(locale)
   savedPanel = ui.savedSearchesView()
+  const order = savedPanel.querySelector('#saved-search-order')
+  assert.equal(order.value, 'original')
+  assert.ok(savedPanel.html.includes(`aria-label="${T.saved_search_order}"`))
+  for (const mode of ['original', 'recent', 'most']) {
+    assert.ok(savedPanel.html.includes(`value="${mode}">${T['saved_search_order_' + mode]}</option>`))
+  }
   const hint = savedPanel.querySelector(hintId)
   const status = savedPanel.querySelector('#saved-search-transfer-status')
   assert.ok(hint && status, 'the transfer hint and live status must be rendered inside the saved searches section')
@@ -419,7 +425,9 @@ await list.onclick({ target: row })
 assert.equal(field('destination'), null)
 field('name').value = '改名'
 await save()
-const renamed = { ...first, name: '改名' }
+const firstUsed = state.savedSearches[0].lastUsedAt
+assert.ok(firstUsed > 0)
+const renamed = { ...first, name: '改名', lastUsedAt: firstUsed, useCount: 1 }
 assert.deepEqual(state.savedSearches, [renamed])
 assert.deepEqual(await (await reopen(2)).savedSearches(), [renamed])
 
@@ -696,7 +704,8 @@ assert.equal(state.query, 'beta')
 // after the other window has changed that row must not delete its successor.
 const armedBeforeRefresh = pinnedList.buttons[0]
 await click(armedBeforeRefresh)
-const pinEdit = { ...pinB, name: 'Edited' }
+const pinEdit = { ...pinB, name: 'Edited', lastUsedAt: state.savedSearches[1].lastUsedAt, useCount: 1 }
+assert.ok(pinEdit.lastUsedAt > 0)
 await api.saveSavedSearch(pinEdit)
 assert.deepEqual(await otherWindow.savedSearches(), [pinA, { ...pinEdit, pinned: true, pinOrder: 0 }])
 assert.equal(await otherWindow.setSavedSearchPinned({ ...pinB, pinned: true, pinOrder: 0 }, false), false)
@@ -728,7 +737,8 @@ pinnedList.buttons[1].dataset.a = 'edit'
 await pinnedList.onclick({ target: pinnedList.buttons[1] })
 const dialogDelete = dialog.querySelector('[data-a="delete"]')
 await click(dialogDelete)
-const latest = { ...pinEdit, name: 'Updated elsewhere' }
+const latest = { ...pinEdit, name: 'Updated elsewhere', lastUsedAt: state.savedSearches[1].lastUsedAt, useCount: 2 }
+assert.ok(latest.lastUsedAt >= pinEdit.lastUsedAt)
 await otherWindow.saveSavedSearch(latest)
 await refreshMain()
 await click(dialogDelete)
@@ -779,6 +789,72 @@ savedPanel = null
 assert.equal(await otherWindow.setSavedSearchPinned(latest, true), false)
 assert.deepEqual(await api.savedSearches(), [pinA])
 await ui.presets.saved(api.deleteSavedSearch(pinA.id, pinA))
+
+// Reorder only the view. The run handler must follow the displayed ID,
+// not the same position in storage, and redraw using the chosen order.
+{
+  const raw = [
+    { ...pinA, lastUsedAt: 1000, useCount: 7 },
+    { ...pinB, pinned: true, pinOrder: 0 },
+    { ...pinA, id: 'pin-c', name: 'Third', query: 'gamma', lastUsedAt: 3000, useCount: 3 },
+  ]
+  storage.set(storeKey, JSON.stringify(raw))
+  await refreshMain()
+  for (const locale of ['zh', 'zh-TW', 'en']) {
+    setLanguage(locale)
+    savedPanel = ui.savedSearchesView()
+    const select = savedPanel.querySelector('#saved-search-order')
+    const list = savedPanel.querySelector('.saved-search-list')
+    const choose = (order, ids) => {
+      select.value = order
+      select.onchange()
+      assert.deepEqual(list.buttons.map(button => button.closest('.saved-item').dataset.id), ids)
+      assert.equal(list.innerHTML.includes('data-a="move-up"'), order === 'original')
+      assert.ok(list.innerHTML.includes(T.quick_pinned + ' · ' + pinB.name))
+      assert.ok(list.innerHTML.includes(T.saved_search_unused))
+      const dates = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' })
+      assert.ok(list.innerHTML.includes(T.saved_search_usage('7', dates.format(1000))))
+      assert.deepEqual(state.savedSearches, raw)
+      assert.equal(storage.get(storeKey), JSON.stringify(raw))
+    }
+    choose('recent', ['pin-c', pinA.id, pinB.id])
+    choose('most', [pinA.id, 'pin-c', pinB.id])
+    choose('original', [pinB.id, pinA.id, 'pin-c'])
+  }
+  const select = savedPanel.querySelector('#saved-search-order')
+  select.value = 'recent'
+  select.onchange()
+  const list = savedPanel.querySelector('.saved-search-list')
+  const run = async i => {
+    const target = list.buttons[i]
+    target.dataset.a = 'run'
+    await list.onclick({ target })
+  }
+  await run(1)
+  assert.equal(state.query, 'alpha')
+  assert.equal(state.savedSearches[0].useCount, 8)
+  assert.equal(list.buttons[0].closest('.saved-item').dataset.id, pinA.id)
+  assert.equal(ui.savedSearchesView().querySelector('#saved-search-order').value, 'recent')
+  assert.deepEqual(state.savedSearches.slice(1), raw.slice(1))
+  const bytes = storage.get(storeKey)
+  await click(savedPanel.querySelector('#saved-search-export'))
+  const exported = JSON.parse(await downloads.at(-1)[1].text()).searches
+  assert.deepEqual(exported.map(entry => entry.name), raw.map(entry => entry.name))
+  assert.ok(exported.every(row => !('useCount' in row || 'lastUsedAt' in row)))
+  failWrite = true
+  await run(1)
+  failWrite = false
+  assert.equal(messages.at(-1), T.saved_search_usage_error)
+  assert.equal(storage.get(storeKey), bytes)
+  assert.equal(state.query, 'gamma')
+  await otherWindow.deleteSavedSearch('pin-c', raw[2])
+  await run(1)
+  assert.deepEqual(state.savedSearches, await otherWindow.savedSearches())
+  assert.deepEqual(state.savedSearches.map(row => row.id), [pinA.id, pinB.id])
+  select.value = 'original'
+  select.onchange()
+  savedPanel = null
+}
 
 // A stale preview tab must not write even when the stale row is an exact
 // match for one of two legacy entries with the same ID.

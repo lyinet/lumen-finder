@@ -106,6 +106,7 @@ key('Enter')
 await check()
 assert.deepEqual(requests.at(-1), search(keyword.query.trim(), ['pdf', 'document']))
 assert.equal(q.value, keyword.query.trim())
+assert.deepEqual(mock.savedUses, [keyword], 'send the original shortcut, before filter normalization')
 assert.ok(document.activeElement === q)
 assert.ok(!back.hidden && back.html.includes(esc(keyword.name)))
 assert.ok(!list.html.includes(en.saved_searches_title))
@@ -131,6 +132,7 @@ assert.deepEqual([requests.length, mock.savedReads], before)
 await emit('index://changed')
 await settle()
 assert.deepEqual(requests.at(-1), search('', ['image'], 'largest'))
+assert.deepEqual(mock.savedUses, [keyword, types], 'an index refresh must not count as another run')
 mock.searches = [types, keyword, meaning]
 await escapeTo(0)
 assert.ok(row(0).getAttribute('aria-label').includes(types.name))
@@ -156,7 +158,8 @@ for (const [locale, t] of Object.entries(translations)) {
 }
 emit('app://language', 'en')
 await escapeTo(2)
-const executed = countSearches()
+const beforeUnavailable = countSearches()
+assert.deepEqual(mock.savedUses, [keyword, types, types, meaning], 'count filter-only and semantic launches once')
 // Returning while the capability check is pending cancels the semantic IPC.
 const capability = mock.pendingSnapshot = Promise.withResolvers()
 key('Enter')
@@ -164,13 +167,13 @@ mock.pendingSnapshot = null
 await escapeTo(2)
 capability.resolve({ config: { semantic: true }, semanticReady: true, status: { files: 3 } })
 await check()
-assert.equal(countSearches(), executed)
+assert.equal(countSearches(), beforeUnavailable)
 selected(2)
 mock.semantic = false
 key('Enter')
 await check()
 assert.ok(list.html.includes(en.semantic_unavailable_title))
-assert.equal(countSearches(), executed)
+assert.equal(countSearches(), beforeUnavailable)
 mock.semantic = true
 await escapeTo(2)
 
@@ -179,7 +182,40 @@ await landing([{ ...types, kinds: ['retired'] }])
 key('Enter')
 await check()
 assert.equal(status.textContent, en.preset_conditions)
-assert.equal(countSearches(), executed)
+assert.equal(countSearches(), beforeUnavailable)
+
+assert.deepEqual(mock.savedUses, [keyword, types, types, meaning], 'no usage for canceled, unavailable or empty rules')
+
+// Esc must wait for this launch to finish saving before reading shortcuts.
+// A late failure cannot take over the next selection's feedback.
+await landing([keyword], [])
+const savingUse = mock.pendingUse = Promise.withResolvers()
+key('Enter')
+await check()
+assert.equal(q.value, keyword.query.trim())
+const beforeReturn = mock.savedReads
+key('Escape')
+await check()
+assert.equal(mock.savedReads, beforeReturn)
+mock.pendingUse = null
+savingUse.reject(new Error('synthetic write failure'))
+await check()
+assert.equal(mock.savedReads, beforeReturn + 1)
+assert.notEqual(status.textContent, en.saved_search_usage_error)
+selected(0)
+const failedUse = mock.pendingUse = Promise.withResolvers()
+key('Enter')
+await check()
+failedUse.reject(new Error('synthetic write failure'))
+mock.pendingUse = null
+await check()
+assert.equal(status.textContent, en.saved_search_usage_error)
+assert.equal(q.value, keyword.query.trim())
+assert.deepEqual(mock.savedUses.slice(4), [keyword, keyword])
+await escapeTo(0)
+
+const executed = countSearches()
+assert.equal(executed, beforeUnavailable + 2, 'failed usage writes must not cancel either search')
 
 // A preset edit follows the selected ID, even if its row moved. Ignore
 // changes to collections, detached options and late saved-list responses.

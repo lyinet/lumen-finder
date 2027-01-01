@@ -30,6 +30,7 @@ fn sample(count: usize) -> Config {
             semantic: false,
             pinned: false,
             pin_order: None,
+            ..SavedSearch::default()
         });
         c.user_collections.push(UserCollection {
             id: format!("c{i}"),
@@ -1130,6 +1131,98 @@ fn repeated_saves_recheck_disk_and_only_reuse_successful_edits() {
 }
 
 #[test]
+fn saved_search_usage_loads_legacy_and_survives_restart() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let config = sample(2);
+    let legacy = to_value(&config).unwrap();
+    for row in legacy["saved_searches"].as_array().unwrap() {
+        assert!(row.get("useCount").is_none() && row.get("lastUsedAt").is_none());
+    }
+    std::fs::write(&path, to_vec(&legacy).unwrap()).unwrap();
+    let mut running = RunningConfig::new(Config::load(&path));
+    assert_eq!(running.saved_searches, config.saved_searches);
+    let row = &config.saved_searches[1];
+    assert_eq!((row.last_used_at, row.use_count), (0, 0));
+    let first = running.record_saved_search_use(&path, row, 5000).unwrap();
+    running.record_saved_search_use(&path, row, 7000).unwrap();
+    let reply = to_value(first).unwrap();
+    assert_eq!(reply["status"], "saved");
+    assert_eq!(reply["searches"][1]["useCount"], 1);
+    assert_eq!(reply["searches"][1]["lastUsedAt"], 5000);
+    let mut expected = config.saved_searches;
+    expected[1].last_used_at = 7000;
+    expected[1].use_count = 2;
+    assert_eq!(Config::load(&path).saved_searches, expected);
+    assert_eq!(running.saved_searches, expected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_usage_merges_interleaved_runs_edits_and_pins() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(2));
+    let stale = running.saved_searches[0].clone();
+    running.record_saved_search_use(&path, &stale, 900).unwrap();
+    let mut peer = running.saved_searches[1].clone();
+    peer.name = "Updated in quick search".into();
+    running.save_saved_search(&path, peer.clone()).unwrap();
+    let added = sample(3).saved_searches.pop().unwrap();
+    running.save_saved_search(&path, added.clone()).unwrap();
+    running.record_saved_search_use(&path, &stale, 800).unwrap();
+    assert!(running
+        .set_saved_search_pinned(&path, &stale, true)
+        .unwrap());
+    let mut edit = stale;
+    edit.name = "New title".into();
+    running.save_saved_search(&path, edit.clone()).unwrap();
+    edit.use_count = 2;
+    edit.last_used_at = 900;
+    edit.pinned = true;
+    edit.pin_order = Some(0);
+    assert_eq!(running.saved_searches, [edit.clone(), peer, added]);
+    running
+        .duplicate_saved_search(&path, &edit, "copy")
+        .unwrap();
+    let copy = &running.saved_searches[3];
+    assert_eq!((copy.use_count, copy.last_used_at), (0, 0));
+    assert_eq!(Config::load(&path).saved_searches, running.saved_searches);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_usage_rejects_stale_and_deleted_rules_and_rolls_back() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(1));
+    let old = running.saved_searches[0].clone();
+    let mut current = old.clone();
+    current.name = "New name".into();
+    running.save_saved_search(&path, current.clone()).unwrap();
+    let bad = path.join("cannot-write");
+    assert!(running.record_saved_search_use(&bad, &current, 1).is_err());
+    assert_eq!(running.saved_searches, [current.clone()]);
+    for deleted in [false, true] {
+        if deleted {
+            running
+                .delete_saved_search(&path, &current.id, Some(&current))
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let expected = if deleted { &current } else { &old };
+        let result = running.record_saved_search_use(&bad, expected, 2).unwrap();
+        assert_eq!(
+            to_value(result).unwrap(),
+            json!({ "status": "stale", "searches": running.saved_searches })
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(Config::load(&path).saved_searches, running.saved_searches);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn saved_search_pin_is_conditional_persistent_and_independent_of_edits() {
     use std::fs;
 
@@ -1385,6 +1478,10 @@ fn saved_search_pin_and_delete_reject_ambiguous_or_blank_ids_without_writing() {
         let original = config.saved_searches.clone();
         let mut running = RunningConfig::new(config);
         for row in original.iter().filter(|row| row.id == id) {
+            assert!(matches!(
+                running.record_saved_search_use(&path, row, 100).unwrap(),
+                SavedSearchWrite::Stale(_)
+            ));
             assert!(matches!(
                 running.duplicate_saved_search(&path, row, "copy").unwrap(),
                 SavedSearchWrite::Stale(_)

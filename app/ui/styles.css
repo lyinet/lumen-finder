@@ -162,13 +162,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .saved-searches { flex: none; margin: 12px 0 2px; }
 .saved-searches .section-title { margin: 0; }
 .saved-search-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 6px; }
+#saved-search-order { height: 25px; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text-2); font-size: 11px; }
 #saved-search-transfer-hint, #saved-search-transfer-status { color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
 #saved-search-transfer-status:not(:empty) { margin-bottom: 6px; }
-.saved-search-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 112px; overflow-y: auto; }
+.saved-search-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 142px; overflow-y: auto; }
 .saved-item { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; overflow: hidden; }
 .saved-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 10px; text-align: left; }
 .saved-main b { font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.saved-main code { max-width: 240px; color: var(--text-3); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.saved-main code, .saved-main small { max-width: 240px; color: var(--text-3); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .saved-main:hover b, .saved-act:hover { color: var(--text); }
 .saved-act { flex: none; align-self: stretch; padding: 0 8px; color: var(--text-3); font-size: 11px; border-left: 1px solid var(--line); }
 .saved-act:disabled { opacity: .35; cursor: default; }

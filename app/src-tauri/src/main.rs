@@ -794,6 +794,27 @@ fn save_saved_search(
 }
 
 #[tauri::command(async)]
+fn record_saved_search_use(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    expected: SavedSearch,
+) -> Res<settings::SavedSearchWrite> {
+    let result = {
+        let mut config = state.config.lock().unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        config.record_saved_search_use(&state.config_path, &expected, now_ms)?
+    };
+    if matches!(result, settings::SavedSearchWrite::Saved(_)) {
+        changed_presets(&app, &window, "saved_searches");
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
 fn duplicate_saved_search(
     app: AppHandle,
     window: tauri::Window,
@@ -2170,6 +2191,7 @@ fn main() {
             collection,
             saved_searches,
             save_saved_search,
+            record_saved_search_use,
             duplicate_saved_search,
             set_saved_search_pinned,
             move_saved_search_pin,

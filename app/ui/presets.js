@@ -100,16 +100,29 @@ export function normalizeSavedSearches(searches) {
   })
 }
 
-// Partition for display only. Keep the original order for edits and export.
-export function orderedSavedSearches(searches) {
+// Missing usage is zero. Leave legacy storage untouched until a search runs.
+export function savedSearchUsage({ lastUsedAt, useCount }) {
+  return {
+    lastUsedAt: Number.isSafeInteger(lastUsedAt) && lastUsedAt > 0 && lastUsedAt <= 8.64e15 ? lastUsedAt : 0,
+    useCount: Number.isSafeInteger(useCount) && useCount > 0 ? useCount : 0,
+  }
+}
+
+// Stable sorts leave ties in storage order, independent of pins and previous views.
+export function orderedSavedSearches(searches, order = 'original') {
+  if (order === 'recent' || order === 'most') {
+    return searches.map(row => ({ row, ...savedSearchUsage(row) }))
+      .sort((a, b) => (order === 'most' ? b.useCount - a.useCount : 0) || b.lastUsedAt - a.lastUsedAt)
+      .map(entry => entry.row)
+  }
   if (!searches.some(s => s.pinned === true)) return searches
   const pinned = searches.filter(s => s.pinned === true)
     .sort((a, b) => (a.pinOrder ?? Infinity) - (b.pinOrder ?? Infinity))
   return pinned.concat(searches.filter(s => s.pinned !== true))
 }
 
-// Native writes and storage events return fresh objects. Only reuse a row
-// (including a pending delete confirmation) if the entire preset is unchanged.
+// Match the rule and pin state like the native config lock. Another
+// window running this same rule does not make the caller's snapshot stale.
 export function sameSearch(a, b) {
   return (a.pinned === true) === (b.pinned === true) &&
     (a.pinOrder ?? null) === (b.pinOrder ?? null) &&
@@ -119,13 +132,18 @@ export function sameSearch(a, b) {
       a.kinds.length === b.kinds.length && a.kinds.every((kind, i) => kind === b.kinds[i])))
 }
 
+// A usage-only change must still repaint the displayed statistics.
+function sameSavedRow(a, b) {
+  return a.useCount === b.useCount && a.lastUsedAt === b.lastUsedAt && sameSearch(a, b)
+}
+
 // Single edits keep the other buttons, focus and scroll in place. A bulk
 // change or a transition to/from the empty state uses the normal full render.
 export function updateSavedRows(list, before, after, html, bind, empty) {
   if (before.length && after.length && list.children.length === before.length) {
     let start = 0, oldEnd = before.length, newEnd = after.length
-    while (start < oldEnd && start < newEnd && sameSearch(before[start], after[start])) start++
-    while (oldEnd > start && newEnd > start && sameSearch(before[oldEnd - 1], after[newEnd - 1])) {
+    while (start < oldEnd && start < newEnd && sameSavedRow(before[start], after[start])) start++
+    while (oldEnd > start && newEnd > start && sameSavedRow(before[oldEnd - 1], after[newEnd - 1])) {
       oldEnd--
       newEnd--
     }
@@ -133,8 +151,8 @@ export function updateSavedRows(list, before, after, html, bind, empty) {
       if (oldEnd > start) list.children[start].remove()
       if (newEnd > start) {
         const next = list.children[start]
-        if (next) next.insertAdjacentHTML('beforebegin', html(after[start]))
-        else list.insertAdjacentHTML('beforeend', html(after[start]))
+        if (next) next.insertAdjacentHTML('beforebegin', html(after[start], start))
+        else list.insertAdjacentHTML('beforeend', html(after[start], start))
         bind(list.children[start].querySelector('[data-a="delete"]'), start)
       }
       return

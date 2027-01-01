@@ -4,7 +4,7 @@
 
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch, savedSearchCopy } from './presets.js'
+import { normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference, T } from './i18n.js'
@@ -68,6 +68,7 @@ function realBridge() {
     collection: (id, limit) => invoke('collection', { id, limit }),
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
+    recordSavedSearchUse: expected => invoke('record_saved_search_use', { expected }),
     duplicateSavedSearch: expected => invoke('duplicate_saved_search', { expected, suffix: T.saved_search_copy_suffix }),
     setSavedSearchPinned: (expected, pinned) => invoke('set_saved_search_pinned', { expected, pinned }),
     moveSavedSearchPin: (expected, neighbor) => invoke('move_saved_search_pin', { expected, neighbor }),
@@ -775,19 +776,27 @@ function mockBridge() {
       const input = presetInput(value, 'search')
       const name = presetNameKey(input.name)
       return editSavedSearches(current => {
-        const next = { ...input }
-        if (current.some(item => item.id !== next.id && presetNameKey(item.name) === name)) return null
-        const old = current.find(item => item.id === next.id)
-        if (old) {
-          if (old.pinned === true) {
-            next.pinned = true
-            next.pinOrder = old.pinOrder
-          } else {
-            delete next.pinned
-            delete next.pinOrder
-          }
-        }
+        if (current.some(item => item.id !== input.id && presetNameKey(item.name) === name)) return null
+        // The edit form owns only the rule. Keep the latest pins and usage.
+        const old = current.find(item => item.id === input.id)
+        const next = { ...old, ...input }
+        if (next.pinned !== true) delete next.pinned
         return normalizeSavedSearches(upsertPreset(current, next))
+      })
+    },
+    recordSavedSearchUse: async expected => {
+      const original = structuredClone(expected)
+      return editSavedSearches((current, stored) => {
+        const row = matchingSavedSearch(current, original)
+        if (!row || stored.filter(item => item?.id === row.id).length !== 1) return current
+        // Update only these two fields on the raw record. A display read may
+        // have hidden legacy rows or normalized the original pin ranks.
+        const index = stored.findIndex(item => item?.id === row.id)
+        const { useCount, lastUsedAt } = savedSearchUsage(row)
+        return stored.with(index, {
+          ...stored[index], useCount: Math.min(Number.MAX_SAFE_INTEGER, useCount + 1),
+          lastUsedAt: Math.max(lastUsedAt, Date.now()),
+        })
       })
     },
     duplicateSavedSearch: async expected => {
