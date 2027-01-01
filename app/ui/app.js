@@ -9,7 +9,7 @@ import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
-import { addRange, csvManifest, exportRows, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
+import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
 import {
@@ -655,9 +655,13 @@ function showFileList(opener, favorites = false, saved = null) {
           <button class="btn small" id="favorites-import-choose">${T.favorites_import_choose}</button>
           <button class="btn small primary" id="favorites-import-apply">${T.favorites_import_apply}</button>
         </div>
-      </div>` : `<div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
-        <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
-        <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
+      </div>` : `<div class="recent-files-tools">
+        <div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
+          <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
+          <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
+        </div>
+        <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_markdown}</button>
+        <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
       <div class="recent-files-footer"><span role="status"></span>
@@ -678,8 +682,9 @@ function showFileList(opener, favorites = false, saved = null) {
   const undo = favorites ? $('#favorites-undo', modal) : null
   const cleanup = favorites ? $('#favorites-cleanup', modal) : null
   const checkStatus = $('#favorites-check-status', modal)
-  const copyLinks = $('#favorites-copy-markdown', modal), exportText = $('#favorites-export-text', modal)
-  const exportStatus = $('#favorites-export-status', modal)
+  const copyMarkdown = $(favorites ? '#favorites-copy-markdown' : '#recent-files-copy-markdown', modal)
+  const exportText = favorites ? $('#favorites-export-text', modal) : null
+  const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
   let undoState = null, missing = new Set(), offline = new Set()
@@ -729,6 +734,7 @@ function showFileList(opener, favorites = false, saved = null) {
     undoState = null
     request++
     importRequest++
+    exportRequest++
     release()
     modal.remove()
     fileListDialog = null
@@ -1005,27 +1011,29 @@ function showFileList(opener, favorites = false, saved = null) {
 
   // A pending clipboard write must not overwrite feedback for a newer action or filter.
   let exportRequest = 0
-  async function exportFavorites(format) {
+  async function exportVisible(format) {
     if (!files.length) return
     cancelClear()
     const id = ++exportRequest, visible = files
     let message
     try {
       if (format === 'markdown') {
-        await navigator.clipboard.writeText(markdownLinks(visible))
-        message = T.favorites_copied(visible.length)
+        const markdown = favorites ? markdownLinks : markdownFileList
+        await navigator.clipboard.writeText(markdown(visible))
+        message = favorites ? T.favorites_copied(visible.length) : T.recent_files_copied(visible.length)
       } else {
         downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
         message = T.selection_exported('TXT')
       }
     } catch {
-      message = format === 'markdown' ? T.favorites_copy_failed : T.favorites_export_failed
+      message = format === 'text' ? T.favorites_export_failed
+        : favorites ? T.favorites_copy_failed : T.recent_files_copy_failed
     }
     if (id === exportRequest) exportStatus.textContent = message
   }
+  copyMarkdown.onclick = () => exportVisible('markdown')
   if (favorites) {
-    copyLinks.onclick = () => exportFavorites('markdown')
-    exportText.onclick = () => exportFavorites('text')
+    exportText.onclick = () => exportVisible('text')
     undo.onclick = async () => {
       if (busy || undo.hidden || !undoState) return
       cancelClear()
@@ -1197,13 +1205,15 @@ function showFileList(opener, favorites = false, saved = null) {
         setUndo([])
         status.textContent = ''
       }
-      if (!checkOnly) {
-        exportRequest++
-        exportStatus.textContent = waiting || files.length ? '' : T.favorites_export_empty
-      }
-      copyLinks.disabled = exportText.disabled = !files.length
-      if (!files.length && (active === copyLinks || active === exportText)) filter.focus()
     }
+    if (!checkOnly) {
+      exportRequest++
+      exportStatus.textContent = waiting || files.length ? ''
+        : favorites ? T.favorites_export_empty : T.recent_files_copy_empty
+    }
+    copyMarkdown.disabled = !files.length
+    if (favorites) exportText.disabled = !files.length
+    if (!files.length && (active === copyMarkdown || (favorites && active === exportText))) filter.focus()
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     let empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
     if (waiting) empty = T.file_collections_loading

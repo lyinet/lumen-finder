@@ -72,11 +72,31 @@ export function csvManifest(rows, labels = defaultLabels) {
   return [labels, ...rows].map(line).join('\r\n') + '\r\n'
 }
 
-export function markdownCell(value) {
+function markdownText(value, punctuation) {
   return String(value ?? '')
+    .replace(punctuation, '\\$&')
     .replaceAll('&', '&amp;')
-    .replace(/[\\|*_`[\]<>#~]/g, '\\$&')
     .replace(/\r\n|\r|\n/g, '<br>')
+}
+
+export function markdownCell(value) {
+  return markdownText(value, /[\\|*_`[\]<>#~]/g)
+}
+
+// In a list both fields are plain text. Escape ASCII punctuation except path
+// separators and encode whitespace that could indent a bullet or split a row.
+function markdownListField(value) {
+  return markdownText(value, /[!"#$%'()*+,\-.:;<=>?@[\\\]^_`{|}~]/g)
+    .replace(/[\v\f\u001c-\u001e\u0085\u2028\u2029]/g, '<br>')
+    .replace(/\t/g, '&#9;')
+    .replace(/^ +| +$/g, spaces => '&#32;'.repeat(spaces.length))
+}
+
+export function markdownFileList(files) {
+  return files.map(({ path }) => {
+    const name = path.slice(path.lastIndexOf('/') + 1)
+    return `- ${markdownListField(name)} — ${markdownListField(path)}`
+  }).join('\n')
 }
 
 // Encode path components without normalizing the stored Unicode or losing separators.

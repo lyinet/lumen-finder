@@ -210,7 +210,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .selection-meta { color: var(--accent-2); white-space: nowrap; }
 .batch-actions { flex-wrap: wrap; justify-content: flex-end; }
 .batch-actions .btn.small { padding: 4px 7px; font-size: 10.5px; white-space: nowrap; }
-.batch-actions .btn:disabled, .favorites-tools .btn:disabled { opacity: .5; cursor: default; transform: none; border-color: var(--line); }
+.batch-actions .btn:disabled, .favorites-tools .btn:disabled, .recent-files-tools .btn:disabled { opacity: .5; cursor: default; transform: none; border-color: var(--line); }
 .result-view-actions { display: flex; align-items: center; gap: 7px; }
 .result-view-actions > .btn[aria-pressed="true"] { color: var(--text); background: var(--panel-2); border-color: var(--line-2); }
 @media (max-width: 1140px) {
@@ -626,7 +626,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* Opened files share one list, ordered by time or frequency. */
 .recent-files-card { display: flex; flex-direction: column; overflow-y: auto; gap: 12px; width: min(580px, calc(100vw - 32px)); max-height: calc(100vh - 32px); background: var(--bg); }
-.recent-files-head, .recent-files-orders, .favorites-tools, .favorites-export, .recent-files-footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.recent-files-head, .recent-files-tools, .recent-files-orders, .favorites-tools, .favorites-export, .recent-files-footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .recent-files-head, .recent-files-footer { justify-content: space-between; }
 .recent-files-head h3 { margin: 0; }
 #recent-files-hint { color: var(--text-2); font-size: 12px; line-height: 1.5; }
@@ -645,8 +645,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #file-rule-feedback:empty { display: none; }
 #file-collection-status { flex-basis: 100%; font-size: 11.5px; line-height: 1.4; }
 #file-collection-status:empty { display: none; }
-#favorites-export-status, #favorites-check-status { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
-#favorites-export-status:empty, #favorites-check-status:empty { display: none; }
+#recent-files-copy-status, #favorites-export-status, #favorites-check-status { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
+#recent-files-copy-status:empty, #favorites-export-status:empty, #favorites-check-status:empty { display: none; }
 #favorites-cleanup { margin-left: auto; }
 #favorites-group, #favorites-group-name { flex: 1 1 135px; min-width: 0; }
 #favorites-group-editor[hidden] { display: none; }

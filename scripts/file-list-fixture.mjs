@@ -42,6 +42,7 @@ export function element(html = '') {
           }
         }
         controls.push(...item.querySelectorAll('[data-order]'))
+        if (html.includes('id="recent-files-copy-markdown"')) controls.push(item.querySelector('#recent-files-copy-markdown'))
         if (html.includes('id="favorites-copy-markdown"')) {
           controls.push(item.querySelector('#favorites-cleanup'))
           controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))
