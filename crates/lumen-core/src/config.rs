@@ -110,6 +110,13 @@ pub struct Config {
         deserialize_with = "deserialize_favorite_groups"
     )]
     pub favorite_groups: Vec<FavoriteGroup>,
+    /// Named rules for the two saved path lists, independent of the search index.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_file_collections"
+    )]
+    pub file_collections: Vec<FileCollection>,
 }
 
 /// A named search the user can reopen from any Lumen window.
@@ -161,6 +168,77 @@ pub fn valid_file_path(path: &str) -> bool {
 pub struct FavoriteGroup {
     pub name: String,
     pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCollection {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub modified: String,
+    pub size: String,
+    pub query: String,
+    /// None means all pins. An empty string means ungrouped pins only.
+    // Require an explicit null for all pins. A truncated rule must not
+    // silently turn a group restriction into an unrestricted search.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub group: Option<String>,
+    /// Default list to open. The rule can always be used on both lists.
+    pub favorites: bool,
+}
+
+pub fn normalize_file_collections(rules: &mut Vec<FileCollection>) {
+    use unicode_normalization::UnicodeNormalization;
+    let trimmed = |s: &str| {
+        !s.chars().any(char::is_control)
+            && s.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}') == s
+    };
+    let mut names = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    rules.retain(|rule| {
+        !rule.id.is_empty()
+            && trimmed(&rule.id)
+            && !rule.name.is_empty()
+            && trimmed(&rule.name)
+            && rule.name.nfc().eq(rule.name.chars())
+            && matches!(
+                rule.kind.as_str(),
+                "all"
+                    | "document"
+                    | "image"
+                    | "audio"
+                    | "video"
+                    | "archive"
+                    | "code"
+                    | "design"
+                    | "other"
+            )
+            && matches!(
+                rule.modified.as_str(),
+                "all" | "today" | "week" | "month" | "earlier"
+            )
+            && matches!(rule.size.as_str(), "all" | "large")
+            && !rule.query.contains(['\r', '\n', '\0'])
+            && rule.group.as_deref().map_or(true, trimmed)
+            && !ids.contains(&rule.id)
+            && names.insert(rule.name.clone())
+            && ids.insert(rule.id.clone())
+    });
+}
+
+fn deserialize_file_collections<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<FileCollection>, D::Error> {
+    let serde_json::Value::Array(values) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    // Skip individual damaged rules without losing unrelated settings.
+    let mut rules = values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect();
+    normalize_file_collections(&mut rules);
+    Ok(rules)
 }
 
 fn deserialize_favorite_groups<'de, D: serde::Deserializer<'de>>(
@@ -477,6 +555,7 @@ impl Config {
             recent_files: Vec::new(),
             favorites: Vec::new(),
             favorite_groups: Vec::new(),
+            file_collections: Vec::new(),
         }
     }
 }

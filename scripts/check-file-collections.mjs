@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mock } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import { collectFiles, fileTypes, modifiedPeriods, largeBytes } from '../app/ui/file-collections.js'
+import { collectFiles, emptyFacets, fileTypes, modifiedPeriods, largeBytes } from '../app/ui/file-collections.js'
 import { LANG, T, setLanguage, translations } from '../app/ui/i18n.js'
 
 assert.equal(LANG, 'en')
@@ -16,7 +16,7 @@ assert.deepEqual(fileTypes, Object.keys(types))
 const named = name => ({ path: '/virtual/archive.zip/' + name })
 const inputs = Object.values(types).flat().map(named)
 for (const [key, names] of Object.entries(types)) {
-  const { matches, counts, unavailable } = collectFiles(inputs, new Map(), key)
+  const { matches, counts, unavailable } = collectFiles(inputs, new Map(), { ...emptyFacets, kind: key })
   assert.deepEqual(matches, names.map(named))
   assert.equal(unavailable, inputs.length)
   assert.equal(counts[key], names.length)
@@ -31,13 +31,19 @@ const samples = dates.map((_, i) => ({ path: '/test/' + i, lastOpened: now.getTi
 const attributes = new Map(samples.map(({ path }, i) => [path, { mtime: dates[i], size: largeBytes - i + 1 }]))
 const expected = { today: [0], week: [0, 1, 2], month: [0, 1, 2, 3, 4], earlier: [5, 6], large: [0, 1] }
 assert.equal(largeBytes, 104857600)
+const facet = key => key === 'large' ? 'size' : modifiedPeriods.includes(key) ? 'modified' : 'kind'
+const unfiltered = collectFiles(samples, attributes, emptyFacets, now)
 for (const key of [...modifiedPeriods, 'large']) {
-  const { matches, counts } = collectFiles(samples, attributes, key, now)
+  const { matches, counts } = collectFiles(samples, attributes, { ...emptyFacets, [facet(key)]: key }, now)
   assert.deepEqual(matches, expected[key].map(i => samples[i]), key)
-  for (const [sibling, members] of Object.entries(expected)) assert.equal(counts[sibling], members.length)
+  for (const [sibling, members] of Object.entries(expected)) {
+    assert.equal(unfiltered.counts[sibling], members.length)
+    const visible = facet(key) === facet(sibling) ? members : members.filter(i => expected[key].includes(i))
+    assert.equal(counts[sibling], visible.length)
+  }
 }
 const year = collectFiles([samples[0]], new Map([[samples[0].path, { mtime: seconds(2025, 11, 31) }]]),
-  'week', new Date(2026, 0, 1))
+  { ...emptyFacets, modified: 'week' }, new Date(2026, 0, 1))
 assert.equal(year.counts.week, 1)
 assert.equal(year.counts.month, 0)
 assert.equal(year.counts.earlier, 1)
@@ -85,19 +91,22 @@ async function open(favorites, sidebar = false) {
   const { modal } = fixture
   const get = id => modal.querySelector('#' + id)
   const select = get('file-list-collection'), group = get('favorites-group'), input = get('file-list-filter')
+  const controls = { kind: select, modified: get('file-list-modified'), size: get('file-list-size') }
   const list = modal.querySelector('.recent-files-list')
   assert.ok(modal.html.includes('for="file-list-collection">' + T.col_title))
   assert.equal(document.activeElement, input)
   for (const key of [...fileTypes, ...modifiedPeriods, 'large']) {
-    assert.ok(T.file_collections[key] && select.innerHTML.includes(T.file_collections[key]), key)
+    assert.ok(T.file_collections[key] && controls[facet(key)].innerHTML.includes(T.file_collections[key]), key)
   }
   return {
     modal, list, get, select, input, clear: get('recent-files-clear'),
-    choose(key) { select.value = key; select.onchange() },
+    controls,
+    choose(key) { const field = controls[facet(key)]; field.value = key; field.onchange() },
+    reset(field) { controls[field].value = 'all'; controls[field].onchange() },
     group(value) { group.value = value; group.onchange() },
     search(text) { input.value = text; input.oninput() },
-    count(key, value) { assert.ok(select.innerHTML.includes('value="' + key + '">' +
-      (key === 'all' ? T.favorites_all : T.file_collections[key]) + ' · ' + value + '</option>'), key + ' ' + value) },
+    count(key, value) { assert.ok(controls[facet(key)].innerHTML.includes('value="' + key + '">' +
+      (key === 'all' ? T.file_any.kind : T.file_collections[key]) + ' · ' + value + '</option>'), key + ' ' + value) },
     expect(files, total = paths.length) {
       assert.deepEqual([...list.innerHTML.matchAll(/<code>(.*?)<\/code>/g)].map(m => m[1]), files)
       assert.equal(get('file-list-count').textContent, T.file_list_count(String(files.length), String(total)))
@@ -161,12 +170,14 @@ for (const locale of Object.keys(translations)) {
   r.expect([b, c]) // Both opened today. Neither was modified today.
   click(r.modal.querySelectorAll('[data-order]')[1])
   r.expect([c, b])
+  r.reset('modified')
   r.choose('large')
   r.expect([c, a])
   r.search('other')
   r.expect([c])
   r.count('today', 0)
   r.search('')
+  r.reset('size')
   r.choose('code')
   r.expect([d])
   assert.deepEqual(storage, before)
@@ -211,6 +222,7 @@ await ui.fileListDialog.refreshMetadata()
 f.expect([], 2)
 f.count('today', 0)
 assert.equal(f.get('file-collection-status').textContent, T.file_collections_unknown('2'))
+f.reset('modified')
 f.choose('image')
 f.expect([b], 2)
 api.fileListMetadata = () => new Promise(resolve => { resolveOld = resolve })
@@ -233,7 +245,7 @@ await last.list.onclick({ target: remove })
 last.expect([], 0)
 last.count('today', 0)
 assert.ok(last.list.innerHTML.includes(T.file_collections_empty(T.file_collections.today)))
-assert.equal(last.select.value, 'today')
+assert.equal(last.controls.modified.value, 'today')
 last.close()
 
 // Keep the dialog open over Sunday midnight. In Denver this Sunday is
@@ -246,7 +258,7 @@ try {
   click(ui.searchHistoryView().querySelector('.recent-files-trigger'))
   await new Promise(resolve => setImmediate(resolve))
   mock.timers.tick(0)
-  const select = fixture.modal.querySelector('#file-list-collection')
+  const select = fixture.modal.querySelector('#file-list-modified')
   const list = fixture.modal.querySelector('.recent-files-list')
   select.value = 'today'
   select.onchange()

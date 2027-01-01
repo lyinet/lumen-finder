@@ -27,7 +27,7 @@ const hooks = registerHooks({
     const source = readFileSync(appUrl, 'utf8')
     const end = source.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
-    return { format: 'module', shortCircuit: true, source: source.slice(0, end) + '\nexport { api, initializeFileLists, refreshSnapshot, state }' }
+    return { format: 'module', shortCircuit: true, source: source.slice(0, end) + '\nexport { api, initializeFileLists, refreshSnapshot, savedFiles, state }' }
   },
 })
 const ui = await import(appUrl).finally(() => hooks.deregister())
@@ -40,6 +40,8 @@ const fullConfig = {
   search_history: [{ query: 'invoice', kinds: ['pdf'], sort: 'recent', semantic: false }],
   favorites: ['/synthetic/pinned.pdf'],
   favorite_groups: [{ name: 'Example', paths: ['/synthetic/pinned.pdf'] }],
+  file_collections: [{ id: 'r1', name: 'Large documents', kind: 'document', modified: 'all', size: 'large',
+    group: 'Example', query: '', favorites: true }],
   recent_files: [{ path: '/synthetic/report.pdf', openCount: 1, lastOpened: 100 }],
 }
 const snapshot = () => ({ config: structuredClone(fullConfig), settingsRevision: 0, home: '/synthetic', hold: null,
@@ -54,6 +56,7 @@ assert.equal(replies.length, 2, 'boot must have two overlapping snapshot request
 replies[0](snapshot())
 await first
 ui.initializeFileLists()
+assert.deepEqual(ui.savedFiles.rules, fullConfig.file_collections)
 assert.deepEqual(ui.state.favoriteGroups, fullConfig.favorite_groups)
 assert.deepEqual([...ui.state.favorites], fullConfig.favorites)
 assert.deepEqual(ui.state.searchHistory, fullConfig.search_history)
@@ -63,11 +66,13 @@ ui.state.ready = true
 const outdated = snapshot()
 outdated.config.favorites = ['/synthetic/outdated.pdf']
 outdated.config.favorite_groups = []
+outdated.config.file_collections = []
 replies[1](outdated)
 await late
-for (const key of ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups'])
+for (const key of ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups', 'file_collections'])
   assert.equal(key in ui.state.snapshot.config, false, `${key} must stay out of the ready main-window config`)
 assert.equal(ui.state.snapshot.config.language, 'en')
+assert.deepEqual(ui.savedFiles.rules, fullConfig.file_collections)
 assert.deepEqual(ui.state.favoriteGroups, fullConfig.favorite_groups)
 assert.deepEqual([...ui.state.favorites], fullConfig.favorites)
 console.log('Startup snapshot race OK — two boot requests, no edits, late full response keeps dedicated lists detached')

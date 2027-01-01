@@ -2,8 +2,8 @@
 //! the settings or preset list requested by the window.
 use lumen_core::{
     config::{
-        normalize_favorite_groups, valid_file_path, volume_offline, FavoriteGroup, PreparedConfig,
-        UiLanguage, FAVORITES_LIMIT,
+        normalize_favorite_groups, normalize_file_collections, valid_file_path, volume_offline,
+        FavoriteGroup, FileCollection, PreparedConfig, UiLanguage, FAVORITES_LIMIT,
     },
     Config, RecentFile, SavedSearch, SearchHistory, UserCollection,
 };
@@ -417,6 +417,32 @@ impl RunningConfig {
         let mut groups = self.config.favorite_groups.clone();
         normalize_favorite_groups(&mut groups, &next);
         self.persist_favorites(path, next, groups)
+    }
+
+    pub(crate) fn replace_file_collections_if_unchanged(
+        &mut self,
+        path: &Path,
+        expected: &[FileCollection],
+        mut next: Vec<FileCollection>,
+    ) -> Result<bool, String> {
+        if self.config.file_collections != expected {
+            return Err("file_collections_changed".into());
+        }
+        if next == expected {
+            return Ok(false);
+        }
+        let len = next.len();
+        normalize_file_collections(&mut next);
+        if next.len() != len {
+            return Err("invalid_file_collection".into());
+        }
+        let previous =
+            std::mem::replace(&mut Arc::make_mut(&mut self.config).file_collections, next);
+        if let Err(error) = self.persist(path, true) {
+            Arc::make_mut(&mut self.config).file_collections = previous;
+            return Err(error);
+        }
+        Ok(true)
     }
 
     fn persist_favorites(

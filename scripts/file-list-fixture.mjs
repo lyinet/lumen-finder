@@ -22,7 +22,17 @@ export function element(html = '') {
       if (k.includes('input:not(:disabled)') && html.includes('id="file-list-filter"')) {
         const list = item.querySelector('.recent-files-list')
         const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter')]
-        if (html.includes('id="file-list-collection"')) controls.push(item.querySelector('#file-list-collection'))
+        if (html.includes('id="file-list-collection"')) {
+          controls.push(item.querySelector('#file-rule-save'), item.querySelector('#file-list-collection'),
+            item.querySelector('#file-list-modified'), item.querySelector('#file-list-size'))
+          if (!item.querySelector('#file-rule-actions').hidden) {
+            controls.push(item.querySelector('#file-rule-rename'), item.querySelector('#file-rule-delete'))
+          }
+          if (!item.querySelector('#file-rule-editor').hidden) {
+            controls.push(item.querySelector('#file-rule-name'), item.querySelector('#file-rule-editor [type="submit"]'),
+              item.querySelector('#file-rule-cancel'))
+          }
+        }
         if (html.includes('id="favorites-group"')) {
           controls.push(item.querySelector('#favorites-group'), item.querySelector('#favorites-group-new'),
             item.querySelector('#favorites-group-rename'), item.querySelector('#favorites-group-delete'))
@@ -63,6 +73,10 @@ export function element(html = '') {
     remove() { modal = null },
     focus() { document.activeElement = this },
   }
+  if (html.includes('id="file-rule-editor" hidden')) {
+    item.querySelector('#file-rule-editor').contains = node =>
+      ['#file-rule-name', '#file-rule-editor [type="submit"]', '#file-rule-cancel'].some(key => item.querySelector(key) === node)
+  }
   if (html.includes('id="favorites-import-panel" hidden')) item.querySelector('#favorites-import-panel').hidden = true
   if (html.includes('id="favorites-undo" hidden')) item.querySelector('#favorites-undo').hidden = true
   if (/id="favorites-cleanup"[^>]* hidden/.test(html)) item.querySelector('#favorites-cleanup').hidden = true
@@ -81,7 +95,7 @@ const hooks = registerHooks({
     const end = source.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return { format: 'module', shortCircuit: true, source: source.slice(0, end) + `
-      export { searchHistoryView, viewCollections, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act }
+      export { searchHistoryView, viewCollections, savedFiles, bindFileListEvents, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act }
       export const notices = []
       toast = text => notices.push(text)
     ` }

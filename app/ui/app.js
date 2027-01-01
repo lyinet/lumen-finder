@@ -17,7 +17,10 @@ import {
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
 } from './favorites.js'
 import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
-import { collectFiles, fileTypes, modifiedPeriods } from './file-collections.js'
+import {
+  collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection,
+} from './file-collections.js'
+import { fileCollectionSidebar } from './file-collection-sidebar.js'
 import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
@@ -134,6 +137,7 @@ function renderNav() {
     nav.append(b)
   }
   movePill()
+  savedFiles.render()
 }
 function movePill() {
   const nav = $('#nav'), pill = $('.nav-pill', nav)
@@ -158,6 +162,8 @@ const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: vi
 let searchSelection = null
 let closeResultDuplicates = null
 let fileListDialog = null
+const savedFiles = fileCollectionSidebar(api, showFileList, () => fileListDialog?.rulesChanged())
+const refreshFileCollections = () => savedFiles.refresh().catch(() => toast(T.file_rule_error))
 function render() {
   fileListDialog?.close(false)
   closeResultDuplicates?.(false)
@@ -224,6 +230,7 @@ async function refreshFavorites(savedPaths, savedGroups) {
     button.setAttribute('aria-pressed', String(state.favorites.has(path)))
   }
   fileListDialog?.favoritesChanged()
+  savedFiles.recount()
 }
 
 async function changeFavorite(path, pinned, notify = toast) {
@@ -576,7 +583,7 @@ function searchHistoryView() {
 }
 // Keep file opens separate from the broader activity view (which also
 // includes search hits and Finder reveals). Read on demand across windows.
-function showFileList(opener, favorites = false) {
+function showFileList(opener, favorites = false, saved = null) {
   if (fileListDialog) return
   let order = favorites ? favoriteOrder() : 'recent'
   const errorMessage = favorites ? T.favorites_error : T.recent_files_error
@@ -594,9 +601,25 @@ function showFileList(opener, favorites = false) {
       </div>
       <div class="file-collections">
         <label for="file-list-collection">${T.col_title}</label>
-        <select id="file-list-collection" class="tagin" aria-controls="file-list-results" aria-describedby="file-collection-status"></select>
+        <button class="btn small" id="file-rule-save" aria-controls="file-rule-editor">${T.collection_save}</button>
+      </div>
+      <div class="file-collections">
+        <select id="file-list-collection" class="tagin" aria-label="${esc(T.ins_kinds)}" aria-controls="file-list-results"></select>
+        <select id="file-list-modified" class="tagin" aria-label="${esc(T.export_columns.modified)}" aria-controls="file-list-results" aria-describedby="file-collection-status"></select>
+        <select id="file-list-size" class="tagin" aria-label="${esc(T.file_collections_size)}" aria-controls="file-list-results" aria-describedby="file-collection-status"></select>
         <span id="file-collection-status" aria-live="polite"></span>
       </div>
+      <div class="favorites-tools" id="file-rule-actions" hidden>
+        <strong id="file-rule-current"></strong>
+        <button class="btn small" id="file-rule-rename" aria-controls="file-rule-editor">${T.file_rule_rename}</button>
+        <button class="btn small danger" id="file-rule-delete">${T.collection_delete}</button>
+      </div>
+      <form class="favorites-tools" id="file-rule-editor" hidden>
+        <input class="tagin" id="file-rule-name" aria-label="${esc(T.collection_name)}" placeholder="${esc(T.collection_name)}" autocomplete="off">
+        <button type="submit" class="btn small primary">${T.search_save_confirm}</button>
+        <button type="button" class="btn small" id="file-rule-cancel">${T.cancel}</button>
+      </form>
+      <span id="file-rule-feedback" aria-live="polite"></span>
       ${favorites ? `<div class="favorites-tools">
         <select id="favorites-group" class="tagin" aria-label="${esc(T.favorites_group_filter)}" aria-controls="file-list-results"></select>
         <button class="btn small" id="favorites-group-new" aria-controls="favorites-group-editor">${T.favorites_group_new}</button>
@@ -644,7 +667,13 @@ function showFileList(opener, favorites = false) {
   document.body.append(modal)
   const list = $('.recent-files-list', modal), status = $('[role="status"]', modal)
   const filter = $('#file-list-filter', modal), count = $('#file-list-count', modal)
-  const collectionFilter = $('#file-list-collection', modal), collectionStatus = $('#file-collection-status', modal)
+  const collectionStatus = $('#file-collection-status', modal)
+  const selectors = {
+    kind: $('#file-list-collection', modal), modified: $('#file-list-modified', modal), size: $('#file-list-size', modal),
+  }
+  const ruleEditor = $('#file-rule-editor', modal), ruleName = $('#file-rule-name', modal)
+  const ruleFeedback = $('#file-rule-feedback', modal), saveRule = $('#file-rule-save', modal)
+  const renameRule = $('#file-rule-rename', modal), deleteRule = $('#file-rule-delete', modal)
   const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
   const undo = favorites ? $('#favorites-undo', modal) : null
   const cleanup = favorites ? $('#favorites-cleanup', modal) : null
@@ -657,11 +686,18 @@ function showFileList(opener, favorites = false) {
   const groupFilter = $('#favorites-group', modal), editor = $('#favorites-group-editor', modal)
   const groupName = $('#favorites-group-name', modal), rename = $('#favorites-group-rename', modal)
   const deleteGroup = $('#favorites-group-delete', modal)
-  let selectedGroup = null, editingGroup = null, cancelDelete
-  let collection = 'all', metadata = new Map(), metadataRequest = 0, loadingMetadata = false
-  let midnight, indexTimer
-  const filtered = () => !!filter.value || selectedGroup !== null || collection !== 'all'
-  const needsMetadata = key => key === 'large' || modifiedPeriods.includes(key)
+  filter.value = saved?.query ?? ''
+  let selectedGroup = favorites ? saved?.group ?? null : null, editingGroup = null, cancelDelete
+  // A named rule retains a missing group until the user explicitly changes
+  // that filter. An ordinary temporary group still resets on removal.
+  let savedGroup = selectedGroup
+  let selection = saved ? { kind: saved.kind, modified: saved.modified, size: saved.size } : { ...emptyFacets }
+  let metadata = new Map(), metadataRequest = 0, loadingMetadata = false
+  let midnight, indexTimer, activeId = saved?.id, editingRule, deletingRule
+  const hasFacets = () => Object.values(selection).some(value => value !== 'all')
+  const filtered = () => !!filter.value || selectedGroup !== null || hasFacets() || !!activeRule()
+  const currentRule = () => ({ ...selection, query: filter.value, group: selectedGroup, favorites })
+  const activeRule = () => savedFiles.rules.find(rule => rule.id === activeId)
 
   function setUndo(paths, kept, groups) {
     undoState = paths.length ? { paths, kept, groups } : null
@@ -679,7 +715,7 @@ function showFileList(opener, favorites = false) {
       return
     }
     if (target && selectedGroup === target.name) {
-      selectedGroup = null
+      if (selectedGroup !== savedGroup) selectedGroup = null
       closeEditor()
     }
     reportFavoritesChanged()
@@ -696,46 +732,114 @@ function showFileList(opener, favorites = false) {
     release()
     modal.remove()
     fileListDialog = null
-    if (restore) opener.focus()
+    if (restore) {
+      if (opener.isConnected === false) (savedFiles.opener(activeId ?? saved?.id) ?? $('#nav [data-view="collections"]'))?.focus()
+      else opener.focus()
+    }
   }
   const release = trapFocus(modal, () => {
+    if (!ruleEditor.hidden) return closeRuleEditor()
     if (favorites && !editor.hidden) {
       status.textContent = ''
       return closeEditor()
     }
     if (!filtered()) return close()
     if (filter.value) filter.value = ''
-    else if (collection !== 'all') collection = 'all'
-    else selectedGroup = null
+    else if (hasFacets()) selection = { ...emptyFacets }
+    else selectedGroup = savedGroup = null
     filter.focus()
     applyFilter()
   }, '#file-list-filter')
   $('#recent-files-close', modal).onclick = () => close()
 
+  function drawRule() {
+    const rule = activeRule()
+    $('#file-rule-actions', modal).hidden = !rule
+    $('#file-rule-current', modal).textContent = rule?.name ?? ''
+  }
+  function closeRuleEditor(restore = true) {
+    const target = editingRule?.rule.id && activeRule() ? renameRule : saveRule
+    editingRule = null
+    ruleEditor.hidden = true
+    ruleFeedback.textContent = ''
+    if (restore) target.focus()
+  }
+  function beginRuleEdit(original) {
+    if (busy) return
+    cancelClear()
+    if (favorites) editor.hidden = true
+    editingRule = { expected: savedFiles.rules, rule: original ?? currentRule() }
+    ruleName.value = original?.name ?? ''
+    ruleFeedback.textContent = ''
+    ruleEditor.hidden = false
+    ruleName.focus()
+  }
+  async function writeRule(target, remove = false) {
+    if (busy || !target) return
+    const { expected, rule } = target
+    busy = true
+    try {
+      const next = remove ? expected.filter(item => item.id !== rule.id)
+        : saveFileCollection(expected, rule, ruleName.value)
+      await savedFiles.replace(expected, next)
+      if (fileListDialog?.close !== close || (!remove && editingRule !== target)) return
+      activeId = remove ? null : rule.id ?? next.at(-1).id
+      if (!remove && favorites) savedGroup = rule.group
+      drawRule()
+      draw()
+      closeRuleEditor()
+      ruleFeedback.textContent = remove ? T.collection_deleted : rule.id ? T.file_rule_renamed : T.collection_saved
+    } catch (error) {
+      if (fileListDialog?.close !== close) return
+      if (error?.message === 'invalid_collection_name' || error?.message === 'duplicate_collection') {
+        ruleFeedback.textContent = error.message === 'duplicate_collection' ? T.file_rule_duplicate : T.file_rule_invalid
+        ruleName.focus()
+      } else if (String(error).includes('file_collections_changed')) {
+        closeRuleEditor()
+        ruleFeedback.textContent = T.file_rule_changed
+        await refreshFileCollections()
+      } else ruleFeedback.textContent = T.file_rule_error
+    } finally { busy = false }
+  }
+  saveRule.onclick = () => beginRuleEdit(null)
+  renameRule.onclick = () => { if (activeRule()) beginRuleEdit(activeRule()) }
+  $('#file-rule-cancel', modal).onclick = () => closeRuleEditor()
+  ruleEditor.onsubmit = event => { event.preventDefault(); return writeRule(editingRule) }
+  const cancelRuleDelete = armed(deleteRule, T.file_rule_confirm, () => writeRule(deletingRule, true), '', () => {
+    cancelClear()
+    closeRuleEditor(false)
+    deletingRule = { expected: savedFiles.rules, rule: activeRule() }
+  })
+  closeRuleEditor(false)
+  drawRule()
+
   function applyFilter() {
     cancelClear()
+    closeRuleEditor(false)
+    activeId = null
+    drawRule()
     draw()
     list.scrollTop = 0
   }
   filter.oninput = applyFilter
-  collectionFilter.onchange = () => {
-    collection = collectionFilter.value
+  for (const [key, selector] of Object.entries(selectors)) selector.onchange = () => {
+    selection[key] = selector.value
     applyFilter()
   }
 
   function drawCollections(base) {
-    const { counts, matches, unavailable } = collectFiles(base, metadata, collection)
+    const { counts, matches, unavailable } = collectFiles(base, metadata, selection)
     const pending = loadingMetadata && base.length > 0
-    function option(key) {
-      const label = key === 'all' ? T.favorites_all : T.file_collections[key]
-      const total = pending && needsMetadata(key) ? '…' : fmt(counts[key])
-      return `<option value="${key}">${esc(label)} · ${total}</option>`
+    for (const [key, selector] of Object.entries(selectors)) {
+      selector.innerHTML = ['all', ...facets[key]].map(value => {
+        const label = value === 'all' ? T.file_any[key] : T.file_collections[value]
+        const unknown = pending && needsMetadata({ ...selection, [key]: value })
+        const total = unknown ? '…' : fmt(counts[value === 'all' ? key : value])
+        return `<option value="${value}">${esc(label)} · ${total}</option>`
+      }).join('')
+      selector.value = selection[key]
     }
-    const group = (label, keys) => `<optgroup label="${esc(label)}">${keys.map(option).join('')}</optgroup>`
-    collectionFilter.innerHTML = option('all') + group(T.ins_kinds, fileTypes)
-      + group(T.export_columns.modified, modifiedPeriods) + group(T.file_collections_size, ['large'])
-    collectionFilter.value = collection
-    const waiting = pending && needsMetadata(collection)
+    const waiting = pending && needsMetadata(selection)
     if (pending) collectionStatus.textContent = waiting ? '' : T.file_collections_loading
     else collectionStatus.textContent = unavailable ? T.file_collections_unknown(fmt(unavailable)) : ''
     return { matches, waiting }
@@ -759,14 +863,14 @@ function showFileList(opener, favorites = false) {
     if (id !== metadataRequest) return
     metadata = next
     loadingMetadata = false
-    draw(!needsMetadata(collection))
+    draw(!needsMetadata(selection))
   }
 
   function scheduleMidnight() {
     const next = new Date()
     next.setHours(24, 0, 0, 0)
     midnight = setTimeout(() => {
-      draw(!modifiedPeriods.includes(collection))
+      draw(selection.modified === 'all')
       scheduleMidnight()
     }, next - Date.now())
   }
@@ -780,17 +884,20 @@ function showFileList(opener, favorites = false) {
     return ungrouped + (named ? `<optgroup label="${esc(T.favorites_groups)}">${named}</optgroup>` : '')
   }
   function drawGroups() {
-    if (selectedGroup && !state.favoriteGroups.some(group => group.name === selectedGroup)) {
+    const missing = selectedGroup && !state.favoriteGroups.some(group => group.name === selectedGroup)
+    const keepMissing = missing && (selectedGroup === savedGroup || selectedGroup === editingRule?.rule.group)
+    if (missing) {
       if (!busy && ((!editor.hidden && editingGroup) || deleteGroup.classList.contains('armed'))) {
         closeEditor()
         reportFavoritesChanged()
       }
       cancelDelete()
-      selectedGroup = null
+      if (!keepMissing) selectedGroup = null
     }
     groupFilter.innerHTML = `<option value="all">${T.favorites_all}</option>` + groupOptions(selectedGroup)
+      + (keepMissing ? `<option value="g:${esc(selectedGroup)}">${esc(T.file_group_missing(selectedGroup))}</option>` : '')
     groupFilter.value = selectedGroup === null ? 'all' : selectedGroup ? 'g:' + selectedGroup : ''
-    rename.hidden = deleteGroup.hidden = !selectedGroup
+    rename.hidden = deleteGroup.hidden = !selectedGroup || !!keepMissing
   }
   function groupPicker(path) {
     if (!state.favoriteGroups.length) return ''
@@ -840,6 +947,7 @@ function showFileList(opener, favorites = false) {
     function editGroup(original) {
       if (busy) return
       cancelClear()
+      closeRuleEditor(false)
       editingGroup = original === null ? null : groupTarget(original)
       editor.hidden = false
       groupName.value = original ?? ''
@@ -847,6 +955,7 @@ function showFileList(opener, favorites = false) {
       groupName.focus()
     }
     groupFilter.onchange = () => {
+      savedGroup = null
       selectedGroup = groupFilter.value === 'all' ? null : groupFilter.value.slice(2)
       editor.hidden = true
       status.textContent = ''
@@ -866,7 +975,7 @@ function showFileList(opener, favorites = false) {
         original === null ? T.favorites_group_created : T.favorites_group_renamed, () => {
           if (editor.hidden) return
           // Keep the current view on creation so pins can be moved immediately.
-          if (original !== null) selectedGroup = input.trim().normalize('NFC')
+          if (original !== null && original !== savedGroup) selectedGroup = input.trim().normalize('NFC')
           closeEditor()
         }, editingGroup)
     }
@@ -876,8 +985,8 @@ function showFileList(opener, favorites = false) {
       if (!removed || removed !== selectedGroup) return
       return changeGroups(groups => groups.filter(group => group.name !== removed),
         T.favorites_group_deleted, () => {
-          if (selectedGroup === removed) selectedGroup = null
-          if (selectedGroup === null) groupFilter.focus()
+          if (selectedGroup === removed && removed !== savedGroup) selectedGroup = null
+          groupFilter.focus()
         }, deletingGroup)
     }, '', () => {
       cancelClear()
@@ -1067,10 +1176,8 @@ function showFileList(opener, favorites = false) {
     const path = files[index]?.path
     const all = favorites ? sortFavorites(state.favorites, order, LANG) : sortRecentFiles(source, order)
     // The full path includes the filename. Keep original paths for every row action.
-    const query = filter.value.normalize('NFC').toLowerCase()
     if (favorites) drawGroups()
-    const base = all.filter(file => (selectedGroup === null || favoriteGroupFor(state.favoriteGroups, file.path) === selectedGroup)
-      && (!query || file.path.normalize('NFC').toLowerCase().includes(query)))
+    const base = filterFileList(all, currentRule(), favorites ? state.favoriteGroups : null)
     const { matches, waiting } = drawCollections(base)
     files = matches
     list.setAttribute('aria-busy', String(waiting))
@@ -1094,7 +1201,8 @@ function showFileList(opener, favorites = false) {
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     let empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
     if (waiting) empty = T.file_collections_loading
-    else if (collection !== 'all') empty = T.file_collections_empty(T.file_collections[collection])
+    else if (hasFacets()) empty = T.file_collections_empty(Object.values(selection)
+      .filter(key => key !== 'all').map(key => T.file_collections[key]).join(' · '))
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
       const name = path.split('/').pop()
       const detail = !favorites ? T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
@@ -1221,11 +1329,27 @@ function showFileList(opener, favorites = false) {
   }, '', () => { cancelCleanup?.(); cancelDelete?.() })
   function cancelClear() {
     cancelDelete?.()
+    cancelRuleDelete()
     cancelAll()
     cancelCleanup?.()
   }
   fileListDialog = {
-    close, refreshMetadata, favoritesChanged: favorites ? checkFavorites : draw,
+    close, refresh, refreshMetadata,
+    rulesChanged() {
+      // A name can be reused in another window. Retire actions bound to the
+      // vanished id, keeping the user's filters and any unrelated focus.
+      if (activeId && !activeRule()) {
+        activeId = null
+        cancelRuleDelete()
+        if (editingRule?.rule.id) closeRuleEditor(ruleEditor.contains(document.activeElement))
+        if (document.activeElement === renameRule || document.activeElement === deleteRule) saveRule.focus()
+        // The local delete handler reports its own result after the write.
+        if (!deleteRule.disabled) ruleFeedback.textContent = T.file_rule_changed
+        draw()
+      }
+      drawRule()
+    },
+    favoritesChanged: favorites ? checkFavorites : draw,
     recentChanged() { if (!favorites) return refresh() },
     indexChanged() {
       clearTimeout(indexTimer)
@@ -2896,7 +3020,7 @@ function setSnapshotConfig({ settingsRevision, ...patch }) {
 
 // Dedicated lists arrive at startup. Even a late full snapshot must not
 // add them to the preferences retained by the main window.
-const dedicatedLists = ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups']
+const dedicatedLists = ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups', 'file_collections']
 function detachConfigLists(snapshot) {
   const source = snapshot.config
   if (dedicatedLists.some(key => key in source)) {
@@ -2907,7 +3031,8 @@ function detachConfigLists(snapshot) {
 }
 
 function initializeFileLists() {
-  const { search_history, favorites, favorite_groups } = detachConfigLists(state.snapshot)
+  const { search_history, favorites, favorite_groups, file_collections } = detachConfigLists(state.snapshot)
+  savedFiles.initialize(file_collections)
   state.searchHistory = normalizeSearchHistory(search_history)
   if (!favoritesApplied) {
     state.favorites = new Set(normalizeFavorites(favorites))
@@ -3272,6 +3397,12 @@ async function rebuild() {
   catch { toast(T.action_error) }
 }
 
+async function bindFileListEvents() {
+  await api.on('app://file-collections', refreshFileCollections)
+  await api.on('app://recent-files', () => { fileListDialog?.recentChanged(); savedFiles.recount() })
+  await api.on('app://favorites', () => refreshFavorites().catch(() => toast(T.favorites_error)))
+}
+
 async function boot() {
   $('#rescan').onclick = startScan
   $('#task-pause').onclick = pauseWork
@@ -3287,8 +3418,7 @@ async function boot() {
     if (state.view === 'search' || state.view === 'collections') render()
   })
   await api.on('app://presets', event => presets.refresh(event).catch(() => toast(T.action_error)))
-  await api.on('app://recent-files', () => fileListDialog?.recentChanged())
-  await api.on('app://favorites', () => refreshFavorites().catch(() => toast(T.favorites_error)))
+  await bindFileListEvents()
   await api.on('app://search-history', event => {
     if (event?.local) return
     api.searchHistory().then(values => {
@@ -3303,6 +3433,7 @@ async function boot() {
   await api.on('index://changed', async b => {
     if (b.upserted || b.removed) {
       fileListDialog?.indexChanged()
+      savedFiles.indexChanged()
       toast(T.toast_changed(b.upserted, b.removed))
     }
     await syncStatus()
@@ -3336,7 +3467,7 @@ async function boot() {
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   state.ready = true
   // Reconcile notifications missed while the webview was suspended.
-  addEventListener('focus', () => { syncStatus(); refreshActivity?.(); fileListDialog?.refreshMetadata() })
+  addEventListener('focus', () => { syncStatus(); refreshActivity?.(); fileListDialog?.refresh(); refreshFileCollections() })
   if (snap.indexRebuilt) {
     render()
     toast(snap.indexRecovery?.reason === 'version-mismatch' ? T.index_rebuilt_version : T.index_rebuilt)

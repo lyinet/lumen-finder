@@ -2,6 +2,7 @@
 // plain browser (design work, screenshots, demos) it runs on a mock index so
 // every screen can be previewed without a Mac build.
 
+import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
 import { presetInput } from './presets.js'
 import { previewSearch } from './preview-search.js'
@@ -68,6 +69,9 @@ function realBridge() {
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
     favorites: options => options?.withGroups ? invoke('favorite_snapshot') : invoke('favorites'),
+    fileCollections: () => invoke('file_collections'),
+    replaceFileCollectionsIfUnchanged: (expected, next) =>
+      invoke('replace_file_collections_if_unchanged', { expected, next }),
     fileListMetadata: favorites => invoke('file_list_metadata', { favorites }),
     checkFavoritePaths: paths => invoke('check_favorite_paths', { paths }),
     replaceFavoritesIfUnchanged: (expected, paths, groupEdit) =>
@@ -261,6 +265,25 @@ function mockBridge() {
   }
   const presetKey = kind => storageKey(kind)
   const historyKey = presetKey('search_history')
+  const fileCollectionsKey = storageKey('file_collections')
+  function readFileCollections() {
+    return normalizeFileCollections(JSON.parse(localStorage.getItem(fileCollectionsKey) ?? '[]'))
+  }
+  function bootFileCollections() {
+    try {
+      const rules = readFileCollections()
+      return rules.length ? { file_collections: rules } : {}
+    } catch { return {} }
+  }
+  function editFileCollections(expected, next) {
+    const previous = readFileCollections()
+    if (!sameFileCollections(previous, expected)) throw new Error('file_collections_changed')
+    const rules = normalizeFileCollections(next)
+    if (rules.length !== next.length) throw new Error('invalid_file_collection')
+    if (sameFileCollections(previous, rules)) return
+    localStorage.setItem(fileCollectionsKey, JSON.stringify(rules))
+    emit('app://file-collections')
+  }
   const favoritesKey = storageKey('favorites')
   function readFavorites() {
     const raw = localStorage.getItem(favoritesKey)
@@ -372,6 +395,7 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === fileCollectionsKey) emit('app://file-collections')
     if (e.key === favoritesKey) emit('app://favorites')
     if (e.key === recentFilesKey) emit('app://recent-files')
     if (e.key === activityKey) emit('app://activity', readActivity().length ? 'changed' : 'cleared')
@@ -423,7 +447,7 @@ function mockBridge() {
     if (view === 'settings' || knownScope !== undefined) return config
     return {
       ...config, saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections),
-      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(), ...bootFavorites(),
+      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(), ...bootFavorites(), ...bootFileCollections(),
     }
   }
 
@@ -696,6 +720,14 @@ function mockBridge() {
     savedSearches: async () => structuredClone(savedSearches),
     saveSavedSearch: async value => writePresets('saved_searches', upsertPreset(savedSearches, presetInput(value, 'search'))),
     deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
+    fileCollections: async () => readFileCollections(),
+    replaceFileCollectionsIfUnchanged: async (expected, next) => {
+      // Serialize the preview's read/check/write across tabs when supported.
+      if (globalThis.navigator?.locks?.request) {
+        return navigator.locks.request(fileCollectionsKey, async () => editFileCollections(expected, next))
+      }
+      editFileCollections(expected, next)
+    },
     favorites: async options => {
       const snapshot = readFavorites()
       return options?.withGroups ? snapshot : snapshot.paths

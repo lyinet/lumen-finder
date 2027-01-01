@@ -49,6 +49,7 @@ fn snapshot_fields_match_the_full_config() {
         name: "One".into(),
         paths: guarded.favorites.clone(),
     });
+    guarded.file_collections.push(sample_file_collection());
     guarded.scope_needs_review = true;
     guarded.roots.clear();
     for c in [
@@ -70,6 +71,7 @@ fn snapshot_fields_match_the_full_config() {
         expected.as_object_mut().unwrap().remove("recent_files");
         expected.as_object_mut().unwrap().remove("favorites");
         expected.as_object_mut().unwrap().remove("favorite_groups");
+        expected.as_object_mut().unwrap().remove("file_collections");
         assert_eq!(snapshot(Some(settings)), expected);
         assert_eq!(to_value(uncached_settings(&c)).unwrap(), expected);
 
@@ -135,6 +137,89 @@ fn favorites_persist_independently_and_roll_back_on_failure() {
     assert_eq!(restored.saved_searches, running.saved_searches);
     assert_eq!(running.revision, 0);
     assert_eq!(to_value(running.settings()).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn sample_file_collection() -> FileCollection {
+    FileCollection {
+        id: "test-a".into(),
+        name: "Résumé".into(),
+        kind: "document".into(),
+        modified: "week".into(),
+        size: "large".into(),
+        query: "  café ".into(),
+        group: Some(String::new()),
+        favorites: true,
+    }
+}
+
+#[test]
+fn file_collections_restart_conflict_validation_and_rollback() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut running = RunningConfig::new(sample(0));
+    let rule = sample_file_collection();
+    let first = vec![rule.clone()];
+    let mut renamed = first.clone();
+    renamed[0].name = "Reports".into();
+    assert!(running
+        .replace_file_collections_if_unchanged(&path, &[], first.clone())
+        .unwrap());
+    let restored = Config::load(&path);
+    assert_eq!(restored.file_collections, first);
+    assert_eq!(restored.saved_searches, running.saved_searches);
+    assert_eq!(restored.favorites, running.favorites);
+    assert!(running
+        .replace_file_collections_if_unchanged(&path, &first, renamed.clone())
+        .unwrap());
+    assert_eq!(
+        running
+            .replace_file_collections_if_unchanged(&path, &first, vec![])
+            .unwrap_err(),
+        "file_collections_changed"
+    );
+    let mut duplicate = renamed[0].clone();
+    duplicate.id = "test-b".into();
+    let mut invalid = rule.clone();
+    invalid.modified = "yesterday".into();
+    for next in [vec![renamed[0].clone(), duplicate], vec![invalid.clone()]] {
+        assert_eq!(
+            running
+                .replace_file_collections_if_unchanged(&path, &renamed, next)
+                .unwrap_err(),
+            "invalid_file_collection"
+        );
+    }
+    let mut incomplete = to_value(&rule).unwrap();
+    incomplete.as_object_mut().unwrap().remove("group");
+    let damaged: Config = serde_json::from_value(json!({
+        "roots": [], "file_collections": [null, incomplete, invalid, rule, rule]
+    }))
+    .unwrap();
+    assert_eq!(damaged.file_collections, first);
+    let mut all = rule.clone();
+    all.group = None;
+    assert_eq!(
+        serde_json::from_value::<FileCollection>(to_value(&all).unwrap()).unwrap(),
+        all
+    );
+    let mut blank = rule.clone();
+    blank.name = "   ".into();
+    assert_eq!(
+        running
+            .replace_file_collections_if_unchanged(&path, &renamed, vec![blank])
+            .unwrap_err(),
+        "invalid_file_collection"
+    );
+    assert!(running
+        .replace_file_collections_if_unchanged(&path.join("bad"), &renamed, vec![])
+        .is_err());
+    assert_eq!(running.file_collections, renamed);
+    assert_eq!(Config::load(&path).file_collections, renamed);
+    assert!(running
+        .replace_file_collections_if_unchanged(&path, &renamed, vec![])
+        .unwrap());
+    assert!(Config::load(&path).file_collections.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -12,7 +12,10 @@ use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotC
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
-use lumen_core::config::{prepare_excluded_names, volume_offline, Config as CoreConfig, FavoriteGroup, UiLanguage, SEARCH_HISTORY_LIMIT};
+use lumen_core::config::{
+    prepare_excluded_names, volume_offline, Config as CoreConfig, FavoriteGroup, FileCollection,
+    UiLanguage, SEARCH_HISTORY_LIMIT,
+};
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
@@ -1525,6 +1528,29 @@ fn favorite_snapshot(state: State<AppState>) -> Res<settings::FavoriteSnapshot> 
 }
 
 #[tauri::command(async)]
+fn file_collections(state: State<AppState>) -> Res<Vec<FileCollection>> {
+    Ok(state.config.lock().unwrap().file_collections.clone())
+}
+
+#[tauri::command(async)]
+fn replace_file_collections_if_unchanged(
+    app: AppHandle,
+    state: State<AppState>,
+    expected: Vec<FileCollection>,
+    next: Vec<FileCollection>,
+) -> Res<()> {
+    let changed = state
+        .config
+        .lock()
+        .unwrap()
+        .replace_file_collections_if_unchanged(&state.config_path, &expected, next)?;
+    if changed {
+        let _ = app.emit("app://file-collections", ());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 fn file_list_metadata(
     state: State<AppState>,
     favorites: bool,
@@ -2024,6 +2050,8 @@ fn main() {
             take_link,
             favorites,
             favorite_snapshot,
+            file_collections,
+            replace_file_collections_if_unchanged,
             file_list_metadata,
             check_favorite_paths,
             replace_favorites_if_unchanged,
