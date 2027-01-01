@@ -1,5 +1,6 @@
 import { favoriteGroupFor } from './favorites.js'
 import { fileExtension, fileType, fileTypes } from './file-types.js'
+import { recentOpenedMatches, recentOpenedPeriods } from './recent-files.js'
 
 export { fileTypes }
 export const modifiedPeriods = ['today', 'week', 'month', 'earlier']
@@ -80,8 +81,9 @@ export function filterFileList(files, rule, groups, scope = 'all') {
 
 // Count each option with the other facets applied. The optional extension
 // belongs to the open recent-files dialog, never to a saved collection rule.
-export function collectFiles(files, metadata, rule, now = new Date(), extension) {
+export function collectFiles(files, metadata, rule, now = new Date(), extension, recentPeriod = 'all') {
   const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, ...sizeFacets, 'large'].map(key => [key, 0]))
+  const recentCounts = Object.fromEntries(['all', ...recentOpenedPeriods].map(key => [key, 0]))
   const extensions = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -89,9 +91,11 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension)
   week.setDate(week.getDate() - (today.getDay() + 6) % 7)
   const month = new Date(now.getFullYear(), now.getMonth(), 1)
   let unavailable = 0
-  const matches = files.filter(({ path }) => {
+  const matches = files.filter(({ path, lastOpened }) => {
     const kind = fileType(path), periods = []
     const { size, mtime } = metadata.get(path) ?? {}
+    const recentMatch = recentOpenedMatches(lastOpened, recentPeriod, now)
+    const extensionMatch = extension === undefined || extension === 'all' || fileExtension(path) === extension
     const dated = Number.isFinite(mtime) && Math.abs(mtime) <= 8.64e12
     const sized = Number.isFinite(size) && size >= 0
     const sizeMatchesForFile = sizeMatches(size)
@@ -106,35 +110,41 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension)
     const typeMatch = rule.kind === 'all' || rule.kind === kind
     const dateMatch = rule.modified === 'all' || periods.includes(rule.modified)
     const sizeMatch = rule.size === 'all' || sizeMatchesForFile[rule.size] === true
-    const matchesRule = typeMatch && dateMatch && sizeMatch
+    const matchesRule = typeMatch && dateMatch && sizeMatch && recentMatch && extensionMatch
     if (extension !== undefined) {
       const ext = fileExtension(path)
       if (typeMatch) {
         // A key means a candidate exists before the date and size checks.
         // While metadata loads, absent keys are already known to have zero matches.
-        const n = matchesRule ? 1 : 0
+        const n = typeMatch && dateMatch && sizeMatch && recentMatch ? 1 : 0
         extensions.set('all', (extensions.get('all') ?? 0) + n)
         extensions.set(ext, (extensions.get(ext) ?? 0) + n)
       }
-      if (extension !== 'all' && ext !== extension) return false
+      if (!extensionMatch) return false
     }
     // In Recent & Frequent, only warn about paths eligible for the selected type and extension.
     if ((extension === undefined || typeMatch) && (!dated || !sized)) unavailable++
-    if (dateMatch && sizeMatch) {
+    if (dateMatch && sizeMatch && recentMatch) {
       counts.kind++
       counts[kind]++
     }
-    if (typeMatch && sizeMatch) {
+    if (typeMatch && sizeMatch && recentMatch) {
       counts.modified++
       for (const period of periods) counts[period]++
     }
-    if (typeMatch && dateMatch) {
+    if (typeMatch && dateMatch && recentMatch) {
       counts.size++
       for (const key of [...sizeFacets, 'large']) {
         if (sizeMatchesForFile[key]) counts[key]++
       }
     }
+    if (typeMatch && dateMatch && sizeMatch && extensionMatch) {
+      recentCounts.all++
+      for (const period of recentOpenedPeriods) {
+        if (recentOpenedMatches(lastOpened, period, now)) recentCounts[period]++
+      }
+    }
     return matchesRule
   })
-  return { counts, extensions, matches, unavailable }
+  return { counts, extensions, recentCounts, matches, unavailable }
 }

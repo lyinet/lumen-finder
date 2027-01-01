@@ -1,5 +1,6 @@
 // File opens only. Use exact paths, including spaces and case, and Unix ms.
 export const RECENT_FILES_LIMIT = 50
+export const recentOpenedPeriods = ['today', 'last_7_days', 'last_30_days', 'older']
 const MAX_COUNT = 0xffffffff
 
 export function validFilePath(path) {
@@ -63,6 +64,22 @@ export function removeRecentFile(values, path) {
 
 export function sortRecentFiles(values, order, options) {
   return sortRecentMatches(normalizeRecentFiles(values), order, options)
+}
+
+// Use local calendar boundaries so the ranges remain meaningful across DST
+// changes and match the date headings in the full list. Each recent range
+// includes today and the preceding local calendar dates.
+export function recentOpenedStart(period, now = new Date()) {
+  const days = period === 'today' ? 0 : period === 'last_7_days' ? 6 : period === 'last_30_days' ? 29 : null
+  return days === null ? null : new Date(now.getFullYear(), now.getMonth(), now.getDate() - days).getTime()
+}
+
+export function recentOpenedMatches(lastOpened, period, now = new Date()) {
+  if (period === 'all') return true
+  const time = Number(lastOpened)
+  const start = recentOpenedStart(period === 'older' ? 'last_30_days' : period, now)
+  if (!Number.isFinite(time) || start === null) return false
+  return period === 'older' ? time < recentOpenedStart('last_30_days', now) : time >= start
 }
 
 // Unknown sizes sort below zero-byte files.

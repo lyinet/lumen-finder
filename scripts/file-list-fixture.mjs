@@ -36,6 +36,7 @@ export function element(html = '') {
           controls.push(item.querySelector('#file-rule-save'))
           if (html.includes('id="recent-files-reset"')) controls.push(item.querySelector('#recent-files-reset'))
           controls.push(item.querySelector('#file-list-collection'), item.querySelector('#file-list-modified'), item.querySelector('#file-list-size'))
+          if (html.includes('id="recent-files-time"')) controls.push(item.querySelector('#recent-files-time'))
           if (!item.querySelector('#file-rule-actions').hidden) {
             controls.push(item.querySelector('#file-rule-rename'), item.querySelector('#file-rule-delete'))
           }
