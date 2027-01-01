@@ -1,7 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchShortcuts, savedSearchUsage, updateSavedRows } from './presets.js'
+import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
@@ -103,7 +103,7 @@ const state = {
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
-  savedSearches: [], savedSearchOrder: 'original', savedSearchNameFilter: '', savedSearchQueryFilter: '', savedSearchPinnedOnly: false,
+  savedSearches: [], savedSearchOrder: 'original', savedSearchNameFilter: '', savedSearchQueryFilter: '', savedSearchPinnedOnly: false, savedSearchUsageFilter: 'all',
   userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   favorites: new Set(),
   favoriteGroups: [],
@@ -553,13 +553,16 @@ function renderSavedRows(wrap, previous) {
   const pinnedFirst = orderedSavedSearches(state.savedSearches)
   const shortcuts = savedSearchShortcuts(pinnedFirst)
   const ordered = order === 'original' ? pinnedFirst : orderedSavedSearches(state.savedSearches, order)
-  const filters = { name: state.savedSearchNameFilter, query: state.savedSearchQueryFilter, pinnedOnly: state.savedSearchPinnedOnly }
+  const filters = { name: state.savedSearchNameFilter, query: state.savedSearchQueryFilter, pinnedOnly: state.savedSearchPinnedOnly, usage: state.savedSearchUsageFilter }
   const rows = filterSavedSearches(ordered, filters)
+  const usageCounts = savedSearchUsageCounts(filterSavedSearches(ordered, { name: filters.name, query: filters.query, pinnedOnly: filters.pinnedOnly }))
   const pinnedCount = pinnedFirst.filter(row => row.pinned === true).length
   const previousOrdered = order === 'original' ? orderedSavedSearches(previous) : orderedSavedSearches(previous, order)
   const previousRows = filterSavedSearches(previousOrdered, filters)
   const count = $('#saved-search-count', wrap)
   if (count) count.textContent = T.saved_search_count(rows.length, state.savedSearches.length)
+  const usageCount = $('#saved-search-usage-counts', wrap)
+  if (usageCount) usageCount.textContent = T.saved_search_usage_counts(usageCounts)
   syncNavShortcuts(shortcuts.length)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'short' })
   syncSavedSearchTransfer(wrap)
@@ -652,7 +655,9 @@ function savedSearchesView() {
       <label class="saved-search-filter"><span class="sr-only">${T.saved_search_filter}</span><input id="saved-search-filter" type="search" aria-label="${esc(T.saved_search_filter)}" placeholder="${esc(T.saved_search_filter_ph)}"></label>
       <label class="saved-search-filter"><span class="sr-only">${T.saved_search_query_filter}</span><input id="saved-search-query-filter" type="search" aria-label="${esc(T.saved_search_query_filter)}" placeholder="${esc(T.saved_search_query_filter_ph)}"></label>
       <label class="saved-search-pin-filter"><input id="saved-search-pinned" type="checkbox">${T.saved_search_pinned_only}</label>
+      <label class="saved-search-usage-filter"><span class="sr-only">${T.saved_search_usage_filter}</span><select id="saved-search-usage" aria-label="${esc(T.saved_search_usage_filter)}"><option value="all">${T.saved_search_usage_all}</option><option value="unused">${T.saved_search_usage_unused}</option><option value="light">${T.saved_search_usage_light}</option><option value="frequent">${T.saved_search_usage_frequent}</option></select></label>
       <span id="saved-search-count" role="status" aria-live="polite" aria-atomic="true"></span>
+      <span id="saved-search-usage-counts" role="status" aria-live="polite" aria-atomic="true"></span>
       <button class="btn small" type="button" id="saved-search-clear" disabled>${T.saved_search_filter_clear}</button>
       <select id="saved-search-order" aria-label="${esc(T.saved_search_order)}">
         <option value="original">${T.saved_search_order_original}</option>
@@ -672,25 +677,30 @@ function savedSearchesView() {
   const nameFilter = $('#saved-search-filter', wrap)
   const queryFilter = $('#saved-search-query-filter', wrap)
   const pinned = $('#saved-search-pinned', wrap)
+  const usage = $('#saved-search-usage', wrap)
   const clear = $('#saved-search-clear', wrap)
   order.value = state.savedSearchOrder
   nameFilter.value = state.savedSearchNameFilter
   queryFilter.value = state.savedSearchQueryFilter
   pinned.checked = state.savedSearchPinnedOnly
+  usage.value = state.savedSearchUsageFilter
   const refreshFilter = () => {
     state.savedSearchNameFilter = nameFilter.value
     state.savedSearchQueryFilter = queryFilter.value
     state.savedSearchPinnedOnly = pinned.checked
-    clear.disabled = !nameFilter.value.trim() && !queryFilter.value.trim() && !pinned.checked
+    state.savedSearchUsageFilter = usage.value
+    clear.disabled = !nameFilter.value.trim() && !queryFilter.value.trim() && !pinned.checked && usage.value === 'all'
     renderSavedRows(wrap, [])
   }
   nameFilter.oninput = refreshFilter
   queryFilter.oninput = refreshFilter
   pinned.onchange = refreshFilter
+  usage.onchange = refreshFilter
   clear.onclick = () => {
     nameFilter.value = ''
     queryFilter.value = ''
     pinned.checked = false
+    usage.value = 'all'
     refreshFilter()
     nameFilter.focus()
   }

@@ -114,6 +114,24 @@ export function savedSearchUsage({ lastUsedAt, useCount }) {
   }
 }
 
+export const SAVED_SEARCH_USAGE_FILTERS = new Set(['all', 'unused', 'light', 'frequent'])
+
+export function savedSearchUsageCounts(searches) {
+  const counts = { all: 0, unused: 0, light: 0, frequent: 0 }
+  for (const search of searches) {
+    const count = savedSearchUsage(search).useCount
+    counts.all++
+    counts[count === 0 ? 'unused' : count <= 5 ? 'light' : 'frequent']++
+  }
+  return counts
+}
+
+function matchesSavedSearchUsage(search, filter) {
+  if (!SAVED_SEARCH_USAGE_FILTERS.has(filter) || filter === 'all') return true
+  const count = savedSearchUsage(search).useCount
+  return filter === 'unused' ? count === 0 : filter === 'light' ? count >= 1 && count <= 5 : count >= 6
+}
+
 // Stable sorts leave ties in storage order, independent of pins and previous views.
 export function orderedSavedSearches(searches, order = 'original') {
   if (order === 'recent' || order === 'most') {
@@ -133,13 +151,14 @@ function savedSearchFilterKey(text) {
 }
 export { savedSearchFilterKey as savedSearchNameKey }
 
-export function filterSavedSearches(searches, { name = '', query = '', pinnedOnly = false } = {}) {
+export function filterSavedSearches(searches, { name = '', query = '', pinnedOnly = false, usage = 'all' } = {}) {
   const nameKey = savedSearchFilterKey(name)
   const queryKey = savedSearchFilterKey(query)
   return searches.filter(search =>
     (!pinnedOnly || search?.pinned === true) &&
     (!nameKey || savedSearchFilterKey(search?.name).includes(nameKey)) &&
-    (!queryKey || (typeof search?.query === 'string' && savedSearchFilterKey(search.query).includes(queryKey))))
+    (!queryKey || (typeof search?.query === 'string' && savedSearchFilterKey(search.query).includes(queryKey))) &&
+    matchesSavedSearchUsage(search, usage))
 }
 
 // Assign digits before usage sorting so running a search never changes its key.

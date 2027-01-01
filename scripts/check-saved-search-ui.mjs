@@ -5,7 +5,7 @@ import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { T, setLanguage } from '../app/ui/i18n.js'
-import { SAVED_SEARCH_LIMIT, collectionCards, filterSavedSearches, presetInput, presetRequest, savedSearchNameKey } from '../app/ui/presets.js'
+import { SAVED_SEARCH_LIMIT, collectionCards, filterSavedSearches, presetInput, presetRequest, savedSearchNameKey, savedSearchUsageCounts } from '../app/ui/presets.js'
 import { markdownFileList } from '../app/ui/result-selection.js'
 
 const storage = new Map()
@@ -513,6 +513,26 @@ assert.equal(savedSearchNameKey('  Cafe\u0301  '), 'café')
 assert.equal(savedSearchNameKey(2025), '2025')
 assert.deepEqual(filterSavedSearches([{ name: '2025' }, { name: '2026' }], { name: 2025 }), [{ name: '2025' }])
 
+// Usage ranges normalize legacy rows without usage metadata to zero and keep
+// the original row objects and order. Each range is an independent AND term.
+{
+  const rows = [
+    { id: 'unused', name: 'Unused' },
+    { id: 'light-low', name: 'Light low', useCount: 1 },
+    { id: 'light-high', name: 'Light high', useCount: 5 },
+    { id: 'frequent', name: 'Frequent', useCount: 6, pinned: true },
+    { id: 'frequent-more', name: 'Frequent more', useCount: 99, query: 'invoice' },
+  ]
+  assert.deepEqual(savedSearchUsageCounts(rows), { all: 5, unused: 1, light: 2, frequent: 2 })
+  assert.deepEqual(filterSavedSearches(rows, { usage: 'all' }), rows)
+  assert.deepEqual(filterSavedSearches(rows, { usage: 'unused' }), [rows[0]])
+  assert.deepEqual(filterSavedSearches(rows, { usage: 'light' }), [rows[1], rows[2]])
+  assert.deepEqual(filterSavedSearches(rows, { usage: 'frequent' }), [rows[3], rows[4]])
+  assert.deepEqual(filterSavedSearches(rows, { name: 'frequent', pinnedOnly: true, usage: 'frequent' }), [rows[3]])
+  assert.deepEqual(filterSavedSearches(rows, { query: 'invoice', usage: 'frequent' }), [rows[4]])
+  assert.deepEqual(filterSavedSearches(rows, { usage: 'unknown' }), rows)
+}
+
 // Each active condition must hold on the same row. Match literal query text,
 // including Unicode equivalents, without falling back to names or file types.
 {
@@ -549,6 +569,15 @@ for (const row of filterRows) await ui.presets.saved(api.saveSavedSearch(row))
 await api.setSavedSearchPinned(filterRows[0], true)
 await api.setSavedSearchPinned(filterRows[1], true)
 await ui.presets.refresh({ kind: 'saved_searches' })
+const usageById = { 'filter-alpha': 0, 'filter-beta': 3, 'filter-gamma': 6 }
+storage.set(storeKey, JSON.stringify(state.savedSearches.map(row => ({
+  ...row,
+  useCount: Object.hasOwn(usageById, row.id) ? usageById[row.id] : row.useCount,
+  lastUsedAt: Object.hasOwn(usageById, row.id)
+    ? (usageById[row.id] ? 1_700_000_000_000 : 0)
+    : row.lastUsedAt,
+}))))
+await ui.presets.refresh({ kind: 'saved_searches' })
 assert.deepEqual(filterSavedSearches(state.savedSearches, { name: ' INVOICES ' }).map(row => row.id), ['filter-alpha', 'filter-beta'])
 setLanguage('en')
 savedPanel = ui.savedSearchesView()
@@ -556,8 +585,21 @@ let savedList = savedPanel.querySelector('.saved-search-list')
 const nameFilter = savedPanel.querySelector('#saved-search-filter')
 const queryFilter = savedPanel.querySelector('#saved-search-query-filter')
 const pinnedOnly = savedPanel.querySelector('#saved-search-pinned')
+const usageFilter = savedPanel.querySelector('#saved-search-usage')
 const savedCount = savedPanel.querySelector('#saved-search-count')
+const usageCounts = savedPanel.querySelector('#saved-search-usage-counts')
 const clearFilter = savedPanel.querySelector('#saved-search-clear')
+assert.equal(savedCount.textContent, 'Showing 4 of 4')
+assert.equal(usageFilter.value, 'all')
+assert.equal(usageCounts.textContent, 'Run counts: All 4 · Never used 1 · 1–5 runs 2 · 6+ runs 1')
+usageFilter.value = 'frequent'
+usageFilter.onchange()
+assert.equal(savedCount.textContent, 'Showing 1 of 4')
+assert.equal(clearFilter.disabled, false)
+assert.match(savedList.innerHTML, /data-id="filter-gamma"/)
+assert.doesNotMatch(savedList.innerHTML, /data-id="filter-alpha"/)
+clearFilter.onclick()
+assert.equal(usageFilter.value, 'all')
 assert.equal(savedCount.textContent, 'Showing 4 of 4')
 typeFilter(queryFilter, '   ')
 assert.equal(clearFilter.disabled, true)
@@ -592,7 +634,8 @@ clearFilter.onclick()
 assert.equal(state.savedSearchNameFilter, '')
 assert.equal(state.savedSearchQueryFilter, '')
 assert.equal(state.savedSearchPinnedOnly, false)
-assert.deepEqual([nameFilter.value, queryFilter.value, pinnedOnly.checked], ['', '', false])
+assert.equal(state.savedSearchUsageFilter, 'all')
+assert.deepEqual([nameFilter.value, queryFilter.value, pinnedOnly.checked, usageFilter.value], ['', '', false, 'all'])
 assert.equal(savedCount.textContent, 'Showing 4 of 4')
 assert.ok(savedList.innerHTML.includes('filter-gamma'))
 assert.equal(clearFilter.disabled, true)
@@ -606,7 +649,7 @@ const betaRow = savedList.buttons[0]
 betaRow.dataset.a = 'run'
 await savedList.onclick({ target: betaRow })
 assert.equal(state.query, 'beta', 'filtered row must run its own saved search')
-assert.equal(state.savedSearches.find(row => row.id === 'filter-beta').useCount, 1)
+assert.equal(state.savedSearches.find(row => row.id === 'filter-beta').useCount, 4)
 await new Promise(setImmediate)
 mainKeydown({ key: '1', metaKey: true, target: { id: 'q' }, preventDefault() {} })
 await new Promise(setImmediate)
@@ -1234,7 +1277,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
 {
   state.view = 'search'
   const special = { id: 'md-a', name: 'Plan [x]*', query: 'a\\b | `q`\r\n- <tag>&\t_',
-    kinds: ['pdf'], sort: 'recent', pinned: true, pinOrder: 1, useCount: 3, lastUsedAt: 100 }
+    kinds: ['pdf'], sort: 'recent', pinned: true, pinOrder: 1, useCount: 6, lastUsedAt: 100 }
   const meaning = { id: 'md-b', name: 'Plan notes', query: 'forest', kinds: [], semantic: true, useCount: 1, lastUsedAt: 300 }
   const types = { id: 'md-c', name: 'PLAN types', query: '', kinds: ['pdf'], sort: 'name', pinned: true, pinOrder: 0 }
   const other = { id: 'md-d', name: 'Other', query: 'hidden', kinds: [], pinned: true, pinOrder: 2 }
@@ -1246,10 +1289,14 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     savedPanel = ui.savedSearchesView()
     const control = id => savedPanel.querySelector('#saved-search-' + id)
     const copy = control('copy-markdown'), status = control('transfer-status')
-    const filter = control('filter'), query = control('query-filter'), pinned = control('pinned'), order = control('order')
+    const filter = control('filter'), query = control('query-filter'), pinned = control('pinned'), usage = control('usage'), order = control('order')
     const list = savedPanel.querySelector('.saved-search-list')
     assert.ok(savedPanel.html.includes(`aria-label="${T.saved_search_query_filter}"`))
     assert.ok(savedPanel.html.includes(`placeholder="${T.saved_search_query_filter_ph}"`))
+    assert.equal(usage.value, 'all')
+    for (const key of ['saved_search_usage_all', 'saved_search_usage_unused', 'saved_search_usage_light', 'saved_search_usage_frequent']) {
+      assert.ok(savedPanel.html.includes(T[key]), key)
+    }
     assert.ok(copy, 'the saved searches header must offer Markdown copy')
     assert.equal(copy.textContent, T.saved_search_copy_markdown)
     assert.match(copy.attrs, /aria-describedby="saved-search-transfer-status"/)
@@ -1268,7 +1315,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     const snapshot = structuredClone(state.savedSearches)
     const stored = storage.get(storeKey)
     const escapedQuery = 'a\\\\b \\| \\`q\\`<br>\\- \\<tag\\>&amp;&#9;\\_'
-    const lineA = `- ${T.quick_pinned} · Plan \\[x\\]\\* — ${escapedQuery} · PDF · ${T.sort.recent} · ${T.saved_search_runs(3)}`
+    const lineA = `- ${T.quick_pinned} · Plan \\[x\\]\\* — ${escapedQuery} · PDF · ${T.sort.recent} · ${T.saved_search_runs(6)}`
     const lineB = `- Plan notes — forest · ${T.sem_btn} · ${T.saved_search_runs(1)}`
     const lineC = `- ${T.quick_pinned} · PLAN types — PDF · ${T.sort.name} · ${T.saved_search_runs(0)}`
     const lineD = `- ${T.quick_pinned} · Other — hidden · ${T.sort.relevance} · ${T.saved_search_runs(0)}`
@@ -1289,6 +1336,15 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     assert.equal(control('count').textContent, T.saved_search_count(0, 4))
     assert.ok(list.innerHTML.includes(T.saved_searches_no_matches))
     await checkEmpty()
+    control('clear').onclick()
+    usage.value = 'frequent'
+    usage.onchange()
+    assert.equal(control('count').textContent, T.saved_search_count(1, 4))
+    await checkCopy(lineA)
+    typeFilter(filter, 'plan')
+    pinned.checked = true
+    pinned.onchange()
+    await checkCopy(lineA)
     control('clear').onclick()
     await checkCopy(lineC, lineA, lineD, lineB)
     typeFilter(filter, ' plan ')

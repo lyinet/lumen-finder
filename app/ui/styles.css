@@ -166,7 +166,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .saved-search-filter { display: inline-flex; min-width: min(180px, 42vw); }
 .saved-search-filter input { width: 100%; height: 25px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); font-size: 11px; }
 .saved-search-pin-filter { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 11px; white-space: nowrap; }
+.saved-search-usage-filter { display: inline-flex; }
+#saved-search-usage { height: 25px; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text-2); font-size: 11px; }
 #saved-search-count { color: var(--text-2); font-size: 11px; white-space: nowrap; }
+#saved-search-usage-counts { color: var(--text-2); font-size: 11px; white-space: nowrap; }
 #saved-search-order { height: 25px; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text-2); font-size: 11px; }
 #saved-search-transfer-hint, #saved-search-transfer-status { color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
 #saved-search-transfer-status:not(:empty) { margin-bottom: 6px; }
