@@ -61,7 +61,7 @@ const records = paths.map((path, i) => ({
 // On Monday the modification filter excludes Sunday, even though the open
 // dates for both d and e fall in the rolling seven-day window.
 api.fileListMetadata = async () => paths.map(path => ({
-  path, size: path === c ? largeBytes - 1 : largeBytes, mtime: at(path === d ? 1 : 0) / 1000,
+  path, size: path === c ? largeBytes - 1 : largeBytes + 1, mtime: at(path === d ? 1 : 0) / 1000,
 }))
 let opened
 api.open = async path => { opened = path; return true }
@@ -120,7 +120,7 @@ for (const [locale, titles] of Object.entries(labels)) {
     filter('rEpOrT')
     view([[a, b], [c], [d, e], [f]])
     select('collection', 'document')
-    select('size', 'large')
+    select('size', 'over_100mb')
     view([[a], [], [d, e], [f]])
     select('modified', 'week')
     view([[a], [], [e], [f]])

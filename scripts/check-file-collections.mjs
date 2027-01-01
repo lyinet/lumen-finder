@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mock } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import { collectFiles, emptyFacets, fileTypes, modifiedPeriods, largeBytes } from '../app/ui/file-collections.js'
+import { collectFiles, emptyFacets, fileTypes, modifiedPeriods, largeBytes, megabyte, sizeFacets } from '../app/ui/file-collections.js'
 import { LANG, T, setLanguage, translations } from '../app/ui/i18n.js'
 
 assert.equal(LANG, 'en')
@@ -28,12 +28,17 @@ const now = new Date(2026, 2, 11, 15) // Wednesday after the US spring clock cha
 const today = seconds(2026, 2, 11), monday = seconds(2026, 2, 9), month = seconds(2026, 2, 1)
 const dates = [today, today - 1, monday, monday - 1, month, month - 1, 0, now / 1000 + 1, null, NaN]
 const samples = dates.map((_, i) => ({ path: '/test/' + i, lastOpened: now.getTime() }))
-const attributes = new Map(samples.map(({ path }, i) => [path, { mtime: dates[i], size: largeBytes - i + 1 }]))
-const expected = { today: [0], week: [0, 1, 2], month: [0, 1, 2, 3, 4], earlier: [5, 6], large: [0, 1] }
+const sizes = [0, megabyte - 1, megabyte, 10 * megabyte, 10 * megabyte + 1,
+  largeBytes, largeBytes + 1, 2, null, NaN]
+const attributes = new Map(samples.map(({ path }, i) => [path, { mtime: dates[i], size: sizes[i] }]))
+const expected = {
+  today: [0], week: [0, 1, 2], month: [0, 1, 2, 3, 4], earlier: [5, 6],
+  under_1mb: [0, 1, 7], one_to_10mb: [2, 3], ten_to_100mb: [4, 5], over_100mb: [6], large: [5, 6],
+}
 assert.equal(largeBytes, 104857600)
-const facet = key => key === 'large' ? 'size' : modifiedPeriods.includes(key) ? 'modified' : 'kind'
+const facet = key => [...sizeFacets, 'large'].includes(key) ? 'size' : modifiedPeriods.includes(key) ? 'modified' : 'kind'
 const unfiltered = collectFiles(samples, attributes, emptyFacets, now)
-for (const key of [...modifiedPeriods, 'large']) {
+for (const key of [...modifiedPeriods, ...sizeFacets, 'large']) {
   const { matches, counts } = collectFiles(samples, attributes, { ...emptyFacets, [facet(key)]: key }, now)
   assert.deepEqual(matches, expected[key].map(i => samples[i]), key)
   for (const [sibling, members] of Object.entries(expected)) {
@@ -95,8 +100,9 @@ async function open(favorites, sidebar = false) {
   const list = modal.querySelector('.recent-files-list')
   assert.ok(modal.html.includes('for="file-list-collection">' + T.col_title))
   assert.equal(document.activeElement, input)
-  for (const key of [...fileTypes, ...modifiedPeriods, 'large']) {
-    assert.ok(T.file_collections[key] && controls[facet(key)].innerHTML.includes(T.file_collections[key]), key)
+  const htmlLabel = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  for (const key of [...fileTypes, ...modifiedPeriods, ...sizeFacets]) {
+    assert.ok(T.file_collections[key] && controls[facet(key)].innerHTML.includes(htmlLabel(T.file_collections[key])), key)
   }
   return {
     modal, list, get, select, input, clear: get('recent-files-clear'),
@@ -132,7 +138,7 @@ for (const locale of Object.keys(translations)) {
   f.expect(paths)
   f.count('all', 4)
   f.count('today', 1)
-  f.count('large', 2)
+  f.count('ten_to_100mb', 2)
   assert.equal(f.get('file-collection-status').textContent, T.file_collections_unknown('1'))
   click(f.clear)
   f.choose('document')
@@ -142,7 +148,7 @@ for (const locale of Object.keys(translations)) {
   f.group('g:all')
   f.expect([a])
   f.count('document', 1)
-  f.count('large', 1)
+  f.count('ten_to_100mb', 1)
   f.search('CAFÉ')
   f.count('all', 1)
   f.count('image', 0)
@@ -171,8 +177,8 @@ for (const locale of Object.keys(translations)) {
   click(r.modal.querySelectorAll('[data-order]')[1])
   r.expect([c, b])
   r.reset('modified')
-  r.choose('large')
-  r.expect([c, a])
+  r.choose('over_100mb')
+  r.expect([c])
   r.search('other')
   r.expect([c])
   r.count('today', 0)
@@ -216,7 +222,7 @@ ui.fileListDialog.indexChanged()
 await wait(330)
 assert.equal(refreshes, 1)
 f.expect([b], 2)
-f.count('large', 0)
+f.count('ten_to_100mb', 0)
 api.fileListMetadata = async () => { throw new Error('unavailable') }
 await ui.fileListDialog.refreshMetadata()
 f.expect([], 2)

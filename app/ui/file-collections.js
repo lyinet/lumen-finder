@@ -3,11 +3,28 @@ import { fileExtension, fileType, fileTypes } from './file-types.js'
 
 export { fileTypes }
 export const modifiedPeriods = ['today', 'week', 'month', 'earlier']
-export const largeBytes = 100 * 1024 ** 2
+export const megabyte = 1024 ** 2
+export const largeBytes = 100 * megabyte
+export const sizeFacets = ['under_1mb', 'one_to_10mb', 'ten_to_100mb', 'over_100mb']
 
-export const facets = { kind: fileTypes, modified: modifiedPeriods, size: ['large'] }
+// Keep `large` in the accepted values for saved collections created before
+// the size ranges were added. It retains its old >= 100 MiB meaning and is
+// only rendered when such a legacy collection is open.
+export const facets = { kind: fileTypes, modified: modifiedPeriods, size: [...sizeFacets, 'large'] }
 export const emptyFacets = { kind: 'all', modified: 'all', size: 'all' }
 export const needsMetadata = rule => rule.modified !== 'all' || rule.size !== 'all'
+
+function sizeMatches(size) {
+  if (!Number.isFinite(size) || size < 0) return {}
+  return {
+    under_1mb: size < megabyte,
+    one_to_10mb: size >= megabyte && size <= 10 * megabyte,
+    ten_to_100mb: size > 10 * megabyte && size <= largeBytes,
+    over_100mb: size > largeBytes,
+    // Compatibility for collections saved before the four ranges existed.
+    large: size >= largeBytes,
+  }
+}
 
 const validText = value => typeof value === 'string' && !/[\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]/u.test(value)
 const validName = value => validText(value) && !!value && value.trim() === value
@@ -60,7 +77,7 @@ export function filterFileList(files, rule, groups) {
 // Count each option with the other facets applied. The optional extension
 // belongs to the open recent-files dialog, never to a saved collection rule.
 export function collectFiles(files, metadata, rule, now = new Date(), extension) {
-  const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, 'large'].map(key => [key, 0]))
+  const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, ...sizeFacets, 'large'].map(key => [key, 0]))
   const extensions = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -73,7 +90,7 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension)
     const { size, mtime } = metadata.get(path) ?? {}
     const dated = Number.isFinite(mtime) && Math.abs(mtime) <= 8.64e12
     const sized = Number.isFinite(size) && size >= 0
-    const large = sized && size >= largeBytes
+    const sizeMatchesForFile = sizeMatches(size)
     // Both bridges report modification time in Unix seconds. Recent-file
     // lastOpened is an unrelated timestamp in milliseconds.
     const time = mtime * 1000
@@ -84,7 +101,7 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension)
     }
     const typeMatch = rule.kind === 'all' || rule.kind === kind
     const dateMatch = rule.modified === 'all' || periods.includes(rule.modified)
-    const sizeMatch = rule.size === 'all' || large
+    const sizeMatch = rule.size === 'all' || sizeMatchesForFile[rule.size] === true
     const matchesRule = typeMatch && dateMatch && sizeMatch
     if (extension !== undefined) {
       const ext = fileExtension(path)
@@ -109,7 +126,9 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension)
     }
     if (typeMatch && dateMatch) {
       counts.size++
-      if (large) counts.large++
+      for (const key of [...sizeFacets, 'large']) {
+        if (sizeMatchesForFile[key]) counts[key]++
+      }
     }
     return matchesRule
   })

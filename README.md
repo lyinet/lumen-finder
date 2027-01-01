@@ -94,6 +94,8 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
 
+The **Size** filter shows counts for `<1 MB`, `1–10 MB`, `10–100 MB` and `>100 MB` after the other filters are applied. The ranges use binary MiB boundaries, and the 10 and 100 MiB boundary values belong to the adjacent lower range. A zero-count range stays selectable so an empty result is clear. Choose **Any size** or **Clear filters** to restore all visible files. Size filtering is temporary and does not write recent history. Markdown and JSON copies contain only rows visible with the combined filters.
+
 If the selected extension has zero matches, it stays selected. **Clear filters** shows all recent files without changing your history. To keep the other filters, switch back to **All extensions**. You can then use **Save collection** to save those filters. The extension choice applies only to the current view.
 
 With all filters cleared, **Remove missing** shows how many entries point to files that no longer exist. Review the marked rows, then click the button and confirm within three seconds. Lumen rechecks the paths and shows how many records it removed. It keeps entries on disconnected drives and paths it can’t verify. If the history or the set of missing paths changes before confirmation, review the refreshed list and confirm again.

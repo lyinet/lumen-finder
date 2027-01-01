@@ -1,10 +1,28 @@
 // Offline preview with synthetic paths, in-memory history and a clipboard spy.
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
-import { largeBytes } from '../app/ui/file-collections.js'
+import { collectFiles, emptyFacets, largeBytes, megabyte, sizeFacets } from '../app/ui/file-collections.js'
 import { LANG, T, setLanguage } from '../app/ui/i18n.js'
 
 assert.equal(LANG, 'en')
+const boundarySizes = [megabyte - 1, megabyte, 10 * megabyte, 10 * megabyte + 1, largeBytes, largeBytes + 1]
+const boundaryRows = boundarySizes.map((size, i) => ({ path: '/boundary/' + i, size }))
+const expectedSizeRows = {
+  under_1mb: [0], one_to_10mb: [1, 2], ten_to_100mb: [3, 4], over_100mb: [5],
+}
+for (const key of sizeFacets) {
+  const result = collectFiles(boundaryRows, new Map(boundaryRows.map(row => [row.path, row])),
+    { ...emptyFacets, size: key })
+  assert.deepEqual(result.matches, expectedSizeRows[key].map(i => boundaryRows[i]), key)
+  assert.equal(result.counts[key], expectedSizeRows[key].length, key + ' count')
+}
+const unfilteredBoundary = collectFiles(boundaryRows, new Map(boundaryRows.map(row => [row.path, row])), emptyFacets)
+for (const key of sizeFacets) assert.equal(unfilteredBoundary.counts[key], expectedSizeRows[key].length, key + ' total')
+assert.equal(unfilteredBoundary.counts.kind, 6)
+assert.equal(unfilteredBoundary.counts.modified, 6)
+assert.equal(unfilteredBoundary.counts.size, 6)
+assert.equal(unfilteredBoundary.counts.other, 6)
+assert.equal(unfilteredBoundary.counts.large, 2)
 const storage = new Map(), writes = [], copies = []
 const key = 'lumen.preview.recent_files'
 globalThis.window = {}
@@ -26,7 +44,7 @@ const paths = [
   '/demo/name.all', '/demo/a.É', '/demo/b.e\u0301', '/demo/c.<b>&"', '/demo/d.a\rb',
 ]
 const rows = paths.map((path, i) => ({ path, lastOpened: Date.now() - i * 1000, openCount: i + 1 }))
-const metadata = paths.map((path, i) => ({ path, size: i === 0 ? 1 : largeBytes, mtime: 1 }))
+const metadata = paths.map((path, i) => ({ path, size: i === 0 ? 1 : largeBytes + 1, mtime: 1 }))
 const click = button => button.onclick({ stopPropagation() {} })
 const labels = {
   en: ['File extension', 'All extensions', 'No extension', 'Clear filters'],
@@ -55,8 +73,11 @@ async function exercise(locale, [label, any, none, clear]) {
   function choose(field, value) { field.value = value; field.onchange() }
   function search(value) { input.value = value; input.oninput() }
   function count(name, n) { assert.ok(ext.innerHTML.includes(name + ' · ' + n + '</option>'), name + ' · ' + n) }
+  const decodeHtml = value => value.replaceAll(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({
+    amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'",
+  }[entity]))
   function expect(indices, total = rows.length) {
-    assert.deepEqual([...list.innerHTML.matchAll(/<code>([^<]*)<\/code>/g)].map(m => m[1]), indices.map(i => paths[i]))
+    assert.deepEqual([...list.innerHTML.matchAll(/<code>([^<]*)<\/code>/g)].map(m => decodeHtml(m[1])), indices.map(i => paths[i]))
     assert.equal(get('file-list-count').textContent, T.file_list_count(String(indices.length), String(total)))
   }
   assert.ok(modal.html.includes('id="recent-files-extension"'), 'missing extension filter in Recent & Frequent')
@@ -89,7 +110,7 @@ async function exercise(locale, [label, any, none, clear]) {
   count('.md', 2)
   assert.ok(kind.innerHTML.includes(T.file_collections.document + ' · 2'))
   assert.ok(kind.innerHTML.includes(T.file_collections.image + ' · 0'))
-  assert.ok(size.innerHTML.includes(T.file_collections.large + ' · 1'))
+  assert.ok(size.innerHTML.includes('&gt;100 MB · 1'))
   assert.ok(modified.innerHTML.includes(T.file_collections.earlier + ' · 2'))
   click(frequent)
   expect([2, 0])
@@ -106,9 +127,14 @@ async function exercise(locale, [label, any, none, clear]) {
   expect([2, 0])
   click(recent)
   choose(kind, 'document')
-  choose(size, 'large')
+  choose(size, 'over_100mb')
   choose(modified, 'earlier')
   expect([2])
+  await click(copy)
+  assert.equal(copies.at(-1), '- Brief\\.pdf — /demo/B/Brief\\.pdf')
+  await click(get('recent-files-copy-json'))
+  assert.deepEqual(JSON.parse(copies.at(-1)), [{ name: 'Brief.pdf', path: paths[2], extension: '.pdf',
+    lastUsed: new Date(rows[2].lastOpened).toISOString() }])
   count('.pdf', 1)
   count('.md', 2)
   count(any, 3)
@@ -128,7 +154,7 @@ async function exercise(locale, [label, any, none, clear]) {
   expect([1])
   assert.ok(!save.disabled && get('recent-files-extension-note').hidden)
   assert.equal(input.value, '/A/')
-  assert.deepEqual([kind.value, size.value, modified.value], ['document', 'large', 'earlier'])
+  assert.deepEqual([kind.value, size.value, modified.value], ['document', 'over_100mb', 'earlier'])
   choose(ext, '.pdf')
   reset.focus()
   click(reset)
@@ -136,6 +162,12 @@ async function exercise(locale, [label, any, none, clear]) {
   assert.equal(input.value, '')
   for (const field of [ext, kind, modified, size]) assert.equal(field.value, 'all')
   assert.ok(reset.hidden && !save.disabled && !removeAll.hidden && !cleanup.hidden)
+  choose(size, 'ten_to_100mb')
+  expect([])
+  assert.ok(list.innerHTML.includes(T.file_collections_empty(T.file_collections.ten_to_100mb)))
+  click(reset)
+  expect(paths.map((_, i) => i))
+  assert.equal(size.value, 'all')
   count(any, rows.length)
   assert.equal(list.innerHTML.match(/class="recent-file"/g).length, rows.length)
   choose(ext, '')
@@ -158,7 +190,7 @@ async function exercise(locale, [label, any, none, clear]) {
   const pending = ui.fileListDialog.refreshMetadata(true)
   choose(ext, '.md')
   expect([1, 7])
-  choose(size, 'large')
+  choose(size, 'over_100mb')
   count('.md', '…')
   assert.ok(list.innerHTML.includes(T.file_collections_loading) && copy.disabled)
   batch.resolve(metadata)
@@ -268,7 +300,7 @@ async function checkRefresh(locale) {
   const late = Promise.withResolvers()
   api.fileListMetadata = () => late.promise
   const pending = ui.fileListDialog.refreshMetadata(true)
-  choose(size, 'large')
+  choose(size, 'over_100mb')
   assert.equal(list.getAttribute('aria-busy'), 'true')
   choose(kind, 'image')
   counts(0, 2, 0)
@@ -278,7 +310,7 @@ async function checkRefresh(locale) {
   assert.ok(ext.innerHTML.includes('.pdf · …</option>'))
   api.fileListMetadata = async () => metadata.slice(0, 2)
   await ui.fileListDialog.refreshMetadata(true)
-  late.resolve([{ ...metadata[0], size: largeBytes }])
+  late.resolve([{ ...metadata[0], size: largeBytes + 1 }])
   await pending
   counts(0, 2, 0)
   assert.ok(ext.innerHTML.includes('.md · 1</option>'))

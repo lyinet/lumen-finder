@@ -43,7 +43,7 @@ const paths = [
 ]
 const records = paths.map((path, i) => ({ path, lastOpened: now - i * 86400000, openCount: [2, 5, 8, 3, 1, 4, 5][i] }))
 const metadata = paths.map((path, i) => ({
-  path, size: i === 4 ? largeBytes - 1 : largeBytes, mtime: now / 1000 - (i === 5 ? 86400 : 0),
+  path, size: i === 4 ? largeBytes - 1 : largeBytes + 1, mtime: now / 1000 - (i === 5 ? 86400 : 0),
 }))
 api.fileListMetadata = async () => metadata
 api.open = async path => { opened = path; return true }
@@ -109,7 +109,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   // Each filter excludes a different record. Two matches have identical names.
   filter('wOrK/')
   select('collection', 'document')
-  select('size', 'large')
+  select('size', 'over_100mb')
   select('modified', 'today')
   assert.equal(list.innerHTML.match(/class="recent-file-group"/g).length, 3)
   await copy(a, b, c)
@@ -148,7 +148,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   await copying
   await disabled(empty)
   assert.ok(list.innerHTML.includes(T.file_collections_empty([T.file_collections.document,
-    T.file_collections.today, T.file_collections.large].join(' · '))))
+    T.file_collections.today, T.file_collections.over_100mb].join(' · '))))
   filter('CAFÉ')
   click(byDate)
   pending = Promise.reject(new Error('synthetic clipboard failure'))

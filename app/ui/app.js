@@ -24,7 +24,7 @@ import { RECENT_FILES_LIMIT, recentFileHeadings, sortRecentFiles } from './recen
 import { recentFileJson } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
 import {
-  collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection,
+  collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection, sizeFacets,
 } from './file-collections.js'
 import { fileCollectionSidebar } from './file-collection-sidebar.js'
 import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
@@ -1284,7 +1284,10 @@ function showFileList(opener, favorites = false, saved = null) {
     const { counts, extensions, matches, unavailable } = collectFiles(base, metadata, selection, now, favorites ? undefined : extension)
     const pending = loadingMetadata && base.length > 0
     for (const [key, selector] of Object.entries(selectors)) {
-      selector.innerHTML = ['all', ...facets[key]].map(value => {
+      const options = key === 'size'
+        ? [...sizeFacets, ...(selection.size === 'large' ? ['large'] : [])]
+        : facets[key]
+      selector.innerHTML = ['all', ...options].map(value => {
         const label = value === 'all' ? T.file_any[key] : T.file_collections[value]
         const unknown = pending && needsMetadata({ ...selection, [key]: value })
         const total = unknown ? '…' : fmt(counts[value === 'all' ? key : value])
