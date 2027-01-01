@@ -5,7 +5,7 @@ import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { T, setLanguage } from '../app/ui/i18n.js'
-import { SAVED_SEARCH_LIMIT, collectionCards, presetInput, presetRequest } from '../app/ui/presets.js'
+import { SAVED_SEARCH_LIMIT, collectionCards, filterSavedSearches, presetInput, presetRequest, savedSearchNameKey } from '../app/ui/presets.js'
 import { markdownFileList } from '../app/ui/result-selection.js'
 
 const storage = new Map()
@@ -43,7 +43,7 @@ function firstElement(html) {
 }
 function element(html = '') {
   const controls = new Map(), classes = new Set()
-  const input = tag => ({ value: decode(tag.match(/value="([^"]*)"/)?.[1] ?? ''), focus() {} })
+  const input = tag => ({ value: decode(tag.match(/value="([^"]*)"/)?.[1] ?? ''), checked: tag.includes(' checked'), focus() {} })
   const kinds = []
   for (const [tag] of html.matchAll(/<input [^>]+>/g)) {
     const item = input(tag)
@@ -505,6 +505,69 @@ assert.ok(firstUsed > 0)
 const renamed = { ...first, name: '改名', lastUsedAt: firstUsed, useCount: 1 }
 assert.deepEqual(state.savedSearches, [renamed])
 assert.deepEqual(await (await reopen(2)).savedSearches(), [renamed])
+
+// Name filtering and the pinned-only toggle are display-only and compose with
+// the existing order. Use synthetic rows to cover counts, distinct empty
+// states, clear-all, row targets, pin boundaries and numbered shortcuts.
+assert.equal(savedSearchNameKey('  Cafe\u0301  '), 'café')
+const filterRows = [
+  { id: 'filter-alpha', name: 'Alpha invoices', query: 'alpha', kinds: ['pdf'], sort: 'recent', semantic: false },
+  { id: 'filter-beta', name: 'Beta invoices', query: 'beta', kinds: ['image'], sort: 'oldest', semantic: false },
+  { id: 'filter-gamma', name: 'Gamma notes', query: 'gamma', kinds: [], sort: 'name', semantic: false },
+]
+for (const row of filterRows) await ui.presets.saved(api.saveSavedSearch(row))
+await api.setSavedSearchPinned(filterRows[0], true)
+await api.setSavedSearchPinned(filterRows[1], true)
+await ui.presets.refresh({ kind: 'saved_searches' })
+assert.deepEqual(filterSavedSearches(state.savedSearches, { name: ' INVOICES ' }).map(row => row.id), ['filter-alpha', 'filter-beta'])
+setLanguage('en')
+savedPanel = ui.savedSearchesView()
+let savedList = savedPanel.querySelector('.saved-search-list')
+const nameFilter = savedPanel.querySelector('#saved-search-filter')
+const pinnedOnly = savedPanel.querySelector('#saved-search-pinned')
+const savedCount = savedPanel.querySelector('#saved-search-count')
+const clearFilter = savedPanel.querySelector('#saved-search-clear')
+assert.equal(savedCount.textContent, 'Showing 4 of 4')
+nameFilter.value = 'invoice'
+nameFilter.oninput()
+assert.equal(savedCount.textContent, 'Showing 2 of 4')
+assert.ok(savedList.innerHTML.includes('filter-alpha') && savedList.innerHTML.includes('filter-beta'))
+assert.ok(!savedList.innerHTML.includes('filter-gamma'))
+pinnedOnly.checked = true
+pinnedOnly.onchange()
+assert.equal(savedCount.textContent, 'Showing 2 of 4')
+nameFilter.value = 'gamma'
+nameFilter.oninput()
+assert.equal(savedCount.textContent, 'Showing 0 of 4')
+assert.ok(savedList.innerHTML.includes(T.saved_searches_no_matches))
+assert.ok(!savedList.innerHTML.includes(T.saved_searches_empty))
+assert.equal(clearFilter.disabled, false)
+clearFilter.onclick()
+assert.equal(state.savedSearchNameFilter, '')
+assert.equal(state.savedSearchPinnedOnly, false)
+assert.equal(savedCount.textContent, 'Showing 4 of 4')
+assert.ok(savedList.innerHTML.includes('filter-gamma'))
+assert.equal(clearFilter.disabled, true)
+
+nameFilter.value = 'beta'
+nameFilter.oninput()
+savedList = savedPanel.querySelector('.saved-search-list')
+const betaRow = savedList.buttons[0]
+betaRow.dataset.a = 'run'
+await savedList.onclick({ target: betaRow })
+assert.equal(state.query, 'beta', 'filtered row must run its own saved search')
+assert.equal(state.savedSearches.find(row => row.id === 'filter-beta').useCount, 1)
+clearFilter.onclick()
+await new Promise(setImmediate)
+mainKeydown({ key: '1', metaKey: true, target: { id: 'q' }, preventDefault() {} })
+await new Promise(setImmediate)
+assert.equal(state.query, 'alpha', 'numbered shortcut must keep using the full pinned order')
+assert.equal(state.savedSearches.find(row => row.id === 'filter-alpha').useCount, 1)
+for (const row of filterRows) await ui.presets.saved(api.deleteSavedSearch(row.id, state.savedSearches.find(item => item.id === row.id)))
+await ui.presets.refresh({ kind: 'saved_searches' })
+assert.deepEqual(state.savedSearches, [renamed])
+state.query = ''
+state.kinds.clear()
 
 // A filter alone is a complete rule. Invalid or cleared conditions are not.
 state.kinds.add('pdf')

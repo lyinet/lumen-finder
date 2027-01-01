@@ -160,8 +160,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .searchbar .save-search svg { width: 13px; height: 13px; }
 .searchbar .save-search:disabled { opacity: .35; cursor: default; }
 .saved-searches { flex: none; margin: 12px 0 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .saved-searches .section-title { margin: 0; }
 .saved-search-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 6px; }
+.saved-search-filter { display: inline-flex; min-width: min(180px, 42vw); }
+#saved-search-filter { width: 100%; height: 25px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); font-size: 11px; }
+.saved-search-pin-filter { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 11px; white-space: nowrap; }
+#saved-search-count { color: var(--text-2); font-size: 11px; white-space: nowrap; }
 #saved-search-order { height: 25px; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text-2); font-size: 11px; }
 #saved-search-transfer-hint, #saved-search-transfer-status { color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
 #saved-search-transfer-status:not(:empty) { margin-bottom: 6px; }

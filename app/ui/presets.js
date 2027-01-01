@@ -127,6 +127,18 @@ export function orderedSavedSearches(searches, order = 'original') {
   return pinned.concat(searches.filter(s => s.pinned !== true))
 }
 
+// Display-only filtering keeps storage order, pin ranks and usage metadata intact.
+export function savedSearchNameKey(name) {
+  return String(name ?? '').trim().normalize('NFC').toLowerCase()
+}
+
+export function filterSavedSearches(searches, { name = '', pinnedOnly = false } = {}) {
+  const needle = savedSearchNameKey(name)
+  return searches.filter(search =>
+    (!pinnedOnly || search?.pinned === true) &&
+    (!needle || savedSearchNameKey(search?.name).includes(needle)))
+}
+
 // Assign digits before usage sorting so running a search never changes its key.
 export function savedSearchShortcuts(pinnedFirst) {
   return pinnedFirst.slice(0, 9).filter(row => row.pinned === true)
