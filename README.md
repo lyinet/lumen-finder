@@ -90,7 +90,11 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 ### Reopen recent work
 
-**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. Filter by filename or path, pin a file for Quick Search, remove one record or clear the history.
+**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. You can pin a file for Quick Search, remove one record or clear the history.
+
+In the full list, **Filename or path** finds a literal substring anywhere in the path, ignoring case. Choose **Filename only** or **Folder path only** to narrow the search. For example, `report` matches `/Reports/April.pdf` in the folder search and `/April/Report.pdf` in the filename search. A count of `3 / 12` means that three of the twelve recent files match all active filters.
+
+When the search box contains text, **Clear search** (×) or Esc clears just the keyword. The scope, other filters, sort order and grouping stay in place. **Clear filters** also resets the scope and other filters. To save a collection, choose **Filename or path** and **All extensions**. Searching leaves history untouched.
 
 The full list opens in **Recently used** order, grouped by local date. **Most opened** sorts by open count. Changing the order leaves history untouched. Reopening the list restores the default.
 

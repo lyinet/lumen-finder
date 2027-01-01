@@ -65,13 +65,17 @@ export function saveFileCollection(rules, rule, input) {
   return [...rules, { ...rule, id, name }]
 }
 
-// Recent files have no manual groups. Both lists use the exact saved path
-// substring, including leading/trailing whitespace.
-export function filterFileList(files, rule, groups) {
+// Saved rules always search the full path. The recent dialog can narrow the
+// search to the last component or its directory, including the final slash.
+export function filterFileList(files, rule, groups, scope = 'all') {
   const query = rule.query.normalize('NFC').toLowerCase()
-  return files.filter(({ path }) =>
-    (!groups || rule.group === null || favoriteGroupFor(groups, path) === rule.group) &&
-    (!query || path.normalize('NFC').toLowerCase().includes(query)))
+  return files.filter(({ path }) => {
+    if (groups && rule.group !== null && favoriteGroupFor(groups, path) !== rule.group) return false
+    if (!query) return true
+    const text = scope === 'name' ? path.slice(path.lastIndexOf('/') + 1)
+      : scope === 'folder' ? path.slice(0, path.lastIndexOf('/') + 1) : path
+    return text.normalize('NFC').toLowerCase().includes(query)
+  })
 }
 
 // Count each option with the other facets applied. The optional extension

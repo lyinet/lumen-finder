@@ -28,6 +28,9 @@ export function element(html = '') {
       if (k.includes('input:not(:disabled)') && html.includes('id="file-list-filter"')) {
         const list = item.querySelector('.recent-files-list')
         const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter')]
+        if (html.includes('id="recent-files-scope"')) {
+          controls.push(item.querySelector('#recent-files-clear-search'), item.querySelector('#recent-files-scope'))
+        }
         if (html.includes('id="file-list-collection"')) {
           if (html.includes('id="recent-files-extension"')) controls.push(item.querySelector('#recent-files-extension'))
           controls.push(item.querySelector('#file-rule-save'))

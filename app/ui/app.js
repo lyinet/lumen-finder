@@ -981,23 +981,29 @@ function showFileList(opener, favorites = false, saved = null) {
   let order = favorites ? favoriteOrder() : 'recent'
   const errorMessage = favorites ? T.favorites_error : T.recent_files_error
   const removeLabel = favorites ? T.favorite_remove : T.recent_files_remove
-  const filterLabel = esc(T.file_list_filter)
+  const filterLabel = esc(favorites ? T.file_list_filter : T.recent_files_search)
+  const searchField = `<input class="tagin" type="search" id="file-list-filter" aria-label="${filterLabel}" placeholder="${filterLabel}"
+    aria-controls="file-list-results" autocomplete="off" autocapitalize="off" spellcheck="false">`
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="recent-files-title" aria-describedby="recent-files-hint">
     <div class="modal-card recent-files-card">
       <div class="recent-files-head"><h3 id="recent-files-title">${favorites ? T.favorites_title : T.recent_files_title}</h3>
         <button class="btn small" id="recent-files-close">${T.share_close}</button></div>
       <p id="recent-files-hint">${favorites ? T.favorites_hint(FAVORITES_LIMIT) : T.recent_files_hint(RECENT_FILES_LIMIT)}</p>
       <div class="recent-files-filter">
-        <input class="tagin" type="search" id="file-list-filter" aria-label="${filterLabel}" placeholder="${filterLabel}"
-          aria-controls="file-list-results" autocomplete="off" autocapitalize="off" spellcheck="false">
-        ${favorites ? '' : `<select class="tagin" id="recent-files-extension" aria-label="${esc(T.recent_files_extension)}" aria-controls="file-list-results" aria-describedby="recent-files-extension-note"></select>`}
+        ${favorites ? searchField : `<div class="recent-files-query">${searchField}
+          <button class="btn small" id="recent-files-clear-search" aria-label="${esc(T.aria_clear)}" title="${esc(T.aria_clear)}" aria-controls="file-list-filter file-list-results" hidden>${ICON.x}</button>
+        </div>
+        <select class="tagin" id="recent-files-scope" aria-label="${esc(T.recent_files_scope)}" aria-controls="file-list-results" aria-describedby="recent-files-extension-note">
+          ${Object.entries(T.recent_files_scopes).map(([value, label]) => `<option value="${value}">${esc(label)}</option>`).join('')}
+        </select>`}
         <span id="file-list-count" aria-live="polite" aria-atomic="true"></span>
       </div>
       <div class="file-collections">
+        ${favorites ? '' : `<select class="tagin" id="recent-files-extension" aria-label="${esc(T.recent_files_extension)}" aria-controls="file-list-results" aria-describedby="recent-files-extension-note"></select>`}
         <label for="file-list-collection">${T.col_title}</label>
         <button class="btn small" id="file-rule-save" aria-controls="file-rule-editor">${T.collection_save}</button>
-        ${favorites ? '' : `<span id="recent-files-extension-note" hidden>${T.recent_files_extension_hint}</span>
-          <button class="btn small" id="recent-files-reset" aria-controls="file-list-results" hidden>${T.state_action_clear_filters}</button>`}
+        ${favorites ? '' : `<button class="btn small" id="recent-files-reset" aria-controls="file-list-results" hidden>${T.state_action_clear_filters}</button>
+          <span id="recent-files-extension-note" hidden>${T.recent_files_extension_hint}</span>`}
       </div>
       <div class="file-collections">
         <select id="file-list-collection" class="tagin" aria-label="${esc(T.ins_kinds)}" aria-controls="file-list-results"></select>
@@ -1078,6 +1084,7 @@ function showFileList(opener, favorites = false, saved = null) {
   document.body.append(modal)
   const list = $('.recent-files-list', modal), status = $('[role="status"]', modal)
   const filter = $('#file-list-filter', modal), count = $('#file-list-count', modal)
+  const scopeFilter = $('#recent-files-scope', modal), clearSearch = $('#recent-files-clear-search', modal)
   const extensionFilter = $('#recent-files-extension', modal), resetButton = $('#recent-files-reset', modal)
   const collectionStatus = $('#file-collection-status', modal)
   const selectors = {
@@ -1097,6 +1104,8 @@ function showFileList(opener, favorites = false, saved = null) {
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
+  // Until the first successful read, an empty source is not an empty history.
+  let historyState = favorites ? 'ready' : 'loading'
   let invalidateGroupTransfer
   let undoState = null, missing = new Set(), offline = new Set()
   let recentCheckLabel = '', recentArmedAt, clearingRecent = false
@@ -1104,18 +1113,20 @@ function showFileList(opener, favorites = false, saved = null) {
   const groupName = $('#favorites-group-name', modal), rename = $('#favorites-group-rename', modal)
   const deleteGroup = $('#favorites-group-delete', modal)
   const exportGroups = $('#favorites-group-export', modal), importGroups = $('#favorites-group-import', modal)
-  filter.value = saved?.query ?? ''
+  let lastQuery = saved?.query ?? ''
+  filter.value = lastQuery
   let selectedGroup = favorites ? saved?.group ?? null : null, editingGroup = null, cancelDelete
   // A named rule retains a missing group until the user explicitly changes
   // that filter. An ordinary temporary group still resets on removal.
   let savedGroup = selectedGroup
   let selection = saved ? { kind: saved.kind, modified: saved.modified, size: saved.size } : { ...emptyFacets }
-  let extension = 'all'
+  let extension = 'all', scope = 'all'
   let groupByDate = false
   let metadata = new Map(), metadataRequest = 0, loadingMetadata = false
   let midnight, indexTimer, activeId = saved?.id, editingRule, deletingRule
-  const hasFacets = () => extension !== 'all' || Object.values(selection).some(value => value !== 'all')
-  const filtered = () => !!filter.value || selectedGroup !== null || hasFacets() || !!activeRule()
+  const hasTemporaryFilters = () => extension !== 'all' || scope !== 'all'
+  const hasFacets = () => Object.values(selection).some(value => value !== 'all')
+  const filtered = () => !!filter.value || selectedGroup !== null || hasTemporaryFilters() || hasFacets() || !!activeRule()
   const currentRule = () => ({ ...selection, query: filter.value, group: selectedGroup, favorites })
   const activeRule = () => savedFiles.rules.find(rule => rule.id === activeId)
 
@@ -1165,8 +1176,8 @@ function showFileList(opener, favorites = false, saved = null) {
       return closeEditor()
     }
     if (!filtered()) return close()
-    if (filter.value) filter.value = ''
-    else if (hasFacets()) resetFacets()
+    if (filter.value) return clearQuery()
+    if (hasTemporaryFilters() || hasFacets()) resetFacets()
     else selectedGroup = savedGroup = null
     filter.focus()
     applyFilter()
@@ -1186,7 +1197,7 @@ function showFileList(opener, favorites = false, saved = null) {
     if (restore) target.focus()
   }
   function beginRuleEdit(original) {
-    if (busy || extension !== 'all') return
+    if (busy || hasTemporaryFilters()) return
     cancelClear()
     if (favorites) editor.hidden = true
     editingRule = { expected: savedFiles.rules, rule: original ?? currentRule() }
@@ -1237,8 +1248,16 @@ function showFileList(opener, favorites = false, saved = null) {
   function resetFacets() {
     selection = { ...emptyFacets }
     extension = 'all'
+    scope = 'all'
+  }
+  function clearQuery() {
+    if (!filter.value) return
+    filter.value = ''
+    filter.focus()
+    applyFilter()
   }
   function applyFilter() {
+    lastQuery = filter.value
     cancelClear()
     closeRuleEditor(false)
     activeId = null
@@ -1246,8 +1265,16 @@ function showFileList(opener, favorites = false, saved = null) {
     draw()
     list.scrollTop = 0
   }
-  filter.oninput = applyFilter
+  filter.oninput = () => {
+    if (favorites || filter.value !== lastQuery) applyFilter()
+  }
   if (!favorites) {
+    clearSearch.onclick = clearQuery
+    scopeFilter.onchange = () => {
+      if (scope === scopeFilter.value) return
+      scope = scopeFilter.value
+      applyFilter()
+    }
     extensionFilter.onchange = () => {
       if (extension === extensionFilter.value) return
       extension = extensionFilter.value
@@ -1262,11 +1289,12 @@ function showFileList(opener, favorites = false, saved = null) {
     }
   }
   for (const [key, selector] of Object.entries(selectors)) selector.onchange = () => {
+    if (!favorites && selection[key] === selector.value) return
     selection[key] = selector.value
     applyFilter()
   }
 
-  function drawExtensions(all, counts, pending) {
+  function drawRecentFilters(all, counts, pending) {
     // Keep zero-count choices, including a selection lost to a history refresh.
     const values = new Set(all.map(({ path }) => fileExtension(path)))
     if (extension !== 'all') values.add(extension)
@@ -1274,14 +1302,16 @@ function showFileList(opener, favorites = false, saved = null) {
     options.unshift('all')
     extensionFilter.innerHTML = options.map(value => {
       const label = value === 'all' ? T.recent_files_all_extensions : value || T.recent_files_no_extension
-      const total = pending && counts.has(value) ? '…' : fmt(counts.get(value) ?? 0)
+      const total = historyState !== 'ready' || (pending && counts.has(value)) ? '…' : fmt(counts.get(value) ?? 0)
       // HTML normalizes literal carriage returns to line feeds, even inside attributes.
       const key = esc(value).replaceAll('\r', '&#13;')
       return `<option value="${key}">${esc(label)} · ${total}</option>`
     }).join('')
     extensionFilter.value = extension
+    scopeFilter.value = scope
+    clearSearch.hidden = !filter.value
     resetButton.hidden = !filtered()
-    saveRule.disabled = extension !== 'all'
+    saveRule.disabled = hasTemporaryFilters()
     $('#recent-files-extension-note', modal).hidden = !saveRule.disabled
   }
 
@@ -1294,7 +1324,7 @@ function showFileList(opener, favorites = false, saved = null) {
         : facets[key]
       selector.innerHTML = ['all', ...options].map(value => {
         const label = value === 'all' ? T.file_any[key] : T.file_collections[value]
-        const unknown = pending && needsMetadata({ ...selection, [key]: value })
+        const unknown = historyState !== 'ready' || (pending && needsMetadata({ ...selection, [key]: value }))
         const total = unknown ? '…' : fmt(counts[value === 'all' ? key : value])
         return `<option value="${value}">${esc(label)} · ${total}</option>`
       }).join('')
@@ -1302,8 +1332,9 @@ function showFileList(opener, favorites = false, saved = null) {
     }
     const pendingCounts = pending && needsMetadata(selection)
     const hasCandidates = favorites || extensions.has(extension)
-    const waiting = (pendingCounts && hasCandidates) || (pending && order === 'size' && matches.length > 0)
-    if (!favorites) drawExtensions(all, extensions, pendingCounts)
+    const waiting = historyState === 'loading' || (pendingCounts && hasCandidates) ||
+      (pending && order === 'size' && matches.length > 0)
+    if (!favorites) drawRecentFilters(all, extensions, pendingCounts)
     if (pending) collectionStatus.textContent = hasCandidates && !waiting ? T.file_collections_loading : ''
     else collectionStatus.textContent = unavailable ? T.file_collections_unknown(fmt(unavailable)) : ''
     return { matches, waiting }
@@ -1775,9 +1806,9 @@ function showFileList(opener, favorites = false, saved = null) {
     const previous = files
     const path = previous[index]?.path
     const all = favorites ? sortFavorites(state.favorites, order, LANG) : normalizeRecentFiles(source)
-    // The full path includes the filename. Keep original paths for every row action.
+    // Search only changes membership. Keep original paths for every row action.
     if (favorites) drawGroups()
-    const base = filterFileList(all, currentRule(), favorites ? state.favoriteGroups : null)
+    const base = filterFileList(all, currentRule(), favorites ? state.favoriteGroups : null, scope)
     const now = new Date()
     const { matches, waiting } = drawCollections(all, base, now)
     const canGroup = !favorites && (order === 'name' || order === 'size')
@@ -1790,7 +1821,8 @@ function showFileList(opener, favorites = false, saved = null) {
     // Rows, actions and both clipboard formats share this exact snapshot.
     files = waiting ? [] : favorites ? matches : sortRecentMatches(matches, order, { locale: LANG, metadata, headings })
     list.setAttribute('aria-busy', String(waiting))
-    count.textContent = T.file_list_count(waiting ? '…' : fmt(files.length), fmt(all.length))
+    count.textContent = historyState === 'error' ? ''
+      : T.file_list_count(waiting ? '…' : fmt(files.length), historyState === 'loading' ? '…' : fmt(all.length))
     clear.hidden = !all.length || filtered()
     cleanup.hidden = clear.hidden || (favorites && !missing.size)
     if (favorites) {
@@ -1806,7 +1838,7 @@ function showFileList(opener, favorites = false, saved = null) {
     const sameRows = previous.length === files.length && files.every((file, i) => file.path === previous[i].path)
     if (!checkOnly || (!favorites && (!files.length || !sameRows))) {
       exportRequest++
-      exportStatus.textContent = waiting || files.length ? ''
+      exportStatus.textContent = historyState === 'error' || waiting || files.length ? ''
         : favorites ? T.favorites_export_empty : T.recent_files_copy_empty
     }
     copyMarkdown.disabled = !files.length
@@ -1815,7 +1847,9 @@ function showFileList(opener, favorites = false, saved = null) {
     if (!files.length && (active === copyMarkdown || active === copyJson || (favorites && active === exportText))) filter.focus()
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     let empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
-    if (waiting) empty = T.file_collections_loading
+    if (historyState === 'loading') empty = T.recent_files_loading
+    else if (historyState === 'error') empty = '' // The footer already reports the read failure.
+    else if (waiting) empty = T.file_collections_loading
     else if (all.length && extension !== 'all') empty = T.recent_files_extension_empty
     else if ((all.length || favorites) && hasFacets()) empty = T.file_collections_empty(Object.values(selection)
       .filter(key => key !== 'all').map(key => T.file_collections[key]).join(' · '))
@@ -1878,11 +1912,17 @@ function showFileList(opener, favorites = false, saved = null) {
       missing = new Set()
       recentCheckLabel = T.favorites_checking
       showRecentCleanup()
+      if (historyState !== 'ready') {
+        historyState = 'loading'
+        if (!notice) status.textContent = ''
+        draw()
+      }
     }
     try {
       if (favorites) { await refreshFavorites(); return }
       const values = await api.recentFiles()
       if (id !== request) return
+      historyState = 'ready'
       source = values
       await refreshMetadata(true)
       if (id !== request) return
@@ -1895,6 +1935,7 @@ function showFileList(opener, favorites = false, saved = null) {
       if (id !== request) return
       status.textContent = notice ? notice + ' ' + T.recent_files_refresh_failed : errorMessage
       if (!favorites) {
+        if (historyState === 'loading') historyState = 'error'
         recentCheckLabel = T.recent_files_check_failed
         // The last successful probe no longer describes a verified list.
         draw(true)

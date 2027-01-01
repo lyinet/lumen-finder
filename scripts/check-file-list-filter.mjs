@@ -40,7 +40,7 @@ async function checkDialog(favorites) {
   assert.equal(document.activeElement, input)
   assert.equal(input.value, '')
   const field = modal.html.match(/<input\b[^>]*id="file-list-filter"[^>]*>/)[0]
-  assert.ok(field.includes('aria-label="' + T.file_list_filter + '"'))
+  assert.ok(field.includes('aria-label="' + (favorites ? T.file_list_filter : T.recent_files_search) + '"'))
   assert.doesNotMatch(field, /\bdisabled\b|tabindex="-1"/)
   assert.match(modal.html, /id="file-list-count" aria-live="polite"/)
   function view(expected, total = 3) {
