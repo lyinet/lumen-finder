@@ -82,6 +82,7 @@ function realBridge() {
     clearFavorites: expectedGroups => expectedGroups
       ? invoke('clear_favorites', { expectedGroups }) : invoke('clear_favorites'),
     recentFiles: () => invoke('recent_files'),
+    setRecentFilePinned: (path, pinned) => invoke('set_recent_file_pinned', { path, pinned }),
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
     clearRecentFiles: () => invoke('clear_recent_files'),
     searchHistory: () => invoke('search_history'),
@@ -794,7 +795,27 @@ function mockBridge() {
       if (expectedGroups && !sameFavoriteGroups(groups, expectedGroups)) throw new Error('favorites_changed')
       return { paths: [], result: previous }
     }),
-    recentFiles: async () => readRecentFiles(),
+    recentFiles: async () => {
+      const saved = readRecentFiles()
+      // In the preview only the synthetic catalog can confirm a moved file.
+      const missing = saved.filter(f => f.pinned && !files.some(file => file.path === f.path))
+      if (missing.length) {
+        for (const file of missing) delete file.pinned
+        writeRecentFiles(saved)
+      }
+      return saved
+    },
+    setRecentFilePinned: async (path, pinned) => {
+      const saved = readRecentFiles()
+      const file = saved.find(f => f.path === path)
+      if (!file) return saved
+      if (pinned) {
+        actionFile(path)
+        file.pinned = true
+      } else delete file.pinned
+      writeRecentFiles(saved)
+      return saved
+    },
     deleteRecentFile: async path => writeRecentFiles(removeRecentFile(readRecentFiles(), path)),
     clearRecentFiles: async () => { readRecentFiles(); return writeRecentFiles([]) },
     searchHistory: async () => structuredClone(searchHistory),

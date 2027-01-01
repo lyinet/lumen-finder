@@ -20,6 +20,8 @@ const invalid = [
 const raw = Object.freeze([older, ...invalid, entry(a, 20, 50), { ...newest, extra: true }, middle])
 assert.deepEqual(normalizeRecentFiles(raw), [newest, middle, older])
 assert.deepEqual(normalizeRecentFiles({ files: raw }), [])
+assert.deepEqual(normalizeRecentFiles([{ ...older, pinned: 'true' }, { ...newest, pinned: false }]), [newest, older])
+assert.deepEqual(sortRecentFiles([{ ...older, pinned: true }, newest], 'recent'), [newest, { ...older, pinned: true }])
 assert.deepEqual(sortRecentFiles(raw, 'frequent'), [middle, older, newest])
 assert.deepEqual(sortRecentFiles(raw, 'recent'), [newest, middle, older])
 const reopened = recordRecentFile(raw, a, 300)
@@ -84,6 +86,39 @@ await assert.rejects(api.clearRecentFiles(), /synthetic write failed/)
 assert.deepEqual(await restarted.recentFiles(), stored)
 assert.equal(events.length, 3)
 failWrite = false
+// Seed the existing store directly to exercise a cold read before any UI write.
+storage.set(key, JSON.stringify([stored[0], { ...stored[1], pinned: true }]))
+const cold = await bridge('pinned')
+assert.equal((await cold.recentFiles())[1].pinned, true, 'lost pin on restart')
+await cold.setRecentFilePinned(second, false)
+assert.deepEqual(await api.recentFiles(), stored)
+await api.setRecentFilePinned(second, true)
+assert.deepEqual(await restarted.recentFiles(), [stored[0], { ...stored[1], pinned: true }])
+failWrite = true
+await assert.rejects(cold.setRecentFilePinned(second, false), /synthetic write failed/)
+await assert.rejects(cold.setRecentFilePinned(first, true), /synthetic write failed/)
+assert.deepEqual(await api.recentFiles(), [stored[0], { ...stored[1], pinned: true }])
+failWrite = false
+await cold.open(second)
+const [reopenedPin] = await restarted.recentFiles()
+assert.equal(reopenedPin.path, second)
+assert.equal(reopenedPin.pinned, true)
+assert.equal(reopenedPin.openCount, 2)
+await restarted.deleteRecentFile(second)
+await cold.setRecentFilePinned(second, true) // stale menu must never recreate a removed path
+assert.deepEqual(await api.recentFiles(), [stored[0]])
+await api.open(second)
+assert.ok(!(await restarted.recentFiles())[0].pinned)
+// Missing and offline have distinct meanings. Clearing a stale pin keeps history.
+const gonePin = { ...entry(missing, 1, 3), pinned: true }
+const offlinePin = { ...entry(offline.path, 1, 2), pinned: true }
+storage.set(key, JSON.stringify([gonePin, offlinePin]))
+assert.deepEqual(await api.recentFiles(), [entry(missing, 1, 3), offlinePin])
+assert.deepEqual(JSON.parse(storage.get(key)), [entry(missing, 1, 3), offlinePin])
+await assert.rejects(cold.setRecentFilePinned(missing, true), e => e === 'moved')
+await api.clearRecentFiles()
+assert.deepEqual(await restarted.recentFiles(), [])
+storage.set(key, JSON.stringify(stored))
 const activityBeforeRemoval = await api.fileActivity()
 const indexedBeforeRemoval = await api.recentlyOpened(8)
 await restarted.deleteRecentFile(first)
@@ -93,7 +128,10 @@ assert.deepEqual(await api.recentlyOpened(8), indexedBeforeRemoval)
 await api.clearRecentFiles()
 assert.deepEqual(await restarted.recentFiles(), [])
 assert.ok((await api.fileActivity()).recent.length)
-for (const path of paths.slice(0, 55)) await api.open(path)
+await api.open(paths[0])
+await api.setRecentFilePinned(paths[0], true)
+for (const path of paths.slice(1, 55)) await api.open(path)
+assert.ok(!(await restarted.recentFiles()).some(file => file.pinned))
 assert.deepEqual((await restarted.recentFiles()).map(f => f.path), paths.slice(5, 55).reverse())
 storage.set(key, JSON.stringify(raw))
 assert.deepEqual(await api.recentFiles(), [newest, middle, older])
@@ -105,6 +143,7 @@ assert.equal(events.length, before + 1)
 // replacement. The valid serialized record remains byte-for-byte unchanged.
 const preservedRaw = storage.get(key)
 failRead = true
+await assert.rejects(api.setRecentFilePinned(first, true), /recent_files_read_failed/)
 await assert.rejects(api.recentFiles(), /recent_files_read_failed/)
 await assert.rejects(api.deleteRecentFile(first), /recent_files_read_failed/)
 await assert.rejects(api.clearRecentFiles(), /recent_files_read_failed/)
@@ -191,10 +230,14 @@ window.__TAURI__ = { core: { invoke: async (cmd, args) => calls.push([cmd, args]
 const native = await bridge('native')
 await native.open(a)
 await native.recentFiles()
+await native.setRecentFilePinned(a, true)
+await native.setRecentFilePinned(a, false)
 await native.deleteRecentFile(a)
 await native.clearRecentFiles()
 assert.deepEqual(calls, [
   ['open_path', { path: a }], ['recent_files', undefined],
+  ['set_recent_file_pinned', { path: a, pinned: true }],
+  ['set_recent_file_pinned', { path: a, pinned: false }],
   ['delete_recent_file', { path: a }], ['clear_recent_files', undefined],
 ])
 console.log('Recent files OK — successful opens, counts, 50-file cap, both orders, restart, invalid entries, rollback, 3 locales, missing and offline files, remove, clear and IPC')

@@ -81,15 +81,19 @@ const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i
   return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
 })
 const mock = { hits: files, opened: files }, requests = []
+function savedFiles() {
+  return mock.opened.map(({ path, lastOpened, pinned }, i) =>
+    ({ path, openCount: 1, lastOpened: lastOpened ?? 1000 - i, ...(pinned ? { pinned } : {}) }))
+}
 async function invoke(cmd, args) {
   if (['recent', 'recent_files', 'recently_opened', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
   const { hits, failure, pause, pendingSearch } = mock
   if (cmd === 'snapshot') return mock.pendingSnapshot?.promise ??
     { config: {}, status: { files: mock.indexFiles ?? 3 }, home: '/Fixture' }
   if (cmd === 'recent') return hits
-  if (cmd === 'recent_files') return mock.pendingRecent?.promise ?? mock.opened.map(({ path, lastOpened }, i) =>
-    ({ path, openCount: 1, lastOpened: lastOpened ?? 1000 - i }))
-  if (cmd === 'recently_opened') return (mock.indexed ?? mock.opened).slice(0, args?.limit || 20)
+  if (cmd === 'recent_files') return mock.pendingRecent?.promise ?? savedFiles()
+  if (cmd === 'recently_opened') return mock.pendingIndexed?.promise ??
+    (mock.indexed ?? mock.opened).slice(0, args?.limit || 20)
   if (cmd === 'search') return pendingSearch?.promise ?? { hits, total: mock.total ?? hits.length, took_us: 1000 }
   if (cmd === 'quick_resize') {
     sizes.push(args.height)
@@ -98,6 +102,12 @@ async function invoke(cmd, args) {
   }
   calls.push([cmd, args?.path ?? args?.query])
   if (failure) throw failure
+  if (cmd === 'set_recent_file_pinned') {
+    assert.equal(typeof args.pinned, 'boolean')
+    if (pause) await pause.promise
+    mock.opened = mock.opened.map(file => file.path === args.path ? { ...file, pinned: args.pinned } : file)
+    return savedFiles()
+  }
   if (cmd === 'delete_recent_file') {
     if (pause) await pause.promise
     mock.opened = mock.opened.filter(file => file.path !== args.path)

@@ -18,8 +18,11 @@ export function normalizeRecentFiles(values) {
   const sorted = values.filter(item => item && !Array.isArray(item) && valid(item))
     .sort((a, b) => b.lastOpened - a.lastOpened)
   const unique = new Map()
-  for (const { path, openCount, lastOpened } of sorted) {
-    if (!unique.has(path)) unique.set(path, { path, openCount, lastOpened })
+  for (const { path, openCount, lastOpened, pinned } of sorted) {
+    if (unique.has(path)) continue
+    const file = { path, openCount, lastOpened }
+    if (pinned === true) file.pinned = true
+    unique.set(path, file)
     if (unique.size === RECENT_FILES_LIMIT) break
   }
   return [...unique.values()]
@@ -30,6 +33,7 @@ export function recordRecentFile(values, path, lastOpened = Date.now()) {
   const previous = files.find(file => file.path === path)
   const openCount = Math.min(MAX_COUNT, (previous?.openCount ?? 0) + 1)
   const entry = { path, openCount, lastOpened }
+  if (previous?.pinned) entry.pinned = true
   if (!valid(entry)) return files
   return normalizeRecentFiles([entry, ...files.filter(file => file.path !== path)])
 }
@@ -44,16 +48,17 @@ export function sortRecentFiles(values, order) {
   return order === 'frequent' ? files.sort((a, b) => b.openCount - a.openCount) : files
 }
 
-// Input is the visible, newest-first list. Key headings by the first row's
+// Each section is newest first. Key headings by the first row's
 // index so open, favorite, remove and focus still use the original row indices.
-export function recentFileHeadings(files, now = new Date(), { includeWeek = true } = {}) {
+export function recentFileHeadings(files, now = new Date(), { includeWeek = true, pinnedFirst = false } = {}) {
   // Count local calendar days, including today, even across 23/25-hour days.
   const midnight = daysAgo => new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo).getTime()
   const today = midnight(0), yesterday = midnight(1), week = midnight(6)
   const headings = new Map()
   let heading
-  for (const [i, { lastOpened }] of files.entries()) {
-    const period = lastOpened >= today ? 'today' : lastOpened >= yesterday ? 'yesterday'
+  for (const [i, { lastOpened, pinned }] of files.entries()) {
+    const period = pinnedFirst && pinned ? 'pinned'
+      : lastOpened >= today ? 'today' : lastOpened >= yesterday ? 'yesterday'
       : includeWeek && lastOpened >= week ? 'week' : 'earlier'
     if (heading?.period !== period) {
       heading = { period, count: 0 }

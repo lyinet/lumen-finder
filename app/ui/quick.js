@@ -21,7 +21,7 @@ const ROWS = 8
 let activeType = 'all', byType = groupResults([]), searchFailed = false
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
 let selection = null, menuOrigin = null, pending = false, actionId = 0, panelCommandId = 0
-let recentRows = null, removal = null, midnightTimer, dayHeadings
+let recentRows = null, recentWrite = null, recentChange = null, recentReadSeq, midnightTimer, dayHeadings
 let menuActivationKey = null
 function clearPreviewError(resize = false) {
   previewError = null
@@ -103,10 +103,21 @@ function setQuickResults(rows, count = rows.length, failed = false) {
 
 // Recent & Frequent owns membership and order. The index also counts
 // Reveal actions and retains removed paths, so use it only for metadata.
-function setRecentRows(rows, index = 0) {
-  setQuickResults(rows.slice(0, ROWS))
+function setRecentRows(rows, index = 0, selectedPath) {
+  // Keep the full history in its original order for unpin and backfill.
+  // Both sections share ROWS, including pins older than the first page.
+  const pinned = rows.filter(file => file.pinned)
+  const ordered = pinned.length ? pinned.concat(rows.filter(file => !file.pinned)) : rows
+  setQuickResults(ordered.slice(0, ROWS))
   recentRows = rows
-  sel = hits.length ? Math.min(index, hits.length - 1) : 0
+  const selected = selectedPath ? hits.findIndex(file => file.path === selectedPath) : -1
+  sel = selected >= 0 ? selected : Math.max(0, Math.min(index, hits.length - 1))
+}
+
+function withRecentMetadata(saved, metadata) {
+  const indexed = new Map(metadata.map(file => [file.path, file]))
+  return saved.map(({ path, lastOpened, pinned }) =>
+    ({ ...recentRow(path, indexed), lastOpened, pinned: pinned === true }))
 }
 
 function recentRow(path, indexed) {
@@ -186,9 +197,9 @@ function currentDayHeadings() {
   clearTimeout(midnightTimer)
   if (!recentRows || !hits.length || q.value.trim()) return null
   const now = new Date()
-  const headings = recentFileHeadings(hits, now, { includeWeek: false })
-  // Once all entries are Earlier, another midnight won't change them.
-  if (headings.get(0).period !== 'earlier') {
+  const headings = recentFileHeadings(hits, now, { includeWeek: false, pinnedFirst: true })
+  // Pinned and Earlier do not change at midnight.
+  if ([...headings.values()].some(({ period }) => period === 'today' || period === 'yesterday')) {
     const nextMidnight = new Date(now).setHours(24, 0, 0, 0)
     midnightTimer = setTimeout(refreshRecentDays, nextMidnight - now)
   }
@@ -201,7 +212,7 @@ function drawOptions(query) {
   if (dayHeadings) {
     list.innerHTML = `<div class="qp-label">${esc(T.quick_recent)}</div>` +
       Array.from(dayHeadings, ([start, { period, count }]) => {
-        const label = esc(T.recent_files_groups[period])
+        const label = esc(period === 'pinned' ? T.quick_pinned : T.recent_files_groups[period])
         return `<div role="group" aria-label="${label}"><div class="qp-day" aria-hidden="true">${label}</div>` +
           rows.slice(start, start + count).join('') + '</div>'
       }).join('')
@@ -218,12 +229,16 @@ function refreshRecentDays() {
   const resize = next.size !== dayHeadings.size
   if (!resize && [...next].every(([i, group]) => dayHeadings.get(i)?.period === group.period)) return
   dayHeadings = next
+  redrawRecentOptions()
+  if (resize) fit()
+}
+
+function redrawRecentOptions() {
   const focused = document.activeElement === selection.row
   const menuFromRow = menuOrigin === selection.row
   drawOptions(q.value)
   if (menuFromRow) menuOrigin = selection.row
   if (focused) selection.row.focus({ preventScroll: true })
-  if (resize) fit()
 }
 addEventListener('visibilitychange', refreshRecentDays)
 addEventListener('focus', refreshRecentDays)
@@ -292,6 +307,7 @@ function fit() {
 // Keep the old rows visible during debounce/IPC, but never act on them.
 function invalidateResults() {
   clearTimeout(timer)
+  recentChange = null
   pending = true
   // Resizes from closing the old menu or preview belong to the old results.
   if (menuOrigin) { closeActions(false); q.focus() }
@@ -307,14 +323,14 @@ async function run() {
     if (!query) {
       historyResults.cancel()
       // A return to recents during a write must read the committed list.
-      if (removal) await removal.catch(() => {})
+      if (recentWrite) await recentWrite.catch(() => {})
       if (my !== seq) return
+      recentReadSeq = my
       const saved = await api.recentFiles()
       if (my !== seq) return
       const metadata = saved.length ? await api.recentlyOpened(ROWS).catch(() => []) : []
       if (my !== seq) return
-      const indexed = new Map(metadata.map(file => [file.path, file]))
-      setRecentRows(saved.map(({ path, lastOpened }) => ({ ...recentRow(path, indexed), lastOpened })))
+      setRecentRows(withRecentMetadata(saved, metadata))
       $('#qtook').textContent = ''
     } else {
       const r = await api.search(keywordRequest(query, ROWS))
@@ -355,41 +371,105 @@ function showAll() {
   return panelCommand(api.showInMain(q.value.trim()))
 }
 
-function canRemoveRecent() {
+function canEditRecent() {
   return !pending && recentRows !== null && q.value === '' && !!hits[sel]
 }
 
-async function removeRecent() {
-  if (!canRemoveRecent()) return
+function redrawRecentRows(rows, index, selectedPath) {
+  const selected = hits[sel]
+  const fromRow = document.activeElement === selection?.row
+  const fromToggle = document.activeElement === $('#qaction-toggle')
+  setRecentRows(rows, index, selectedPath)
+  // Keep an open menu and its trigger mounted only while the same file
+  // remains selected inside the filtered, capped batch.
+  if (selected && hits[sel] === selected) {
+    dayHeadings = currentDayHeadings()
+    drawTypes()
+    redrawRecentOptions()
+    fit()
+    return
+  }
+  draw()
+  if (fromRow) selection?.row.focus({ preventScroll: true })
+  if (fromToggle) $('#qaction-toggle')?.focus({ preventScroll: true })
+}
+
+function syncRecentRows(saved) {
+  const previous = new Map(recentRows.map(file => [file.path, file]))
+  if (saved.length !== recentRows.length ||
+      saved.some(file => previous.get(file.path)?.pinned !== (file.pinned === true))) {
+    invalidateResults()
+    pending = false
+    redrawRecentRows(withRecentMetadata(saved, recentRows), sel, hits[sel]?.path)
+    return
+  }
+  // Only an exact match is an acknowledgement. A reopen can change the
+  // day without moving a file, or move it within a timestamp tie.
+  if (saved.every(({ path, lastOpened }, i) =>
+    path === recentRows[i].path && lastOpened === recentRows[i].lastOpened)) return
+
+  // Retain the row objects so an in-flight open can still hide the panel.
+  const rows = saved.map(({ path, lastOpened }) => {
+    const file = previous.get(path)
+    file.lastOpened = lastOpened
+    return file
+  })
+  redrawRecentRows(rows, sel, hits[sel]?.path)
+}
+
+async function reconcileRecentChange() {
+  // A newer notification or invalidateResults supersedes this read. Moving
+  // focus or opening a menu does not. Let a pending write redraw first.
+  const change = recentChange = {}
+  if (recentWrite) {
+    await recentWrite.catch(() => {})
+    // Re-entry during the write already owns a fresh history read.
+    if (pending && change === recentChange) recentChange = null
+  }
+  if (change !== recentChange) return
+  const saved = await api.recentFiles().catch(() => null)
+  if (change !== recentChange) return
+  recentChange = null
+  if (saved) syncRecentRows(saved)
+}
+
+async function editRecent(action) {
+  if (!canEditRecent()) return
+  const remove = action === 'remove-recent', pin = action === 'pin-recent'
   const { path } = hits[sel], id = actionId, index = sel
+  const interrupted = recentChange
   invalidateResults()
   const my = seq
+  let saved
   try {
-    removal = api.deleteRecentFile(path)
-    await removal
+    recentWrite = remove ? api.deleteRecentFile(path) : api.setRecentFilePinned(path, pin)
+    saved = await recentWrite
   } catch {
     if (my === seq) {
       pending = false
-      // A failed write keeps the old list, possibly across midnight.
+      // Keep the last committed rows and menu origin, even across midnight.
       refreshRecentDays()
-      if (id === actionId) status.textContent = T.recent_files_error
+      if (id === actionId) status.textContent = remove ? T.recent_files_error
+        : pin ? T.quick_pin_error : T.quick_unpin_error
     }
     return
   } finally {
-    removal = null
+    recentWrite = null
+    // A notification read started before this edit still describes a real
+    // change. Re-read the committed history unless a newer event already will.
+    if (interrupted && my === seq && !recentChange) reconcileRecentChange()
   }
   if (my !== seq) return
   pending = false
-  const refocus = document.activeElement === selection?.row
-  // A type change keeps its own selection and status during the write.
-  setRecentRows(recentRows.filter(file => file.path !== path), id === actionId ? index : sel)
-  draw()
-  if (refocus) selection?.row.focus({ preventScroll: true })
-  if (id === actionId) status.textContent = T.recent_files_removed
+  // Follow a reordered file by path. A type change owns its own selection.
+  const next = remove ? recentRows.filter(file => file.path !== path) : withRecentMetadata(saved, recentRows)
+  redrawRecentRows(next, id === actionId ? index : sel, remove ? null : hits[sel]?.path)
+  if (id === actionId) status.textContent = remove || !next.some(file => file.path === path)
+    ? T.recent_files_removed : pin ? T.quick_pin_success : T.quick_unpin_success
 }
 
 async function act(action) {
-  if (action === 'remove-recent') return removeRecent()
+  if (action === 'remove-recent' || action === 'pin-recent' || action === 'unpin-recent') return editRecent(action)
   const f = hits[sel]
   if (pending || !f) return
   const id = ++actionId, search = seq
@@ -467,10 +547,14 @@ function openActions(origin, last = false) {
     ['copy', T.menu_copy, '⌘C', 'Meta+c'],
     ['preview', T.menu_ql, '⌘Y', 'Meta+y'],
   ]
-  if (canRemoveRecent()) items.push(['remove-recent', T.quick_remove_recent, '⌫', 'Delete Backspace'])
+  if (canEditRecent()) {
+    items.push(f.pinned ? ['unpin-recent', T.quick_unpin_recent] : ['pin-recent', T.quick_pin_recent])
+    items.push(['remove-recent', T.quick_remove_recent, '⌫', 'Delete Backspace'])
+  }
   menu.setAttribute('aria-label', T.aria_menu + ' · ' + f.name)
   menu.innerHTML = items.map(([action, label, hint, keys]) =>
-    `<button role="menuitem" tabindex="-1" data-action="${action}" aria-keyshortcuts="${keys}"><kbd aria-hidden="true">${hint}</kbd>${label}</button>`
+    `<button role="menuitem" tabindex="-1" data-action="${action}"${keys ? ` aria-keyshortcuts="${keys}"` : ''}>` +
+    (hint ? `<kbd aria-hidden="true">${hint}</kbd>` : '') + esc(label) + '</button>'
   ).join('')
   $('#qaction-toggle').setAttribute('aria-expanded', 'true')
   menu.hidden = false
@@ -527,7 +611,7 @@ function menuKey(e) {
 
 menu.addEventListener('click', e => {
   const item = e.target.closest('[data-action]')
-  if (menuOrigin && item) chooseAction(item.dataset.action)
+  if (menuOrigin && item && menu.contains(item)) chooseAction(item.dataset.action)
 })
 addEventListener('pointerdown', e => {
   if (menuOrigin && !menu.contains(e.target) && !$('#qaction-toggle').contains(e.target)) closeActions(false)
@@ -543,7 +627,7 @@ addEventListener('keydown', e => {
     menuActivationKey = null
   }
   if ((e.key === 'Delete' || e.key === 'Backspace') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
-    && (menuOrigin ? menu.contains(e.target) : e.target === q || e.target === selection?.row) && canRemoveRecent()) {
+    && (menuOrigin ? menu.contains(e.target) : e.target === q || e.target === selection?.row) && canEditRecent()) {
     e.preventDefault()
     if (e.repeat) return
     if (menuOrigin) menuActivationKey = e.key
@@ -625,10 +709,17 @@ function summon() {
   })
   await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
   await api.on('app://activity', action => { if (action === 'cleared') historyResults.cancel() })
+  await api.on('app://recent-files', () => {
+    if (q.value.trim()) return
+    // Supersede an in-flight history or metadata read immediately.
+    if (pending && recentReadSeq === seq) return run()
+    if (!recentRows || (pending && !recentWrite)) return
+    return reconcileRecentChange()
+  })
   let refreshId = 0
   await api.on('index://changed', async () => {
     // The pending write owns the next recents redraw and its selection.
-    if (removal && !q.value.trim()) return
+    if (recentWrite && !q.value.trim()) return
     const refresh = ++refreshId, search = seq, id = actionId
     const current = () => refresh === refreshId && search === seq && id === actionId
     try {

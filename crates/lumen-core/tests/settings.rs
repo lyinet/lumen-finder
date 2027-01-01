@@ -158,6 +158,35 @@ fn recent_files_clean_individual_entries_and_keep_the_latest_fifty() {
 }
 
 #[test]
+fn recent_file_pins_survive_reopening_but_not_history_eviction() {
+    let mut cfg: Config = serde_json::from_value(serde_json::json!({
+        "roots": [],
+        "recent_files": [
+            {"path": "/virtual/a", "openCount": 2, "lastOpened": 5, "pinned": true},
+            {"path": "/virtual/b", "openCount": 1, "lastOpened": 6, "pinned": "true"},
+            {"path": "relative", "openCount": 1, "lastOpened": 7, "pinned": true}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(cfg.recent_files.len(), 2);
+    assert!(!cfg.recent_files[0].pinned);
+    assert!(cfg.recent_files[1].pinned);
+    RecentFile::record(&mut cfg.recent_files, "/virtual/a".into(), 7);
+    let json = serde_json::to_value(cfg).unwrap();
+    assert!(json["recent_files"][1].get("pinned").is_none());
+    let mut restored: Config = serde_json::from_value(json).unwrap();
+    let files = &mut restored.recent_files;
+    assert!(files[0].pinned);
+    assert_eq!(files[0].open_count, 3);
+    for i in 8..=57 {
+        RecentFile::record(files, format!("/virtual/{i}"), i);
+    }
+    assert!(!files.iter().any(|file| file.pinned));
+    RecentFile::record(files, "/virtual/a".into(), 58);
+    assert!(!files[0].pinned);
+}
+
+#[test]
 fn legacy_defaults_and_exclusions_survive_a_preference_edit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");

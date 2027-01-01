@@ -500,6 +500,52 @@ fn recent_files_survive_restart_and_failed_edits_without_changing_settings() {
 }
 
 #[test]
+fn recent_file_pins_commit_or_roll_back_and_ignore_stale_cleanup() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let file_path = dir.join("test.pdf");
+    let file = file_path.to_str().unwrap();
+    std::fs::write(&file_path, b"synthetic").unwrap();
+    assert!(!recent_path_missing(file));
+    let mut running = RunningConfig::new(sample(1));
+    running
+        .edit_recent_files(&path, |files| RecentFile::record(files, file.into(), 1))
+        .unwrap();
+    let invalid = path.join("invalid");
+    assert!(running
+        .set_recent_file_pinned(&invalid, file, true)
+        .is_err());
+    assert!(!running.recent_files[0].pinned);
+    let pinned = running.set_recent_file_pinned(&path, file, true).unwrap();
+    assert!(pinned[0].pinned);
+    assert_eq!(Config::load(&path).recent_files, pinned);
+    assert!(running
+        .set_recent_file_pinned(&invalid, file, false)
+        .is_err());
+    assert_eq!(running.recent_files, pinned);
+    std::fs::remove_file(&file_path).unwrap();
+    assert!(recent_path_missing(file));
+    running
+        .edit_recent_files(&path, |files| RecentFile::record(files, file.into(), 2))
+        .unwrap();
+    let latest = running.clear_missing_recent_pins(&path, &pinned).unwrap();
+    assert!(latest[0].pinned);
+    let cleaned = running.clear_missing_recent_pins(&path, &latest).unwrap();
+    assert!(!cleaned[0].pinned);
+    assert_eq!(cleaned[0].open_count, 2);
+    assert_eq!(cleaned[0].last_opened, 2);
+    assert_eq!(Config::load(&path).recent_files, cleaned);
+    running.edit_recent_files(&path, Vec::clear).unwrap();
+    assert!(running
+        .set_recent_file_pinned(&path, file, true)
+        .unwrap()
+        .is_empty());
+    assert!(Config::load(&path).recent_files.is_empty());
+    assert_eq!(running.revision, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn quick_settings_share_builtin_themes_and_preserve_other_values() {
     let mut c = Config::default();
     for theme in ["auto", "dark", "light", "Dark", "自訂\"主題", ""] {

@@ -294,6 +294,9 @@ pub struct RecentFile {
     pub open_count: u32,
     /// Unix milliseconds, also used by the browser preview.
     pub last_opened: u64,
+    /// Quick Search only. History order and eviction still use last_opened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 impl RecentFile {
@@ -313,14 +316,12 @@ impl RecentFile {
     }
 
     pub fn record(files: &mut Vec<Self>, path: String, last_opened: u64) {
-        let open_count = files
-            .iter()
-            .find(|file| file.path == path)
-            .map_or(1, |file| file.open_count.saturating_add(1));
+        let previous = files.iter().find(|file| file.path == path);
         let entry = Self {
             path,
-            open_count,
+            open_count: previous.map_or(1, |file| file.open_count.saturating_add(1)),
             last_opened,
+            pinned: previous.is_some_and(|file| file.pinned),
         };
         if entry.valid() {
             files.retain(|file| file.path != entry.path);
@@ -340,8 +341,13 @@ fn deserialize_recent_files<'de, D: serde::Deserializer<'de>>(
     };
     let mut files = entries
         .into_iter()
-        .filter(serde_json::Value::is_object)
-        .filter_map(|value| serde_json::from_value(value).ok())
+        .filter_map(|mut value| {
+            // A malformed optional flag must not discard a valid open.
+            value
+                .as_object_mut()?
+                .retain(|key, v| key != "pinned" || v.is_boolean());
+            serde_json::from_value(value).ok()
+        })
         .collect();
     RecentFile::normalize(&mut files);
     Ok(files)

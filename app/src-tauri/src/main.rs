@@ -1656,7 +1656,49 @@ fn clear_favorites(
 
 #[tauri::command(async)]
 fn recent_files(state: State<AppState>) -> Res<Vec<RecentFile>> {
-    Ok(state.config.lock().unwrap().recent_files.clone())
+    let saved = state.config.lock().unwrap().recent_files.clone();
+    let missing: Vec<_> = saved
+        .iter()
+        .filter(|file| file.pinned && settings::recent_path_missing(&file.path))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(saved);
+    }
+    state
+        .config
+        .lock()
+        .unwrap()
+        .clear_missing_recent_pins(&state.config_path, &missing)
+}
+
+#[tauri::command(async)]
+fn set_recent_file_pinned(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    pinned: bool,
+) -> Res<Vec<RecentFile>> {
+    if pinned {
+        let saved = state
+            .config
+            .lock()
+            .unwrap()
+            .recent_files
+            .iter()
+            .any(|file| file.path == path);
+        if saved && settings::recent_path_missing(&path) {
+            return Err("moved".into());
+        }
+    }
+    let files =
+        state
+            .config
+            .lock()
+            .unwrap()
+            .set_recent_file_pinned(&state.config_path, &path, pinned)?;
+    let _ = app.emit("app://recent-files", ());
+    Ok(files)
 }
 
 fn edit_recent_files(
@@ -2061,6 +2103,7 @@ fn main() {
             import_favorites,
             clear_favorites,
             recent_files,
+            set_recent_file_pinned,
             delete_recent_file,
             clear_recent_files,
             open_path,

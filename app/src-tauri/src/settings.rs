@@ -108,6 +108,13 @@ pub(crate) fn check_favorite_paths(paths: &[String]) -> Result<Vec<FavoritePathS
         .collect()
 }
 
+// Probe only saved pins, outside the config lock. An unreadable path or an
+// unmounted volume is not evidence that the file has disappeared.
+pub(crate) fn recent_path_missing(path: &str) -> bool {
+    let path = Path::new(path);
+    !volume_offline(path) && matches!(path.try_exists(), Ok(false))
+}
+
 // A single client revision suffices, even if it missed several different edits.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct ScopeRevisions {
@@ -337,7 +344,40 @@ impl RunningConfig {
         Ok(self.config.search_history.clone())
     }
 
-    // File opens and removals share the config lock with other edits, but
+    // The path may have been removed in another window since the menu opened.
+    // Return the committed list so a stale action cannot recreate that row.
+    pub(crate) fn set_recent_file_pinned(
+        &mut self,
+        config_path: &Path,
+        path: &str,
+        pinned: bool,
+    ) -> Result<Vec<RecentFile>, String> {
+        self.edit_recent_files(config_path, |files| {
+            if let Some(file) = files.iter_mut().find(|file| file.path == path) {
+                file.pinned = pinned;
+            }
+        })?;
+        Ok(self.recent_files.clone())
+    }
+
+    // Match the entire sampled record so a concurrent reopen wins over a
+    // stale filesystem check. Keep the ordinary history entry for retry.
+    pub(crate) fn clear_missing_recent_pins(
+        &mut self,
+        config_path: &Path,
+        missing: &[RecentFile],
+    ) -> Result<Vec<RecentFile>, String> {
+        self.edit_recent_files(config_path, |files| {
+            for file in files {
+                if missing.contains(file) {
+                    file.pinned = false;
+                }
+            }
+        })?;
+        Ok(self.recent_files.clone())
+    }
+
+    // File opens, pin changes and removals share the config lock, but
     // do not change the settings projection or its revision.
     pub(crate) fn edit_recent_files(
         &mut self,
