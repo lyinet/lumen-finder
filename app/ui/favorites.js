@@ -1,6 +1,31 @@
 import { validFilePath } from './recent-files.js'
 
 export const FAVORITES_LIMIT = 100
+const orderKey = 'lumen.favorites.order'
+
+export function favoriteOrder() {
+  try { if (localStorage.getItem(orderKey) === 'name') return 'name' } catch {}
+  return 'added'
+}
+
+export function saveFavoriteOrder(order) {
+  try { localStorage.setItem(orderKey, order); return true }
+  catch { return false }
+}
+
+export function sortFavorites(paths, order, locale) {
+  const files = Array.from(paths, path => ({ path }))
+  if (order === 'name') {
+    const names = new Intl.Collator(locale, { sensitivity: 'base', numeric: true })
+    // Stable ties retain pin order, even for the same filename in different folders.
+    files.sort((a, b) => names.compare(a.path.split('/').pop(), b.path.split('/').pop()))
+  }
+  return files
+}
+
+export function sameFavorites(a, b) {
+  return a.length === b.length && a.every((path, i) => path === b[i])
+}
 
 // The stored order is pin order. Opening a file must never reorder the list.
 export function normalizeFavorites(values) {

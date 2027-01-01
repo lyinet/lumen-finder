@@ -1516,6 +1516,36 @@ fn favorites(state: State<AppState>) -> Res<Vec<String>> {
 }
 
 #[tauri::command(async)]
+fn check_favorite_paths(
+    state: State<AppState>,
+    paths: Vec<String>,
+) -> Res<Vec<settings::FavoritePathState>> {
+    // Only probe saved pins. Release the lock before touching any volume.
+    if state.config.lock().unwrap().favorites != paths {
+        return Err("favorites_changed".into());
+    }
+    settings::check_favorite_paths(&paths)
+}
+
+#[tauri::command(async)]
+fn replace_favorites_if_unchanged(
+    app: AppHandle,
+    state: State<AppState>,
+    expected: Vec<String>,
+    paths: Vec<String>,
+) -> Res<()> {
+    let changed = state
+        .config
+        .lock()
+        .unwrap()
+        .replace_favorites_if_unchanged(&state.config_path, &expected, paths)?;
+    if changed {
+        let _ = app.emit("app://favorites", ());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 fn set_favorite(app: AppHandle, state: State<AppState>, path: String, pinned: bool) -> Res<()> {
     let changed = state
         .config
@@ -1956,6 +1986,8 @@ fn main() {
             show_in_main,
             take_link,
             favorites,
+            check_favorite_paths,
+            replace_favorites_if_unchanged,
             set_favorite,
             import_favorites,
             clear_favorites,

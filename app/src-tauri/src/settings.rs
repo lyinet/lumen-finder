@@ -1,7 +1,7 @@
 //! The main window starts with a full snapshot. Later replies send only
 //! the settings or preset list requested by the window.
 use lumen_core::{
-    config::{valid_file_path, PreparedConfig, UiLanguage, FAVORITES_LIMIT},
+    config::{valid_file_path, volume_offline, PreparedConfig, UiLanguage, FAVORITES_LIMIT},
     Config, RecentFile, SavedSearch, SearchHistory, UserCollection,
 };
 use serde::{Deserialize, Serialize, Serializer};
@@ -28,6 +28,33 @@ pub(crate) struct FavoritesImport {
     pub(crate) added: usize,
     skipped: usize,
     over_limit: usize,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FavoritePathState {
+    Present,
+    Missing,
+    Offline,
+}
+
+// One result per pin, in request order. Never open files or prune the index.
+// An I/O error must not turn into a negative existence answer.
+pub(crate) fn check_favorite_paths(paths: &[String]) -> Result<Vec<FavoritePathState>, String> {
+    paths
+        .iter()
+        .map(|file| {
+            let path = Path::new(file);
+            if volume_offline(path) {
+                return Ok(FavoritePathState::Offline);
+            }
+            match path.try_exists() {
+                Ok(true) => Ok(FavoritePathState::Present),
+                Ok(false) => Ok(FavoritePathState::Missing),
+                Err(_) => Err("favorites_check_failed".into()),
+            }
+        })
+        .collect()
 }
 
 // A single client revision suffices, even if it missed several different edits.
@@ -301,6 +328,26 @@ impl RunningConfig {
         let previous = self.config.favorites.clone();
         self.replace_favorites(path, Vec::new())?;
         Ok(previous)
+    }
+
+    // Cleanup and its undo both require the exact ordered snapshot. Keep
+    // comparison and persistence under the same config lock.
+    pub(crate) fn replace_favorites_if_unchanged(
+        &mut self,
+        path: &Path,
+        expected: &[String],
+        next: Vec<String>,
+    ) -> Result<bool, String> {
+        if self.config.favorites != expected {
+            return Err("favorites_changed".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        if next.len() > FAVORITES_LIMIT
+            || next.iter().any(|p| !valid_file_path(p) || !seen.insert(p))
+        {
+            return Err("invalid_favorite".into());
+        }
+        self.replace_favorites(path, next)
     }
 
     fn replace_favorites(&mut self, path: &Path, next: Vec<String>) -> Result<bool, String> {

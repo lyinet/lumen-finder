@@ -24,6 +24,7 @@ export function element(html = '') {
         const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter'),
           ...item.querySelectorAll('[data-order]')]
         if (html.includes('id="favorites-copy-markdown"')) {
+          controls.push(item.querySelector('#favorites-cleanup'))
           controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))
           controls.push(item.querySelector('#favorites-import-toggle'))
           if (!item.querySelector('#favorites-import-panel').hidden) {
@@ -41,7 +42,7 @@ export function element(html = '') {
         return controls.filter(control => !control.disabled && !control.hidden)
       }
       if (k !== '[data-order]' || !html.includes('data-order=')) return []
-      return ['recent', 'frequent'].map(order => {
+      return Array.from(html.matchAll(/data-order="(\w+)"/g), ([, order]) => {
         const btn = item.querySelector(`[data-order="${order}"]`)
         btn.dataset.order = order
         return btn
@@ -55,6 +56,7 @@ export function element(html = '') {
   }
   if (html.includes('id="favorites-import-panel" hidden')) item.querySelector('#favorites-import-panel').hidden = true
   if (html.includes('id="favorites-undo" hidden')) item.querySelector('#favorites-undo').hidden = true
+  if (/id="favorites-cleanup"[^>]* hidden/.test(html)) item.querySelector('#favorites-cleanup').hidden = true
   return item
 }
 globalThis.document = {

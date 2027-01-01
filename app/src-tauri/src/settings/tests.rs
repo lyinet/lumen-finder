@@ -212,6 +212,80 @@ fn favorites_undo_restores_the_cleared_order_only_while_empty() {
 }
 
 #[test]
+fn favorites_check_distinguishes_missing_from_errors_without_opening_files() {
+    let dir = test_dir();
+    let file = dir.join("empty");
+    std::fs::File::create(&file).unwrap();
+    let paths = [dir.join("absent"), file, dir.clone()].map(|p| p.to_str().unwrap().to_owned());
+    assert_eq!(
+        to_value(check_favorite_paths(&paths).unwrap()).unwrap(),
+        json!(["missing", "present", "present"])
+    );
+    assert!(check_favorite_paths(&[]).unwrap().is_empty());
+    // An overlong component reliably fails even when the tests run as root.
+    let bad = dir.join("x".repeat(5000));
+    assert_eq!(
+        check_favorite_paths(&[paths[0].clone(), bad.to_string_lossy().into_owned()]).unwrap_err(),
+        "favorites_check_failed"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn favorites_cleanup_and_undo_are_atomic_and_reject_stale_snapshots() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(1);
+    let original = ["/virtual/Z", "/virtual/missing", "/virtual/A"]
+        .map(String::from)
+        .to_vec();
+    let kept = vec![original[0].clone(), original[2].clone()];
+    config.favorites = original.clone();
+    let mut running = RunningConfig::new(config);
+    let replace = |running: &mut RunningConfig, expected: &[String], next| {
+        running.replace_favorites_if_unchanged(&path, expected, next)
+    };
+    for invalid in [
+        vec!["relative".into()],
+        vec![kept[0].clone(), kept[0].clone()],
+        (0..=FAVORITES_LIMIT)
+            .map(|i| format!("/virtual/{i}"))
+            .collect(),
+    ] {
+        assert_eq!(
+            replace(&mut running, &original, invalid).unwrap_err(),
+            "invalid_favorite"
+        );
+    }
+    assert!(replace(&mut running, &original, kept.clone()).unwrap());
+    assert_eq!(Config::load(&path).favorites, kept);
+    assert_eq!(
+        replace(&mut running, &original, vec![]).unwrap_err(),
+        "favorites_changed"
+    );
+    assert!(running
+        .replace_favorites_if_unchanged(&path.join("bad"), &kept, original.clone())
+        .is_err());
+    assert_eq!(running.favorites, kept);
+    assert_eq!(Config::load(&path).favorites, kept);
+    assert!(replace(&mut running, &kept, original.clone()).unwrap());
+    assert_eq!(Config::load(&path).favorites, original);
+    assert!(replace(&mut running, &original, kept.clone()).unwrap());
+    running
+        .set_favorite(&path, "/virtual/new".into(), true)
+        .unwrap();
+    assert_eq!(
+        replace(&mut running, &kept, original).unwrap_err(),
+        "favorites_changed"
+    );
+    assert_eq!(
+        Config::load(&path).favorites,
+        ["/virtual/new", "/virtual/Z", "/virtual/A"]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn favorites_never_evict_a_pin_at_capacity() {
     let dir = test_dir();
     let path = dir.join("config.json");

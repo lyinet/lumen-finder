@@ -70,7 +70,8 @@ for (const locale of Object.keys(translations)) {
   assert.ok(modal.html.includes('id="favorites-copy-markdown" disabled>' + T.favorites_copy_markdown))
   assert.ok(modal.html.includes('id="favorites-export-text" disabled>' + T.favorites_export_text))
   assert.match(modal.html, /id="favorites-export-status" aria-live="polite" aria-atomic="true"/)
-  assert.deepEqual(modal.querySelectorAll('button:not(:disabled), input:not(:disabled)').slice(1, 4), [input, copy, text])
+  assert.deepEqual(modal.querySelectorAll('button:not(:disabled), input:not(:disabled)').slice(1, 6),
+    [input, ...modal.querySelectorAll('[data-order]'), copy, text])
 
   function available() {
     assert.equal(copy.disabled, false)

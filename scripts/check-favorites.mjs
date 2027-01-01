@@ -198,7 +198,7 @@ for (const locale of Object.keys(translations)) {
   const pins = await openList(trigger)
   assert.equal(document.activeElement, pins.modal.querySelector('#file-list-filter'))
   assert.ok(pins.modal.html.includes(T.favorites_hint(100)))
-  assert.ok(!pins.modal.html.includes('data-order='))
+  assert.deepEqual(pins.modal.querySelectorAll('[data-order]').map(b => b.dataset.order), ['added', 'name'])
   assert.ok(pins.list.innerHTML.includes('&lt;gone&gt;&amp;&quot;.pdf'))
   assert.ok(!pins.list.innerHTML.includes('<gone>'))
   await pins.action('open', 0)

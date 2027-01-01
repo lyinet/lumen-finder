@@ -12,7 +12,7 @@ import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
-import { FAVORITES_LIMIT, normalizeFavorites, parseFavoriteImport } from './favorites.js'
+import { FAVORITES_LIMIT, favoriteOrder, normalizeFavorites, parseFavoriteImport, sameFavorites, saveFavoriteOrder, sortFavorites } from './favorites.js'
 import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
 import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
@@ -191,11 +191,20 @@ async function refreshFavorites(savedPaths) {
   let paths
   try { paths = await api.favorites() }
   catch (error) {
-    // Clear and Undo know the full saved list even if this read fails.
     if (!savedPaths) {
       if (id !== favoritesRequest) return
+      // A failed read cannot support any view or path check. Replace the old
+      // snapshot before reporting the error so sorting and filtering cannot
+      // revive stale rows or destructive actions.
+      if (id >= favoritesApplied) {
+        favoritesApplied = id
+        state.favorites = new Set()
+        fileListDialog?.favoritesChanged()
+      }
       throw error
     }
+    // A successful write supplies an authoritative fallback for its own
+    // follow-up read. The saved batch is still safer than showing old rows.
     paths = savedPaths
   }
   if (id < favoritesApplied) return
@@ -562,6 +571,7 @@ function searchHistoryView() {
 // includes search hits and Finder reveals). Read on demand across windows.
 function showFileList(opener, favorites = false) {
   if (fileListDialog) return
+  let order = favorites ? favoriteOrder() : 'recent'
   const errorMessage = favorites ? T.favorites_error : T.recent_files_error
   const removeLabel = favorites ? T.favorite_remove : T.recent_files_remove
   const filterLabel = esc(T.file_list_filter)
@@ -576,6 +586,14 @@ function showFileList(opener, favorites = false) {
         <span id="file-list-count" aria-live="polite" aria-atomic="true"></span>
       </div>
       ${favorites ? `<div class="favorites-tools">
+        <div class="recent-files-orders" role="group" aria-label="${esc(T.favorites_sort)}">
+          <button class="btn small" data-order="added" aria-pressed="${order === 'added'}">${T.favorites_added_order}</button>
+          <button class="btn small" data-order="name" aria-pressed="${order === 'name'}">${T.favorites_name_order}</button>
+        </div>
+        <span id="favorites-check-status" aria-live="polite" aria-atomic="true"></span>
+        <button class="btn small danger" id="favorites-cleanup" aria-describedby="favorites-check-status" hidden>${T.favorites_cleanup}</button>
+      </div>
+      <div class="favorites-tools">
         <div class="favorites-export" role="group" aria-label="${esc(T.favorites_export)}">
           <button class="btn small" id="favorites-copy-markdown" disabled>${T.favorites_copy_markdown}</button>
           <button class="btn small" id="favorites-export-text" disabled>${T.favorites_export_text}</button>
@@ -605,18 +623,30 @@ function showFileList(opener, favorites = false) {
   const filter = $('#file-list-filter', modal), count = $('#file-list-count', modal)
   const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
   const undo = favorites ? $('#favorites-undo', modal) : null
+  const cleanup = favorites ? $('#favorites-cleanup', modal) : null
+  const checkStatus = $('#favorites-check-status', modal)
   const copyLinks = $('#favorites-copy-markdown', modal), exportText = $('#favorites-export-text', modal)
   const exportStatus = $('#favorites-export-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
-  let source = [], files = [], order = 'recent', request = 0, busy = false, importRequest = 0
-  let clearedPaths = []
-  function setUndo(paths) {
-    clearedPaths = paths
+  let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
+  let undoState = null, missing = new Set(), offline = new Set()
+  function setUndo(paths, kept) {
+    undoState = paths.length ? { paths, kept } : null
+    undo.textContent = kept ? T.favorites_undo_cleanup : T.favorites_undo
     undo.hidden = !paths.length
+  }
+  async function favoriteWriteError(error) {
+    if (!String(error).includes('favorites_changed')) {
+      status.textContent = errorMessage
+      return
+    }
+    setUndo([])
+    status.textContent = T.favorites_changed
+    await refresh()
   }
   function close(restore = true) {
     cancelClear()
-    clearedPaths = []
+    undoState = null
     request++
     importRequest++
     release()
@@ -663,20 +693,18 @@ function showFileList(opener, favorites = false) {
     copyLinks.onclick = () => exportFavorites('markdown')
     exportText.onclick = () => exportFavorites('text')
     undo.onclick = async () => {
-      if (busy || undo.hidden || !clearedPaths.length) return
-      const paths = clearedPaths
+      if (busy || undo.hidden || !undoState) return
+      cancelClear()
+      const { paths, kept } = undoState
       busy = undo.disabled = true
       try {
-        await api.importFavorites(paths, { onlyIfEmpty: true })
+        if (kept) await api.replaceFavoritesIfUnchanged(kept, paths)
+        else await api.importFavorites(paths, { onlyIfEmpty: true })
         setUndo([])
         status.textContent = T.favorites_restored
         await refreshFavorites(paths)
       } catch (error) {
-        if (String(error).includes('favorites_changed')) {
-          setUndo([])
-          status.textContent = T.favorites_changed
-          await refresh()
-        } else status.textContent = errorMessage
+        await favoriteWriteError(error)
       } finally {
         busy = undo.disabled = false
         if (fileListDialog?.close === close) (undo.hidden ? filter : undo).focus()
@@ -771,36 +799,75 @@ function showFileList(opener, favorites = false) {
     }
   }
 
-  function draw() {
+  // Only a complete, current batch can enable cleanup. Sorting and filtering
+  // reuse the results by exact path, never by the displayed row number.
+  async function checkFavorites(confirming = false) {
+    const snapshot = state.favorites
+    const paths = [...snapshot]
+    const batch = ++checkRequest
+    const current = () => fileListDialog?.close === close && state.favorites === snapshot && checkRequest === batch
+    cancelCleanup()
+    missing = new Set()
+    offline = new Set()
+    checkStatus.textContent = paths.length ? T.favorites_checking : ''
+    draw()
+    if (!paths.length) return false
+    try {
+      const result = await api.checkFavoritePaths(paths)
+      if (!current()) return false
+      if (!Array.isArray(result) || result.length !== paths.length ||
+          paths.some((_, i) => !['present', 'missing', 'offline'].includes(result[i]))) {
+        throw new Error('invalid_path_check')
+      }
+      missing = new Set(paths.filter((_, i) => result[i] === 'missing'))
+      offline = new Set(paths.filter((_, i) => result[i] === 'offline'))
+      checkStatus.textContent = missing.size ? T.favorites_missing_count(missing.size) : ''
+    } catch (error) {
+      if (!current()) return false
+      checkStatus.textContent = T.favorites_check_failed
+      // A missed change notification can invalidate the recheck as well as
+      // the write. Only a user confirmation can trigger a follow-up reload.
+      if (confirming && String(error).includes('favorites_changed')) throw error
+      return false
+    }
+    draw(true)
+    return true
+  }
+
+  function draw(checkOnly = false) {
     const active = document.activeElement
     const row = active?.closest('.recent-file')
     const index = Number(row?.dataset.i)
     const path = files[index]?.path
-    const all = favorites ? Array.from(state.favorites, path => ({ path })) : sortRecentFiles(source, order)
+    const all = favorites ? sortFavorites(state.favorites, order, LANG) : sortRecentFiles(source, order)
     // The full path includes the filename. Keep original paths for every row action.
     const query = filter.value.normalize('NFC').toLowerCase()
     files = query ? all.filter(file => file.path.normalize('NFC').toLowerCase().includes(query)) : all
     count.textContent = T.file_list_count(fmt(files.length), fmt(all.length))
     clear.hidden = !all.length || !!filter.value
     if (favorites) {
-      // A new pin or successful import ends this dialog's undo opportunity.
-      if (all.length && clearedPaths.length) {
+      cleanup.hidden = !missing.size || !!filter.value
+      checkStatus.hidden = !!filter.value && missing.size > 0
+      if (undoState && !sameFavorites(undoState.kept ?? [], [...state.favorites])) {
         setUndo([])
-        if (status.textContent === T.favorites_cleared) status.textContent = ''
+        status.textContent = ''
       }
-      exportRequest++
+      if (!checkOnly) {
+        exportRequest++
+        exportStatus.textContent = files.length ? '' : T.favorites_export_empty
+      }
       copyLinks.disabled = exportText.disabled = !files.length
-      exportStatus.textContent = files.length ? '' : T.favorites_export_empty
       if (!files.length && (active === copyLinks || active === exportText)) filter.focus()
     }
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     const empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
       const name = path.split('/').pop()
-      const detail = favorites ? '' : T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
+      const detail = !favorites ? T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
+        : missing.has(path) ? T.favorites_missing : offline.has(path) ? T.favorites_offline : ''
       return `<div class="recent-file" data-i="${i}">
         <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + (detail ? ' · ' + detail : ''))}">
-          <b>${esc(name)}</b><code>${esc(path)}</code>${detail ? `<small>${esc(detail)}</small>` : ''}</button>
+          <b>${esc(name)}</b><code>${esc(path)}</code>${detail ? `<small${missing.has(path) ? ' class="favorite-missing"' : ''}>${esc(detail)}</small>` : ''}</button>
         ${favorites ? '' : favoriteButton(path)}
         <button class="saved-act danger" data-a="remove" aria-label="${esc(removeLabel + ' · ' + path)}">${removeLabel}</button>
       </div>`
@@ -811,7 +878,8 @@ function showFileList(opener, favorites = false) {
       const target = next >= 0 && $(`[data-i="${next}"] [data-a="${active.dataset.a}"]`, list)
       if (target) target.focus()
       else filter.focus()
-    } else if ((active === clear && clear.hidden) || (active === undo && undo?.hidden)) filter.focus()
+    } else if ((active === clear && clear.hidden) || (active === undo && undo?.hidden) ||
+      (active === cleanup && cleanup?.hidden)) filter.focus()
   }
   async function refresh() {
     const id = ++request
@@ -824,7 +892,12 @@ function showFileList(opener, favorites = false) {
     } catch { if (id === request) status.textContent = errorMessage }
   }
   for (const button of orders) button.onclick = () => {
+    cancelClear()
     order = button.dataset.order
+    if (favorites) {
+      if (!saveFavoriteOrder(order)) status.textContent = T.favorites_order_error
+      else if (status.textContent === T.favorites_order_error) status.textContent = ''
+    }
     draw()
     list.scrollTop = 0
   }
@@ -832,6 +905,7 @@ function showFileList(opener, favorites = false) {
     const button = e.target.closest('[data-a]')
     const file = files[button?.closest('.recent-file')?.dataset.i]
     if (!file || busy || e.detail > 1) return
+    cancelClear()
     busy = true
     status.textContent = ''
     const opening = button.dataset.a === 'open'
@@ -855,7 +929,36 @@ function showFileList(opener, favorites = false) {
         : reason.includes('offline') ? T.offline_action : T.action_error
     } finally { busy = false }
   }
-  const cancelClear = armed(clear, favorites ? T.favorites_clear_confirm : T.activity_confirm, async () => {
+  const cancelCleanup = cleanup && armed(cleanup, T.favorites_cleanup_confirm, async () => {
+    if (busy || cleanup.hidden || !missing.size) return
+    busy = true
+    try {
+      const confirmed = [...missing]
+      const paths = [...state.favorites]
+      if (!await checkFavorites(true) || filter.value) return
+      if (!sameFavorites(confirmed, [...missing])) {
+        status.textContent = T.favorites_recheck
+        return
+      }
+      const kept = paths.filter(path => !missing.has(path))
+      await api.replaceFavoritesIfUnchanged(paths, kept)
+      await refreshFavorites(kept)
+      if (fileListDialog?.close !== close) return
+      if (sameFavorites(kept, [...state.favorites])) {
+        setUndo(paths, kept)
+        status.textContent = T.favorites_cleaned(confirmed.length)
+      } else {
+        setUndo([])
+        status.textContent = T.favorites_completed_changed
+      }
+    } catch (error) {
+      await favoriteWriteError(error)
+    } finally {
+      busy = false
+      if (fileListDialog?.close === close) filter.focus()
+    }
+  }, '', () => cancelAll())
+  const cancelAll = armed(clear, favorites ? T.favorites_clear_confirm : T.activity_confirm, async () => {
     if (busy || clear.hidden) return
     busy = true
     try {
@@ -865,7 +968,8 @@ function showFileList(opener, favorites = false) {
         await refreshFavorites([])
         if (fileListDialog?.close !== close) return
         if (!state.favorites.size) setUndo(previous)
-        status.textContent = state.favorites.size ? T.favorites_changed : T.favorites_cleared
+        else setUndo([])
+        status.textContent = state.favorites.size ? T.favorites_completed_changed : T.favorites_cleared
       } else {
         await api.clearRecentFiles()
         status.textContent = T.recent_files_cleared
@@ -874,8 +978,12 @@ function showFileList(opener, favorites = false) {
       if (fileListDialog?.close === close) filter.focus()
     } catch { status.textContent = errorMessage }
     finally { busy = false }
-  }, '')
-  fileListDialog = { close, favoritesChanged: draw, recentChanged: () => { if (!favorites) return refresh() } }
+  }, '', () => cancelCleanup?.())
+  function cancelClear() {
+    cancelAll()
+    cancelCleanup?.()
+  }
+  fileListDialog = { close, favoritesChanged: favorites ? checkFavorites : draw, recentChanged: () => { if (!favorites) return refresh() } }
   refresh()
 }
 
@@ -1953,12 +2061,13 @@ async function viewDupes(v) {
 }
 
 /** A destructive button that needs a second click within 3 s. */
-function armed(btn, confirmText, run, icon = ICON.trash) {
+function armed(btn, confirmText, run, icon = ICON.trash, onArm) {
   const label = btn.innerHTML; let t
   const reset = () => { clearTimeout(t); btn.classList.remove('armed'); btn.innerHTML = label }
   btn.onclick = async e => {
     e.stopPropagation()
     if (!btn.classList.contains('armed')) {
+      onArm?.()
       btn.classList.add('armed'); btn.innerHTML = `${icon}${confirmText}`
       t = setTimeout(reset, 3000); return
     }

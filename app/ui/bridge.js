@@ -7,7 +7,7 @@ import { presetInput } from './presets.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
-import { mergeFavorites, normalizeFavorites, setFavorite } from './favorites.js'
+import { mergeFavorites, normalizeFavorites, sameFavorites, setFavorite } from './favorites.js'
 import { normalizeRecentFiles, recordRecentFile, removeRecentFile } from './recent-files.js'
 import { normalizeSearchHistory, rememberSearchHistory, removeSearchHistory } from './search-history.js'
 
@@ -68,6 +68,8 @@ function realBridge() {
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
     favorites: () => invoke('favorites'),
+    checkFavoritePaths: paths => invoke('check_favorite_paths', { paths }),
+    replaceFavoritesIfUnchanged: (expected, paths) => invoke('replace_favorites_if_unchanged', { expected, paths }),
     setFavorite: (path, pinned) => invoke('set_favorite', { path, pinned }),
     importFavorites: (paths, options) => invoke('import_favorites', { ...options, paths }),
     clearFavorites: () => invoke('clear_favorites'),
@@ -683,6 +685,14 @@ function mockBridge() {
     saveSavedSearch: async value => writePresets('saved_searches', upsertPreset(savedSearches, presetInput(value, 'search'))),
     deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
     favorites: async () => readFavorites(),
+    // The preview knows only its synthetic files. An unknown path (including
+    // an imported one) is not evidence that the real file is missing.
+    checkFavoritePaths: async paths => paths.map(path => actionFile(path).offline ? 'offline' : 'present'),
+    replaceFavoritesIfUnchanged: async (expected, paths) => editFavorites(current => {
+      if (!sameFavorites(current, expected)) throw new Error('favorites_changed')
+      if (!sameFavorites(normalizeFavorites(paths), paths)) throw new Error('invalid_favorite')
+      return sameFavorites(current, paths) ? current : paths
+    }),
     setFavorite: async (path, pinned) => editFavorites(paths => setFavorite(paths, path, pinned)),
     importFavorites: async (paths, { onlyIfEmpty = false } = {}) => {
       const current = readFavorites()
