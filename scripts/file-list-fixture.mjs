@@ -38,6 +38,7 @@ export function element(html = '') {
           controls.push(item.querySelector('#file-list-collection'), item.querySelector('#file-list-modified'), item.querySelector('#file-list-size'))
           if (html.includes('id="recent-files-time"')) controls.push(item.querySelector('#recent-files-time'))
           if (html.includes('id="recent-files-open-count"')) controls.push(item.querySelector('#recent-files-open-count'))
+          if (html.includes('id="recent-files-folder"')) controls.push(item.querySelector('#recent-files-folder'))
           if (!item.querySelector('#file-rule-actions').hidden) {
             controls.push(item.querySelector('#file-rule-rename'), item.querySelector('#file-rule-delete'))
           }

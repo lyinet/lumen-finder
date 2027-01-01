@@ -1,6 +1,8 @@
 import { favoriteGroupFor } from './favorites.js'
 import { fileExtension, fileType, fileTypes } from './file-types.js'
-import { recentOpenCountMatches, recentOpenCountPeriods, recentOpenedMatches, recentOpenedPeriods } from './recent-files.js'
+import {
+  recentFileFolder, recentOpenCountMatches, recentOpenCountPeriods, recentOpenedMatches, recentOpenedPeriods,
+} from './recent-files.js'
 
 export { fileTypes }
 export const modifiedPeriods = ['today', 'week', 'month', 'earlier']
@@ -79,13 +81,15 @@ export function filterFileList(files, rule, groups, scope = 'all') {
   })
 }
 
-// Count each option with the other facets applied. The optional extension
-// belongs to the open recent-files dialog, never to a saved collection rule.
-export function collectFiles(files, metadata, rule, now = new Date(), extension, recentPeriod = 'all', openCountPeriod = 'all') {
+// Count each option with the other facets applied. The filters after `now`
+// belong to the open recent-files dialog, never to a saved collection rule.
+export function collectFiles(
+  files, metadata, rule, now = new Date(), extension, recentPeriod = 'all', openCountPeriod = 'all', folder,
+) {
   const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, ...sizeFacets, 'large'].map(key => [key, 0]))
   const recentCounts = Object.fromEntries(['all', ...recentOpenedPeriods].map(key => [key, 0]))
   const openCounts = Object.fromEntries(['all', ...recentOpenCountPeriods].map(key => [key, 0]))
-  const extensions = new Map()
+  const extensions = new Map(), folderCounts = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const week = new Date(today)
@@ -113,6 +117,17 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension,
     const dateMatch = rule.modified === 'all' || periods.includes(rule.modified)
     const sizeMatch = rule.size === 'all' || sizeMatchesForFile[rule.size] === true
     const matchesRule = typeMatch && dateMatch && sizeMatch && recentMatch && openCountMatch && extensionMatch
+    if (folder !== undefined) {
+      const parent = recentFileFolder(path)
+      // Count before restricting the other facets to the selected folder.
+      // A key with zero matches can still be waiting for size or date metadata.
+      if (typeMatch && extensionMatch && recentMatch && openCountMatch) {
+        const n = matchesRule ? 1 : 0
+        folderCounts.set('all', (folderCounts.get('all') ?? 0) + n)
+        folderCounts.set(parent, (folderCounts.get(parent) ?? 0) + n)
+      }
+      if (folder !== 'all' && folder !== parent) return false
+    }
     if (extension !== undefined) {
       const ext = fileExtension(path)
       if (typeMatch) {
@@ -154,5 +169,5 @@ export function collectFiles(files, metadata, rule, now = new Date(), extension,
     }
     return matchesRule
   })
-  return { counts, extensions, recentCounts, openCounts, matches, unavailable }
+  return { counts, extensions, recentCounts, openCounts, folderCounts, matches, unavailable }
 }

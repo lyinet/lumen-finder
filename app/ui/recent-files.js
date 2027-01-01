@@ -9,6 +9,11 @@ export function validFilePath(path) {
     && path.slice(1).split('/').every(part => part && part !== '.' && part !== '..')
 }
 
+// Keep the exact parent, including case, whitespace and Unicode spelling.
+export function recentFileFolder(path) {
+  return path.slice(0, path.lastIndexOf('/')) || '/'
+}
+
 function valid({ path, openCount, lastOpened }) {
   return validFilePath(path)
     && Number.isInteger(openCount) && openCount > 0 && openCount <= MAX_COUNT

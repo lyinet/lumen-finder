@@ -94,13 +94,13 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 In the full list, **Filename or path** finds a literal substring anywhere in the path, ignoring case. Choose **Filename only** or **Folder path only** to narrow the search. For example, `report` matches `/Reports/April.pdf` in the folder search and `/April/Report.pdf` in the filename search. A count of `3 / 12` means that three of the twelve recent files match all active filters.
 
-When the search box contains text, **Clear search** (×) or Esc clears just the keyword. The scope, other filters, sort order and grouping stay in place. **Clear filters** also resets the scope and other filters. To save a collection, choose **Filename or path** and **All extensions**. Searching leaves history untouched.
+When the search box contains text, **Clear search** (×) or Esc clears just the keyword. The scope, other filters, sort order and grouping stay in place. **Clear filters** also resets the scope and other filters. To save a collection, choose **Filename or path**, **All extensions**, **All time**, **All open counts** and **All folders**. Searching leaves history untouched.
 
 The full list opens in **Recently used** order, grouped by local date. **Most opened** sorts by open count. Changing the order leaves history untouched. Reopening the list restores the default.
 
 **Name A–Z** sorts by filename, so `file2.pdf` comes before `file10.pdf`. **Size (largest first)** puts files with unknown sizes after zero-byte files. Both options sort all visible files unless you turn on **Group by date** to sort within each date group. Ties keep the most recently opened file first.
 
-**Copy Markdown list**, **Copy JSON list** and **Copy TSV list** copy only visible files in display order. The list reflects the current search, extension, size, recent open time, open-count range and other filters, including the sort order within each date group. An empty history and a filter with no matches show different messages. Both states disable copying and leave the clipboard untouched. A successful copy reports the file count and leaves files, favorites and history untouched.
+**Copy Markdown list**, **Copy JSON list** and **Copy TSV list** copy only visible files in display order. The list reflects the current search, containing folder, extension, size, recent open time, open-count range and other filters, including the sort order within each date group. An empty history and a filter with no matches show different messages. Both states disable copying and leave the clipboard untouched. A successful copy reports the file count and leaves files, favorites and history untouched.
 
 - Use **Copy TSV list** to paste into a spreadsheet. The header is `name`, `path` (full path), `openCount` and `lastOpenedUtc` (ISO 8601 in UTC). Each file occupies one row. Tabs, carriage returns, line feeds, backslashes and double quotes appear as `\t`, `\r`, `\n`, `\\` and `\"`. Filenames that could be read as formulas get a leading apostrophe.
 - JSON includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields.
@@ -113,7 +113,11 @@ The **Recent open time** filter shows **All time** by default, then **Today**, *
 
 The **Open count** filter shows **All open counts**, **1 time**, **2–4 times** and **5+ times**. Counts use the same active search, extension, size, modification-date and recent-open-time conditions as the visible list. The choice is temporary, is not saved in a collection and does not write recent history. Empty history and an open-count range with zero matches keep different messages, and **Clear filters** restores all recent files.
 
-If the selected extension has zero matches, it stays selected. **Clear filters** shows all recent files without changing your history. To keep the other filters, switch back to **All extensions**. You can then use **Save collection** to save those filters. The extension choice applies only to the current view.
+**Containing folder** lists the direct parent folders in your current history. For example, choosing `/Reports` includes `/Reports/April.pdf` and excludes `/Reports/Archive/March.pdf`. Long labels may be shortened. Hover over the selected folder to see the full path used for exact matching.
+
+Each count shows how many files you would see after choosing that folder with all other filters unchanged. Folders with zero matches stay selectable. **All folders** removes just the folder filter. If a refresh removes the last file in the selected folder, the list returns to **All folders**.
+
+If the selected extension has zero matches, it stays selected. **Clear filters** shows all recent files without changing your history. To keep the other filters, switch back to **All extensions**. Both the extension and folder choices apply only to the current view.
 
 With all filters cleared, **Remove missing** shows how many entries point to files that no longer exist. Review the marked rows, then click the button and confirm within three seconds. Lumen rechecks the paths and shows how many records it removed. It keeps entries on disconnected drives and paths it can’t verify. If the history or the set of missing paths changes before confirmation, review the refreshed list and confirm again.
 
