@@ -200,6 +200,13 @@ for (const locale of ['zh', 'zh-TW', 'en']) {
   assert.ok(savedPanel.querySelector('.saved-search-list').innerHTML.includes(T.saved_searches_empty))
   assert.match(T.saved_searches_empty, /JSON/)
   assert.match(status.attrs, /role="status" aria-live="polite"/)
+  for (const action of ['pin', 'unpin']) {
+    const button = savedPanel.querySelector('#saved-search-' + action + '-visible')
+    assert.match(button.attrs, /aria-describedby="saved-search-transfer-status"/)
+    assert.equal(button.textContent, T['saved_search_' + action + '_visible'](0))
+    await click(button)
+    assert.equal(status.textContent, T.saved_search_pins_empty)
+  }
   for (const action of ['export', 'export-visible', 'import']) {
     const button = savedPanel.querySelector('#saved-search-' + action)
     assert.ok(button, 'missing saved search action: ' + action)
@@ -457,6 +464,8 @@ assert.equal(savedPanel.querySelector('#saved-search-import').disabled, true)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, true)
 assert.equal(savedPanel.querySelector('#saved-search-export-visible').disabled, true)
 assert.equal(savedPanel.querySelector('#saved-search-copy-markdown').disabled, true)
+assert.equal(savedPanel.querySelector('#saved-search-pin-visible').disabled, true)
+assert.equal(savedPanel.querySelector('#saved-search-unpin-visible').disabled, true)
 await restoring
 api.importSavedSearches = importBatch
 assert.deepEqual(attempted, [[phrase, photos]])
@@ -1364,6 +1373,219 @@ await ui.presets.saved(api.deleteSavedSearch(pinA.id, pinA))
   savedPanel = null
 }
 
+// Combine all filters with each sort. Keep two nonmatching pins on opposite
+// sides of the visible pin, and exclude one row per filter.
+{
+  const originalNow = Date.now
+  const now = new Date(2026, 11, 31, 12).getTime()
+  Date.now = () => now
+  const rule = (id, runs, age, extra) => ({
+    ...pinA, id, name: 'Group ' + id, query: 'project ' + id,
+    useCount: runs, lastUsedAt: now - age, ...extra,
+  })
+  const rules = [
+    rule('h', 9, 1, { name: 'Hidden', pinned: true, pinOrder: 0 }),
+    rule('a', 7, 1), rule('b', 8, 3, { pinned: true, pinOrder: 1 }), rule('c', 9, 2),
+    rule('q', 9, 1, { query: 'other', pinned: true, pinOrder: 2 }),
+    rule('f', 1, 1), rule('d', 9, 86400000),
+  ]
+  const batches = []
+  const writePins = api.setSavedSearchPins
+  api.setSavedSearchPins = (rows, pinned) => {
+    batches.push([rows.map(s => s.id), pinned])
+    return writePins(rows, pinned)
+  }
+  const control = id => savedPanel.querySelector('#saved-search-' + id)
+  const choose = (id, value) => { control(id).value = value; control(id).onchange() }
+  for (const [locale, order, ids] of [
+    ['zh', 'original', ['b', 'a', 'c']], ['zh-TW', 'recent', ['a', 'c', 'b']], ['en', 'most', ['c', 'b', 'a']],
+  ]) {
+    setLanguage(locale)
+    storage.set(storeKey, JSON.stringify(rules))
+    await refreshMain()
+    savedPanel = ui.savedSearchesView()
+    const pin = control('pin-visible'), unpin = control('unpin-visible')
+    const status = control('transfer-status'), list = savedPanel.querySelector('.saved-search-list')
+    const visible = () => list.buttons.map(button => button.closest('.saved-item').dataset.id)
+    const checkCounts = (add, remove) => {
+      assert.equal(pin.textContent, T.saved_search_pin_visible(add))
+      assert.equal(unpin.textContent, T.saved_search_unpin_visible(remove))
+    }
+    const queued = pin.onclick
+    choose('order', order)
+    typeFilter(control('filter'), 'group')
+    typeFilter(control('query-filter'), 'PROJECT')
+    choose('usage', 'frequent')
+    choose('last-used', 'today')
+    assert.deepEqual(visible(), ids)
+    checkCounts(2, 1)
+    const oldRow = list.buttons[0]
+    await click(oldRow) // arm deletion against the pre-batch row
+    const before = batches.length
+    await queued()
+    const added = ids.filter(id => id !== 'b')
+    assert.deepEqual(batches.slice(before), [[added, true]])
+    assert.equal(status.textContent, T.saved_search_pinned_count(2))
+    // A delayed notification with the same data must not erase feedback.
+    await refreshMain()
+    assert.equal(status.textContent, T.saved_search_pinned_count(2))
+    assert.deepEqual(visible(), ids)
+    checkCounts(0, 3)
+    await click(oldRow) // the old confirmation must not delete its replacement
+    const edit = list.buttons[0]
+    edit.dataset.a = 'edit'
+    await list.onclick({ target: edit })
+    assert.equal(field('name').value, 'Group ' + ids[0])
+    assert.equal(field('query').value, 'project ' + ids[0])
+    dialog.querySelector('[data-a="cancel"]').onclick()
+    const expected = rules.map(row => added.includes(row.id)
+      ? { ...row, pinned: true, pinOrder: 3 + added.indexOf(row.id) } : row)
+    assert.deepEqual(state.savedSearches, expected)
+    assert.deepEqual(await otherWindow.savedSearches(), expected)
+    for (const id of ids) {
+      const n = expected.find(row => row.id === id).pinOrder + 1
+      const html = list.innerHTML.split(`data-id="${id}"`)[1].split('</button>')[0]
+      assert.ok(html.includes(`aria-keyshortcuts="Meta+${n} Control+${n}"`))
+    }
+    assert.equal(navKeys.filter(key => key.hidden).length, 5)
+    await click(pin)
+    assert.equal(status.textContent, T.saved_search_all_pinned)
+    await refreshMain()
+    assert.equal(status.textContent, T.saved_search_all_pinned)
+    assert.equal(batches.length, before + 1)
+    control('pinned').checked = true
+    control('pinned').onchange()
+    assert.equal(status.textContent, '')
+    await click(unpin)
+    assert.deepEqual(batches.slice(before + 1), [[ids, false]])
+    assert.equal(status.textContent, T.saved_search_unpinned_count(3))
+    checkCounts(0, 0)
+    assert.deepEqual(visible(), [])
+    assert.equal(control('count').textContent, T.saved_search_count(0, rules.length))
+    assert.equal(control('usage-counts').textContent, T.saved_search_usage_counts({ all: 0, unused: 0, light: 0, frequent: 0 }))
+    assert.equal(control('last-used-counts').textContent, T.saved_search_last_used_counts({ all: 0, today: 0, week: 0, month: 0, never: 0 }))
+    assert.ok(list.innerHTML.includes(T.saved_searches_no_matches))
+    assert.deepEqual(state.savedSearches.map(row => row.pinOrder), [0, undefined, undefined, undefined, 1, undefined, undefined])
+    assert.equal(navKeys.filter(key => key.hidden).length, 2)
+    assert.deepEqual([
+      control('filter').value, control('query-filter').value, control('pinned').checked,
+      control('usage').value, control('last-used').value, control('order').value,
+    ], ['group', 'PROJECT', true, 'frequent', 'today', order])
+    await queued()
+    assert.equal(status.textContent, T.saved_search_pins_empty)
+    await refreshMain()
+    assert.equal(status.textContent, T.saved_search_pins_empty)
+    control('pinned').checked = false
+    control('pinned').onchange()
+    checkCounts(3, 0)
+    await click(unpin)
+    assert.equal(status.textContent, T.saved_search_none_pinned)
+    await refreshMain()
+    assert.equal(status.textContent, T.saved_search_none_pinned)
+    assert.equal(batches.length, before + 2)
+    const first = order === 'original' ? 'a' : ids[0]
+    assert.equal(visible()[0], first)
+    const bytes = storage.get(storeKey)
+    oldRow.dataset.a = 'run'
+    await list.onclick({ target: oldRow })
+    assert.equal(storage.get(storeKey), bytes)
+    const target = list.buttons[0]
+    target.dataset.a = 'run'
+    await list.onclick({ target })
+    assert.equal(state.query, 'project ' + first)
+    assert.equal(state.savedSearches.find(row => row.id === first).useCount, rules.find(row => row.id === first).useCount + 1)
+    control('clear').onclick()
+    choose('order', 'original')
+    savedPanel = null
+  }
+  Date.now = originalNow
+  api.setSavedSearchPins = writePins
+
+  // Failure and stale data must not partially pin the first match.
+  storage.set(storeKey, JSON.stringify([pinA, pinB]))
+  await refreshMain()
+  savedPanel = ui.savedSearchesView()
+  const pin = control('pin-visible')
+  failWrite = true
+  await click(pin)
+  failWrite = false
+  assert.equal(control('transfer-status').textContent, T.saved_search_pins_error)
+  assert.deepEqual(await otherWindow.savedSearches(), [pinA, pinB])
+  const edited = { ...pinB, name: 'Changed by peer' }
+  await otherWindow.saveSavedSearch(edited)
+  await click(pin)
+  assert.equal(control('transfer-status').textContent, T.saved_search_pins_conflict)
+  assert.deepEqual(state.savedSearches, [pinA, edited])
+  assert.deepEqual(await otherWindow.savedSearches(), [pinA, edited])
+
+  // While the first write waits, change the filters and rebuild the panel.
+  // Keep the original click's target and report the outcome in the new locale.
+  const held = Promise.withResolvers()
+  let calls = 0
+  api.setSavedSearchPins = async (targets, pinned) => {
+    calls++
+    await held.promise
+    return writePins(targets, pinned)
+  }
+  typeFilter(control('filter'), pinA.name)
+  const pending = click(pin)
+  typeFilter(control('filter'), edited.name)
+  setLanguage('zh-TW')
+  pin.isConnected = false
+  savedPanel = ui.savedSearchesView()
+  assert.equal(control('transfer-status').textContent, T.saved_search_pins_pending)
+  for (const id of ['pin-visible', 'unpin-visible', 'import', 'export-visible', 'copy-markdown']) {
+    assert.equal(control(id).disabled, true)
+  }
+  await click(control('pin-visible'))
+  held.resolve()
+  await pending
+  await click(pin)
+  assert.equal(calls, 1)
+  api.setSavedSearchPins = writePins
+  assert.equal(control('transfer-status').textContent, T.saved_search_pinned_count(1))
+  assert.equal(control('pin-visible').disabled, false)
+  assert.equal(control('pin-visible').textContent, T.saved_search_pin_visible(1))
+  assert.deepEqual(state.savedSearches, [{ ...pinA, pinned: true, pinOrder: 0 }, edited])
+  // An overlapping local write forces a read after the batch. A failed
+  // read must not tell the user to repeat an already committed change.
+  const read = api.savedSearches
+  const overlap = Promise.withResolvers()
+  const earlierWrite = ui.presets.saved(overlap.promise)
+  api.savedSearches = async () => { throw new Error('simulated refresh failure') }
+  const saving = click(control('pin-visible'))
+  overlap.resolve(state.savedSearches)
+  await earlierWrite
+  await saving
+  api.savedSearches = read
+  assert.equal(control('transfer-status').textContent,
+    T.saved_search_pinned_count(1) + ' ' + T.saved_search_pins_refresh_failed)
+  assert.deepEqual((await otherWindow.savedSearches()).map(row => row.pinOrder), [0, 1])
+  control('clear').onclick()
+  setLanguage('en')
+  savedPanel = null
+
+  // Pin the entire scrollable list, then remove its first pin. The tenth
+  // search must inherit Ctrl+9 even while the filter hides it.
+  const full = [...nearCapacity, pinA]
+  storage.set(storeKey, JSON.stringify(full))
+  await refreshMain()
+  savedPanel = ui.savedSearchesView()
+  await click(control('pin-visible'))
+  assert.equal(control('transfer-status').textContent, T.saved_search_pinned_count(SAVED_SEARCH_LIMIT))
+  assert.deepEqual(state.savedSearches.map(s => s.pinOrder), full.map((_, i) => i))
+  typeFilter(control('filter'), full[0].name)
+  assert.equal(control('unpin-visible').textContent, T.saved_search_unpin_visible(1))
+  await click(control('unpin-visible'))
+  assert.equal(control('transfer-status').textContent, T.saved_search_unpinned_count(1))
+  mainKeydown({ key: '9', ctrlKey: true, target: { id: 'q' }, preventDefault() {} })
+  await new Promise(setImmediate)
+  assert.equal(state.savedSearches[9].useCount, 1)
+  assert.equal(state.savedSearches[9].pinOrder, 8)
+  control('clear').onclick()
+  savedPanel = null
+}
+
 // A stale preview tab must not write even when the stale row is an exact
 // match for one of two legacy entries with the same ID.
 for (const rules of [[pinA, { ...pinA, name: 'Collision' }], [{ ...pinA, id: ' ' }]]) {
@@ -1450,6 +1672,47 @@ let writeResult
 Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
   writeText(text) { writes.push(text); return writeResult },
 } } })
+// A queued copy must reflect batch changes, including a pinned-only list
+// that becomes empty, and must expire when the old panel is detached.
+{
+  const previous = state.savedSearches
+  const stored = storage.get(storeKey)
+  state.view = 'search'
+  storage.set(storeKey, JSON.stringify([pinA, pinB]))
+  await refreshMain()
+  savedPanel = ui.savedSearchesView()
+  const control = id => savedPanel.querySelector('#saved-search-' + id)
+  const copy = control('copy-markdown'), queuedCopy = copy.onclick
+  const status = control('transfer-status')
+  typeFilter(control('filter'), pinA.name)
+  await click(control('pin-visible'))
+  await queuedCopy()
+  assert.ok(writes.at(-1).startsWith('- ' + T.quick_pinned + ' · ' + pinA.name))
+  assert.equal(writes.at(-1).split('\n').length, 1)
+  assert.equal(status.textContent, T.saved_search_markdown_copied(1))
+  control('pinned').checked = true
+  control('pinned').onchange()
+  const pending = Promise.withResolvers()
+  writeResult = pending.promise
+  const copying = click(copy)
+  writeResult = undefined
+  const before = writes.length
+  await click(control('unpin-visible'))
+  pending.resolve()
+  await copying
+  assert.equal(status.textContent, T.saved_search_unpinned_count(1))
+  await queuedCopy()
+  assert.equal(writes.length, before)
+  assert.equal(status.textContent, T.saved_search_markdown_empty)
+  control('clear').onclick()
+  copy.isConnected = false
+  savedPanel = null
+  await click(copy)
+  assert.equal(writes.length, before)
+  if (stored === undefined) storage.delete(storeKey)
+  else storage.set(storeKey, stored)
+  await ui.presets.saved(previous)
+}
 // Saved searches use the same visible rows for actions, JSON and Markdown. Store the
 // pins out of rank order and give recency and frequency different winners.
 {
@@ -1855,4 +2118,4 @@ for (const leave of [false, true]) {
   await slow
   assert.equal(ui.messages.length, count)
 }
-console.log('Saved search UI OK — numbered pins, duplication, full and visible JSON exports, atomic import, numbered names, capacity, transfer hints, presets, filters, edits, Markdown for visible searches and collections (order, collection limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
+console.log('Saved search UI OK — visible batch pin/unpin, numbered pins, duplication, full and visible JSON exports, atomic import, numbered names, capacity, transfer hints, presets, filters, edits, Markdown for visible searches and collections (order, collection limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')

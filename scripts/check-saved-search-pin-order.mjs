@@ -53,4 +53,76 @@ await oldResponse
 assert.deepEqual(state.savedSearches.slice(0, 3).map(row => row.pinOrder), [2, 0, 1], 'late response must not replace newer order')
 assert.equal(reads, 0)
 
-console.log('Saved-search pin order OK — adjacent-only moves, stale two-window snapshots, late replies and stale deletes')
+// Pin and unpin several rows against one snapshot. A stale last target
+// must leave earlier targets untouched, including on a fallback retry.
+const key = 'lumen.preview.saved_searches'
+const seed = rules => storage.set(key, JSON.stringify(rules))
+const rule = id => ({ ...latest[3], id, name: id, query: 'term ' + id })
+const a = rule('one'), b = rule('two'), c = rule('three')
+const hidden = { ...rule('hidden'), pinned: true, pinOrder: 0 }
+const legacy = { legacy: 'unrecognized' }
+let writes = 0, events = 0
+localStorage.setItem = (k, value) => { writes++; storage.set(k, value) }
+await api.on('app://presets', event => {
+  assert.deepEqual(event, { kind: 'saved_searches', local: true })
+  events++
+})
+for (const [stored, targets] of [
+  [[a, b], []], [[a, b], [a, a]], [[a, b], [a, c]],
+  [[a, b], [a, { ...b, name: 'Old' }]],
+  [[a, b, b], [a, b]], [[a, { ...b, id: ' ' }], [a, { ...b, id: ' ' }]],
+  [[a, hidden], [a, b]], [[a, hidden], [a, hidden]],
+]) {
+  seed(stored)
+  const stale = await api.setSavedSearchPins(targets, true)
+  assert.equal(stale.status, 'stale')
+  assert.deepEqual(stale.searches, stored)
+  assert.deepEqual(JSON.parse(storage.get(key)), stored)
+}
+seed([a, b, c])
+const get = localStorage.getItem
+let attempts = 0
+Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+localStorage.getItem = k => {
+  if (k === key && ++attempts === 2) seed([a, b, { ...c, pinned: true }])
+  return get(k)
+}
+assert.equal((await api.setSavedSearchPins([a, c], true)).status, 'stale')
+localStorage.getItem = get
+assert.deepEqual([writes, events], [0, 0])
+
+// Web Locks can delay the write. Capture the selected rules immediately and
+// merge usage from the latest stored rows without dropping hidden entries.
+const lock = Promise.withResolvers()
+Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+  request: (name, edit) => { assert.equal(name, key); return lock.promise.then(edit) },
+} })
+const targets = structuredClone([c, a, b])
+const writing = api.setSavedSearchPins(targets, true)
+targets[0].name = 'Changed while waiting'
+const used = { ...a, useCount: 12, lastUsedAt: 1234 }
+seed([used, legacy, b, hidden, c])
+lock.resolve()
+const batch = await writing
+assert.equal(batch.status, 'saved')
+assert.deepEqual(batch.searches, [
+  { ...used, pinned: true, pinOrder: 2 }, { ...b, pinned: true, pinOrder: 3 },
+  hidden, { ...c, pinned: true, pinOrder: 1 },
+])
+assert.deepEqual(batch.searches, await other.savedSearches())
+assert.deepEqual(JSON.parse(storage.get(key))[1], legacy)
+assert.deepEqual([writes, events], [1, 1])
+const [pinnedA, pinnedB, , pinnedC] = batch.searches
+const unpin = await api.setSavedSearchPins([hidden, pinnedA], false)
+assert.equal(unpin.status, 'saved')
+assert.deepEqual(unpin.searches.map(row => row.pinOrder), [undefined, 1, undefined, 0])
+assert.deepEqual(orderedSavedSearches(await other.savedSearches()).map(row => row.id), ['three', 'two', 'one', 'hidden'])
+assert.equal((await api.setSavedSearchPins([pinnedB, pinnedC], false)).status, 'stale')
+assert.deepEqual([writes, events], [2, 2])
+
+window.__TAURI__ = { core: { invoke: (command, args) => ({ command, args }) }, event: {} }
+const { api: native } = await import('../app/ui/bridge.js?batch-pin-native')
+assert.deepEqual(await native.setSavedSearchPins([c, a], true), {
+  command: 'set_saved_search_pins', args: { expected: [c, a], pinned: true },
+})
+console.log('Saved-search pin order OK — adjacent moves, stale snapshots, batch pin/unpin, storage, locks and native IPC')

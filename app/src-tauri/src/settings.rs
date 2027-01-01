@@ -554,19 +554,39 @@ impl RunningConfig {
         expected: &SavedSearch,
         pinned: bool,
     ) -> Result<bool, String> {
-        let Some(index) = self.saved_search_index(expected) else {
-            return Ok(false);
-        };
-        if expected.pinned == pinned {
-            return Ok(false);
+        Ok(matches!(
+            self.set_saved_search_pins(path, std::slice::from_ref(expected), pinned)?,
+            SavedSearchWrite::Saved(_)
+        ))
+    }
+
+    // The caller sends only the rows that need changing, in display order.
+    // Validate against the same snapshot before compacting any pin ranks.
+    pub(crate) fn set_saved_search_pins(
+        &mut self,
+        path: &Path,
+        expected: &[SavedSearch],
+        pinned: bool,
+    ) -> Result<SavedSearchWrite, String> {
+        if expected.is_empty() || expected.len() > self.saved_searches.len() {
+            return Ok(SavedSearchWrite::Stale(self.presets()));
         }
         let mut searches = self.saved_searches.clone();
-        searches[index].pinned = pinned;
-        searches[index].pin_order =
-            pinned.then(|| self.saved_searches.iter().filter(|old| old.pinned).count() as u32);
+        let pin_count = searches.iter().filter(|row| row.pinned).count();
+        for (offset, row) in expected.iter().enumerate() {
+            let Some(index) = self.saved_search_index(row) else {
+                return Ok(SavedSearchWrite::Stale(self.presets()));
+            };
+            // Also rejects a repeated target in the same request.
+            if searches[index].pinned == pinned {
+                return Ok(SavedSearchWrite::Stale(self.presets()));
+            }
+            searches[index].pinned = pinned;
+            searches[index].pin_order = pinned.then_some((pin_count + offset) as u32);
+        }
         normalize_saved_search_pin_order(&mut searches);
-        self.save_saved_searches(path, searches)?;
-        Ok(true)
+        self.save_saved_searches(path, searches)
+            .map(SavedSearchWrite::Saved)
     }
 
     pub(crate) fn move_saved_search_pin(

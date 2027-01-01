@@ -674,6 +674,36 @@ choosePin('unpin-saved')
 await check(pinCall(pinnedA, false))
 order(keyword, types)
 
+// A batch from the main window can put the selected rule in a different
+// slot. Follow its ID, and model the normalized ranks returned by storage.
+{
+  await landing([keyword, types], [])
+  const first = { ...types, pinned: true, pinOrder: 0 }
+  const second = { ...keyword, pinned: true, pinOrder: 1 }
+  mock.searches = [second, first]
+  await notify()
+  order(first, second)
+  selected(1)
+  assert.equal(row(1).getAttribute('aria-keyshortcuts'), 'Meta+2 Control+2')
+  for (const pinned of [false, true]) {
+    const read = mock.pendingSaved = Promise.withResolvers()
+    choosePin(pinned ? 'pin-saved' : 'unpin-saved')
+    await check(pinCall(pinned ? keyword : second, pinned))
+    mock.searches = [pinned ? second : keyword, first]
+    mock.pendingSaved = null
+    read.resolve(mock.searches)
+    await check()
+    selected(1)
+    assert.equal(row(1).getAttribute('aria-keyshortcuts'), pinned ? 'Meta+2 Control+2' : null)
+    assert.equal(status.textContent, pinned ? en.quick_saved_pinned : en.quick_saved_unpinned)
+  }
+  mock.searches = [keyword, types]
+  await notify()
+  selected(0)
+  assert.equal(row(0).getAttribute('aria-keyshortcuts'), null)
+  assert.equal(key('1', { ctrlKey: true }), false)
+}
+
 // Pin numbers belong to the empty-field list. A launch uses the original
 // snapshot and returns the digit to type filtering on the results screen.
 {

@@ -1412,6 +1412,75 @@ fn saved_search_pin_is_conditional_persistent_and_independent_of_edits() {
 }
 
 #[test]
+fn saved_search_pin_batch_appends_in_display_order_and_compacts_once() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(5);
+    config.saved_searches[2].pinned = true;
+    let mut running = RunningConfig::new(config);
+    let targets = [4, 0, 3].map(|i| running.saved_searches[i].clone());
+    running
+        .record_saved_search_use(&path, &targets[1], 500)
+        .unwrap();
+    assert!(matches!(
+        running
+            .set_saved_search_pins(&path, &targets, true)
+            .unwrap(),
+        SavedSearchWrite::Saved(_)
+    ));
+    let ranks = |c: &RunningConfig| {
+        c.saved_searches
+            .iter()
+            .map(|s| s.pin_order)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranks(&running), [Some(2), None, Some(0), Some(3), Some(1)]);
+    let targets = [2, 0].map(|i| running.saved_searches[i].clone());
+    let before = running.saved_searches.clone();
+    assert!(running
+        .set_saved_search_pins(&path.join("bad"), &targets, false)
+        .is_err());
+    assert_eq!(running.saved_searches, before);
+    assert!(matches!(
+        running
+            .set_saved_search_pins(&path, &targets, false)
+            .unwrap(),
+        SavedSearchWrite::Saved(_)
+    ));
+    assert_eq!(ranks(&running), [None, None, None, Some(1), Some(0)]);
+    assert_eq!(running.saved_searches[0].last_used_at, 500);
+    assert_eq!(running.saved_searches[0].use_count, 1);
+    let disk: Config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.saved_searches, running.saved_searches);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_pin_batch_rejects_stale_or_duplicate_targets_without_writing() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(3));
+    let before = running.saved_searches.clone();
+    let mut stale = before[1].clone();
+    stale.query.push_str(" changed");
+    for targets in [
+        vec![],
+        vec![before[0].clone(), stale],
+        vec![before[0].clone(), before[0].clone()],
+    ] {
+        assert!(matches!(
+            running
+                .set_saved_search_pins(&path, &targets, true)
+                .unwrap(),
+            SavedSearchWrite::Stale(_)
+        ));
+        assert_eq!(running.saved_searches, before);
+        assert!(!path.exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn saved_search_pin_order_moves_only_adjacent_current_pins() {
     use std::fs;
 

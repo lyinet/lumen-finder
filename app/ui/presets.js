@@ -201,15 +201,18 @@ export function savedSearchShortcuts(pinnedFirst) {
 // window running this same rule does not make the caller's snapshot stale.
 export function sameSearch(a, b) {
   return (a.pinned === true) === (b.pinned === true) &&
-    (a.pinOrder ?? null) === (b.pinOrder ?? null) &&
-    a.id === b.id && a.name === b.name && a.query === b.query &&
+    (a.pinOrder ?? null) === (b.pinOrder ?? null) && sameSearchRule(a, b)
+}
+
+export function sameSearchRule(a, b) {
+  return a.id === b.id && a.name === b.name && a.query === b.query &&
     a.sort === b.sort && a.semantic === b.semantic &&
     (a.kinds === b.kinds || (Array.isArray(a.kinds) && Array.isArray(b.kinds) &&
       a.kinds.length === b.kinds.length && a.kinds.every((kind, i) => kind === b.kinds[i])))
 }
 
 // A usage-only change must still repaint the displayed statistics.
-function sameSavedRow(a, b) {
+export function sameSavedRow(a, b) {
   return a.useCount === b.useCount && a.lastUsedAt === b.lastUsedAt && sameSearch(a, b)
 }
 
@@ -262,7 +265,7 @@ export function presetLists(api, state, changed) {
     savedWrites.add(write)
     return write.finally(() => savedWrites.delete(write))
   }
-  async function imported(pending) {
+  async function savedBatch(pending) {
     // Local IPC calls can acquire the config lock in a different order from
     // dispatch. If writes overlap, neither reply alone proves which ran last.
     const overlapped = savedWrites.size > 0
@@ -275,7 +278,7 @@ export function presetLists(api, state, changed) {
       }
     } catch {
       // A rejected write still throws. If only the display or refresh failed,
-      // preserve the committed counts so the user won't import a second copy.
+      // preserve the committed outcome so the user won't repeat the action.
       const result = await pending
       return { ...result, refreshFailed: true }
     }
@@ -307,5 +310,5 @@ export function presetLists(api, state, changed) {
     }
     return snap
   }
-  return { saved, imported, collections, refresh, initialize }
+  return { saved, savedBatch, collections, refresh, initialize }
 }

@@ -208,13 +208,13 @@ for (const earlier of ['import', 'delete']) {
     const held = Promise.withResolvers()
     let importing
     if (earlier === 'import') {
-      importing = lists.imported(held.promise)
+      importing = lists.savedBatch(held.promise)
       await lists.saved(api.saveSavedSearch({ ...source[0], name: 'Renamed' }))
       held.resolve(await api.importSavedSearches([keyword]))
     } else {
       const deleting = lists.saved(held.promise)
       const result = await api.importSavedSearches([keyword])
-      importing = lists.imported(Promise.resolve(result))
+      importing = lists.savedBatch(Promise.resolve(result))
       held.resolve(await api.deleteSavedSearch(original.id, original))
       await deleting
     }
@@ -229,7 +229,7 @@ await check('late_import_reply_preserves_peer_changes', async () => {
   const state = { savedSearches: [] }
   const lists = presetLists(api, state, () => {})
   const held = Promise.withResolvers()
-  const importing = lists.imported(held.promise)
+  const importing = lists.savedBatch(held.promise)
   const committed = await api.importSavedSearches([keyword])
   await lists.saved(api.deleteSavedSearch(committed.searches[0].id, committed.searches[0]))
   held.resolve(committed)

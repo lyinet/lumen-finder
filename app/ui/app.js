@@ -1,7 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
+import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, sameSavedRow, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
@@ -582,15 +582,23 @@ function renderSavedRows(wrap, previous) {
   const pinnedCount = pinnedFirst.filter(row => row.pinned === true).length
   // Reapplying a time filter at the new instant can produce a different
   // list even when the saved data hasn't changed. Diff the actual display.
-  const previousRows = previous.length ? savedSearchDisplay.get(wrap)?.rows ?? [] : []
+  const previousRows = previous ? savedSearchDisplay.get(wrap)?.rows ?? [] : []
   const count = $('#saved-search-count', wrap)
   if (count) count.textContent = T.saved_search_count(rows.length, state.savedSearches.length)
   const usageCount = $('#saved-search-usage-counts', wrap)
   if (usageCount) usageCount.textContent = T.saved_search_usage_counts(usageCounts)
   $('#saved-search-last-used-counts', wrap).textContent = T.saved_search_last_used_counts(lastUsedCounts)
+  const visiblePins = rows.filter(row => row.pinned === true).length
+  $('#saved-search-pin-visible', wrap).textContent = T.saved_search_pin_visible(rows.length - visiblePins)
+  $('#saved-search-unpin-visible', wrap).textContent = T.saved_search_unpin_visible(visiblePins)
   syncNavShortcuts(shortcuts.length)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'short' })
-  syncSavedSearchTransfer(wrap)
+  // A delayed peer notification can repeat the snapshot we just saved.
+  // Keep feedback in that case. Explicit filter/sort changes omit previous.
+  if (!previous || previous.length !== state.savedSearches.length ||
+      rows.length !== previousRows.length || rows.some((row, i) => !sameSavedRow(row, previousRows[i]))) {
+    syncSavedSearchActions(wrap)
+  }
   const html = (s, index) => {
     const { attrs, hint } = savedSearchKeycap(shortcuts.indexOf(s) + 1)
     const summary = esc(presetSummary(s))
@@ -620,12 +628,10 @@ function renderSavedRows(wrap, previous) {
     })
   }
   // A change to the pin group can renumber otherwise untouched rows in any sort.
-  const resetPins = previous.filter(s => s.pinned === true).length !== pinnedCount
+  const resetPins = !previous || previous.filter(s => s.pinned === true).length !== pinnedCount
   const empty = state.savedSearches.length ? T.saved_searches_no_matches : T.saved_searches_empty
   updateSavedRows(list, resetPins ? [] : previousRows, rows, html, bind, `<div class="saved-empty">${empty}</div>`)
   savedSearchDisplay.set(wrap, { rows, midnight: nextLocalMidnight(now) })
-  // Copy the same ordered matches, including rows below the scroll area.
-  $('#saved-search-copy-markdown', wrap).onclick = () => copySavedSearchMarkdown(wrap, rows)
 }
 function savedSearchMarkdown(rows) {
   return rows.map(row => {
@@ -634,22 +640,50 @@ function savedSearchMarkdown(rows) {
     return `- ${pin}${markdownListField(row.name)} — ${markdownListField(presetSummary(row))} · ${runs}`
   }).join('\n')
 }
-// A search rerender (for example, changing language) must not start a second
-// import while the first one is still writing the saved searches.
-let importingSavedSearches = false
+// Keep imports and pin batches mutually exclusive across panel replacements.
+let savedSearchBatch = null
 // A late clipboard response must not replace newer filter or transfer feedback.
 let savedSearchTransferRevision = 0
-function syncSavedSearchTransfer(wrap, message = importingSavedSearches ? T.saved_search_importing : '') {
+function syncSavedSearchActions(wrap, message = '') {
   savedSearchTransferRevision++
-  $('#saved-search-copy-markdown', wrap).disabled = importingSavedSearches
-  $('#saved-search-export-visible', wrap).disabled = importingSavedSearches
-  $('#saved-search-export', wrap).disabled = importingSavedSearches || !state.savedSearches.length
-  $('#saved-search-import', wrap).disabled = importingSavedSearches
+  const busy = !!savedSearchBatch
+  for (const action of ['pin-visible', 'unpin-visible', 'copy-markdown', 'export-visible', 'import']) {
+    $('#saved-search-' + action, wrap).disabled = busy
+  }
+  $('#saved-search-export', wrap).disabled = busy || !state.savedSearches.length
+  if (busy) message = savedSearchBatch === 'import' ? T.saved_search_importing : T.saved_search_pins_pending
   const status = $('#saved-search-transfer-status', wrap)
   if (status.textContent !== message) status.textContent = message
 }
+async function runSavedSearchBatch(wrap, kind, run) {
+  if (savedSearchBatch) return
+  savedSearchBatch = kind
+  syncSavedSearchActions(wrap)
+  let message
+  try { message = await run() }
+  catch { message = kind === 'import' ? T.saved_search_import_read_failed : T.saved_search_pins_error }
+  finally {
+    savedSearchBatch = null
+    const current = wrap.isConnected ? wrap : $('.saved-searches')
+    if (current) syncSavedSearchActions(current, message)
+    else toast(message)
+  }
+}
+function pinVisibleSavedSearches(wrap, rows, pinned) {
+  const targets = rows.filter(row => (row.pinned === true) !== pinned)
+  if (!rows.length) return syncSavedSearchActions(wrap, T.saved_search_pins_empty)
+  if (!targets.length) {
+    return syncSavedSearchActions(wrap, pinned ? T.saved_search_all_pinned : T.saved_search_none_pinned)
+  }
+  return runSavedSearchBatch(wrap, 'pins', async () => {
+    const result = await presets.savedBatch(api.setSavedSearchPins(targets, pinned))
+    if (result.status !== 'saved') return T.saved_search_pins_conflict
+    const summary = pinned ? T.saved_search_pinned_count(targets.length) : T.saved_search_unpinned_count(targets.length)
+    return result.refreshFailed ? summary + ' ' + T.saved_search_pins_refresh_failed : summary
+  })
+}
 async function copySavedSearchMarkdown(wrap, rows) {
-  if (importingSavedSearches) return
+  if (savedSearchBatch) return
   const revision = ++savedSearchTransferRevision
   const status = $('#saved-search-transfer-status', wrap)
   status.textContent = rows.length ? '' : T.saved_search_markdown_empty
@@ -662,7 +696,7 @@ async function copySavedSearchMarkdown(wrap, rows) {
   if (status.isConnected && revision === savedSearchTransferRevision) status.textContent = message
 }
 function exportSavedSearches(wrap, rows, filename) {
-  if (importingSavedSearches) return
+  if (savedSearchBatch) return
   savedSearchTransferRevision++
   const status = $('#saved-search-transfer-status', wrap)
   if (!rows.length) {
@@ -683,7 +717,7 @@ async function importSavedSearches(file) {
   if (parsed.error === 'invalid_json') return T.saved_search_import_invalid_json
   if (parsed.error === 'invalid_format') return T.saved_search_import_invalid_format
   try {
-    const result = await presets.imported(api.importSavedSearches(parsed.searches))
+    const result = await presets.savedBatch(api.importSavedSearches(parsed.searches))
     const summary = T.saved_search_import_result(result.added, parsed.invalid + result.invalid, result.overLimit)
     return result.refreshFailed ? summary + ' ' + T.saved_search_import_refresh_failed : summary
   } catch { return T.saved_search_import_save_failed }
@@ -714,6 +748,8 @@ function savedSearchesView() {
         <option value="recent">${T.saved_search_order_recent}</option>
         <option value="most">${T.saved_search_order_most}</option>
       </select>
+      <button class="btn small" type="button" id="saved-search-pin-visible" aria-describedby="saved-search-transfer-status"></button>
+      <button class="btn small" type="button" id="saved-search-unpin-visible" aria-describedby="saved-search-transfer-status"></button>
       <button class="btn small" type="button" id="saved-search-copy-markdown" aria-describedby="saved-search-transfer-status">${T.saved_search_copy_markdown}</button>
       <button class="btn small" type="button" id="saved-search-export-visible" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export_visible}</button>
       <button class="btn small" type="button" id="saved-search-export" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export}</button>
@@ -745,7 +781,7 @@ function savedSearchesView() {
     state.savedSearchLastUsedFilter = lastUsed.value
     clear.disabled = !nameFilter.value.trim() && !queryFilter.value.trim() && !pinned.checked &&
       usage.value === 'all' && lastUsed.value === 'all'
-    renderSavedRows(wrap, [])
+    renderSavedRows(wrap)
   }
   nameFilter.oninput = refreshFilter
   queryFilter.oninput = refreshFilter
@@ -763,39 +799,33 @@ function savedSearchesView() {
   }
   order.onchange = () => {
     state.savedSearchOrder = order.value
-    renderSavedRows(wrap, [])
+    renderSavedRows(wrap)
   }
-  const visibleExportButton = $('#saved-search-export-visible', wrap)
+  // Read the latest rendered matches at click time, including offscreen rows.
+  // A queued action must not use a detached panel or an earlier filter.
+  const onVisibleRows = (action, run) => {
+    const button = $('#saved-search-' + action, wrap)
+    button.onclick = () => {
+      if (!button.isConnected || button.disabled) return
+      return run(savedSearchDisplay.get(wrap).rows)
+    }
+  }
+  onVisibleRows('pin-visible', rows => pinVisibleSavedSearches(wrap, rows, true))
+  onVisibleRows('unpin-visible', rows => pinVisibleSavedSearches(wrap, rows, false))
+  onVisibleRows('copy-markdown', rows => copySavedSearchMarkdown(wrap, rows))
+  onVisibleRows('export-visible', rows => exportSavedSearches(wrap, rows, 'lumen-saved-searches-visible.json'))
   const exportButton = $('#saved-search-export', wrap)
   const importButton = $('#saved-search-import', wrap)
   const picker = $('#saved-search-import-file', wrap)
-  const status = $('#saved-search-transfer-status', wrap)
-  visibleExportButton.onclick = () => {
-    if (!visibleExportButton.isConnected) return
-    // A filter or a refresh may have changed the displayed rows since the click was queued.
-    const { rows } = savedSearchDisplay.get(wrap)
-    exportSavedSearches(wrap, rows, 'lumen-saved-searches-visible.json')
-  }
   exportButton.onclick = () => {
     if (exportButton.disabled || !state.savedSearches.length) return
     exportSavedSearches(wrap, state.savedSearches, 'lumen-saved-searches.json')
   }
   importButton.onclick = () => { if (!importButton.disabled) picker.click() }
-  picker.onchange = async () => {
+  picker.onchange = () => {
     const file = picker.files[0]
     picker.value = ''
-    if (!file || importingSavedSearches) return
-    importingSavedSearches = true
-    syncSavedSearchTransfer(wrap)
-    let message
-    try { message = await importSavedSearches(file) }
-    catch { message = T.saved_search_import_read_failed }
-    finally {
-      importingSavedSearches = false
-      const current = wrap.isConnected ? wrap : $('.saved-searches')
-      if (current) syncSavedSearchTransfer(current, message)
-      else toast(message)
-    }
+    if (file) return runSavedSearchBatch(wrap, 'import', () => importSavedSearches(file))
   }
   const list = $('.saved-search-list', wrap)
   refreshFilter()

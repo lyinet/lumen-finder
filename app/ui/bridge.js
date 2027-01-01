@@ -73,6 +73,7 @@ function realBridge() {
     recordSavedSearchUse: expected => invoke('record_saved_search_use', { expected }),
     duplicateSavedSearch: expected => invoke('duplicate_saved_search', { expected, suffix: T.saved_search_copy_suffix }),
     setSavedSearchPinned: (expected, pinned) => invoke('set_saved_search_pinned', { expected, pinned }),
+    setSavedSearchPins: (expected, pinned) => invoke('set_saved_search_pins', { expected, pinned }),
     moveSavedSearchPin: (expected, neighbor) => invoke('move_saved_search_pin', { expected, neighbor }),
     deleteSavedSearch: (id, expected) => invoke('delete_saved_search', { id, expected }),
     favorites: options => options?.withGroups ? invoke('favorite_snapshot') : invoke('favorites'),
@@ -376,8 +377,9 @@ function mockBridge() {
       .slice(0, 6).map(e => ({ ...metadata(files[e.id - 1]), count: e.count }))
     return { recent, frequent }
   }
+  const isVisiblePreset = v => v && typeof v.id === 'string' && typeof v.name === 'string'
   const visiblePresets = (kind, value) => {
-    const valid = value.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string')
+    const valid = value.filter(isVisiblePreset)
     return kind === 'saved_searches' ? normalizeSavedSearches(valid) : valid
   }
   const readPresets = kind => {
@@ -442,6 +444,25 @@ function mockBridge() {
       return navigator.locks.request(key, async () => run(false))
     }
     return run(true)
+  }
+  async function setSavedSearchPins(expected, pinned) {
+    const targets = structuredClone(expected)
+    return editSavedSearches((current, stored) => {
+      if (!targets.length || targets.length > current.length) return current
+      // Check every target against the same pin ranks, even when unpinning.
+      // Preserve usage changes made by another window while waiting for the lock.
+      const changes = new Map()
+      let rank = current.filter(row => row.pinned === true).length
+      for (const target of targets) {
+        const row = matchingSavedSearch(current, target)
+        if (!row || changes.has(row) || (row.pinned === true) === pinned) return current
+        changes.set(row, { ...row, pinned, pinOrder: pinned ? rank++ : undefined })
+      }
+      const next = normalizeSavedSearches(current.map(row => changes.get(row) ?? row))
+      // Keep unrecognized legacy entries in their original storage slots.
+      let index = 0
+      return stored.map(row => isVisiblePreset(row) ? next[index++] : row)
+    })
   }
   addEventListener('storage', e => {
     for (const [key, event] of [['language', 'language'], ['content_search', 'content-search'], ['theme', 'theme'], ['semantic', 'semantic']]) {
@@ -824,16 +845,8 @@ function mockBridge() {
         return [...stored, savedSearchCopy(stored, row, suffix)]
       })
     },
-    setSavedSearchPinned: async (expected, pinned) => {
-      const result = await editSavedSearches(current => {
-        const row = matchingSavedSearch(current, expected)
-        if (!row || (row.pinned === true) === pinned) return current
-        return normalizeSavedSearches(upsertPreset(current, {
-          ...row, pinned, pinOrder: pinned ? current.filter(item => item.pinned === true).length : undefined,
-        }))
-      })
-      return result.status === 'saved'
-    },
+    setSavedSearchPinned: async (expected, pinned) => (await setSavedSearchPins([expected], pinned)).status === 'saved',
+    setSavedSearchPins,
     moveSavedSearchPin: async (expected, neighbor) => {
       const result = await editSavedSearches(current => {
         const row = matchingSavedSearch(current, expected)

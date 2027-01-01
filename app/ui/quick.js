@@ -2,7 +2,7 @@
 // middle of the screen. ⌘K lists the actions for the current result.
 import { fileType } from './file-types.js'
 import { keywordRequest } from './search.js'
-import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest, sameSearch, savedSearchShortcuts } from './presets.js'
+import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest, sameSearchRule, savedSearchShortcuts } from './presets.js'
 import { resultHistory } from './activity.js'
 import { orderedRecentPins, recentFileHeadings, reindexRecentPins } from './recent-files.js'
 import { deriveEmptyState } from './empty-state.js'
@@ -705,8 +705,11 @@ async function editSavedPin(row, pinned) {
   const refreshed = run({ keepRecentSelection: true })
   const search = seq
   if (!await refreshed || search !== seq || id !== actionId) return
+  // The writer assigns or removes the rank. Confirm the same rule and its
+  // requested pin state without comparing it to the old rank.
+  const current = hits[sel]?.source
   if (!changed) status.textContent = T.quick_saved_pin_error
-  else if (hits[sel]?.source && sameSearch(hits[sel].source, { ...row.source, pinned })) {
+  else if (current && (current.pinned === true) === pinned && sameSearchRule(current, row.source)) {
     status.textContent = pinned ? T.quick_saved_pinned : T.quick_saved_unpinned
   }
 }
