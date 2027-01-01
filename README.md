@@ -90,7 +90,7 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 ### Reopen recent work
 
-**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. **Recently opened** is grouped by local date, while **Most opened** sorts by open count and recency. Filter by filename or path, copy the visible list as Markdown, pin a file for Quick Search, remove one record or clear the history. These actions do not delete files, favorites or search history.
+**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. **Recently opened** is grouped by local date, while **Most opened** sorts by open count and recency. Filter by filename or path, copy the visible list as Markdown or JSON, pin a file for Quick Search, remove one record or clear the history. JSON contains only the visible rows, with `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields. The JSON button reports the exported count and stays disabled for an empty view. Copying a list does not delete files, change favorites or write recent history.
 
 In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
 
