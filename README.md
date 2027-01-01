@@ -129,6 +129,7 @@ In **Search**, enter a query, select file types or do both. For example, search 
 - In **Favorites → Export groups**, save `lumen-favorite-groups.json` (UTF-8, `lumen-finder.favorite-groups` v1). The `groups` array stores each group’s `name` and full `paths`, including empty groups and groups hidden by filters. It excludes **Ungrouped** and file contents. Export is disabled until a named group exists.
 - Choose **Import groups** to merge a backup. Lumen rejects unreadable files, invalid JSON and unsupported formats or versions. A blank name, a control character in a name or a malformed path invalidates the whole group. Paths must be absolute and cannot contain empty, `.` or `..` segments. Names are trimmed and compared case-sensitively after Unicode NFC normalization. Lumen skips the whole incoming group if its name already exists locally or matches an earlier valid group in the file.
 - Existing pins keep their order and group. Ungrouped pins can join a group. New paths are appended in backup order up to 100 total favorites. The first group to claim a path keeps it. Groups can remain empty. The summary counts added, duplicate and invalid groups, then assigned, skipped and over-limit paths. Each distinct path over the limit counts once.
+- Each click on **Import groups** accepts one file selection. After you cancel, choose a file or start another group import or export, Lumen ignores any further selection from the old picker. After a refresh, you can retry immediately, even while the old file or list is still loading.
 - From the moment you choose **Export groups** or **Import groups**, including time in the file picker, a refresh of Favorites in this window cancels the pending transfer. This applies even if the list looks the same or a change was undone. Before downloading or merging, Lumen also checks the full list and groups against the saved data. If you see “Favorites refreshed” or “Favorites changed,” review the list and try again.
 - Closing **Favorites** while choosing a file, reading it or checking the list cancels the transfer. Once a save has started, closing the window cannot undo it.
 - In the browser preview, tabs use Web Locks to take turns saving favorites. Without Web Locks, Lumen checks for an overwrite immediately after saving. It cannot catch every conflict, so edit favorites in one tab at a time.
@@ -158,9 +159,14 @@ Choose **Edit** on a saved search or inside a collection to rename it or change 
 | `⌘A` / `Ctrl+A` | Select all loaded results while a main search row has focus. |
 | `⌘C` | Copy selected paths in result order, one per line. With no selection, copy the focused path. Selected text in the search field takes priority. `Ctrl+C` also works on a focused main search row. |
 | `⌘K` | Focus search in the main window. In Quick Search, toggle **Actions** for the selected result. |
-| `⌘1`–`⌘9` | Switch between the app views. |
+| `⌘1`–`⌘9` | Switch views in the main window. |
+| `⌘1`–`⌘7` | In Quick Search, select a result type from left to right. `⌘1` shows all loaded results. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
 | `⌘O` | Show the current Quick Search query in the main window. |
+
+In **Quick Search** (`⌥ Space`), click a type above the results or press `⌘1` through `⌘7` for **All**, **Folders**, **Documents**, **Images**, **Audio & video**, **Code** or **Other**. You can also press `Tab` to focus the selected type and use `←` / `→` to switch. The selection stays active when you change the query or clear it to see recent files. If the filter hides every result, choose **Show all current results** to clear the filter and keep the query.
+
+Counts update with each batch of up to 8 search results or 6 recent files. Switching types keeps the original order and sends no search request. `⌘O` opens the full query in the main window without the Quick Search filter. Items marked as folders stay under **Folders** regardless of extension. The current native index returns files only, so this count is usually zero. File extensions are case-insensitive. Archives, design files and unknown types go under **Other**.
 
 In Quick Search, press `⌘K`, click **Actions**, or right-click a result. Choose Open, Show in Finder, Copy Path or Quick Look with the arrow keys, then press `Return` or `Space`. `Esc` closes the menu and keeps your query. Copy Path also works for disconnected drives.
 

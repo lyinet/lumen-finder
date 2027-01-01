@@ -8,7 +8,9 @@ body.quick-body.browser { background: radial-gradient(1200px 700px at 50% 0%, #2
 .qp { width: 680px; margin: 0 auto; border-radius: 16px; overflow: hidden;
   background: var(--bg); border: 1px solid var(--line-2);
   box-shadow: 0 30px 80px -20px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.06); }
-body.quick-body:not(.browser) .qp { width: 100%; border-radius: 16px; box-shadow: none; }
+/* Match quick_resize's upper limit. Eight rows, a preview error and the
+   Actions menu can exceed it when the type buttons are visible. */
+body.quick-body:not(.browser) .qp { width: 100%; max-height: 640px; overflow-y: auto; border-radius: 16px; box-shadow: none; }
 .qp-in .qp { animation: qp-pop .22s var(--spring); }
 @keyframes qp-pop { from { transform: scale(.97) translateY(-6px); opacity: .4; } }
 
@@ -21,6 +23,15 @@ body.quick-body:not(.browser) .qp { width: 100%; border-radius: 16px; box-shadow
 .qp-took { color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 #qstatus { max-width: 55%; color: var(--text-2); }
 #qstatus:empty, #qstatus:not(:empty) + #qtook { display: none; }
+
+.qp-types:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 0 14px 10px; }
+.qp-types button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
+  border: 1px solid var(--line-2); border-radius: 99px; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.qp-types button:hover { color: var(--text); background: var(--panel-2); }
+.qp-types button[aria-pressed="true"] { color: var(--text); font-weight: 600; border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.qp-types button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.qp-types small { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-2); }
 
 .qp-list:not(:empty) { border-top: 1px solid var(--line); padding: 6px; }
 .qp-label { padding: 6px 12px 4px; font-size: 11px; color: var(--text-3); font-weight: 600; letter-spacing: .02em; }

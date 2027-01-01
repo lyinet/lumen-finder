@@ -1,5 +1,6 @@
 // The quick panel: a Spotlight-style search box the shortcut pops up in the
 // middle of the screen. ⌘K lists the actions for the current result.
+import { fileType } from './file-types.js'
 import { keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { deriveEmptyState } from './empty-state.js'
@@ -13,7 +14,10 @@ const $ = s => document.querySelector(s)
 const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
 const historyResults = resultHistory(api, () => { status.textContent = T.activity_error })
 const menu = $('#qactions'), status = $('#qstatus')
+const typeBar = $('#qtypes')
+const resultTypes = ['all', 'folder', 'document', 'image', 'media', 'code', 'other']
 const ROWS = 8
+let activeType = 'all', byType = groupResults([]), searchFailed = false
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
 let selection = null, menuOrigin = null, pending = false, actionId = 0
 let menuActivationKey = null
@@ -50,7 +54,7 @@ function mergeTaskSnapshot(tasks) {
   if (typeof meaningFiles === 'number') snapshot.semanticFiles = Math.max(snapshot.semanticFiles || 0, meaningFiles)
   // Only empty-state copy depends on task progress. Keep focused rows and
   // preview controls mounted until a search or language change redraws them.
-  if (!hits.length) draw()
+  if (!byType.all.length && !searchFailed) draw()
 }
 
 const shortPath = p => !home || !p.startsWith(home) ? p
@@ -69,6 +73,82 @@ function row(f, mark, i, age) {
     <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${age(f.mtime)}` : `${bytes(f.size)} · ${age(f.mtime)}`}</div></div>`
 }
 
+// Keep the backend order and the original records. Counts describe only
+// the loaded batch, while Show All still uses the full query and total.
+function groupResults(rows) {
+  const groups = Object.fromEntries(resultTypes.map(type => [type, []]))
+  groups.all = rows
+  for (const file of rows) {
+    const folder = file.is_dir || file.isDir || file.kind === 'folder' || file.kind === 'directory'
+    let type = folder ? 'folder' : fileType(file.name || file.path, file.ext)
+    if (type === 'audio' || type === 'video') type = 'media'
+    if (!groups[type]) type = 'other'
+    groups[type].push(file)
+  }
+  return groups
+}
+
+function setQuickResults(rows, count = rows.length, failed = false) {
+  byType = groupResults(rows)
+  hits = byType[activeType]
+  total = count
+  sel = 0
+  searchFailed = failed
+}
+
+function drawTypes() {
+  const refocus = typeBar.contains(document.activeElement)
+  typeBar.setAttribute('aria-label', T.quick_type_filter)
+  typeBar.innerHTML = resultTypes.map((type, i) => {
+    const selected = type === activeType, label = esc(T.quick_types[type])
+    return `<button type="button" data-type="${type}" aria-pressed="${selected}" tabindex="${selected ? 0 : -1}"
+      aria-controls="ql" aria-keyshortcuts="Meta+${i + 1}" title="${label} · ⌘${i + 1}">${label} <small>${byType[type].length}</small></button>`
+  }).join('')
+  typeBar.hidden = false
+  if (refocus) typeBar.children[resultTypes.indexOf(activeType)].focus()
+}
+
+function selectType(type, keepFocus = false) {
+  if (!keepFocus) q.focus()
+  if (type === activeType) return
+  activeType = type
+  hits = byType[type]
+  sel = 0
+  actionId++
+  status.textContent = ''
+  clearPreviewError()
+  // During debounce or IPC, only the next response may arm history.
+  if (!pending) historyResults.select(q.value, hits[0])
+  draw()
+}
+
+typeBar.addEventListener('click', e => {
+  const button = e.target.closest('[data-type]')
+  if (button) selectType(button.dataset.type)
+})
+typeBar.addEventListener('keydown', e => {
+  if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.altKey || e.shiftKey) return
+  // The shared result shortcuts leave focused buttons to their own handlers.
+  if (e.metaKey) {
+    if (e.key.toLowerCase() === 'o' && q.value.trim()) {
+      e.preventDefault()
+      if (!e.repeat) showAll()
+    }
+    return
+  }
+  const i = resultTypes.indexOf(activeType), n = resultTypes.length
+  let next
+  switch (e.key) {
+    case 'ArrowLeft': next = (i + n - 1) % n; break
+    case 'ArrowRight': next = (i + 1) % n; break
+    case 'Home': next = 0; break
+    case 'End': next = n - 1; break
+    default: return
+  }
+  e.preventDefault()
+  selectType(resultTypes[next], true)
+})
+
 // A command can restore focus to a row or the Actions button just before
 // a refresh replaces it. Keep keyboard focus in the panel in either case.
 function prepareResultsRedraw() {
@@ -81,11 +161,18 @@ function prepareResultsRedraw() {
 
 function draw() {
   prepareResultsRedraw()
+  drawTypes()
   if (previewError && previewError.path !== hits[sel]?.path) clearPreviewError()
   const query = q.value, hasQuery = !!query.trim()
   if (!hits.length) {
     const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query })
-    if (stateInfo) {
+    if (searchFailed) {
+      list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
+      $('#quick-retry').onclick = run
+    } else if (byType.all.length) {
+      list.innerHTML = `<div class="qp-empty"><b role="status">${esc(T.quick_type_empty(T.quick_types[activeType]))}</b><button id="quick-empty-action">${T.quick_type_reset}</button></div>`
+      $('#quick-empty-action').onclick = () => selectType('all')
+    } else if (stateInfo) {
       const copy = {
         'index-empty': ['index_empty_title', 'index_empty_sub'], scanning: ['scanning_empty_title', 'scanning_empty_sub'],
         permission: ['permission_empty_title', 'permission_empty_sub'], scope: ['scope_empty_title', 'scope_empty_sub'],
@@ -94,8 +181,7 @@ function draw() {
       }[stateInfo.id] || ['quick_none', 'no_results_sub']
       list.innerHTML = `<div class="qp-empty"><b>${T[copy[0]]}</b><span>${T[copy[1]]}</span><button id="quick-empty-action">${T.quick_open_main}</button></div>`
       $('#quick-empty-action').onclick = showAll
-    } else list.innerHTML = hasQuery ? `<div class="qp-empty"><b>${T.quick_none}</b><span>${T.no_results_sub}</span><button id="quick-empty-action">${T.state_action_clear_search}</button></div>` : ''
-    if (!stateInfo && hasQuery) $('#quick-empty-action').onclick = () => { q.value = ''; run() }
+    } else list.innerHTML = `<div class="qp-empty" role="status">${T.quick_recent_empty}</div>`
     selection = null
     q.removeAttribute('aria-activedescendant')
   } else {
@@ -127,7 +213,10 @@ function draw() {
 /** Grow or shrink the native window to the content, so the glass never shows empty space. */
 function fit() {
   // Measure layout before the entrance animation scales the panel.
-  api.quickResize($('#qp').offsetHeight).catch(actionFailed)
+  const panel = $('#qp')
+  api.quickResize(panel.offsetHeight).catch(actionFailed)
+  // Menu focus uses preventScroll. Keep its buttons visible at the native cap.
+  if (!menu.hidden && panel.scrollHeight > panel.clientHeight) panel.scrollTop = panel.scrollHeight - panel.clientHeight
 }
 
 // Keep the old rows visible during debounce/IPC, but never act on them.
@@ -148,27 +237,25 @@ async function run() {
       historyResults.cancel()
       const r = await api.recent(6)
       if (my !== seq) return
-      hits = r; total = r.length; $('#qtook').textContent = ''
+      setQuickResults(r)
+      $('#qtook').textContent = ''
     } else {
       const r = await api.search(keywordRequest(query, ROWS))
       if (my !== seq) return
-      hits = r.hits; total = r.total; $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
+      setQuickResults(r.hits, r.total)
+      $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
       historyResults.results(query, hits[0])
     }
   } catch {
     if (my !== seq) return
     pending = false
-    hits = []; total = 0; sel = 0; selection = null
-    prepareResultsRedraw()
-    clearPreviewError()
-    q.removeAttribute('aria-activedescendant')
-    list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
-    $('#quick-retry').onclick = run
-    foot.hidden = true; $('#qtook').textContent = ''; fit()
+    setQuickResults([], 0, true)
+    $('#qtook').textContent = ''
+    draw()
     return
   }
   pending = false
-  sel = 0; draw()
+  draw()
   return true
 }
 
@@ -327,6 +414,11 @@ addEventListener('keydown', e => {
     menuActivationKey = null
   }
   if (menuOrigin) { menuKey(e); return }
+  if (!typeBar.hidden && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && /^[1-7]$/.test(e.key)) {
+    e.preventDefault()
+    if (!e.repeat) selectType(resultTypes[Number(e.key) - 1])
+    return
+  }
   const action = searchKeyAction(e, q, !pending && hits.length > 0, true, selection)
   if (!action) return
   // One Escape press dismisses only one layer, even with key repeat.
@@ -389,7 +481,10 @@ function summon() {
   })
   // Invalidate in-flight results too. This webview stays alive while hidden.
   await api.on('app://content-search', enabled => {
-    hits = []; total = 0; sel = 0; if (snapshot) snapshot.config.content_search = enabled; draw(); run()
+    setQuickResults([])
+    if (snapshot) snapshot.config.content_search = enabled
+    draw()
+    run()
   })
   await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
   await api.on('app://activity', action => { if (action === 'cleared') historyResults.cancel() })

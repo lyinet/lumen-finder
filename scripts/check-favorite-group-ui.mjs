@@ -49,30 +49,39 @@ async function open() {
   await wait(0)
   const { modal } = fixture
   const get = id => modal.querySelector('#' + id)
-  const picker = get('favorites-group-import-file')
+  const picker = () => get('favorites-group-import-file')
   const status = modal.querySelector('[role="status"]')
   const exp = get('favorites-group-export'), imp = get('favorites-group-import')
   const hint = get('favorites-group-transfer-hint')
   assert.ok(modal.html.includes(T.favorites_group_export) && modal.html.includes(T.favorites_group_import))
   assert.match(modal.html, /id="favorites-group-import-file" accept="\.json,application\/json" hidden/)
   let opened = 0
-  picker.click = () => opened++
-  const finish = value => {
-    picker.files = value ? [value] : []
-    picker.value = 'synthetic.json'
-    const pending = picker.onchange()
-    assert.equal(picker.value, '')
-    return pending
+  // Each picker can still receive events after a later click opened another.
+  function observe(node) {
+    node.click = () => opened++
+    node.cloneNode = () => observe(fixture.element())
+    return node
   }
+  observe(picker())
   const choose = () => {
     const before = opened
     click(imp)
     assert.equal(opened, before + 1)
+    const target = picker()
+    const finish = value => {
+      target.files = value ? [value] : []
+      target.value = 'synthetic.json'
+      const pending = target.onchange()
+      assert.equal(target.value, '')
+      return pending
+    }
+    finish.cancel = () => target.oncancel()
     return finish
   }
   const select = value => {
-    if (!imp.disabled) choose()
-    return finish(value)
+    if (!imp.disabled) return choose()(value)
+    picker().files = [value]
+    return picker().onchange()
   }
   return { get, exp, imp, hint, status, choose, select, close: () => click(get('recent-files-close')) }
 }
@@ -250,6 +259,82 @@ async function holdSnapshot(start) {
   } finally { api.favorites = favorites }
 }
 
+// A chooser result is single-use, even if an old change or cancel arrives
+// after a new operation. Observe reads independently of storage effects.
+for (const reason of ['cancel', 'empty', 'consumed', 'export', 'import', 'refresh']) {
+  put(initial)
+  const dialog = await open()
+  await click(dialog.exp)
+  const late = dialog.choose()
+  let retry
+  if (reason === 'cancel') late.cancel()
+  if (reason === 'empty') await late(null)
+  if (reason === 'consumed') await late(backup(initial.groups))
+  if (reason === 'export') await click(dialog.exp)
+  if (reason === 'import') retry = dialog.choose()
+  if (reason === 'refresh') {
+    await ui.refreshFavorites()
+    assert.equal(dialog.status.textContent, T.favorites_group_transfer_changed)
+    retry = dialog.choose()
+  }
+  const before = effects(), message = dialog.status.textContent
+  let reads = 0
+  const incoming = backup([group('New', fresh)])
+  await late({ arrayBuffer() { reads++; return incoming.arrayBuffer() } })
+  late.cancel()
+  assert.equal(reads, 0, reason + ': stale file read')
+  assert.deepEqual(effects(), before, reason)
+  assert.deepEqual(await snapshot(), initial)
+  assert.equal(dialog.status.textContent, message)
+  assert.ok(!dialog.exp.disabled && !dialog.imp.disabled)
+  await (retry ?? dialog.choose())(incoming)
+  assert.equal(dialog.status.textContent, T.favorites_group_import_result(1, 0, 0, 1, 0, 0))
+  assert.deepEqual(effects(), { ...before, writes: before.writes + 1, events: before.events + 1 })
+  assert.deepEqual(await snapshot(), { paths: [...initial.paths, fresh], groups: [...initial.groups, group('New', fresh)] })
+  dialog.close()
+}
+
+// Hold the retry too. Neither completion path of the abandoned operation
+// can take the controls or feedback away from the new owner.
+for (const stage of ['file', 'snapshot', 'import-snapshot']) {
+  for (const fail of [false, true]) {
+    put(initial)
+    const dialog = await open()
+    const before = effects()
+    const incoming = backup([group('Old request', fresh)])
+    let finish
+    if (stage === 'file') {
+      const slow = Promise.withResolvers()
+      const pending = dialog.select({ arrayBuffer: () => slow.promise })
+      finish = async () => {
+        if (fail) slow.reject(new Error('obsolete file'))
+        else slow.resolve(await incoming.arrayBuffer())
+        await pending
+      }
+    } else {
+      const end = await holdSnapshot(() => stage === 'snapshot' ? click(dialog.exp) : dialog.select(incoming))
+      finish = () => end(fail ? new Error('obsolete snapshot') : initial)
+    }
+    assert.ok(dialog.imp.disabled && dialog.exp.disabled)
+    const refresh = await holdSnapshot(() => ui.refreshFavorites())
+    assert.ok(!dialog.imp.disabled && !dialog.exp.disabled, stage + ': release on refresh start')
+    assert.equal(dialog.status.textContent, T.favorites_group_transfer_changed)
+    await refresh(initial)
+    await assertConflict(dialog, initial, before, T.favorites_group_transfer_changed)
+    const retry = await holdSnapshot(() => dialog.select(backup([group('Retry', fresh)])))
+    await finish()
+    assert.deepEqual(effects(), before)
+    assert.ok(dialog.imp.disabled && dialog.exp.disabled, stage + ': retry still busy')
+    assert.equal(dialog.status.textContent, T.favorites_group_importing)
+    await retry(initial)
+    assert.ok(!dialog.imp.disabled && !dialog.exp.disabled)
+    assert.equal(dialog.status.textContent, T.favorites_group_import_result(1, 0, 0, 1, 0, 0))
+    assert.deepEqual(effects(), { ...before, writes: before.writes + 1, events: before.events + 1 })
+    assert.deepEqual(await snapshot(), { paths: [...initial.paths, fresh], groups: [...initial.groups, group('Retry', fresh)] })
+    dialog.close()
+  }
+}
+
 // Identical contents do not mean this is still the view the user acted on.
 // The same guard must cover downloads, merges and duplicate-only results.
 for (const locale of Object.keys(translations)) {
@@ -348,7 +433,8 @@ for (const other of [removedGroup, removedPin, initial]) {
     put(other)
     await ui.refreshFavorites()
     if (reading) {
-      assert.ok(dialog.imp.disabled && dialog.exp.disabled)
+      assert.equal(dialog.imp.disabled, false)
+      assert.equal(dialog.exp.disabled, !other.groups.length)
       slow.resolve(await input.arrayBuffer())
       await reading
     } else await finish(input)
@@ -529,11 +615,27 @@ const notified = await open()
 const beforeNotify = effects()
 let ownRefresh
 await api.on('app://favorites', () => { ownRefresh = ui.refreshFavorites() })
-await notified.select(backup([group('New', fresh)]))
+const saving = Promise.withResolvers(), release = Promise.withResolvers()
+api.replaceFavoritesIfUnchanged = async (...args) => {
+  saving.resolve()
+  await release.promise
+  return replaceGroups(...args)
+}
+try {
+  const pending = notified.select(backup([group('New', fresh)]))
+  await saving.promise
+  await ui.refreshFavorites()
+  assert.ok(notified.imp.disabled && notified.exp.disabled, 'refresh cannot unlock a pending save')
+  assert.equal(notified.status.textContent, T.favorites_group_importing)
+  assert.deepEqual(effects(), beforeNotify)
+  release.resolve()
+  await pending
+} finally { api.replaceFavoritesIfUnchanged = replaceGroups }
 assert.ok(ownRefresh)
 await ownRefresh
+assert.ok(!notified.imp.disabled && !notified.exp.disabled)
 assert.deepEqual(effects(), { ...beforeNotify, writes: beforeNotify.writes + 1, events: beforeNotify.events + 1 })
 assert.equal(notified.status.textContent, T.favorites_group_import_result(1, 0, 0, 1, 0, 0))
 assert.deepEqual(ui.state.favoriteGroups, [...initial.groups, group('New', fresh)])
 notified.close()
-console.log('Favorite group UI OK — 3 locales, read-only transfers, counts, focus, stale snapshots and revisions, close, Web Locks and lost writes')
+console.log('Favorite group UI OK — 3 locales, read-only transfers, counts, focus, single-use pickers, stale reads, immediate retry, close, Web Locks and lost writes')

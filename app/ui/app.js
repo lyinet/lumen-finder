@@ -200,17 +200,17 @@ function favoriteButton(path, inResults = false) {
     title="${esc(label)}" aria-label="${esc(label + ' · ' + path)}" aria-pressed="${state.favorites.has(path)}"></button>`
 }
 
-let favoritesRequest = 0, favoritesApplied = 0, favoritesRevision = 0
+let favoritesRequest = 0, favoritesApplied = 0
 function applyFavorites(paths, groups) {
   state.favorites = new Set(normalizeFavorites(paths))
   state.favoriteGroups = normalizeFavoriteGroups(groups, state.favorites)
-  favoritesRevision++
+  fileListDialog?.invalidateGroupTransfer?.()
 }
 async function refreshFavorites(savedPaths, savedGroups) {
   const id = ++favoritesRequest
   // Invalidate transfers as soon as a refresh starts. Applying its result
   // also invalidates transfers started while the read was pending.
-  favoritesRevision++
+  fileListDialog?.invalidateGroupTransfer?.()
   let snapshot
   try { snapshot = await api.favorites({ withGroups: true }) }
   catch (error) {
@@ -778,6 +778,7 @@ function showFileList(opener, favorites = false, saved = null) {
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
+  let invalidateGroupTransfer
   let undoState = null, missing = new Set(), offline = new Set()
   const groupFilter = $('#favorites-group', modal), editor = $('#favorites-group-editor', modal)
   const groupName = $('#favorites-group-name', modal), rename = $('#favorites-group-rename', modal)
@@ -1022,7 +1023,7 @@ function showFileList(opener, favorites = false, saved = null) {
     return { name, groups: state.favoriteGroups }
   }
   function groupSnapshot(groups = state.favoriteGroups) {
-    return { paths: [...state.favorites], groups, revision: favoritesRevision }
+    return { paths: [...state.favorites], groups }
   }
   function sameSnapshot(a, b) {
     return sameFavorites(a.paths, b.paths) && sameFavoriteGroups(a.groups, b.groups)
@@ -1165,8 +1166,11 @@ function showFileList(opener, favorites = false, saved = null) {
     const toggle = $('#favorites-import-toggle', modal), panel = $('#favorites-import-panel', modal)
     const input = $('#favorites-import-text', modal), picker = $('#favorites-import-file', modal)
     const choose = $('#favorites-import-choose', modal), apply = $('#favorites-import-apply', modal)
+    let groupFile = $('#favorites-group-import-file', modal)
+    let pickerSnapshot, readingSnapshot, canceledSnapshot
     function resetImportFeedback() {
       cancelClear()
+      pickerSnapshot = canceledSnapshot = null
       importRequest++
       apply.disabled = false
       status.textContent = ''
@@ -1187,8 +1191,24 @@ function showFileList(opener, favorites = false, saved = null) {
       importGroups.disabled = saving
       syncGroupTransfer()
     }
-    const groupFile = $('#favorites-group-import-file', modal)
-    let pickerSnapshot
+    // Release only a pending read. Once persistence starts, its own change
+    // notification must not unlock the controls or cancel the save.
+    invalidateGroupTransfer = () => {
+      if (readingSnapshot || pickerSnapshot) {
+        canceledSnapshot = readingSnapshot ?? pickerSnapshot
+        pickerSnapshot = null
+        if (readingSnapshot) {
+          readingSnapshot = null
+          importRequest++
+          setTransferBusy(false)
+        }
+      } else if (!canceledSnapshot || (status.textContent !== T.favorites_group_transfer_changed &&
+          status.textContent !== T.favorites_changed)) return
+      // A refresh starts before the new list is known. Refine its message
+      // when the list arrives, unless a newer operation owns the feedback.
+      if (sameSnapshot(canceledSnapshot, groupSnapshot())) status.textContent = T.favorites_group_transfer_changed
+      else reportFavoritesChanged()
+    }
     exportGroups.onclick = () => {
       if (exportGroups.disabled || !state.favoriteGroups.length) return
       return transferGroups(groupSnapshot())
@@ -1196,15 +1216,27 @@ function showFileList(opener, favorites = false, saved = null) {
     importGroups.onclick = () => {
       if (busy || fileListDialog?.close !== close) return
       cancelClear()
-      pickerSnapshot = groupSnapshot()
-      groupFile.click()
-    }
-    groupFile.oncancel = () => { pickerSnapshot = null }
-    groupFile.onchange = () => {
-      const file = groupFile.files[0], expected = pickerSnapshot ?? groupSnapshot()
-      groupFile.value = ''
-      pickerSnapshot = null
-      if (file) return transferGroups(expected, file)
+      canceledSnapshot = null
+      const expected = pickerSnapshot = groupSnapshot()
+      // A queued event targets the original input, even if another chooser
+      // has opened. Never let it consume the next click's snapshot.
+      const target = groupFile.cloneNode()
+      groupFile.replaceWith(target)
+      groupFile = target
+      target.oncancel = () => {
+        if (pickerSnapshot === expected) pickerSnapshot = null
+      }
+      target.onchange = () => {
+        if (pickerSnapshot !== expected || fileListDialog?.close !== close) {
+          target.value = ''
+          return
+        }
+        pickerSnapshot = null
+        const file = target.files[0]
+        target.value = ''
+        if (file) return transferGroups(expected, file)
+      }
+      target.click()
     }
     async function importFavoriteGroups(text, expected) {
       const parsed = parseFavoriteGroupImport(text, expected.groups)
@@ -1219,38 +1251,25 @@ function showFileList(opener, favorites = false, saved = null) {
       if (busy || fileListDialog?.close !== close) return
       resetImportFeedback()
       const id = importRequest
-      function canceled() {
-        if (id !== importRequest) return true
-        if (expected.revision === favoritesRevision) return false
-        // A refresh can replace the view with identical data, including
-        // after a deletion and restoration. Keep the newer view intact.
-        if (sameSnapshot(expected, groupSnapshot())) status.textContent = T.favorites_group_transfer_changed
-        else reportFavoritesChanged()
-        return true
-      }
+      readingSnapshot = expected
       if (file) groupFilter.focus()
       setTransferBusy(true)
       try {
         let text
         if (file) {
-          if (canceled()) return
           status.textContent = T.favorites_group_importing
           try { text = await readTransferFile(file) }
           catch {
-            if (!canceled()) status.textContent = T.favorites_group_import_read_failed
+            if (id === importRequest) status.textContent = T.favorites_group_import_read_failed
             return
           }
-          if (canceled()) return
+          if (id !== importRequest) return
         }
         // A notification can be missed, or a newer one can arrive during the
         // read. Exports and duplicate-only imports never reach the write guard.
-        let latest
-        try { latest = await api.favorites({ withGroups: true }) }
-        catch (error) {
-          if (canceled()) return
-          throw error
-        }
-        if (canceled()) return
+        const latest = await api.favorites({ withGroups: true })
+        if (id !== importRequest) return
+        readingSnapshot = null
         if (!sameSnapshot(expected, latest) || !sameSnapshot(expected, groupSnapshot())) {
           throw new Error('favorites_changed')
         }
@@ -1266,7 +1285,10 @@ function showFileList(opener, favorites = false, saved = null) {
       } catch (error) {
         if (id === importRequest) await favoriteWriteError(error)
       } finally {
-        if (fileListDialog?.close === close) setTransferBusy(false)
+        if (id === importRequest) {
+          readingSnapshot = null
+          setTransferBusy(false)
+        }
       }
     }
     toggle.onclick = () => {
@@ -1546,7 +1568,7 @@ function showFileList(opener, favorites = false, saved = null) {
     cancelCleanup?.()
   }
   fileListDialog = {
-    close, refresh, refreshMetadata,
+    close, refresh, refreshMetadata, invalidateGroupTransfer,
     rulesChanged() {
       // A name can be reused in another window. Retire actions bound to the
       // vanished id, keeping the user's filters and any unrelated focus.

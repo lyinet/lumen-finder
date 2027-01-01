@@ -71,7 +71,9 @@ async function loadUI(dir, quick) {
       const setup = quick
         ? `export { api, draw, mergeTaskSnapshot, snapshot }
            export function seed(rows) {
-             hits = rows; sel = 0; total = rows.length; home = "/Home"
+             if (typeof setQuickResults === "function") setQuickResults(rows)
+             else { hits = rows; sel = 0; total = rows.length }
+             home = "/Home"
              snapshot = { status: { files: 0, content_files: 0 } }
            }`
         : `export { api, T, state, runSearch, renderRows as draw, bindRows }
@@ -94,7 +96,7 @@ async function loadUI(dir, quick) {
 
 async function fixture(dir, quick) {
   const ids = new Map()
-  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qfoot', 'qall', 'qerror', 'qactions', 'qaction-toggle', 'qstatus', 'quick-empty-action']) {
+  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qtypes', 'qfoot', 'qall', 'qerror', 'qactions', 'qaction-toggle', 'qstatus', 'quick-empty-action']) {
     ids.set(id, new Element(id))
   }
   const input = ids.get(quick ? 'qq' : 'q'), list = ids.get(quick ? 'ql' : 'rows')

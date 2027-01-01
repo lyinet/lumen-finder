@@ -1,0 +1,109 @@
+// Node 24, no WebView, real files, pasteboard or external processes.
+// Run the panel's startup, listeners and native bridge against isolated doubles.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { setImmediate as settle } from 'node:timers/promises'
+
+const ids = new Map(), el = id => ids.get(id)
+class Element {
+  attrs = new Map()
+  children = []
+  listeners = {}
+  classList = { add() {}, remove() {} }
+  value = ''
+  get ownerDocument() { return document }
+  setAttribute(key, value) { this.attrs.set(key, String(value)) }
+  getAttribute(key) { return this.attrs.get(key) ?? null }
+  removeAttribute(key) { this.attrs.delete(key) }
+  addEventListener(type, fn) { this.listeners[type] = fn }
+  focus() { document.activeElement = this }
+  select() { this.selectionStart = 0; this.selectionEnd = this.value.length }
+  contains(item) { return item === this || this.children.includes(item) }
+  closest(selector) {
+    if (selector === '[data-type]') return this.dataset.type ? this : null
+    if (selector === '.qr') return this.dataset.i != null ? this : null
+    if (selector === '[data-action]') return this.dataset.action ? this : null
+    return this.button && selector.includes('button') ? this : null
+  }
+  get offsetHeight() { return el('qactions').hidden ? 160 : 200 }
+  // The Quick panel scales in from 97%. Its native window must fit the final layout.
+  getBoundingClientRect() { return { height: this.offsetHeight * 0.97 } }
+  // Model the controls and option IDs used by the panel handlers.
+  set innerHTML(html) {
+    this.html = html
+    // Replacing a focused child leaves focus on the document in a WebView.
+    if (this.children.includes(globalThis.document?.activeElement)) document.activeElement = document.body
+    for (const item of this.children) if (item.id) ids.delete(item.id)
+    this.children = []
+    for (const [tag] of html.matchAll(/<(?:div|button|span|input)\b[^>]*>/g)) {
+      const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
+      const id = attr('id'), action = attr('data-action'), type = attr('data-type')
+      if (!id && !action && !type) continue
+      const item = new Element()
+      item.id = id
+      item.parentElement = this
+      item.dataset = { action, type, i: attr('data-i') }
+      item.hidden = tag.includes(' hidden')
+      item.button = tag.startsWith('<button')
+      for (const key of ['aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-controls', 'tabindex', 'title']) {
+        if (attr(key) != null) item.setAttribute(key, attr(key))
+      }
+      this.children.push(item)
+      if (id) ids.set(id, item)
+    }
+  }
+}
+const root = new Element()
+root.innerHTML = readFileSync(new URL('../app/ui/quick.html', import.meta.url), 'utf8')
+globalThis.document = {
+  body: root, activeElement: root, documentElement: { dataset: {} },
+  getElementById: el, querySelector: selector => el(selector.slice(1)),
+}
+const q = el('qq'), menu = el('qactions'), list = el('ql'), status = el('qstatus')
+const handlers = {}, events = {}, calls = [], sizes = []
+const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i) => {
+  const parent = i === 2 ? '/Volumes/Test' : '/Fixture'
+  return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
+})
+const mock = { hits: files }, requests = []
+async function invoke(cmd, args) {
+  if (['recent', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
+  const { hits, failure, pause, pendingSearch } = mock
+  if (cmd === 'snapshot') return { config: {}, status: { files: 3 }, home: '/Fixture' }
+  if (cmd === 'recent') return hits
+  if (cmd === 'search') return pendingSearch?.promise ?? { hits, total: mock.total ?? hits.length, took_us: 1000 }
+  if (cmd === 'quick_resize') { sizes.push(args.height); return }
+  calls.push([cmd, args?.path ?? args?.query])
+  if (failure) throw failure
+  if (pause) return pause.promise
+}
+globalThis.window = { __TAURI__: {
+  core: { invoke }, event: { listen: async (name, fn) => { events[name] = fn } },
+} }
+globalThis.location = { hash: '' }
+globalThis.addEventListener = (type, fn) => { handlers[type] = fn }
+globalThis.getSelection = () => ''
+Object.defineProperty(globalThis, 'navigator', { value: {
+  language: 'zh-TW', clipboard: { writeText: path => invoke('copy', { path }) },
+} })
+const emit = (event, payload) => events[event]({ payload })
+const key = (key, extra = {}) => {
+  const e = { key, target: document.activeElement, isTrusted: true,
+    preventDefault() { this.defaultPrevented = true }, ...extra }
+  e.target.listeners.keydown?.(e)
+  e.target.parentElement?.listeners.keydown?.(e)
+  handlers.keydown(e)
+  return !!e.defaultPrevented
+}
+const cmd = letter => key(letter, { metaKey: true })
+const row = i => el('quick-result-' + i)
+const toggle = () => el('qaction-toggle')
+const active = () => document.activeElement.dataset.action
+const check = async (...expected) => {
+  await settle()
+  assert.deepEqual(calls.splice(0), expected)
+}
+await import('../app/ui/quick.js')
+await settle()
+
+export { el, q, menu, list, status, handlers, sizes, files, mock, requests, emit, key, cmd, row, toggle, active, check }

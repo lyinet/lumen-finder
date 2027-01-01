@@ -1,105 +1,10 @@
-// Node 24, no WebView, real files, pasteboard or external processes.
-// Run the panel's startup, listeners and native bridge against isolated doubles.
+// Exercise the actual Quick Search handlers against the synthetic panel.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { setImmediate as settle } from 'node:timers/promises'
 import { translations } from '../app/ui/i18n.js'
+import { el, q, menu, list, status, handlers, sizes, files, mock, emit, key, cmd, row, toggle, active, check } from './quick-fixture.mjs'
 
-const ids = new Map(), el = id => ids.get(id)
-class Element {
-  attrs = new Map()
-  children = []
-  listeners = {}
-  classList = { add() {}, remove() {} }
-  value = ''
-  get ownerDocument() { return document }
-  setAttribute(key, value) { this.attrs.set(key, String(value)) }
-  getAttribute(key) { return this.attrs.get(key) ?? null }
-  removeAttribute(key) { this.attrs.delete(key) }
-  addEventListener(type, fn) { this.listeners[type] = fn }
-  focus() { document.activeElement = this }
-  select() { this.selectionStart = 0; this.selectionEnd = this.value.length }
-  contains(item) { return item === this || this.children.includes(item) }
-  closest(selector) {
-    if (selector === '.qr') return this.dataset.i != null ? this : null
-    if (selector === '[data-action]') return this.dataset.action ? this : null
-    return this.button && selector.includes('button') ? this : null
-  }
-  get offsetHeight() { return el('qactions').hidden ? 160 : 200 }
-  // The Quick panel scales in from 97%. Its native window must fit the final layout.
-  getBoundingClientRect() { return { height: this.offsetHeight * 0.97 } }
-  // Only model the IDs, row indices and menu buttons the real handlers use.
-  set innerHTML(html) {
-    this.html = html
-    // Replacing a focused child leaves focus on the document in a WebView.
-    if (this.children.includes(globalThis.document?.activeElement)) document.activeElement = document.body
-    for (const item of this.children) if (item.id) ids.delete(item.id)
-    this.children = []
-    for (const [tag] of html.matchAll(/<(?:div|button|span|input)\b[^>]*>/g)) {
-      const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
-      const id = attr('id'), action = attr('data-action')
-      if (!id && !action) continue
-      const item = new Element()
-      item.id = id
-      item.dataset = { action, i: attr('data-i') }
-      item.hidden = tag.includes(' hidden')
-      item.button = tag.startsWith('<button')
-      item.setAttribute('aria-keyshortcuts', attr('aria-keyshortcuts'))
-      this.children.push(item)
-      if (id) ids.set(id, item)
-    }
-  }
-}
-const root = new Element()
-root.innerHTML = readFileSync(new URL('../app/ui/quick.html', import.meta.url), 'utf8')
-globalThis.document = {
-  body: root, documentElement: { dataset: {} },
-  getElementById: el, querySelector: selector => el(selector.slice(1)),
-}
-const q = el('qq'), menu = el('qactions'), list = el('ql'), status = el('qstatus')
-const handlers = {}, events = {}, calls = [], sizes = []
-const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i) => {
-  const parent = i === 2 ? '/Volumes/Test' : '/Fixture'
-  return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
-})
-let hits = files, failure, pause, pendingSearch
-async function invoke(cmd, args) {
-  if (cmd === 'snapshot') return { config: {}, status: { files: 3 }, home: '/Fixture' }
-  if (cmd === 'recent') return hits
-  if (cmd === 'search') return pendingSearch?.promise ?? { hits, total: hits.length, took_us: 1000 }
-  if (cmd === 'quick_resize') { sizes.push(args.height); return }
-  calls.push([cmd, args?.path ?? args?.query])
-  if (failure) throw failure
-  if (pause) return pause.promise
-}
-globalThis.window = { __TAURI__: {
-  core: { invoke }, event: { listen: async (name, fn) => { events[name] = fn } },
-} }
-globalThis.location = { hash: '' }
-globalThis.addEventListener = (type, fn) => { handlers[type] = fn }
-globalThis.getSelection = () => ''
-Object.defineProperty(globalThis, 'navigator', { value: {
-  language: 'zh-TW', clipboard: { writeText: path => invoke('copy', { path }) },
-} })
-const emit = (event, payload) => events[event]({ payload })
-const key = (key, extra = {}) => {
-  const e = { key, target: document.activeElement, isTrusted: true,
-    preventDefault() { this.defaultPrevented = true }, ...extra }
-  e.target.listeners.keydown?.(e)
-  handlers.keydown(e)
-  return !!e.defaultPrevented
-}
-const cmd = letter => key(letter, { metaKey: true })
-const row = i => el('quick-result-' + i)
-const toggle = () => el('qaction-toggle')
-const active = () => document.activeElement.dataset.action
-const check = async (...expected) => {
-  await settle()
-  assert.deepEqual(calls.splice(0), expected)
-}
 const path = files[1].path, hide = ['quick_hide', undefined]
-await import('../app/ui/quick.js')
-await settle()
 assert.equal(document.documentElement.lang, 'en')
 assert.equal(document.activeElement, q)
 assert.match(el('qfoot').html, /Actions/)
@@ -231,7 +136,7 @@ key('ArrowDown')
 // Failures stay local. A retry uses the same row. Older completions cannot
 // hide a new panel, display the wrong error or change a newer selection.
 key('ArrowUp')
-failure = 'denied'
+mock.failure = 'denied'
 cmd('c')
 await check(['copy', path])
 assert.equal(status.textContent, translations.en.action_error)
@@ -242,7 +147,7 @@ el('quick-preview-retry').focus()
 el('quick-preview-retry').listeners.click()
 await check(['quick_look', path])
 assert.ok(document.activeElement === el('quick-preview-retry'), 'a failed retry must keep keyboard focus')
-failure = null
+mock.failure = null
 el('quick-preview-retry').listeners.click()
 await check(['quick_look', path])
 assert.ok(el('qerror').hidden)
@@ -250,11 +155,11 @@ assert.equal(document.activeElement, q)
 
 // A drive may disconnect after the result was indexed. The new reason
 // replaces the old preview failure, including its focused retry button.
-failure = 'preview_unavailable'
+mock.failure = 'preview_unavailable'
 cmd('y')
 await check(['quick_look', path])
 el('quick-preview-retry').focus()
-failure = 'offline'
+mock.failure = 'offline'
 el('quick-preview-retry').listeners.click()
 await check(['quick_look', path])
 assert.equal(status.textContent, translations.en.offline_preview)
@@ -263,54 +168,54 @@ assert.equal(document.activeElement, q)
 cmd('Enter')
 await check(['reveal', path])
 assert.equal(status.textContent, translations.en.offline_action)
-failure = null
+mock.failure = null
 cmd('c')
 await check(['copy', path])
 assert.equal(status.textContent, translations.en.copied)
 
-pause = Promise.withResolvers()
+mock.pause = Promise.withResolvers()
 cmd('y'); key('ArrowUp')
-pause.reject('preview_unavailable')
+mock.pause.reject('preview_unavailable')
 await check(['quick_look', path])
 assert.ok(el('qerror').hidden)
 key('ArrowDown')
-pause = Promise.withResolvers()
+mock.pause = Promise.withResolvers()
 key('Enter')
 emit('quick://show')
-pause.resolve()
+mock.pause.resolve()
 await check(['open_path', path])
-pause = null
-failure = 'moved'
+mock.pause = null
+mock.failure = 'moved'
 cmd('Enter')
 await check(['reveal', files[0].path])
 assert.equal(status.textContent, translations.en.moved)
 
 // A moved file refreshes the list and replaces both possible menu origins.
 list.listeners.contextmenu({ target: row(0), preventDefault() {} })
-hits = files.slice(1)
+mock.hits = files.slice(1)
 cmd('Enter')
 await check(['reveal', files[0].path])
 assert.equal(status.textContent, translations.en.moved)
 assert.ok(document.activeElement === q, 'moved file refresh lost focus from the result row')
 toggle().focus()
 cmd('k')
-hits = files.slice(2)
+mock.hits = files.slice(2)
 key('Enter')
 await check(['open_path', path])
 assert.equal(status.textContent, translations.en.moved)
 assert.ok(document.activeElement === q, 'moved file refresh lost focus from the Actions button')
-failure = null
-hits = files
+mock.failure = null
+mock.hits = files
 
 // An unsuccessful refresh hides the footer. Retrying replaces the alert.
 toggle().focus()
-pendingSearch = Promise.withResolvers()
+mock.pendingSearch = Promise.withResolvers()
 emit('app://query', 'draft')
-pendingSearch.reject('unavailable')
+mock.pendingSearch.reject('unavailable')
 await settle()
 assert.ok(el('qfoot').hidden)
 assert.ok(document.activeElement === q, 'failed refresh left focus inside the hidden footer')
-pendingSearch = null
+mock.pendingSearch = null
 el('quick-retry').focus()
 await el('quick-retry').onclick()
 assert.ok(document.activeElement === q, 'successful search retry lost focus')
@@ -321,10 +226,10 @@ assert.ok(menu.hidden)
 key('Enter'); cmd('k'); cmd('c'); cmd('y')
 list.listeners.click({ target: row(0) })
 const oldSearch = Promise.withResolvers()
-pendingSearch = oldSearch
+mock.pendingSearch = oldSearch
 emit('app://query', 'slow')
-pendingSearch = null
-hits = []
+mock.pendingSearch = null
+mock.hits = []
 emit('app://query', 'absent')
 await settle()
 oldSearch.resolve({ hits: files, total: files.length, took_us: 1000 })
@@ -344,7 +249,7 @@ await check(hide)
 
 // A settled, deliberately selected file is recorded once. Clear notifications
 // must also cancel pending writes in a hidden Quick Search window.
-hits = files
+mock.hits = files
 emit('app://query', 'virtual')
 await settle()
 key('ArrowDown')
@@ -355,4 +260,41 @@ await settle()
 emit('app://activity', 'cleared')
 await new Promise(resolve => setTimeout(resolve, 650))
 await check()
+
+// Returning to the original file via two type changes must not revive an
+// earlier preview. Its rejection belongs to the old view of that same row.
+const image = { ...files[0], path: '/Fixture/photo.png', name: 'photo.png', kind: 'image' }
+mock.hits = [files[0], image]
+emit('app://query', 'mixed')
+await settle()
+mock.pause = Promise.withResolvers()
+cmd('y')
+cmd('4')
+cmd('1')
+mock.pause.reject('preview_unavailable')
+mock.pause = null
+await check(['quick_look', files[0].path])
+assert.ok(el('qerror').hidden)
+assert.equal(status.textContent, '')
+
+// Change type during the debounce and let the history delay expire while
+// IPC is pending. Only the filtered row of the new query may be recorded.
+const next = mock.pendingSearch = Promise.withResolvers()
+q.value = 'fresh'
+q.listeners.input()
+cmd('4')
+key('Enter')
+cmd('c')
+await new Promise(resolve => setTimeout(resolve, 650))
+await check()
+const fresh = { ...image, path: '/Fixture/new.png', name: 'new.png' }
+next.resolve({ hits: [files[1], fresh], total: 2, took_us: 1000 })
+mock.pendingSearch = null
+await settle()
+assert.equal(q.getAttribute('aria-activedescendant'), row(0).id)
+assert.equal(row(1), undefined)
+await new Promise(resolve => setTimeout(resolve, 650))
+await check(['record_search_result', fresh.path])
+key('Enter')
+await check(['open_path', fresh.path], hide)
 console.log('Quick Search actions OK — keyboard, menus, focus, three locales, editing, offline, retry and stale results')

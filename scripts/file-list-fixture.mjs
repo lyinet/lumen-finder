@@ -7,15 +7,21 @@ export let modal
 export function element(html = '') {
   const nodes = new Map(), classes = new Set()
   const item = {
-    html, dataset: {}, style: {}, handlers: {}, innerHTML: '', value: '', parentElement: null,
+    html, dataset: {}, style: {}, handlers: {}, innerHTML: '', value: '', disabled: false, parentElement: null,
     classList: { add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k) },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 160, height: 180 }),
     getAttribute(k) { return this[k] },
     setAttribute(k, v) { this[k] = v },
     querySelector(k) {
       if (!nodes.has(k)) nodes.set(k, element())
-      nodes.get(k).parentElement = this
-      return nodes.get(k)
+      const node = nodes.get(k)
+      node.parentElement = this
+      node.replaceWith = next => {
+        nodes.set(k, next)
+        next.parentElement = this
+        node.parentElement = null
+      }
+      return node
     },
     querySelectorAll(k) {
       // Mirror the tab order in the dialog, including the currently rendered rows.
