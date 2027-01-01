@@ -509,6 +509,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .collection-detail .col-head { flex: 1 1 240px; }
 #collection-copy-status:not(:empty)::before { content: "· "; }
 .head-actions { display: flex; flex-wrap: wrap; max-width: 100%; gap: 8px; align-items: center; }
+.collection-transfer-note { margin: -4px 0 12px; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+#smart-collection-transfer-status { color: var(--text-2); font-size: 12px; }
 .custom-col .col-name, .custom-col .col-desc, .col-head h1 { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .col-head .back, .col-head .col-icon, .head-actions { flex: none; }
 .modal-card.preset-dialog { display: grid; gap: 14px; width: min(460px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow-y: auto; }

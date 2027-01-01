@@ -2,6 +2,7 @@ import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
 import { collectionCards, hasPresetConditions, presetFields, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
+import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
@@ -2065,7 +2066,66 @@ function openUserCollection(id) {
 async function viewCollections(v) {
   if (state.customCollection) return viewUserCollection(v, state.customCollection)
   if (state.collection) return viewCollection(v, state.collection)
-  v.append(h(`<div class="head"><div><h1>${T.col_title}</h1><p>${T.col_sub}</p></div><button class="btn small primary" id="new-collection">${ICON.plus}${T.collection_new}</button></div>`))
+  v.append(h(`<div class="head"><div><h1>${T.col_title}</h1><p>${T.col_sub}</p></div><div class="head-actions collection-transfer">
+    <button class="btn small" id="smart-collection-export" aria-describedby="smart-collection-transfer-hint smart-collection-transfer-status"${state.userCollections.length ? '' : ' disabled'}>${T.collection_export}</button>
+    <button class="btn small" id="smart-collection-import" aria-describedby="smart-collection-transfer-hint smart-collection-transfer-status">${T.collection_import}</button>
+    <input type="file" id="smart-collection-import-file" accept=".json,application/json" hidden>
+    <span id="smart-collection-transfer-status" role="status" aria-live="polite" aria-atomic="true"></span>
+    <button class="btn small primary" id="new-collection">${ICON.plus}${T.collection_new}</button>
+  </div></div>`), h(`<p class="collection-transfer-note" id="smart-collection-transfer-hint">${T.collection_transfer_hint}</p>`))
+  const exportButton = $('#smart-collection-export', v)
+  const importButton = $('#smart-collection-import', v)
+  const picker = $('#smart-collection-import-file', v)
+  const transferStatus = $('#smart-collection-transfer-status', v)
+  let transferRequest = 0
+  const reportTransfer = message => { if (transferStatus.isConnected) transferStatus.textContent = message; else toast(message) }
+  exportButton.onclick = () => {
+    if (!state.userCollections.length) {
+      transferStatus.textContent = T.collection_export_empty
+      return
+    }
+    try {
+      downloadFile(smartCollectionExport(state.userCollections), 'application/json;charset=utf-8', 'lumen-smart-collections.json')
+      transferStatus.textContent = T.collection_exported(state.userCollections.length)
+    } catch { transferStatus.textContent = T.collection_export_failed }
+  }
+  importButton.onclick = () => { if (!importButton.disabled) picker.click() }
+  picker.onchange = async () => {
+    const file = picker.files[0]
+    picker.value = ''
+    if (!file) return
+    const id = ++transferRequest
+    exportButton.disabled = true
+    importButton.disabled = true
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      const parsed = parseSmartCollectionImport(text, state.userCollections)
+      if (parsed.error === 'invalid_json') { reportTransfer(T.collection_import_invalid_json); return }
+      if (parsed.error === 'invalid_format') { reportTransfer(T.collection_import_invalid_format); return }
+      let added = 0, duplicate = parsed.duplicate, invalid = parsed.invalid
+      for (const fields of parsed.collections) {
+        if (id !== transferRequest) return
+        const name = fields.name.normalize('NFC')
+        if (state.userCollections.some(item => item.name.normalize('NFC') === name)) { duplicate++; continue }
+        try {
+          const next = smartCollectionInput(fields)
+          await presets.collections(api.saveUserCollection(next), next.id)
+          added++
+        } catch { invalid++ }
+      }
+      if (id === transferRequest) {
+        const message = T.collection_import_result(added, duplicate, invalid)
+        reportTransfer(message)
+        toast(message)
+      }
+    } catch { reportTransfer(T.collection_import_read_failed) }
+    finally {
+      if (id === transferRequest) {
+        importButton.disabled = false
+        exportButton.disabled = !state.userCollections.length
+      }
+    }
+  }
   $('#new-collection', v).onclick = () => presetDialog('collection')
   const sc = h('<div class="scroll"></div>'); v.append(sc)
   const lists = h(`<div class="file-collections collection-links">

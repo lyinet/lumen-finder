@@ -85,7 +85,7 @@ const hooks = registerHooks({
     const end = code.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return { format: 'module', shortCircuit: true, source: code.slice(0, end) + `
-      export { api, state, presets, presetDialog, canSaveSearch, savedSearchesView, viewUserCollection, viewCollection }
+      export { api, state, presets, presetDialog, canSaveSearch, savedSearchesView, viewCollections, viewUserCollection, viewCollection }
       export let renders = 0, toastAction, lastAction
       export const messages = []
       render = () => { renders++ }
@@ -96,10 +96,34 @@ const hooks = registerHooks({
   },
 })
 const ui = await import(entry).finally(() => hooks.deregister())
-const { state, api } = ui
+const { state, api, messages } = ui
 assert.match(readFileSync(entry, 'utf8'), /\$\('#save-search'\)\.onclick = \(\) => presetDialog\('search'\)/)
 state.snapshot = await ui.presets.initialize(api.snapshot())
 state.ready = true
+
+// Exercise the Collections landing page transfer controls against the same
+// in-memory bridge. An empty named-collection list disables only export, while
+// import remains available and reports duplicate names without overwriting.
+const transferView = element()
+state.userCollections = []
+const transferLoad = ui.viewCollections(transferView)
+const transferHead = transferView.children[0]
+assert.match(transferHead.html, /id="smart-collection-export"[^>]* disabled/)
+assert.match(transferHead.html, /id="smart-collection-import"/)
+await transferLoad
+const transferPicker = transferView.querySelector('#smart-collection-import-file')
+const transferPayload = () => JSON.stringify({
+  format: 'lumen-finder.smart-collections', version: 1,
+  collections: [{ name: 'Imported invoices', query: 'invoice', kinds: ['pdf'], sort: 'recent' }],
+})
+transferPicker.files = [{ arrayBuffer: async () => new TextEncoder().encode(transferPayload()).buffer }]
+await transferPicker.onchange()
+assert.equal(state.userCollections[0].name, 'Imported invoices')
+transferPicker.files = [{ arrayBuffer: async () => new TextEncoder().encode(transferPayload()).buffer }]
+await transferPicker.onchange()
+assert.match(messages.at(-1), /0 added.*1 duplicate .*skipped/)
+await ui.presets.collections(api.deleteUserCollection(state.userCollections[0].id))
+
 const field = key => dialog.querySelector('#preset-' + key)
 const save = () => dialog.onsubmit({ preventDefault() {} })
 const click = button => button.onclick({ stopPropagation() {} })
