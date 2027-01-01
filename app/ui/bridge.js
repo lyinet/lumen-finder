@@ -69,7 +69,7 @@ function realBridge() {
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
     favorites: () => invoke('favorites'),
     setFavorite: (path, pinned) => invoke('set_favorite', { path, pinned }),
-    importFavorites: paths => invoke('import_favorites', { paths }),
+    importFavorites: (paths, options) => invoke('import_favorites', { ...options, paths }),
     clearFavorites: () => invoke('clear_favorites'),
     recentFiles: () => invoke('recent_files'),
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
@@ -684,12 +684,19 @@ function mockBridge() {
     deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
     favorites: async () => readFavorites(),
     setFavorite: async (path, pinned) => editFavorites(paths => setFavorite(paths, path, pinned)),
-    importFavorites: async paths => {
-      const { paths: next, ...counts } = mergeFavorites(readFavorites(), paths)
+    importFavorites: async (paths, { onlyIfEmpty = false } = {}) => {
+      const current = readFavorites()
+      if (onlyIfEmpty && current.length) throw new Error('favorites_changed')
+      const { paths: next, ...counts } = mergeFavorites(current, paths)
+      if (onlyIfEmpty && counts.added !== paths.length) throw new Error('invalid_favorite')
       if (counts.added) writeFavorites(next)
       return counts
     },
-    clearFavorites: async () => editFavorites(paths => paths.length ? [] : paths),
+    clearFavorites: async () => {
+      const previous = readFavorites()
+      if (previous.length) writeFavorites([])
+      return previous
+    },
     recentFiles: async () => readRecentFiles(),
     deleteRecentFile: async path => writeRecentFiles(removeRecentFile(readRecentFiles(), path)),
     clearRecentFiles: async () => { readRecentFiles(); return writeRecentFiles([]) },

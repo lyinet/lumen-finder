@@ -1,5 +1,6 @@
 // Browser-only fixture search. Native windows always use lumen-core.
 import { fold } from './common.js'
+import { tokensFor } from './query-syntax.js'
 
 const plain = text => Array.from(text.normalize('NFC'), fold).join('')
 const aliases = new Map()
@@ -62,11 +63,10 @@ function dateBound(value, end) {
 
 export function previewSearch(req) {
   const terms = [], names = [], filters = [], exts = new Set(), kinds = new Set(req.kinds)
-  const tokens = (req.query || '').normalize('NFC').replace(/[“”]/g, '"').match(/(?:[^"\s]+)?"[^"]*"?|[^"\s]+/g) || []
-  for (const token of tokens) {
-    const word = token.replaceAll('"', '').toLowerCase()
+  for (const { value, literal } of tokensFor(req.query)) {
+    const word = value.toLowerCase()
     if (!word) continue
-    if (token.startsWith('"')) { terms.push(word); continue }
+    if (literal) { terms.push(word); continue }
     const [, key, v] = word.match(/^([^:：]+)[:：](.+)$/) || []
     if (/^(kind|type|类型|類型|is)$/.test(key) && aliases.has(v)) { kinds.add(aliases.get(v)); continue }
     if (/^(name|名|文件名|檔名|檔案名稱)$/.test(key)) { names.push(v); continue }

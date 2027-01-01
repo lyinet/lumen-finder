@@ -36,6 +36,7 @@ export function element(html = '') {
             controls.push(list.querySelector(`[data-i="${i}"] [data-a="${action}"]`))
           }
         }
+        if (html.includes('id="favorites-undo"')) controls.push(item.querySelector('#favorites-undo'))
         controls.push(item.querySelector('#recent-files-clear'))
         return controls.filter(control => !control.disabled && !control.hidden)
       }
@@ -53,6 +54,7 @@ export function element(html = '') {
     focus() { document.activeElement = this },
   }
   if (html.includes('id="favorites-import-panel" hidden')) item.querySelector('#favorites-import-panel').hidden = true
+  if (html.includes('id="favorites-undo" hidden')) item.querySelector('#favorites-undo').hidden = true
   return item
 }
 globalThis.document = {
@@ -68,7 +70,7 @@ const hooks = registerHooks({
     const end = source.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return { format: 'module', shortCircuit: true, source: source.slice(0, end) + `
-      export { searchHistoryView, fileListDialog, refreshFavorites, bindRows, rowHTML, state, act }
+      export { searchHistoryView, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act }
       export const notices = []
       toast = text => notices.push(text)
     ` }

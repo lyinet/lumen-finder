@@ -102,7 +102,7 @@ fn favorites_persist_independently_and_roll_back_on_failure() {
     assert_eq!(Config::load(&path).favorites, running.favorites);
     assert!(running.set_favorite(&path, first.into(), false).unwrap());
     assert_eq!(Config::load(&path).favorites, [second]);
-    assert!(running.clear_favorites(&path).unwrap());
+    assert_eq!(running.clear_favorites(&path).unwrap(), [second]);
     let restored = Config::load(&path);
     assert!(restored.favorites.is_empty());
     assert_eq!(restored.recent_files[0].path, first);
@@ -137,9 +137,13 @@ fn favorites_import_appends_once_and_preserves_history() {
     .to_vec();
     let bad = path.join("invalid");
     std::fs::write(&path, b"{}").unwrap();
-    assert!(running.import_favorites(&bad, files.clone()).is_err());
+    assert!(running
+        .import_favorites(&bad, files.clone(), false)
+        .is_err());
     assert_eq!(running.favorites, old);
-    let counts = running.import_favorites(&path, files.clone()).unwrap();
+    let counts = running
+        .import_favorites(&path, files.clone(), false)
+        .unwrap();
     assert_eq!(
         to_value(counts).unwrap(),
         json!({"added": 2, "skipped": 6, "overLimit": 1})
@@ -154,12 +158,56 @@ fn favorites_import_appends_once_and_preserves_history() {
     assert_eq!(restored.recent_files, recent);
     assert_eq!(running.revision, 0);
     // A full, unchanged list must succeed without attempting the bad write.
-    let counts = running.import_favorites(&bad, files).unwrap();
+    let counts = running.import_favorites(&bad, files, false).unwrap();
     assert_eq!(
         to_value(counts).unwrap(),
         json!({"added": 0, "skipped": 8, "overLimit": 1})
     );
     assert_eq!(running.favorites, restored.favorites);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn favorites_undo_restores_the_cleared_order_only_while_empty() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(1);
+    config.favorites = (0..FAVORITES_LIMIT)
+        .rev()
+        .map(|i| format!("/virtual/資料 {i}\r\n "))
+        .collect();
+    RecentFile::record(&mut config.recent_files, "/virtual/open".into(), 123);
+    let (original, recent) = (config.favorites.clone(), config.recent_files.clone());
+    let mut running = RunningConfig::new(config);
+    let cleared = running.clear_favorites(&path).unwrap();
+    assert_eq!(cleared, original);
+    assert!(Config::load(&path).favorites.is_empty());
+    let bad = path.join("invalid");
+    assert!(running.clear_favorites(&bad).unwrap().is_empty());
+    assert!(running
+        .import_favorites(&bad, cleared.clone(), true)
+        .is_err());
+    let partial = vec![original[0].clone(), "relative".into()];
+    assert!(running.import_favorites(&path, partial, true).is_err());
+    assert!(running.favorites.is_empty());
+    assert!(Config::load(&path).favorites.is_empty());
+    let result = running.import_favorites(&path, cleared, true).unwrap();
+    assert_eq!(result.added, FAVORITES_LIMIT);
+    let restored = Config::load(&path);
+    assert_eq!(restored.favorites, original);
+    assert_eq!(restored.recent_files, recent);
+    running.clear_favorites(&path).unwrap();
+    running
+        .set_favorite(&path, "/virtual/new".into(), true)
+        .unwrap();
+    assert_eq!(
+        running
+            .import_favorites(&path, original, true)
+            .err()
+            .as_deref(),
+        Some("favorites_changed")
+    );
+    assert_eq!(Config::load(&path).favorites, ["/virtual/new"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

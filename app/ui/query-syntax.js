@@ -29,7 +29,7 @@ const KIND_KEYS = new Set(['kind', 'type', 'is', '类型', '類型'])
 const EXT_KEYS = new Set(['ext', '后缀', '後綴', '副檔名'])
 const URL_KEYS = new Set(['http', 'https', 'file', 'mailto'])
 
-function tokensFor(query) {
+export function tokensFor(query) {
   const tokens = []
   let value = '', literal = false, opened = false
   const push = () => {

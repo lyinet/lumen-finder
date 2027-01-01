@@ -1533,12 +1533,13 @@ fn import_favorites(
     app: AppHandle,
     state: State<AppState>,
     paths: Vec<String>,
+    only_if_empty: Option<bool>,
 ) -> Res<settings::FavoritesImport> {
-    let counts = state
-        .config
-        .lock()
-        .unwrap()
-        .import_favorites(&state.config_path, paths)?;
+    let counts = state.config.lock().unwrap().import_favorites(
+        &state.config_path,
+        paths,
+        only_if_empty.unwrap_or(false),
+    )?;
     if counts.added > 0 {
         let _ = app.emit("app://favorites", ());
     }
@@ -1546,16 +1547,16 @@ fn import_favorites(
 }
 
 #[tauri::command(async)]
-fn clear_favorites(app: AppHandle, state: State<AppState>) -> Res<()> {
-    let changed = state
+fn clear_favorites(app: AppHandle, state: State<AppState>) -> Res<Vec<String>> {
+    let previous = state
         .config
         .lock()
         .unwrap()
         .clear_favorites(&state.config_path)?;
-    if changed {
+    if !previous.is_empty() {
         let _ = app.emit("app://favorites", ());
     }
-    Ok(())
+    Ok(previous)
 }
 
 #[tauri::command(async)]

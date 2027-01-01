@@ -269,7 +269,12 @@ impl RunningConfig {
         &mut self,
         path: &Path,
         files: Vec<String>,
+        only_if_empty: bool,
     ) -> Result<FavoritesImport, String> {
+        // Undo must never merge an old list into newer pins from another window.
+        if only_if_empty && !self.config.favorites.is_empty() {
+            return Err("favorites_changed".into());
+        }
         let mut counts = FavoritesImport::default();
         let mut next = self.config.favorites.clone();
         let mut seen: std::collections::HashSet<_> =
@@ -284,12 +289,18 @@ impl RunningConfig {
                 counts.added += 1;
             }
         }
+        if only_if_empty && counts.added != files.len() {
+            return Err("invalid_favorite".into());
+        }
         self.replace_favorites(path, next)?;
         Ok(counts)
     }
 
-    pub(crate) fn clear_favorites(&mut self, path: &Path) -> Result<bool, String> {
-        self.replace_favorites(path, Vec::new())
+    pub(crate) fn clear_favorites(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        // Capture the actual cleared order under the same lock as the write.
+        let previous = self.config.favorites.clone();
+        self.replace_favorites(path, Vec::new())?;
+        Ok(previous)
     }
 
     fn replace_favorites(&mut self, path: &Path, next: Vec<String>) -> Result<bool, String> {
