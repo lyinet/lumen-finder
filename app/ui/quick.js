@@ -2,14 +2,14 @@
 // middle of the screen. ⌘K lists the actions for the current result.
 import { fileType } from './file-types.js'
 import { keywordRequest } from './search.js'
-import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest, sameSearch } from './presets.js'
+import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest, sameSearch, savedSearchShortcuts } from './presets.js'
 import { resultHistory } from './activity.js'
 import { orderedRecentPins, recentFileHeadings, reindexRecentPins } from './recent-files.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
-import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath, presetSummary } from './common.js'
-import { keyboardAction, searchKeyAction } from './keyboard.js'
+import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
+import { keyboardAction, searchKeyAction, shortcutNumber } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
@@ -106,12 +106,13 @@ async function readShortcuts() {
     const saved = await api.savedSearches()
     const valid = saved.filter(s => s && typeof s.id === 'string' && typeof s.name === 'string')
     // Execution normalizes legacy filters. The pin check needs the original row.
-    const rows = orderedSavedSearches(valid).map(source => ({
+    const ordered = orderedSavedSearches(valid)
+    const rows = ordered.map(source => ({
       source, preset: { id: source.id, name: source.name, ...presetFields(source) },
     }))
-    return { rows }
+    return { rows, shortcutCount: savedSearchShortcuts(ordered).length }
   } catch {
-    return { rows: [], failed: true }
+    return { rows: [], shortcutCount: 0, failed: true }
   }
 }
 
@@ -165,13 +166,21 @@ function recentRow(path, indexed) {
     kind: ICON.k[kind] ? kind : 'document' }
 }
 
+// During debounce the previous rows can still be visible. A typed query
+// or an active preset already owns the type shortcuts, even before redraw.
+function reservedSearchKeys() {
+  return shortcuts && !activePreset && !q.value.trim() ? shortcuts.shortcutCount : 0
+}
+
 function drawTypes() {
   const refocus = typeBar.contains(document.activeElement)
+  const reserved = reservedSearchKeys()
   typeBar.setAttribute('aria-label', T.quick_type_filter)
   typeBar.innerHTML = resultTypes.map((type, i) => {
     const selected = type === activeType, label = esc(T.quick_types[type])
+    const key = i < reserved ? '' : ` aria-keyshortcuts="Meta+${i + 1}" title="${label} · ⌘${i + 1}"`
     return `<button type="button" data-type="${type}" aria-pressed="${selected}" tabindex="${selected ? 0 : -1}"
-      aria-controls="ql" aria-keyshortcuts="Meta+${i + 1}" title="${label} · ⌘${i + 1}">${label} <small>${byType[type].length}</small></button>`
+      aria-controls="ql"${key}>${label} <small>${byType[type].length}</small></button>`
   }).join('')
   typeBar.hidden = false
   if (refocus) typeBar.children[resultTypes.indexOf(activeType)].focus()
@@ -255,12 +264,14 @@ function shortcutMarkup() {
     const message = shortcuts.failed ? T.quick_saved_error : T.quick_saved_empty
     return `<div class="qp-saved-empty" role="${shortcuts.failed ? 'alert' : 'status'}"><b>${title}</b> ${esc(message)}</div>`
   }
+  const reserved = reservedSearchKeys()
   const items = shortcuts.rows.map(({ preset, source }, i) => {
+    const { attrs, hint } = savedSearchKeycap(i < reserved ? i + 1 : 0)
     const name = (source.pinned === true ? esc(T.quick_pinned) + ' · ' : '') + esc(preset.name)
     const summary = esc(presetSummary(preset))
-    return `<div class="qr qp-shortcut" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.saved_search_run)} · ${name} · ${summary}" data-i="${i}">
+    return `<div class="qr qp-shortcut" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.saved_search_run)} · ${name} · ${summary}" data-i="${i}"${attrs}>
       <div class="tile" aria-hidden="true">${ICON.search}</div>
-      <div class="qt"><div class="qn">${name}</div><div class="qsub">${summary}</div></div></div>`
+      <div class="qt"><div class="qn">${name}</div><div class="qsub">${summary}</div></div>${hint}</div>`
   })
   return `<div class="qp-saved" role="group" aria-label="${title}"><div class="qp-label" aria-hidden="true">${title}</div>${items.join('')}</div>`
 }
@@ -895,41 +906,50 @@ q.addEventListener('input', () => {
 })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
+  const key = e.key
   // A key event queued on a replaced option or menu cannot act on its successor.
-  if (e.target?.closest?.('.qr') && e.target !== selection?.row) return
+  const option = e.target?.closest?.('.qr')
+  if (option && option !== selection?.row) return
   if (menuOrigin) {
     if (e.target !== document.activeElement || !menu.contains(e.target)) return
   } else if (e.target?.closest?.('[data-action]')) return
   // Focus returns before keyup. Don't let a held menu command type into
   // the search field or activate the trigger on the next keydown.
   if (menuActivationKey) {
-    if (e.repeat && e.key === menuActivationKey) { e.preventDefault(); return }
+    if (e.repeat && key === menuActivationKey) { e.preventDefault(); return }
     menuActivationKey = null
   }
-  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+  if (e.altKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
     if (e.ctrlKey || e.metaKey || e.shiftKey || !canEditRecent() || !hits[sel].pinned) return
     if (menuOrigin ? !menu.contains(e.target) : e.target !== q && e.target !== selection?.row) return
     e.preventDefault()
-    const up = e.key === 'ArrowUp'
+    const up = key === 'ArrowUp'
     if (e.repeat || !pinNeighbor(up ? -1 : 1)) return
     chooseAction(up ? 'move-pin-up' : 'move-pin-down')
     return
   }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+  if ((key === 'Delete' || key === 'Backspace') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
     && (menuOrigin ? menu.contains(e.target) : e.target === q || e.target === selection?.row) && canEditRecent()) {
     e.preventDefault()
     if (e.repeat) return
-    if (menuOrigin) menuActivationKey = e.key
+    if (menuOrigin) menuActivationKey = key
     chooseAction('remove-recent')
     return
   }
   if (menuOrigin) { menuKey(e); return }
-  if (!typeBar.hidden && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && /^[1-7]$/.test(e.key)) {
+  const number = shortcutNumber(key, e)
+  if (number && number <= reservedSearchKeys()) {
+    // Old options stay visible during refresh. Don't fall through to a type.
     e.preventDefault()
-    if (!e.repeat) selectType(resultTypes[Number(e.key) - 1])
+    if (!pending && !e.repeat) runPreset(shortcuts.rows[number - 1])
     return
   }
-  const action = searchKeyAction(e, q, !pending && hits.length > 0, true, selection)
+  if (number && !typeBar.hidden && e.metaKey && number <= resultTypes.length) {
+    e.preventDefault()
+    if (!e.repeat) selectType(resultTypes[number - 1])
+    return
+  }
+  const action = searchKeyAction(e, q, !pending && hits.length > 0, true, selection, key)
   if (!action) return
   if (action === 'show-all' && activePreset) return
   // One Escape press dismisses only one layer, even with key repeat.
@@ -943,7 +963,7 @@ addEventListener('keydown', e => {
     setSelection(action === 'first' ? 0 : hits.length - 1, true, e.isTrusted ? e.target : null)
   } else {
     if (!pending && hits[sel]?.preset &&
-        ((action !== 'open' && action !== 'actions') || (e.shiftKey && e.key !== 'F10') || e.altKey || e.ctrlKey)) return
+        ((action !== 'open' && action !== 'actions') || (e.shiftKey && key !== 'F10') || e.altKey || e.ctrlKey)) return
     if (action === 'copy' && (getSelection().toString() || (document.activeElement === q && q.selectionStart !== q.selectionEnd))) return
     e.preventDefault()
     if (e.repeat) return

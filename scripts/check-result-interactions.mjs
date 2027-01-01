@@ -497,7 +497,25 @@ for (const [stored, expected] of [
   checkFocus(0)
   check()
 }
+// A numbered pin replaces the input. The old input's debounce must not
+// dispatch the restored query a second time after the keyboard launch.
+const pin = { id: 'pin-1', name: 'Virtual pin', pinned: true, pinOrder: 0,
+  query: 'pinned query', kinds: ['pdf'], sort: 'name', semantic: false }
+const launches = [], uses = []
+ui.state.savedSearches = [pin]
+ui.api.recordSavedSearchUse = async row => { uses.push(row); return [pin] }
+ui.api.saveSearchHistory = async entry => [entry]
+ui.api.search = async request => { launches.push(request); return page(files) }
+const oldInput = el('q')
+oldInput.focus()
+oldInput.value = 'unfinished edit'
+oldInput.handlers.input()
+assert.ok(key('1', { metaKey: true }))
+assert.notEqual(el('q'), oldInput)
+assert.equal(el('q').value, pin.query)
 await wait(1000)
+assert.deepEqual(uses, [pin])
+assert.deepEqual(launches, [{ query: pin.query, kinds: pin.kinds, sort: pin.sort, offset: 0, limit: 80 }])
 assert.equal(blobs.size, 0)
 assert.ok(!ui.notices.includes(T.action_error) && !ui.notices.includes(T.search_error))
 console.log('Main result handlers OK — selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

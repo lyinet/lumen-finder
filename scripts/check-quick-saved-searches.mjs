@@ -674,4 +674,71 @@ choosePin('unpin-saved')
 await check(pinCall(pinnedA, false))
 order(keyword, types)
 
-console.log('Quick saved searches OK — locales, rules, recents, pin order, focus, cross-window edits and stale replies')
+// Pin numbers belong to the empty-field list. A launch uses the original
+// snapshot and returns the digit to type filtering on the results screen.
+{
+  const first = { ...types, pinned: true, pinOrder: 0 }
+  const second = { ...keyword, pinned: true, pinOrder: 1 }
+  const typesBar = el('qtypes')
+  await landing([meaning, second, first])
+  const count = mock.savedUses.length
+  // The old pins remain painted during debounce, but the typed query
+  // already owns its type shortcuts, including numbers shared with pins.
+  q.value = 'new typed query'
+  q.listeners.input()
+  assert.equal(key('2', { ctrlKey: true }), false)
+  assert.ok(cmd('2'))
+  assert.equal(typesBar.children[1].getAttribute('aria-pressed'), 'true')
+  assert.equal(typesBar.children[1].getAttribute('aria-keyshortcuts'), 'Meta+2')
+  assert.equal(row(1).getAttribute('aria-keyshortcuts'), null)
+  await wait(55)
+  assert.equal(typesBar.children[1].getAttribute('aria-pressed'), 'true')
+  assert.equal(mock.savedUses.length, count)
+  assert.deepEqual(requests.at(-1), search('new typed query'))
+  assert.ok(cmd('1'))
+  await landing([meaning, second, first])
+  for (const locale of ['en', 'zh', 'zh-TW']) {
+    emit('app://language', locale)
+    assert.equal(row(0).getAttribute('title'), translations[locale].saved_search_shortcut(1))
+    assert.equal(row(1).getAttribute('aria-keyshortcuts'), 'Meta+2 Control+2')
+    assert.equal(row(2).getAttribute('aria-keyshortcuts'), null)
+    assert.ok(list.html.includes('⌘2 / Ctrl+2'))
+    assert.equal(typesBar.children[1].getAttribute('aria-keyshortcuts'), null)
+    assert.equal(typesBar.children[2].getAttribute('aria-keyshortcuts'), 'Meta+3')
+  }
+  assert.equal(key('3', { ctrlKey: true }), false)
+  assert.ok(key('2', { ctrlKey: true, repeat: true }))
+  assert.ok(cmd('k'))
+  key('2', { ctrlKey: true })
+  key('Escape')
+  assert.equal(mock.savedUses.length, count)
+  assert.ok(cmd('2'))
+  await check()
+  assert.deepEqual(mock.savedUses.slice(count), [second])
+  assert.deepEqual(requests.at(-1), search(keyword.query.trim(), ['pdf', 'document']))
+  assert.equal(typesBar.children[1].getAttribute('aria-keyshortcuts'), 'Meta+2')
+  assert.ok(cmd('2'))
+  assert.equal(typesBar.children[1].getAttribute('aria-pressed'), 'true')
+  await escapeTo(1)
+  assert.ok(key('1', { ctrlKey: true }))
+  await check()
+  assert.deepEqual(requests.at(-1), search('', ['image'], 'largest'))
+  assert.deepEqual(mock.savedUses.slice(count), [second, first])
+  await escapeTo(0)
+  const reading = mock.pendingSaved = Promise.withResolvers()
+  const reload = notify()
+  await settle()
+  assert.ok(key('1', { ctrlKey: true }))
+  assert.ok(cmd('2'))
+  assert.equal(typesBar.children[0].getAttribute('aria-pressed'), 'true')
+  assert.equal(mock.savedUses.length, count + 2)
+  reading.resolve([second, types])
+  await reload
+  mock.pendingSaved = null
+  assert.equal(row(1).getAttribute('aria-keyshortcuts'), null)
+  assert.ok(cmd('1'))
+  await check()
+  assert.deepEqual(mock.savedUses.slice(count), [second, first, second])
+}
+
+console.log('Quick saved searches OK — locales, rules, recents, numbered pins, focus, cross-window edits and stale replies')

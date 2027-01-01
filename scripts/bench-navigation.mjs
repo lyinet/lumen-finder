@@ -96,7 +96,7 @@ async function loadUI(dir, quick) {
 
 async function fixture(dir, quick) {
   const ids = new Map()
-  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qtypes', 'qfoot', 'qall', 'qerror', 'qactions', 'qaction-toggle', 'qstatus', 'quick-empty-action']) {
+  for (const id of ['q', 'qq', 'rows', 'ql', 'sel', 'stage', 'meta', 'count', 'qp', 'qtypes', 'qfoot', 'qall', 'qerror', 'qactions', 'qaction-toggle', 'qstatus', 'quick-back', 'quick-empty-action']) {
     ids.set(id, new Element(id))
   }
   const input = ids.get(quick ? 'qq' : 'q'), list = ids.get(quick ? 'ql' : 'rows')
@@ -127,6 +127,7 @@ async function fixture(dir, quick) {
     ui.bindRows(results)
   }
   ui.api.recordSearchResult = async () => {}
+  ui.api.saveSearchHistory = async entry => [entry]
   ui.api.quickResize = async () => { resizes++ }
   const draw = () => ui.draw(0)
   const press = i => keydown({ key: i % 2 ? 'ArrowUp' : 'ArrowDown', target: input, preventDefault() {} })

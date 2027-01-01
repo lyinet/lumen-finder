@@ -2,6 +2,14 @@
 import { LANG, T } from './i18n.js'
 import { presetFields } from './presets.js'
 
+export function savedSearchKeycap(number) {
+  if (!number) return { attrs: '', hint: '' }
+  return {
+    attrs: ` aria-keyshortcuts="Meta+${number} Control+${number}" title="${esc(T.saved_search_shortcut(number))}"`,
+    hint: `<kbd class="saved-key" aria-hidden="true">⌘${number} / Ctrl+${number}</kbd>`,
+  }
+}
+
 export function presetSummary(preset, type) {
   const { query, kinds, sort, semantic } = presetFields(preset, type)
   const types = kinds.map(k => T.kind[k]).filter(Boolean).join(', ')

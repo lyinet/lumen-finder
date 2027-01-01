@@ -127,6 +127,11 @@ export function orderedSavedSearches(searches, order = 'original') {
   return pinned.concat(searches.filter(s => s.pinned !== true))
 }
 
+// Assign digits before usage sorting so running a search never changes its key.
+export function savedSearchShortcuts(pinnedFirst) {
+  return pinnedFirst.slice(0, 9).filter(row => row.pinned === true)
+}
+
 // Match the rule and pin state like the native config lock. Another
 // window running this same rule does not make the caller's snapshot stale.
 export function sameSearch(a, b) {

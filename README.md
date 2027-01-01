@@ -109,6 +109,7 @@ Aliases include `type:` and `is:` for `kind:`, `since:` for `after:`, and `until
 In **Search**, enter a query, select file types or do both. For example, search for `invoice after:2025`, select **PDF** and sort by **Newest**. Choose **Save search**, name the rule and check its filters and sort order.
 
 - Leave **Save to** on **Saved searches** to reopen the rule with one click below the search bar. **By meaning** searches are saved here and require a query.
+- In **Search** or with the **Quick Search** field empty, press `⌘1`–`⌘9` or `Ctrl+1`–`Ctrl+9` to run one of the first nine pinned searches. Each shows its shortcut beside its name. Pin, unpin or move a search to change the numbers. **Recently used** and **Most used** keep the same numbers.
 - Under **Saved searches**, choose **Export JSON** to download `lumen-saved-searches.json`. This UTF-8 file (`lumen-finder.saved-searches` v1) contains only names, queries, file types, sort order, **By meaning** and pin status. Local IDs, pin order, run counts, last-used times, history and results stay on this device. Check the names and queries before sharing. Export is disabled when the list is empty.
 - Choose **Import JSON** to add copies with new IDs, no pins and zero usage. Older v1 files without `pinned`, version 0 and unversioned backups are supported, including a plain array of rules. Lumen rejects unreadable files, malformed JSON, invalid file structures and unsupported versions before writing. It saves the accepted entries together. If saving fails, none are added.
 - Lumen processes entries in file order. It numbers matching names, including repeats within the file, as `Invoices (2)`, `Invoices (3)` and so on. Existing searches stay intact, including changes made in other windows. Names are trimmed and compared using Unicode NFC, with case preserved. Manual saves and renames still require a unique name.
@@ -165,8 +166,9 @@ If another window changes a saved search, even just by pinning or unpinning it, 
 | `⌘A` / `Ctrl+A` | Select all loaded results while a main search row has focus. |
 | `⌘C` | Copy selected paths in result order, one per line. With no selection, copy the focused path. Selected text in the search field takes priority. `Ctrl+C` also works on a focused main search row. |
 | `⌘K` | Focus search in the main window. In Quick Search, toggle **Actions** for the selected saved search or file. |
-| `⌘1`–`⌘9` | Switch views in the main window. |
-| `⌘1`–`⌘7` | In Quick Search, select a result type from left to right. `⌘1` shows all loaded results. |
+| `⌘1`–`⌘9` or `Ctrl+1`–`Ctrl+9` | Run the numbered pin in Search or when Quick Search shows saved searches. |
+| `⌘1`–`⌘9` | Switch views in the main window. In Search, pinned searches take priority for their assigned numbers. |
+| `⌘1`–`⌘7` | In Quick Search, select a result type from left to right. Visible numbered pins take priority. Click a type to select it at any time. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
 | `⌘O` | Show a typed Quick Search query in the main window. |
 | `Esc` | Close the Actions menu, return from a search, or close Quick Search from the empty field. |
@@ -185,7 +187,7 @@ Choose **Actions → Unpin** to return a file to its original date group if it s
 
 Dates use your current time zone and update at local midnight. Empty groups disappear. Headings don’t count toward the eight files, and `↑` and `↓` skip them.
 
-Press `Return` to open the selected file or click it. Clear a typed query to return to saved searches and recent files. Click a type above the results or press `⌘1` through `⌘7` for **All**, **Folders**, **Documents**, **Images**, **Audio & video**, **Code** or **Other**. You can also press `Tab` to focus the selected type and use `←` / `→` to switch. The selection stays active when you change the query or clear it. If the filter hides every result, choose **Show all current results** to clear the filter and keep the query.
+Press `Return` to open the selected file or click it. Clear a typed query to return to saved searches and recent files. Click a type above the results. When the saved searches are hidden, press `⌘1` through `⌘7` for **All**, **Folders**, **Documents**, **Images**, **Audio & video**, **Code** or **Other**. You can also press `Tab` to focus the selected type and use `←` / `→` to switch. The selection stays active when you change the query or clear it. If the filter hides every result, choose **Show all current results** to clear the filter and keep the query.
 
 Counts update with each batch of up to 8 search results or 8 recently opened files. Switching types keeps the original order and sends no search request. `⌘O` opens the full query in the main window without the Quick Search filter. Items marked as folders stay under **Folders** regardless of extension. The current native index returns files only, so this count is usually zero. File extensions are case-insensitive. Archives, design files and unknown types go under **Other**.
 

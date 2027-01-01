@@ -20,9 +20,10 @@ globalThis.localStorage = {
     storage.set(key, String(value))
   },
 }
-let mainStorage
+let mainStorage, mainKeydown
 globalThis.addEventListener = (name, listener) => {
   if (name === 'storage') mainStorage ??= listener
+  if (name === 'keydown') mainKeydown ??= listener
 }
 
 // Only model the controls used by the form, saved row and collection header.
@@ -95,10 +96,14 @@ function element(html = '') {
   if (html.includes('data-a="delete"')) controls.set('[data-a="delete"]', element())
   return root
 }
+const stage = { hidden: true }
+const navKeys = Array.from({ length: 9 }, () => ({ hidden: false }))
+const nav = { querySelectorAll: selector => selector === '.kbd' ? navKeys : [] }
 globalThis.document = {
   body: { classList: { add() {} }, append(modal) { dialog = modal } },
-  documentElement: {}, getElementById: () => null,
-  querySelector: selector => selector === '.saved-searches' ? savedPanel : null,
+  documentElement: {}, getElementById: id => id === 'stage' ? stage : null,
+  querySelector: selector => selector === '.saved-searches' ? savedPanel
+    : selector === '#nav' ? nav : selector.includes('aria-modal') ? dialog : null,
   createElement: tag => tag === 'a' ? {
     click() {
       if (failDownload) throw new Error('simulated download failure')
@@ -926,6 +931,89 @@ await ui.presets.saved(api.deleteSavedSearch(pinA.id, pinA))
   savedPanel = null
 }
 
+// Run the window listener and preview usage writer with a storage order
+// different from both the pin order and the usage sorts.
+{
+  const pins = Array.from({ length: 10 }, (_, i) => ({
+    ...pinA, id: 'shortcut-' + i, name: 'Pinned ' + i, query: 'query-' + i,
+    pinned: true, pinOrder: i, lastUsedAt: 1000 + i, useCount: i,
+  }))
+  Object.assign(pins[8], { query: '', kinds: ['image'], sort: 'largest' })
+  const load = async rules => {
+    storage.set(storeKey, JSON.stringify(rules))
+    await refreshMain()
+  }
+  const press = (key, flags = {}) => {
+    let prevented = false
+    mainKeydown({ key, target: { id: 'q' }, preventDefault() { prevented = true }, ...flags })
+    return prevented
+  }
+  const cmd = { metaKey: true }, ctrl = { ctrlKey: true }
+  await load([pinB, ...pins.toReversed()])
+  for (const [locale, order] of [['en', 'original'], ['zh', 'most'], ['zh-TW', 'recent']]) {
+    setLanguage(locale)
+    savedPanel = ui.savedSearchesView()
+    const select = savedPanel.querySelector('#saved-search-order')
+    select.value = order
+    select.onchange()
+    const html = savedPanel.querySelector('.saved-search-list').innerHTML
+    assert.equal(html.match(/class="saved-key"/g).length, 9)
+    for (const [i, pin] of [...pins, pinB].entries()) {
+      const row = html.split(`data-id="${pin.id}"`)[1].split('</button>')[0]
+      const n = i + 1
+      assert.equal(row.includes('aria-keyshortcuts='), n <= 9)
+      if (n <= 9) {
+        assert.ok(row.includes(`aria-keyshortcuts="Meta+${n} Control+${n}"`))
+        assert.ok(row.includes(`⌘${n} / Ctrl+${n}`))
+        assert.ok(row.includes(T.saved_search_shortcut(n)))
+      }
+    }
+  }
+  assert.ok(navKeys.every(label => label.hidden))
+  const before = storage.get(storeKey), renders = ui.renders
+  for (const flags of [{}, { ...cmd, ...ctrl }, { ...cmd, altKey: true }, { ...ctrl, shiftKey: true },
+    { ...cmd, isComposing: true }, { ...ctrl, defaultPrevented: true },
+    { ...cmd, target: { isContentEditable: true } }, { ...ctrl, target: { closest: () => true } }]) {
+    assert.equal(press('1', flags), false)
+  }
+  for (const key of ['0', '10', '01', 'a']) assert.equal(press(key, ctrl), false)
+  stage.hidden = false
+  assert.equal(press('2', cmd), false)
+  stage.hidden = true
+  dialog = element()
+  assert.equal(press('1', cmd), false)
+  dialog = null
+  assert.ok(press('1', { ...cmd, repeat: true }))
+  assert.equal(ui.renders, renders)
+  assert.equal(storage.get(storeKey), before)
+  assert.ok(press('9', ctrl))
+  await new Promise(setImmediate)
+  assert.deepEqual([state.query, [...state.kinds], state.sort], ['', ['image'], 'largest'])
+  assert.equal(state.savedSearches.find(s => s.id === pins[8].id).useCount, 9)
+  assert.ok(press('1', cmd))
+  await new Promise(setImmediate)
+  assert.equal(state.query, pins[0].query)
+  assert.equal(state.savedSearches.find(s => s.id === pins[0].id).useCount, 1)
+  assert.equal(ui.renders, renders + 2)
+
+  // A live unpin/reorder immediately releases the other numbers to navigation.
+  await load([pinB, { ...pins[5], pinOrder: 0 }])
+  assert.deepEqual(navKeys.map(label => label.hidden), navKeys.map((_, i) => i === 0))
+  assert.equal(press('2', ctrl), false)
+  assert.ok(press('1', ctrl))
+  await new Promise(setImmediate)
+  assert.equal(state.query, pins[5].query)
+  assert.ok(press('2', cmd))
+  assert.equal(state.view, 'recent')
+  assert.equal(press('1', ctrl), false)
+  assert.ok(press('1', cmd))
+  assert.equal(state.view, 'search')
+  assert.equal(state.query, pins[5].query)
+  state.savedSearchOrder = 'original'
+  setLanguage('en')
+  savedPanel = null
+}
+
 // A stale preview tab must not write even when the stale row is an exact
 // match for one of two legacy entries with the same ID.
 for (const rules of [[pinA, { ...pinA, name: 'Collision' }], [{ ...pinA, id: ' ' }]]) {
@@ -1161,4 +1249,4 @@ for (const leave of [false, true]) {
   await slow
   assert.equal(ui.messages.length, count)
 }
-console.log('Saved search UI OK — duplication in 3 locales, JSON backup, atomic import, numbered names, capacity, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
+console.log('Saved search UI OK — numbered pins and duplication in 3 locales, JSON backup, atomic import, numbered names, capacity, transfer hints, presets, filters, edits and collection Markdown (order, 300-row limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')

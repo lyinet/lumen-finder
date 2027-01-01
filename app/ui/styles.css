@@ -168,6 +168,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .saved-search-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 142px; overflow-y: auto; }
 .saved-item { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; overflow: hidden; }
 .saved-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 10px; text-align: left; }
+.saved-title { display: flex; align-items: center; gap: 6px; }
+.saved-key { flex: none; white-space: nowrap; font: 10.5px var(--mono); padding: 1px 5px; color: var(--text-2); border: 1px solid var(--line-2); border-radius: 4px; }
 .saved-main b { font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .saved-main code, .saved-main small { max-width: 240px; color: var(--text-3); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .saved-main:hover b, .saved-act:hover { color: var(--text); }

@@ -1,7 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchUsage, updateSavedRows } from './presets.js'
+import { collectionCards, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchShortcuts, savedSearchUsage, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
@@ -11,8 +11,8 @@ import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
-import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath, presetSummary } from './common.js'
-import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
+import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
+import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
@@ -143,8 +143,12 @@ function renderNav() {
   movePill()
   savedFiles.render()
 }
+function syncNavShortcuts(reserved) {
+  $('#nav')?.querySelectorAll('.kbd').forEach((label, index) => { label.hidden = index < reserved })
+}
 function movePill() {
   const nav = $('#nav'), pill = $('.nav-pill', nav)
+  if (state.view !== 'search') syncNavShortcuts(0)
   nav.querySelectorAll('button').forEach(b => {
     const on = b.dataset.view === state.view
     b.classList.toggle('on', on); b.setAttribute('aria-current', on ? 'page' : 'false')
@@ -545,11 +549,15 @@ function currentSavedSearch(item) {
 function renderSavedRows(wrap, previous) {
   const list = $('.saved-search-list', wrap)
   const order = state.savedSearchOrder
-  const rows = orderedSavedSearches(state.savedSearches, order)
+  const pinnedFirst = orderedSavedSearches(state.savedSearches)
+  const shortcuts = savedSearchShortcuts(pinnedFirst)
+  const rows = order === 'original' ? pinnedFirst : orderedSavedSearches(state.savedSearches, order)
   const pinnedCount = rows.filter(row => row.pinned === true).length
+  syncNavShortcuts(shortcuts.length)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'short' })
   syncSavedSearchTransfer(wrap)
   const html = (s, index) => {
+    const { attrs, hint } = savedSearchKeycap(shortcuts.indexOf(s) + 1)
     const summary = esc(presetSummary(s))
     const { lastUsedAt, useCount } = savedSearchUsage(s)
     const usage = esc(lastUsedAt
@@ -559,7 +567,7 @@ function renderSavedRows(wrap, previous) {
       <button class="saved-act saved-move" data-a="move-up" ${index === 0 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_up)}" title="${esc(T.saved_search_move_up)}">↑</button>
       <button class="saved-act saved-move" data-a="move-down" ${index === pinnedCount - 1 ? 'disabled' : ''} aria-label="${esc(T.saved_search_move_down)}" title="${esc(T.saved_search_move_down)}">↓</button>` : ''
     return `<div class="saved-item" data-id="${esc(s.id)}">
-      <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${s.pinned === true ? esc(T.quick_pinned) + ' · ' : ''}${esc(s.name)}</b><code title="${summary}">${summary}</code><small title="${usage}">${usage}</small></button>
+      <button class="saved-main" data-a="run"${attrs || ` title="${esc(T.saved_search_run)}"`}><span class="saved-title"><b>${s.pinned === true ? esc(T.quick_pinned) + ' · ' : ''}${esc(s.name)}</b>${hint}</span><code title="${summary}">${summary}</code><small title="${usage}">${usage}</small></button>
       ${move}
       <button class="saved-act" data-a="edit" aria-haspopup="dialog" aria-label="${esc(T.saved_search_edit)} · ${esc(s.name)}">${T.saved_search_edit}</button>
       <button class="saved-act" data-a="duplicate" aria-label="${esc(T.saved_search_copy)} · ${esc(s.name)}">${T.saved_search_copy}</button>
@@ -575,8 +583,8 @@ function renderSavedRows(wrap, previous) {
       toast(await deleteSavedSearch(preset))
     })
   }
-  // Changing the size of the pinned group also changes its boundary buttons.
-  const resetPins = order === 'original' && previous.filter(s => s.pinned === true).length !== pinnedCount
+  // A change to the pin group can renumber otherwise untouched rows in any sort.
+  const resetPins = previous.filter(s => s.pinned === true).length !== pinnedCount
   updateSavedRows(list, resetPins ? [] : orderedSavedSearches(previous, order), rows, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
 }
 // A search rerender (for example, changing language) must not start a second
@@ -1719,11 +1727,16 @@ function viewSearch(v) {
     closeResultDuplicates?.(false)
     $('#find-duplicates').disabled = true
     clearResultSelection()
-    state.seq++; state.more = false
+    const edit = ++state.seq
+    state.more = false
     state.query = q.value; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !canSaveSearch()
     renderSyntaxWarning()
     renderSearchSuggestions()
-    clearTimeout(deb); deb = setTimeout(() => runSearch(true), 60)
+    clearTimeout(deb)
+    deb = setTimeout(() => {
+      // A pinned shortcut can replace this input and start its own search.
+      if (state.view === 'search' && state.seq === edit) runSearch(true)
+    }, 60)
   })
   $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
@@ -3324,8 +3337,19 @@ addEventListener('keydown', e => {
   if (key === 'Escape' && $('#menu')) return closeMenu()
   if (!stageOverlay.hidden) return
   const metaKey = e.metaKey
-  const view = metaKey && NAV_SHORTCUTS.get(key)
-  if (view) { e.preventDefault(); go(view); return }
+  const number = shortcutNumber(key, e)
+  if (number) {
+    if ($('#menu, [aria-modal="true"]') || e.target?.isContentEditable ||
+        e.target?.closest?.('input:not(#q), textarea, select:not(#saved-search-order)')) return
+    const preset = state.view === 'search' && savedSearchShortcuts(orderedSavedSearches(state.savedSearches))[number - 1]
+    if (preset) {
+      e.preventDefault()
+      if (!e.repeat) runSavedSearch(preset)
+      return
+    }
+    const view = metaKey && NAV_SHORTCUTS.get(key)
+    if (view) { e.preventDefault(); go(view); return }
+  }
   if (metaKey && key.toLowerCase() === 'k') { e.preventDefault(); if (state.view !== 'search') go('search'); else $('#q')?.select(); return }
   if (state.view !== 'search') return
   const q = searchSelection?.input ?? document.getElementById('q')
@@ -3343,7 +3367,7 @@ addEventListener('keydown', e => {
     return
   }
   const action = focusedResult && e.ctrlKey && key.toLowerCase() === 'c'
-    ? 'copy' : searchKeyAction(e, q, state.hits.length > 0, false, searchSelection)
+    ? 'copy' : searchKeyAction(e, q, state.hits.length > 0, false, searchSelection, key)
   if (action === 'next' || action === 'previous' || action === 'first' || action === 'last') {
     e.preventDefault()
     const anchor = state.selectionAnchor || selected()?.path

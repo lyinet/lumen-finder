@@ -10,6 +10,13 @@ export function rovingTabIndex(count, selected) {
   return Array.from({ length: count }, (_, index) => index === selected ? 0 : -1)
 }
 
+// Only a single Command or Control modifier can claim a numbered shortcut.
+export function shortcutNumber(key, event) {
+  if (!/^[1-9]$/.test(key) || event.altKey || event.shiftKey ||
+      !!event.metaKey === !!event.ctrlKey) return 0
+  return Number(key)
+}
+
 // Resolve repeated movement before assembling the text-editing options.
 function movementAction(key, event) {
   if (key === 'ArrowDown') return 'next'
@@ -42,8 +49,8 @@ function hasQuery(input, quick) {
 }
 
 // Only text editing and query-dependent commands need the input's DOM state.
-export function searchKeyAction(event, input, hasSelection, quick = false, selection = null) {
-  const { key, target } = event
+export function searchKeyAction(event, input, hasSelection, quick = false, selection = null, key = event.key) {
+  const { target } = event
   // Only the option itself is known to be a row. Its controls keep their keys.
   if (target !== input && key !== 'Escape' && target !== selection?.row &&
       target?.closest?.('button, a, select, textarea, [contenteditable="true"]')) return null
