@@ -127,7 +127,7 @@ async function checkDialog(favorites) {
   view([])
   assert.ok(list.innerHTML.includes(T.file_list_no_matches))
   assert.ok(!list.innerHTML.includes(favorites ? T.favorites_empty : T.recent_files_empty))
-  checkTabWrap(modal.querySelector(favorites ? '#favorites-import-toggle' : '[data-order="frequent"]'))
+  checkTabWrap(modal.querySelector(favorites ? '#favorites-import-toggle' : '[data-order="size"]'))
   input.focus()
   key('Escape', { isComposing: true })
   assert.equal(input.value, '.*')

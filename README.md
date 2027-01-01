@@ -90,11 +90,17 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 ### Reopen recent work
 
-**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. **Recently opened** is grouped by local date, while **Most opened** sorts by open count and recency. Filter by filename or path, copy the visible list as Markdown or JSON, pin a file for Quick Search, remove one record or clear the history. JSON contains only the visible rows, with `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields. The JSON button reports the exported count and stays disabled for an empty view. Copying a list does not delete files, change favorites or write recent history.
+**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. Filter by filename or path, pin a file for Quick Search, remove one record or clear the history.
+
+The full list opens in **Recently used** order, grouped by local date. **Most opened** sorts by open count. Changing the order leaves history untouched. Reopening the list restores the default.
+
+**Name A–Z** sorts by filename, so `file2.pdf` comes before `file10.pdf`. **Size (largest first)** puts files with unknown sizes after zero-byte files. Both options sort all visible files unless you turn on **Group by date** to sort within each date group. Ties keep the most recently opened file first.
+
+**Copy Markdown list** and **Copy JSON list** copy only visible files in display order, including when extension and size filters are combined. An empty history and a filter with no matches have different messages. Both copy buttons are disabled in either case. JSON includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields. Copying reports the file count and leaves files, favorites and history untouched.
 
 In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
 
-The **Size** filter shows counts for `<1 MB`, `1–10 MB`, `10–100 MB` and `>100 MB` after the other filters are applied. The ranges use binary MiB boundaries, and the 10 and 100 MiB boundary values belong to the adjacent lower range. A zero-count range stays selectable so an empty result is clear. Choose **Any size** or **Clear filters** to restore all visible files. Size filtering is temporary and does not write recent history. Markdown and JSON copies contain only rows visible with the combined filters.
+The **Size** filter shows counts for `<1 MB`, `1–10 MB`, `10–100 MB` and `>100 MB` after the other filters are applied. The ranges use binary MiB boundaries, and the 10 and 100 MiB boundary values belong to the adjacent lower range. A zero-count range stays selectable so an empty result is clear. Choose **Any size** or **Clear filters** to restore all visible files. Size filtering is temporary and does not write recent history.
 
 If the selected extension has zero matches, it stays selected. **Clear filters** shows all recent files without changing your history. To keep the other filters, switch back to **All extensions**. You can then use **Save collection** to save those filters. The extension choice applies only to the current view.
 

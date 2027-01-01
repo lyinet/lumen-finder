@@ -20,7 +20,7 @@ import {
   FAVORITES_LIMIT, favoriteGroupFor, favoriteOrder, moveFavorite, normalizeFavoriteGroups, normalizeFavorites,
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
 } from './favorites.js'
-import { RECENT_FILES_LIMIT, recentFileHeadings, sortRecentFiles } from './recent-files.js'
+import { RECENT_FILES_LIMIT, normalizeRecentFiles, recentFileHeadings, recentFileSize, sortRecentMatches } from './recent-files.js'
 import { recentFileJson } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
 import {
@@ -1061,7 +1061,10 @@ function showFileList(opener, favorites = false, saved = null) {
         <div class="recent-files-orders" role="group" aria-label="${esc(T.aria_sort)}">
           <button class="btn small" data-order="recent" aria-pressed="true">${T.recent_files_recent}</button>
           <button class="btn small" data-order="frequent" aria-pressed="false">${T.recent_files_frequent}</button>
+          <button class="btn small" data-order="name" aria-pressed="false">${T.recent_files_name}</button>
+          <button class="btn small" data-order="size" aria-pressed="false">${T.recent_files_size}</button>
         </div>
+        <button class="btn small" id="recent-files-group-date" aria-controls="file-list-results" aria-pressed="false" hidden>${T.recent_files_group_date}</button>
         <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.file_list_copy_markdown}</button>
         <button class="btn small" id="recent-files-copy-json" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_json}</button>
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
@@ -1084,6 +1087,7 @@ function showFileList(opener, favorites = false, saved = null) {
   const ruleFeedback = $('#file-rule-feedback', modal), saveRule = $('#file-rule-save', modal)
   const renameRule = $('#file-rule-rename', modal), deleteRule = $('#file-rule-delete', modal)
   const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
+  const groupDate = favorites ? null : $('#recent-files-group-date', modal)
   const undo = favorites ? $('#favorites-undo', modal) : null
   const cleanup = $(favorites ? '#favorites-cleanup' : '#recent-files-cleanup', modal)
   const checkStatus = $('#favorites-check-status', modal)
@@ -1107,6 +1111,7 @@ function showFileList(opener, favorites = false, saved = null) {
   let savedGroup = selectedGroup
   let selection = saved ? { kind: saved.kind, modified: saved.modified, size: saved.size } : { ...emptyFacets }
   let extension = 'all'
+  let groupByDate = false
   let metadata = new Map(), metadataRequest = 0, loadingMetadata = false
   let midnight, indexTimer, activeId = saved?.id, editingRule, deletingRule
   const hasFacets = () => extension !== 'all' || Object.values(selection).some(value => value !== 'all')
@@ -1297,7 +1302,7 @@ function showFileList(opener, favorites = false, saved = null) {
     }
     const pendingCounts = pending && needsMetadata(selection)
     const hasCandidates = favorites || extensions.has(extension)
-    const waiting = pendingCounts && hasCandidates
+    const waiting = (pendingCounts && hasCandidates) || (pending && order === 'size' && matches.length > 0)
     if (!favorites) drawExtensions(all, extensions, pendingCounts)
     if (pending) collectionStatus.textContent = hasCandidates && !waiting ? T.file_collections_loading : ''
     else collectionStatus.textContent = unavailable ? T.file_collections_unknown(fmt(unavailable)) : ''
@@ -1322,14 +1327,14 @@ function showFileList(opener, favorites = false, saved = null) {
     if (id !== metadataRequest) return
     metadata = next
     loadingMetadata = false
-    draw(!needsMetadata(selection))
+    draw(!favorites || !needsMetadata(selection))
   }
 
   function scheduleMidnight() {
     const next = new Date()
     next.setHours(24, 0, 0, 0)
     midnight = setTimeout(() => {
-      draw(selection.modified === 'all')
+      draw(!favorites || selection.modified === 'all')
       scheduleMidnight()
     }, next - Date.now())
   }
@@ -1767,14 +1772,23 @@ function showFileList(opener, favorites = false, saved = null) {
     const active = document.activeElement
     const row = active?.closest('.recent-file')
     const index = Number(row?.dataset.i)
-    const path = files[index]?.path
-    const all = favorites ? sortFavorites(state.favorites, order, LANG) : sortRecentFiles(source, order)
+    const previous = files
+    const path = previous[index]?.path
+    const all = favorites ? sortFavorites(state.favorites, order, LANG) : normalizeRecentFiles(source)
     // The full path includes the filename. Keep original paths for every row action.
     if (favorites) drawGroups()
     const base = filterFileList(all, currentRule(), favorites ? state.favoriteGroups : null)
     const now = new Date()
     const { matches, waiting } = drawCollections(all, base, now)
-    files = matches
+    const canGroup = !favorites && (order === 'name' || order === 'size')
+    if (groupDate) {
+      groupDate.hidden = !canGroup
+      groupDate.setAttribute('aria-pressed', String(canGroup && groupByDate))
+    }
+    const grouped = order === 'recent' || (canGroup && groupByDate)
+    const headings = grouped && !waiting ? recentFileHeadings(matches, now) : null
+    // Rows, actions and both clipboard formats share this exact snapshot.
+    files = waiting ? [] : favorites ? matches : sortRecentMatches(matches, order, { locale: LANG, metadata, headings })
     list.setAttribute('aria-busy', String(waiting))
     count.textContent = T.file_list_count(waiting ? '…' : fmt(files.length), fmt(all.length))
     clear.hidden = !all.length || filtered()
@@ -1787,7 +1801,10 @@ function showFileList(opener, favorites = false, saved = null) {
         status.textContent = ''
       }
     }
-    if (!checkOnly) {
+    // A background refresh can change the order even with the same filters.
+    // Empty results also need fresh feedback when loading finishes.
+    const sameRows = previous.length === files.length && files.every((file, i) => file.path === previous[i].path)
+    if (!checkOnly || (!favorites && (!files.length || !sameRows))) {
       exportRequest++
       exportStatus.textContent = waiting || files.length ? ''
         : favorites ? T.favorites_export_empty : T.recent_files_copy_empty
@@ -1799,16 +1816,17 @@ function showFileList(opener, favorites = false, saved = null) {
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     let empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
     if (waiting) empty = T.file_collections_loading
-    else if (extension !== 'all') empty = all.length ? T.recent_files_extension_empty : T.recent_files_empty
-    else if (hasFacets()) empty = T.file_collections_empty(Object.values(selection)
+    else if (all.length && extension !== 'all') empty = T.recent_files_extension_empty
+    else if ((all.length || favorites) && hasFacets()) empty = T.file_collections_empty(Object.values(selection)
       .filter(key => key !== 'all').map(key => T.file_collections[key]).join(' · '))
-    const headings = !favorites && order === 'recent' ? recentFileHeadings(files, now) : null
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
       const group = headings?.get(i)
       const name = path.split('/').pop()
       const pathStatus = missing.has(path) ? T.favorites_missing : offline.has(path) ? T.favorites_offline : ''
+      const size = order === 'size' ? recentFileSize(metadata, path) : null
+      const sizeLabel = size === null ? '' : size < 0 ? T.recent_files_size_unknown : bytes(size)
       const detail = favorites ? pathStatus
-        : [pathStatus, T.recent_files_count(fmt(openCount)), dates.format(lastOpened)].filter(Boolean).join(' · ')
+        : [pathStatus, sizeLabel, T.recent_files_count(fmt(openCount)), dates.format(lastOpened)].filter(Boolean).join(' · ')
       return `${group ? recentHeading(group) : ''}<div class="recent-file" data-i="${i}">
         <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + (detail ? ' · ' + detail : ''))}">
           <b>${esc(name)}</b><code>${esc(path)}</code>${detail ? `<small${missing.has(path) ? ' class="favorite-missing"' : ''}>${esc(detail)}</small>` : ''}</button>
@@ -1897,11 +1915,19 @@ function showFileList(opener, favorites = false, saved = null) {
   }
   for (const button of orders) button.onclick = () => {
     cancelClear()
+    if (!favorites && order === button.dataset.order) return
     order = button.dataset.order
     if (favorites) {
       if (!saveFavoriteOrder(order)) status.textContent = T.favorites_order_error
       else if (status.textContent === T.favorites_order_error) status.textContent = ''
     }
+    draw()
+    list.scrollTop = 0
+  }
+  if (groupDate) groupDate.onclick = () => {
+    if (groupDate.hidden) return
+    cancelClear()
+    groupByDate = !groupByDate
     draw()
     list.scrollTop = 0
   }

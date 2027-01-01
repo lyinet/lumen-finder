@@ -51,6 +51,7 @@ export function element(html = '') {
           }
         }
         controls.push(...item.querySelectorAll('[data-order]'))
+        if (html.includes('id="recent-files-group-date"')) controls.push(item.querySelector('#recent-files-group-date'))
         if (html.includes('id="recent-files-copy-markdown"')) controls.push(item.querySelector('#recent-files-copy-markdown'))
         if (html.includes('id="recent-files-copy-json"')) controls.push(item.querySelector('#recent-files-copy-json'))
         if (html.includes('id="favorites-copy-markdown"')) {

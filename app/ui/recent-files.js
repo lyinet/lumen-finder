@@ -61,13 +61,39 @@ export function removeRecentFile(values, path) {
   return reindexRecentPins(normalizeRecentFiles(values).filter(file => file.path !== path))
 }
 
-export function sortRecentFiles(values, order) {
-  const files = normalizeRecentFiles(values)
-  // Stable ties use the more recent open first. Always cap by recency.
-  return order === 'frequent' ? files.sort((a, b) => b.openCount - a.openCount) : files
+export function sortRecentFiles(values, order, options) {
+  return sortRecentMatches(normalizeRecentFiles(values), order, options)
 }
 
-// Each section is newest first. Key headings by the first row's
+// Unknown sizes sort below zero-byte files.
+export function recentFileSize(metadata, path) {
+  const size = metadata?.get(path)?.size
+  return Number.isFinite(size) && size >= 0 ? size : -1
+}
+
+// Filter the capped, chronological history first. Stable ties then retain
+// recency, and optional section boundaries stay attached to the visible rows.
+export function sortRecentMatches(files, order, { locale, metadata, headings } = {}) {
+  let compare
+  if (order === 'name') {
+    const names = new Intl.Collator(locale, { sensitivity: 'base', numeric: true })
+    const name = path => path.slice(path.lastIndexOf('/') + 1)
+    compare = (a, b) => names.compare(name(a.path), name(b.path))
+  } else if (order === 'size') {
+    compare = (a, b) => recentFileSize(metadata, b.path) - recentFileSize(metadata, a.path)
+  } else if (order === 'frequent') {
+    compare = (a, b) => b.openCount - a.openCount
+  } else return files
+
+  if (!headings) return [...files].sort(compare)
+  const sorted = []
+  for (const [start, { count }] of headings) {
+    sorted.push(...files.slice(start, start + count).sort(compare))
+  }
+  return sorted
+}
+
+// Pass chronological rows. Key headings by the first row's
 // index so open, favorite, remove and focus still use the original row indices.
 export function recentFileHeadings(files, now = new Date(), { includeWeek = true, pinnedFirst = false } = {}) {
   // Count local calendar days, including today, even across 23/25-hour days.

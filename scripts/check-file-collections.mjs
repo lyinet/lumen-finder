@@ -238,7 +238,7 @@ resolveOld(rows)
 await closing
 f.count('today', 0)
 
-// An active empty collection stays selected if the final recent file disappears.
+// Losing the last record empties history but preserves the active filter.
 api.fileListMetadata = async () => rows
 storage.set(recent, JSON.stringify([history[0]]))
 const last = await open(false)
@@ -250,7 +250,8 @@ remove.closest = selector => selector === '[data-a]' ? remove : { dataset: { i: 
 await last.list.onclick({ target: remove })
 last.expect([], 0)
 last.count('today', 0)
-assert.ok(last.list.innerHTML.includes(T.file_collections_empty(T.file_collections.today)))
+assert.ok(last.list.innerHTML.includes(T.recent_files_empty))
+assert.ok(!last.list.innerHTML.includes(T.file_collections_empty(T.file_collections.today)))
 assert.equal(last.controls.modified.value, 'today')
 last.close()
 
