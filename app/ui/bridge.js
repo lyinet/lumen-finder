@@ -68,6 +68,7 @@ function realBridge() {
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
     favorites: options => options?.withGroups ? invoke('favorite_snapshot') : invoke('favorites'),
+    fileListMetadata: favorites => invoke('file_list_metadata', { favorites }),
     checkFavoritePaths: paths => invoke('check_favorite_paths', { paths }),
     replaceFavoritesIfUnchanged: (expected, paths, groupEdit) =>
       invoke('replace_favorites_if_unchanged', { expected, paths, ...(groupEdit && { groupEdit }) }),
@@ -701,6 +702,12 @@ function mockBridge() {
     },
     // The preview knows only its synthetic files. An unknown path (including
     // an imported one) is not evidence that the real file is missing.
+    fileListMetadata: async favorites => {
+      const paths = favorites ? readFavorites().paths : readRecentFiles().map(file => file.path)
+      const saved = new Set(paths)
+      return files.filter(file => saved.has(file.path) && !file.offline)
+        .map(({ path, size, mtime }) => ({ path, size, mtime }))
+    },
     checkFavoritePaths: async paths => paths.map(path => actionFile(path).offline ? 'offline' : 'present'),
     replaceFavoritesIfUnchanged: async (expected, paths, groupEdit) => editFavorites(current => {
       if (!sameFavorites(current, expected)) throw new Error('favorites_changed')

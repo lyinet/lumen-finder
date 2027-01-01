@@ -85,6 +85,27 @@ fn snapshot_fields_match_the_full_config() {
 }
 
 #[test]
+fn file_list_metadata_preserves_paths_and_skips_missing_files_and_directories() {
+    let dir = test_dir();
+    let path = dir.join("合成 example.MP3");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(1234).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    drop(file);
+    let paths = [dir.join("missing"), path.clone(), dir.clone()]
+        .into_iter()
+        .map(|item| item.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        to_value(file_list_metadata(paths)).unwrap(),
+        json!([{"path": path, "size": 1234, "mtime": 1_700_000_000}])
+    );
+    assert!(file_list_metadata(Vec::new()).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn favorites_persist_independently_and_roll_back_on_failure() {
     let dir = test_dir();
     let path = dir.join("config.json");

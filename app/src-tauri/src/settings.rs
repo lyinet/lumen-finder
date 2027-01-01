@@ -31,6 +31,42 @@ pub(crate) struct FavoriteSnapshot {
     pub(crate) groups: Vec<FavoriteGroup>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct FileListMetadata {
+    path: String,
+    size: u64,
+    mtime: Option<i64>,
+}
+
+// Never open file contents. A missing or unreadable path can still be
+// classified by name and must not prevent other paths from being grouped.
+pub(crate) fn file_list_metadata(paths: Vec<String>) -> Vec<FileListMetadata> {
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            if volume_offline(Path::new(&path)) {
+                return None;
+            }
+            let meta = std::fs::metadata(&path).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let mtime =
+                meta.modified()
+                    .ok()
+                    .map(|time| match time.duration_since(std::time::UNIX_EPOCH) {
+                        Ok(d) => d.as_secs() as i64,
+                        Err(e) => -(e.duration().as_secs_f64().ceil() as i64),
+                    });
+            Some(FileListMetadata {
+                path,
+                size: meta.len(),
+                mtime,
+            })
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 pub(crate) struct FavoriteGroupEdit {
     pub(crate) expected: Vec<FavoriteGroup>,

@@ -1525,6 +1525,27 @@ fn favorite_snapshot(state: State<AppState>) -> Res<settings::FavoriteSnapshot> 
 }
 
 #[tauri::command(async)]
+fn file_list_metadata(
+    state: State<AppState>,
+    favorites: bool,
+) -> Res<Vec<settings::FileListMetadata>> {
+    // Only inspect paths from the selected saved list, outside the config lock.
+    let paths = {
+        let config = state.config.lock().unwrap();
+        if favorites {
+            config.favorites.clone()
+        } else {
+            config
+                .recent_files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect()
+        }
+    };
+    Ok(settings::file_list_metadata(paths))
+}
+
+#[tauri::command(async)]
 fn check_favorite_paths(
     state: State<AppState>,
     paths: Vec<String>,
@@ -2003,6 +2024,7 @@ fn main() {
             take_link,
             favorites,
             favorite_snapshot,
+            file_list_metadata,
             check_favorite_paths,
             replace_favorites_if_unchanged,
             set_favorite,

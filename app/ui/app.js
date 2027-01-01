@@ -17,6 +17,7 @@ import {
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
 } from './favorites.js'
 import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
+import { collectFiles, fileTypes, modifiedPeriods } from './file-collections.js'
 import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
@@ -591,6 +592,11 @@ function showFileList(opener, favorites = false) {
           aria-controls="file-list-results" autocomplete="off" autocapitalize="off" spellcheck="false">
         <span id="file-list-count" aria-live="polite" aria-atomic="true"></span>
       </div>
+      <div class="file-collections">
+        <label for="file-list-collection">${T.col_title}</label>
+        <select id="file-list-collection" class="tagin" aria-controls="file-list-results" aria-describedby="file-collection-status"></select>
+        <span id="file-collection-status" aria-live="polite"></span>
+      </div>
       ${favorites ? `<div class="favorites-tools">
         <select id="favorites-group" class="tagin" aria-label="${esc(T.favorites_group_filter)}" aria-controls="file-list-results"></select>
         <button class="btn small" id="favorites-group-new" aria-controls="favorites-group-editor">${T.favorites_group_new}</button>
@@ -638,6 +644,7 @@ function showFileList(opener, favorites = false) {
   document.body.append(modal)
   const list = $('.recent-files-list', modal), status = $('[role="status"]', modal)
   const filter = $('#file-list-filter', modal), count = $('#file-list-count', modal)
+  const collectionFilter = $('#file-list-collection', modal), collectionStatus = $('#file-collection-status', modal)
   const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
   const undo = favorites ? $('#favorites-undo', modal) : null
   const cleanup = favorites ? $('#favorites-cleanup', modal) : null
@@ -651,7 +658,10 @@ function showFileList(opener, favorites = false) {
   const groupName = $('#favorites-group-name', modal), rename = $('#favorites-group-rename', modal)
   const deleteGroup = $('#favorites-group-delete', modal)
   let selectedGroup = null, editingGroup = null, cancelDelete
-  const filtered = () => !!filter.value || selectedGroup !== null
+  let collection = 'all', metadata = new Map(), metadataRequest = 0, loadingMetadata = false
+  let midnight, indexTimer
+  const filtered = () => !!filter.value || selectedGroup !== null || collection !== 'all'
+  const needsMetadata = key => key === 'large' || modifiedPeriods.includes(key)
 
   function setUndo(paths, kept, groups) {
     undoState = paths.length ? { paths, kept, groups } : null
@@ -677,6 +687,9 @@ function showFileList(opener, favorites = false) {
   }
   function close(restore = true) {
     cancelClear()
+    clearTimeout(midnight)
+    clearTimeout(indexTimer)
+    metadataRequest++
     undoState = null
     request++
     importRequest++
@@ -692,6 +705,7 @@ function showFileList(opener, favorites = false) {
     }
     if (!filtered()) return close()
     if (filter.value) filter.value = ''
+    else if (collection !== 'all') collection = 'all'
     else selectedGroup = null
     filter.focus()
     applyFilter()
@@ -704,6 +718,58 @@ function showFileList(opener, favorites = false) {
     list.scrollTop = 0
   }
   filter.oninput = applyFilter
+  collectionFilter.onchange = () => {
+    collection = collectionFilter.value
+    applyFilter()
+  }
+
+  function drawCollections(base) {
+    const { counts, matches, unavailable } = collectFiles(base, metadata, collection)
+    const pending = loadingMetadata && base.length > 0
+    function option(key) {
+      const label = key === 'all' ? T.favorites_all : T.file_collections[key]
+      const total = pending && needsMetadata(key) ? '…' : fmt(counts[key])
+      return `<option value="${key}">${esc(label)} · ${total}</option>`
+    }
+    const group = (label, keys) => `<optgroup label="${esc(label)}">${keys.map(option).join('')}</optgroup>`
+    collectionFilter.innerHTML = option('all') + group(T.ins_kinds, fileTypes)
+      + group(T.export_columns.modified, modifiedPeriods) + group(T.file_collections_size, ['large'])
+    collectionFilter.value = collection
+    const waiting = pending && needsMetadata(collection)
+    if (pending) collectionStatus.textContent = waiting ? '' : T.file_collections_loading
+    else collectionStatus.textContent = unavailable ? T.file_collections_unknown(fmt(unavailable)) : ''
+    return { matches, waiting }
+  }
+
+  // Join by exact path, never by sort position. A slow earlier batch must
+  // not replace metadata for a newer list or update a closed dialog.
+  async function refreshMetadata(reset = false) {
+    const id = ++metadataRequest
+    if (reset) {
+      metadata = new Map()
+      loadingMetadata = !!(favorites ? state.favorites.size : source.length)
+      draw()
+      if (!loadingMetadata) return
+    }
+    let next
+    try {
+      const rows = await api.fileListMetadata(favorites)
+      next = new Map(rows.map(file => [file.path, file]))
+    } catch { next = new Map() }
+    if (id !== metadataRequest) return
+    metadata = next
+    loadingMetadata = false
+    draw(!needsMetadata(collection))
+  }
+
+  function scheduleMidnight() {
+    const next = new Date()
+    next.setHours(24, 0, 0, 0)
+    midnight = setTimeout(() => {
+      draw(!modifiedPeriods.includes(collection))
+      scheduleMidnight()
+    }, next - Date.now())
+  }
 
   // A null filter shows all pins. The empty name means ungrouped. Prefix
   // named options so even a literal group named "all" is selectable.
@@ -970,7 +1036,7 @@ function showFileList(opener, favorites = false) {
     missing = new Set()
     offline = new Set()
     checkStatus.textContent = paths.length ? T.favorites_checking : ''
-    draw()
+    refreshMetadata(true)
     if (!paths.length) return false
     try {
       const result = await api.checkFavoritePaths(paths)
@@ -1003,9 +1069,12 @@ function showFileList(opener, favorites = false) {
     // The full path includes the filename. Keep original paths for every row action.
     const query = filter.value.normalize('NFC').toLowerCase()
     if (favorites) drawGroups()
-    files = all.filter(file => (selectedGroup === null || favoriteGroupFor(state.favoriteGroups, file.path) === selectedGroup)
+    const base = all.filter(file => (selectedGroup === null || favoriteGroupFor(state.favoriteGroups, file.path) === selectedGroup)
       && (!query || file.path.normalize('NFC').toLowerCase().includes(query)))
-    count.textContent = T.file_list_count(fmt(files.length), fmt(all.length))
+    const { matches, waiting } = drawCollections(base)
+    files = matches
+    list.setAttribute('aria-busy', String(waiting))
+    count.textContent = T.file_list_count(waiting ? '…' : fmt(files.length), fmt(all.length))
     clear.hidden = !all.length || filtered()
     if (favorites) {
       cleanup.hidden = !missing.size || filtered()
@@ -1017,13 +1086,15 @@ function showFileList(opener, favorites = false) {
       }
       if (!checkOnly) {
         exportRequest++
-        exportStatus.textContent = files.length ? '' : T.favorites_export_empty
+        exportStatus.textContent = waiting || files.length ? '' : T.favorites_export_empty
       }
       copyLinks.disabled = exportText.disabled = !files.length
       if (!files.length && (active === copyLinks || active === exportText)) filter.focus()
     }
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
-    const empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
+    let empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
+    if (waiting) empty = T.file_collections_loading
+    else if (collection !== 'all') empty = T.file_collections_empty(T.file_collections[collection])
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
       const name = path.split('/').pop()
       const detail = !favorites ? T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
@@ -1051,7 +1122,7 @@ function showFileList(opener, favorites = false) {
       const values = await api.recentFiles()
       if (id !== request) return
       source = values
-      draw()
+      await refreshMetadata(true)
     } catch { if (id === request) status.textContent = errorMessage }
   }
   for (const button of orders) button.onclick = () => {
@@ -1153,7 +1224,15 @@ function showFileList(opener, favorites = false) {
     cancelAll()
     cancelCleanup?.()
   }
-  fileListDialog = { close, favoritesChanged: favorites ? checkFavorites : draw, recentChanged: () => { if (!favorites) return refresh() } }
+  fileListDialog = {
+    close, refreshMetadata, favoritesChanged: favorites ? checkFavorites : draw,
+    recentChanged() { if (!favorites) return refresh() },
+    indexChanged() {
+      clearTimeout(indexTimer)
+      indexTimer = setTimeout(refreshMetadata, 300)
+    },
+  }
+  scheduleMidnight()
   refresh()
 }
 
@@ -1847,6 +1926,15 @@ async function viewCollections(v) {
   v.append(h(`<div class="head"><div><h1>${T.col_title}</h1><p>${T.col_sub}</p></div><button class="btn small primary" id="new-collection">${ICON.plus}${T.collection_new}</button></div>`))
   $('#new-collection', v).onclick = () => presetDialog('collection')
   const sc = h('<div class="scroll"></div>'); v.append(sc)
+  const lists = h(`<div class="file-collections collection-links">
+    <span>${T.file_collections_browse}</span>
+    <button type="button" class="btn small favorites-trigger" aria-haspopup="dialog">${T.favorites_title}</button>
+    <button type="button" class="btn small recent-files-trigger" aria-haspopup="dialog">${T.recent_files_title}</button>
+  </div>`)
+  sc.append(lists)
+  const pins = $('.favorites-trigger', lists), recent = $('.recent-files-trigger', lists)
+  pins.onclick = () => showFileList(pins, true)
+  recent.onclick = () => showFileList(recent)
   const stats = await api.collections(), by = Object.fromEntries(stats.map(s => [s.id, s]))
   if (!sc.isConnected) return
   const custom = state.userCollections
@@ -3213,7 +3301,10 @@ async function boot() {
     refreshActivity?.()
   })
   await api.on('index://changed', async b => {
-    if (b.upserted || b.removed) toast(T.toast_changed(b.upserted, b.removed))
+    if (b.upserted || b.removed) {
+      fileListDialog?.indexChanged()
+      toast(T.toast_changed(b.upserted, b.removed))
+    }
     await syncStatus()
     if ($('#stage').hidden && state.view === 'search') runSearch(true)
     refreshActivity?.(true)
@@ -3245,7 +3336,7 @@ async function boot() {
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   state.ready = true
   // Reconcile notifications missed while the webview was suspended.
-  addEventListener('focus', () => { syncStatus(); refreshActivity?.() })
+  addEventListener('focus', () => { syncStatus(); refreshActivity?.(); fileListDialog?.refreshMetadata() })
   if (snap.indexRebuilt) {
     render()
     toast(snap.indexRecovery?.reason === 'version-mismatch' ? T.index_rebuilt_version : T.index_rebuilt)

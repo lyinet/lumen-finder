@@ -22,6 +22,7 @@ export function element(html = '') {
       if (k.includes('input:not(:disabled)') && html.includes('id="file-list-filter"')) {
         const list = item.querySelector('.recent-files-list')
         const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter')]
+        if (html.includes('id="file-list-collection"')) controls.push(item.querySelector('#file-list-collection'))
         if (html.includes('id="favorites-group"')) {
           controls.push(item.querySelector('#favorites-group'), item.querySelector('#favorites-group-new'),
             item.querySelector('#favorites-group-rename'), item.querySelector('#favorites-group-delete'))
@@ -80,7 +81,7 @@ const hooks = registerHooks({
     const end = source.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return { format: 'module', shortCircuit: true, source: source.slice(0, end) + `
-      export { searchHistoryView, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act }
+      export { searchHistoryView, viewCollections, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act }
       export const notices = []
       toast = text => notices.push(text)
     ` }

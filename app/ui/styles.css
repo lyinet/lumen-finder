@@ -618,7 +618,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .modal-acts .grow { flex: 1; }
 
 /* Opened files share one list, ordered by time or frequency. */
-.recent-files-card { display: flex; flex-direction: column; gap: 12px; width: min(580px, calc(100vw - 32px)); max-height: calc(100vh - 32px); background: var(--bg); }
+.recent-files-card { display: flex; flex-direction: column; overflow-y: auto; gap: 12px; width: min(580px, calc(100vw - 32px)); max-height: calc(100vh - 32px); background: var(--bg); }
 .recent-files-head, .recent-files-orders, .favorites-tools, .favorites-export, .recent-files-footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .recent-files-head, .recent-files-footer { justify-content: space-between; }
 .recent-files-head h3 { margin: 0; }
@@ -626,6 +626,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .recent-files-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .recent-files-filter input { flex: 1 1 180px; min-width: 0; }
 #file-list-count { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.file-collections { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; color: var(--text-2); font-size: 12px; }
+.collection-links { padding: 4px 0 12px; border-bottom: 1px solid var(--line); }
+.collection-links > span { margin-right: auto; }
+.collection-links .recent-files-trigger { margin-left: 0; }
+#file-list-collection { cursor: pointer; flex: 1 1 190px; min-width: 0; font-variant-numeric: tabular-nums; text-overflow: ellipsis; }
+#file-collection-status { flex-basis: 100%; font-size: 11.5px; line-height: 1.4; }
+#file-collection-status:empty { display: none; }
 #favorites-export-status, #favorites-check-status { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
 #favorites-export-status:empty, #favorites-check-status:empty { display: none; }
 #favorites-cleanup { margin-left: auto; }
@@ -634,13 +641,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #favorites-group-name { user-select: text; -webkit-user-select: text; }
 .favorite-group-picker { flex: 0 1 130px; min-width: 0; max-width: 32%; margin: 0 4px; padding: 0 5px; }
 #favorites-group, .favorite-group-picker { cursor: pointer; text-overflow: ellipsis; }
-.recent-files-card:has(#favorites-group) { overflow-y: auto; }
-.recent-files-card:has(#favorites-group) .recent-files-list { min-height: 72px; }
 .recent-file-open .favorite-missing { justify-self: start; color: var(--text); font-weight: 600; padding: 2px 6px; border-radius: 5px; background: color-mix(in srgb, #f43f5e 22%, transparent); }
 #favorites-import-panel:not([hidden]) { display: grid; gap: 8px; flex: none; font-size: 12px; color: var(--text-2); }
 #favorites-import-text { height: auto; min-height: 64px; padding: 7px 10px; resize: vertical; line-height: 1.4; user-select: text; -webkit-user-select: text; }
 .recent-files-orders [aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
-.recent-files-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.recent-files-list { min-height: 72px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
 .recent-file { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
 .recent-file-open { display: grid; flex: 1; min-width: 0; gap: 4px; padding: 10px 8px; text-align: left; border-radius: 8px; }
 .recent-file-open:hover { background: var(--panel-2); }
