@@ -658,6 +658,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #favorites-import-text { height: auto; min-height: 64px; padding: 7px 10px; resize: vertical; line-height: 1.4; user-select: text; -webkit-user-select: text; }
 .recent-files-orders [aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .recent-files-list { min-height: 72px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.recent-file-group { margin: 0; padding: 8px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; background: var(--panel); border-radius: 6px; }
+.recent-file-group small { margin-inline-start: 6px; color: var(--text-2); font-size: 11.5px; font-weight: 400; }
+.recent-file + .recent-file-group { margin-top: 8px; }
 .recent-file { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
 .recent-file-open { display: grid; flex: 1; min-width: 0; gap: 4px; padding: 10px 8px; text-align: left; border-radius: 8px; }
 .recent-file-open:hover { background: var(--panel-2); }

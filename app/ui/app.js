@@ -16,7 +16,7 @@ import {
   FAVORITES_LIMIT, favoriteGroupFor, favoriteOrder, moveFavorite, normalizeFavoriteGroups, normalizeFavorites,
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
 } from './favorites.js'
-import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
+import { RECENT_FILES_LIMIT, recentFileHeadings, sortRecentFiles } from './recent-files.js'
 import {
   collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection,
 } from './file-collections.js'
@@ -827,8 +827,8 @@ function showFileList(opener, favorites = false, saved = null) {
     applyFilter()
   }
 
-  function drawCollections(base) {
-    const { counts, matches, unavailable } = collectFiles(base, metadata, selection)
+  function drawCollections(base, now) {
+    const { counts, matches, unavailable } = collectFiles(base, metadata, selection, now)
     const pending = loadingMetadata && base.length > 0
     for (const [key, selector] of Object.entries(selectors)) {
       selector.innerHTML = ['all', ...facets[key]].map(value => {
@@ -1169,6 +1169,11 @@ function showFileList(opener, favorites = false, saved = null) {
     return true
   }
 
+  function recentHeading({ period, count }) {
+    const range = period === 'week' ? ` <small>${esc(T.recent_files_week_range)}</small>` : ''
+    return `<h4 class="recent-file-group">${esc(T.recent_files_groups[period])} · ${fmt(count)}${range}</h4>`
+  }
+
   function draw(checkOnly = false) {
     const active = document.activeElement
     const row = active?.closest('.recent-file')
@@ -1178,7 +1183,8 @@ function showFileList(opener, favorites = false, saved = null) {
     // The full path includes the filename. Keep original paths for every row action.
     if (favorites) drawGroups()
     const base = filterFileList(all, currentRule(), favorites ? state.favoriteGroups : null)
-    const { matches, waiting } = drawCollections(base)
+    const now = new Date()
+    const { matches, waiting } = drawCollections(base, now)
     files = matches
     list.setAttribute('aria-busy', String(waiting))
     count.textContent = T.file_list_count(waiting ? '…' : fmt(files.length), fmt(all.length))
@@ -1203,11 +1209,13 @@ function showFileList(opener, favorites = false, saved = null) {
     if (waiting) empty = T.file_collections_loading
     else if (hasFacets()) empty = T.file_collections_empty(Object.values(selection)
       .filter(key => key !== 'all').map(key => T.file_collections[key]).join(' · '))
+    const headings = !favorites && order === 'recent' ? recentFileHeadings(files, now) : null
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
+      const group = headings?.get(i)
       const name = path.split('/').pop()
       const detail = !favorites ? T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
         : missing.has(path) ? T.favorites_missing : offline.has(path) ? T.favorites_offline : ''
-      return `<div class="recent-file" data-i="${i}">
+      return `${group ? recentHeading(group) : ''}<div class="recent-file" data-i="${i}">
         <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + (detail ? ' · ' + detail : ''))}">
           <b>${esc(name)}</b><code>${esc(path)}</code>${detail ? `<small${missing.has(path) ? ' class="favorite-missing"' : ''}>${esc(detail)}</small>` : ''}</button>
         ${favorites ? groupPicker(path) : favoriteButton(path)}

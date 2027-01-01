@@ -43,3 +43,23 @@ export function sortRecentFiles(values, order) {
   // Stable ties use the more recent open first. Always cap by recency.
   return order === 'frequent' ? files.sort((a, b) => b.openCount - a.openCount) : files
 }
+
+// Input is the visible, newest-first list. Key headings by the first row's
+// index so open, favorite, remove and focus still use the original row indices.
+export function recentFileHeadings(files, now = new Date()) {
+  // Count local calendar days, including today, even across 23/25-hour days.
+  const midnight = daysAgo => new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo).getTime()
+  const today = midnight(0), yesterday = midnight(1), week = midnight(6)
+  const headings = new Map()
+  let heading
+  for (const [i, { lastOpened }] of files.entries()) {
+    const period = lastOpened >= today ? 'today' : lastOpened >= yesterday ? 'yesterday'
+      : lastOpened >= week ? 'week' : 'earlier'
+    if (heading?.period !== period) {
+      heading = { period, count: 0 }
+      headings.set(i, heading)
+    }
+    heading.count++
+  }
+  return headings
+}
