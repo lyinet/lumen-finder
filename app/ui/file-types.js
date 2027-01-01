@@ -14,11 +14,16 @@ const types = new Map(Object.entries(suffixes).flatMap(([type, list]) =>
 
 export const fileTypes = [...Object.keys(suffixes), 'other']
 
+// Keep the dot so a real ".all" cannot collide with the unfiltered option.
+export function fileExtension(path) {
+  const dot = path.lastIndexOf('.')
+  if (dot <= path.lastIndexOf('/') + 1 || dot === path.length - 1) return ''
+  return path.slice(dot).normalize('NFC').toLowerCase()
+}
+
 export function fileType(path, extension) {
   const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
   if (['makefile', 'dockerfile', 'cmakelists.txt'].includes(name)) return 'code'
-  const ext = extension?.replace(/^\./, '').toLowerCase()
-  if (ext) return types.get(ext) ?? 'other'
-  const dot = name.lastIndexOf('.')
-  return dot > 0 ? types.get(name.slice(dot + 1)) ?? 'other' : 'other'
+  const ext = extension?.replace(/^\./, '').toLowerCase() || fileExtension(name).slice(1)
+  return types.get(ext) ?? 'other'
 }

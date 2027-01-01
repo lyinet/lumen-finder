@@ -92,6 +92,10 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 **Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. **Recently opened** is grouped by local date, while **Most opened** sorts by open count and recency. Filter by filename or path, copy the visible list as Markdown, pin a file for Quick Search, remove one record or clear the history. These actions do not delete files, favorites or search history.
 
+In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
+
+If the selected extension has zero matches, it stays selected. **Clear filters** shows all recent files without changing your history. To keep the other filters, switch back to **All extensions**. You can then use **Save collection** to save those filters. The extension choice applies only to the current view.
+
 With all filters cleared, **Remove missing** shows how many entries point to files that no longer exist. Review the marked rows, then click the button and confirm within three seconds. Lumen rechecks the paths and shows how many records it removed. It keeps entries on disconnected drives and paths it can’t verify. If the history or the set of missing paths changes before confirmation, review the refreshed list and confirm again.
 
 ### Keep a small favorites list

@@ -29,8 +29,10 @@ export function element(html = '') {
         const list = item.querySelector('.recent-files-list')
         const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter')]
         if (html.includes('id="file-list-collection"')) {
-          controls.push(item.querySelector('#file-rule-save'), item.querySelector('#file-list-collection'),
-            item.querySelector('#file-list-modified'), item.querySelector('#file-list-size'))
+          if (html.includes('id="recent-files-extension"')) controls.push(item.querySelector('#recent-files-extension'))
+          controls.push(item.querySelector('#file-rule-save'))
+          if (html.includes('id="recent-files-reset"')) controls.push(item.querySelector('#recent-files-reset'))
+          controls.push(item.querySelector('#file-list-collection'), item.querySelector('#file-list-modified'), item.querySelector('#file-list-size'))
           if (!item.querySelector('#file-rule-actions').hidden) {
             controls.push(item.querySelector('#file-rule-rename'), item.querySelector('#file-rule-delete'))
           }

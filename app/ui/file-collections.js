@@ -1,5 +1,5 @@
 import { favoriteGroupFor } from './favorites.js'
-import { fileType, fileTypes } from './file-types.js'
+import { fileExtension, fileType, fileTypes } from './file-types.js'
 
 export { fileTypes }
 export const modifiedPeriods = ['today', 'week', 'month', 'earlier']
@@ -57,9 +57,11 @@ export function filterFileList(files, rule, groups) {
     (!query || path.normalize('NFC').toLowerCase().includes(query)))
 }
 
-// Count each option with the other two facets still applied.
-export function collectFiles(files, metadata, rule, now = new Date()) {
+// Count each option with the other facets applied. The optional extension
+// belongs to the open recent-files dialog, never to a saved collection rule.
+export function collectFiles(files, metadata, rule, now = new Date(), extension) {
   const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, 'large'].map(key => [key, 0]))
+  const extensions = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const week = new Date(today)
@@ -71,7 +73,6 @@ export function collectFiles(files, metadata, rule, now = new Date()) {
     const { size, mtime } = metadata.get(path) ?? {}
     const dated = Number.isFinite(mtime) && Math.abs(mtime) <= 8.64e12
     const sized = Number.isFinite(size) && size >= 0
-    if (!dated || !sized) unavailable++
     const large = sized && size >= largeBytes
     // Both bridges report modification time in Unix seconds. Recent-file
     // lastOpened is an unrelated timestamp in milliseconds.
@@ -84,6 +85,20 @@ export function collectFiles(files, metadata, rule, now = new Date()) {
     const typeMatch = rule.kind === 'all' || rule.kind === kind
     const dateMatch = rule.modified === 'all' || periods.includes(rule.modified)
     const sizeMatch = rule.size === 'all' || large
+    const matchesRule = typeMatch && dateMatch && sizeMatch
+    if (extension !== undefined) {
+      const ext = fileExtension(path)
+      if (typeMatch) {
+        // A key means a candidate exists before the date and size checks.
+        // While metadata loads, absent keys are already known to have zero matches.
+        const n = matchesRule ? 1 : 0
+        extensions.set('all', (extensions.get('all') ?? 0) + n)
+        extensions.set(ext, (extensions.get(ext) ?? 0) + n)
+      }
+      if (extension !== 'all' && ext !== extension) return false
+    }
+    // In Recent & Frequent, only warn about paths eligible for the selected type and extension.
+    if ((extension === undefined || typeMatch) && (!dated || !sized)) unavailable++
     if (dateMatch && sizeMatch) {
       counts.kind++
       counts[kind]++
@@ -96,7 +111,7 @@ export function collectFiles(files, metadata, rule, now = new Date()) {
       counts.size++
       if (large) counts.large++
     }
-    return typeMatch && dateMatch && sizeMatch
+    return matchesRule
   })
-  return { counts, matches, unavailable }
+  return { counts, extensions, matches, unavailable }
 }
