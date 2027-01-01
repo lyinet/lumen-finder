@@ -11,7 +11,7 @@ import { deriveEmptyState } from './empty-state.js'
 import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
-import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath } from './common.js'
+import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath, presetSummary } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
@@ -387,11 +387,6 @@ const presets = presetLists(api, state, (key, openId, previous) => {
 })
 function canSaveSearch() {
   return !!state.query.trim() || (!state.semantic && state.kinds.size > 0)
-}
-function presetSummary(preset, type) {
-  const { query, kinds, sort, semantic } = presetFields(preset, type)
-  const types = kinds.map(k => T.kind[k]).filter(Boolean).join(', ')
-  return [query, types, semantic ? T.sem_btn : T.sort[sort]].filter(Boolean).join(' · ')
 }
 function currentPreset() {
   return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic }

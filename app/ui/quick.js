@@ -2,12 +2,13 @@
 // middle of the screen. ⌘K lists the actions for the current result.
 import { fileType } from './file-types.js'
 import { keywordRequest } from './search.js'
+import { hasPresetConditions, presetFields, presetRequest } from './presets.js'
 import { resultHistory } from './activity.js'
 import { orderedRecentPins, recentFileHeadings, reindexRecentPins } from './recent-files.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
-import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath } from './common.js'
+import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath, presetSummary } from './common.js'
 import { keyboardAction, searchKeyAction } from './keyboard.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -16,12 +17,16 @@ const q = $('#qq'), list = $('#ql'), foot = $('#qfoot'), qerror = $('#qerror')
 const historyResults = resultHistory(api, () => { status.textContent = T.activity_error })
 const menu = $('#qactions'), status = $('#qstatus')
 const typeBar = $('#qtypes')
+const back = $('#quick-back')
 const resultTypes = ['all', 'folder', 'document', 'image', 'media', 'code', 'other']
 const ROWS = 8
 let activeType = 'all', byType = groupResults([]), searchFailed = false
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
 let selection = null, menuOrigin = null, pending = false, actionId = 0, panelCommandId = 0
 let recentRows = null, recentWrite = null, recentChange = null, recentRead = null, midnightTimer, dayHeadings
+// An active rule can have filters but no text. Only the landing page has
+// shortcuts, which are selectable options but never files or type counts.
+let shortcuts = null, activePreset = null
 let menuActivationKey = null
 function clearPreviewError(resize = false) {
   previewError = null
@@ -56,7 +61,7 @@ function mergeTaskSnapshot(tasks) {
   if (typeof meaningFiles === 'number') snapshot.semanticFiles = Math.max(snapshot.semanticFiles || 0, meaningFiles)
   // Only empty-state copy depends on task progress. Keep focused rows and
   // preview controls mounted until a search or language change redraws them.
-  if (!byType.all.length && !searchFailed) draw()
+  if (!byType.all.length && !searchFailed) drawRecentPanel(document.activeElement)
 }
 
 const shortPath = p => !home || !p.startsWith(home) ? p
@@ -92,10 +97,27 @@ function groupResults(rows) {
   return groups
 }
 
-function setQuickResults(rows, count = rows.length, failed = false) {
+async function readShortcuts() {
+  try {
+    const saved = await api.savedSearches()
+    const rows = saved.filter(s => s && typeof s.id === 'string' && typeof s.name === 'string')
+      .map(s => ({ preset: { id: s.id, name: s.name, ...presetFields(s) } }))
+    return { rows }
+  } catch {
+    return { rows: [], failed: true }
+  }
+}
+
+function visibleRows() {
+  const files = byType[activeType]
+  return shortcuts?.rows.length ? shortcuts.rows.concat(files) : files
+}
+
+function setQuickResults(rows, count = rows.length, failed = false, saved = null) {
   recentRows = null
+  shortcuts = saved
   byType = groupResults(rows)
-  hits = byType[activeType]
+  hits = visibleRows()
   total = count
   sel = 0
   searchFailed = failed
@@ -103,15 +125,22 @@ function setQuickResults(rows, count = rows.length, failed = false) {
 
 // Recent & Frequent owns membership and order. The index also counts
 // Reveal actions and retains removed paths, so use it only for metadata.
-function setRecentRows(rows, index = 0, selectedPath) {
+function setRecentRows(rows, index, selected, saved) {
   // Keep the full history in its original order for unpin and backfill.
   // Both sections share ROWS, including pins older than the first page.
-  const pinned = orderedRecentPins(rows)
-  const ordered = pinned.length ? pinned.concat(rows.filter(file => !file.pinned)) : rows
-  setQuickResults(ordered.slice(0, ROWS))
+  const files = rows ?? []
+  const pinned = orderedRecentPins(files)
+  const ordered = pinned.length ? pinned.concat(files.filter(file => !file.pinned)) : files
+  const batch = ordered.slice(0, ROWS)
+  // Keep a fallback position relative to the selected group. Removing a
+  // shortcut must not move Return onto a file while another shortcut remains.
+  if (selected?.path) index += saved.rows.length - shortcuts.rows.length
+  setQuickResults(batch, batch.length, rows === null, saved)
   recentRows = rows
-  const selected = selectedPath ? hits.findIndex(file => file.path === selectedPath) : -1
-  sel = selected >= 0 ? selected : Math.max(0, Math.min(index, hits.length - 1))
+  const group = selected?.preset ? saved.rows : hits
+  const restored = selected?.preset ? group.findIndex(item => item.preset.id === selected.preset.id)
+    : selected?.path ? hits.findIndex(file => file.path === selected.path) : -1
+  sel = restored >= 0 ? restored : Math.max(0, Math.min(index, group.length - 1))
 }
 
 function withRecentMetadata(saved, metadata) {
@@ -141,12 +170,18 @@ function drawTypes() {
   if (refocus) typeBar.children[resultTypes.indexOf(activeType)].focus()
 }
 
+// Keep both views of the current batch consistent even if language or task
+// notifications redraw the panel before the next search finishes.
+function setActiveType(type) {
+  activeType = type
+  hits = visibleRows()
+  sel = byType[type].length && shortcuts ? shortcuts.rows.length : 0
+}
+
 function selectType(type, keepFocus = false) {
   if (!keepFocus) q.focus()
   if (type === activeType) return
-  activeType = type
-  hits = byType[type]
-  sel = 0
+  setActiveType(type)
   actionId++
   status.textContent = ''
   clearPreviewError()
@@ -163,7 +198,7 @@ typeBar.addEventListener('keydown', e => {
   if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.altKey || e.shiftKey) return
   // The shared result shortcuts leave focused buttons to their own handlers.
   if (e.metaKey) {
-    if (e.key.toLowerCase() === 'o' && q.value.trim()) {
+    if (e.key.toLowerCase() === 'o' && q.value.trim() && !activePreset) {
       e.preventDefault()
       if (!e.repeat) showAll()
     }
@@ -195,9 +230,9 @@ function prepareResultsRedraw() {
 // Only the filtered, capped batch gets headings. IDs and actions index hits.
 function currentDayHeadings() {
   clearTimeout(midnightTimer)
-  if (!recentRows || !hits.length || q.value.trim()) return null
+  if (!recentRows || !byType[activeType].length || q.value.trim()) return null
   const now = new Date()
-  const headings = recentFileHeadings(hits, now, { includeWeek: false, pinnedFirst: true })
+  const headings = recentFileHeadings(byType[activeType], now, { includeWeek: false, pinnedFirst: true })
   // Pinned and Earlier do not change at midnight.
   if ([...headings.values()].some(({ period }) => period === 'today' || period === 'yesterday')) {
     const nextMidnight = new Date(now).setHours(24, 0, 0, 0)
@@ -206,18 +241,46 @@ function currentDayHeadings() {
   return headings
 }
 
-function drawOptions(query) {
-  const mark = highlighterForQuery(query), age = ageFormatter()
-  const rows = hits.map((f, i) => row(f, mark, i, age))
+function shortcutMarkup() {
+  if (!shortcuts) return ''
+  const title = esc(T.saved_searches_title)
+  if (!shortcuts.rows.length) {
+    const message = shortcuts.failed ? T.quick_saved_error : T.quick_saved_empty
+    return `<div class="qp-saved-empty" role="${shortcuts.failed ? 'alert' : 'status'}"><b>${title}</b> ${esc(message)}</div>`
+  }
+  const items = shortcuts.rows.map(({ preset }, i) => {
+    const name = esc(preset.name), summary = esc(presetSummary(preset))
+    return `<div class="qr qp-shortcut" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.saved_search_run)} · ${name} · ${summary}" data-i="${i}">
+      <div class="tile" aria-hidden="true">${ICON.search}</div>
+      <div class="qt"><div class="qn">${name}</div><div class="qsub">${summary}</div></div></div>`
+  })
+  return `<div class="qp-saved" role="group" aria-label="${title}"><div class="qp-label" aria-hidden="true">${title}</div>${items.join('')}</div>`
+}
+
+function drawOptions(query, empty = '') {
+  const mark = activePreset?.semantic ? esc : highlighterForQuery(query), age = ageFormatter()
+  const offset = shortcuts?.rows.length ?? 0
+  const rows = byType[activeType].map((f, i) => row(f, mark, i + offset, age))
+  let files = empty || rows.join('')
   if (dayHeadings) {
-    list.innerHTML = `<div class="qp-label">${esc(T.quick_recent)}</div>` +
+    files = `<div class="qp-label">${esc(T.quick_recent)}</div>` +
       Array.from(dayHeadings, ([start, { period, count }]) => {
         const label = esc(period === 'pinned' ? T.quick_pinned : T.recent_files_groups[period])
         return `<div role="group" aria-label="${label}"><div class="qp-day" aria-hidden="true">${label}</div>` +
           rows.slice(start, start + count).join('') + '</div>'
       }).join('')
-  } else list.innerHTML = rows.join('')
+  }
+  list.innerHTML = shortcutMarkup() + files
+  if (!hits.length) {
+    selection = null
+    q.removeAttribute('aria-activedescendant')
+    return
+  }
   selection = initOptionSelection(q, 'quick-result-', sel, hits.length)
+  if (shortcuts && !menuOrigin) {
+    if (sel === 0) list.scrollTop = 0
+    else selection.row.scrollIntoView({ block: 'nearest' })
+  }
 }
 
 // A day change must leave an open menu, its return target and status intact.
@@ -248,15 +311,17 @@ function draw() {
   dayHeadings = currentDayHeadings()
   drawTypes()
   if (previewError && previewError.path !== hits[sel]?.path) clearPreviewError()
-  const query = q.value, hasQuery = !!query.trim()
-  if (!hits.length) {
-    const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query })
+  const query = q.value, hasQuery = !!query.trim() || !!activePreset
+  drawBack()
+  if (!byType[activeType].length) {
+    const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query,
+      hasFilter: !!activePreset?.kinds.length, semantic: activePreset?.semantic })
     if (searchFailed) {
       const message = hasQuery ? `<b>${T.search_error_title}</b><span>${T.search_error_sub}</span>` : `<b>${T.recent_files_error}</b>`
-      list.innerHTML = `<div class="qp-empty" role="alert">${message}<button id="quick-retry">${T.retry}</button></div>`
-      $('#quick-retry').onclick = run
+      drawOptions(query, `<div class="qp-empty" role="alert">${message}<button id="quick-retry">${T.retry}</button></div>`)
+      $('#quick-retry').onclick = refreshResults
     } else if (byType.all.length) {
-      list.innerHTML = `<div class="qp-empty"><b role="status">${esc(T.quick_type_empty(T.quick_types[activeType]))}</b><button id="quick-empty-action">${T.quick_type_reset}</button></div>`
+      drawOptions(query, `<div class="qp-empty"><b role="status">${esc(T.quick_type_empty(T.quick_types[activeType]))}</b><button id="quick-empty-action">${T.quick_type_reset}</button></div>`)
       $('#quick-empty-action').onclick = () => selectType('all')
     } else if (stateInfo) {
       const copy = {
@@ -264,17 +329,35 @@ function draw() {
         permission: ['permission_empty_title', 'permission_empty_sub'], scope: ['scope_empty_title', 'scope_empty_sub'],
         'scan-error': ['scan_error_title', 'scan_error_sub'], 'content-pending': ['content_pending_title', 'content_pending_sub'],
         'content-error': ['content_error_title', 'content_error_sub'], 'no-results': ['no_results', 'no_results_sub'],
+        'semantic-pending': ['semantic_pending_title', 'semantic_pending_sub'], 'semantic-error': ['semantic_error_title', 'semantic_error_sub'],
+        'semantic-unavailable': ['semantic_unavailable_title', 'semantic_unavailable_sub'], 'semantic-no-results': ['sem_none', 'sem_none_sub'],
       }[stateInfo.id] || ['quick_none', 'no_results_sub']
       const recentEmpty = !hasQuery && recentRows ? `<span role="status">${T.quick_recent_empty}</span>` : ''
-      list.innerHTML = `<div class="qp-empty">${recentEmpty}<b>${T[copy[0]]}</b><span>${T[copy[1]]}</span><button id="quick-empty-action">${T.quick_open_main}</button></div>`
-      $('#quick-empty-action').onclick = showAll
-    } else list.innerHTML = `<div class="qp-empty" role="status">${T.quick_recent_empty}</div>`
-    selection = null
-    q.removeAttribute('aria-activedescendant')
+      const open = activePreset ? '' : `<button id="quick-empty-action">${T.quick_open_main}</button>`
+      drawOptions(query, `<div class="qp-empty">${recentEmpty}<b>${T[copy[0]]}</b><span>${T[copy[1]]}</span>${open}</div>`)
+      if (!activePreset) $('#quick-empty-action').onclick = showAll
+    } else drawOptions(query, `<div class="qp-empty" role="status">${T.quick_recent_empty}</div>`)
   } else {
     drawOptions(query)
     if (previewError) showPreviewError()
   }
+  drawFooter()
+  fit()
+}
+
+function drawBack() {
+  back.hidden = !activePreset
+  if (!activePreset) return
+  back.innerHTML = `<kbd>Esc</kbd>${esc(T.quick_saved_back)} <b>${esc(activePreset.name)}</b><span>${esc(presetSummary(activePreset))}</span>`
+}
+
+function drawFooter() {
+  foot.hidden = !hits.length
+  if (hits[sel]?.preset) {
+    foot.innerHTML = `<span><kbd>↑</kbd><kbd>↓</kbd>${T.saved_searches_title}</span><span><kbd>↵</kbd>${T.saved_search_run}</span>`
+    return
+  }
+  const hasQuery = !!q.value.trim() && !activePreset
   const allLabel = hits.length && hasQuery ? T.quick_all(total.toLocaleString(LANG)) : ''
   foot.innerHTML = hits.length
     ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
@@ -291,8 +374,6 @@ function draw() {
       if (!e.repeat) openActions(toggle, e.key === 'ArrowUp')
     }
   })
-  foot.hidden = !hits.length
-  fit()
 }
 
 /** Grow or shrink the native window to the content, so the glass never shows empty space. */
@@ -317,38 +398,61 @@ function invalidateResults() {
   seq++
 }
 
-async function run({ keepRecentSelection = false } = {}) {
+// A replacement read inherits an in-flight Esc destination. The shortcut
+// list can own the selection even if reading recent files failed.
+function refreshResults() {
+  return run(pending ? recentRead ?? {} : { keepRecentSelection: !!shortcuts })
+}
+
+async function run({ keepRecentSelection = false, returnTo = null } = {}) {
   // When a background refresh dismisses Actions, restore its trigger before
   // the pending read replaces the list. Fresh queries still start in search.
   if (keepRecentSelection && menuOrigin) closeActions()
   invalidateResults()
-  const my = seq, query = q.value.trim()
+  const my = seq, preset = activePreset, query = preset?.query ?? q.value.trim()
   try {
-    if (!query) {
+    if (!query && !preset) {
       historyResults.cancel()
       // A return to recents during a write must read the committed list.
       if (recentWrite) await recentWrite.catch(() => {})
       if (my !== seq) return
-      recentRead = { keepRecentSelection }
-      const saved = await api.recentFiles()
+      recentRead = { keepRecentSelection, returnTo }
+      const saved = await api.recentFiles().catch(() => null)
       if (my !== seq) return
-      const metadata = saved.length ? await api.recentlyOpened(ROWS).catch(() => []) : []
+      const metadata = saved?.length ? await api.recentlyOpened(ROWS).catch(() => []) : []
       if (my !== seq) return
-      const rows = withRecentMetadata(saved, metadata)
+      // A failed read of either list must leave the other one usable.
+      const next = await readShortcuts()
+      if (my !== seq) return
       $('#qtook').textContent = ''
-      if (keepRecentSelection && recentRows) {
-        pending = false
-        redrawRecentRows(rows, sel, hits[sel]?.path)
-        return true
-      }
-      setRecentRows(rows)
-    } else {
-      const r = await api.search(keywordRequest(query, ROWS))
-      if (my !== seq) return
-      setQuickResults(r.hits, r.total)
-      $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
-      historyResults.results(query, hits[0])
+      const selected = returnTo ? { preset: returnTo } : keepRecentSelection && hits[sel]
+      const rows = saved ? withRecentMetadata(saved, metadata) : null
+      setRecentRows(rows, keepRecentSelection ? sel : 0, selected, next)
+      pending = false
+      if (keepRecentSelection) drawRecentPanel(document.activeElement)
+      else draw()
+      return true
     }
+    let r
+    if (preset?.semantic) {
+      // The panel can outlive a change to Search by Meaning in Settings.
+      const next = await api.snapshot('quick')
+      if (my !== seq) return
+      snapshot = next
+      if (!next.semanticReady || next.config.semantic === false) {
+        historyResults.cancel()
+        setQuickResults([])
+        $('#qtook').textContent = ''
+        pending = false
+        draw()
+        return
+      }
+      r = await api.semantic({ query, kinds: preset.kinds, limit: ROWS })
+    } else r = await api.search(preset ? presetRequest(preset, ROWS) : keywordRequest(query, ROWS))
+    if (my !== seq) return
+    setQuickResults(r.hits, r.total ?? r.hits.length)
+    $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
+    historyResults.results(query, hits[0])
   } catch {
     if (my !== seq) return
     pending = false
@@ -377,12 +481,46 @@ function hide() {
   return panelCommand(api.quickHide())
 }
 function showAll() {
+  // The main-window query bridge accepts plain text only.
+  if (activePreset) return
   actionId++
   return panelCommand(api.showInMain(q.value.trim()))
 }
 
+function runPreset(preset) {
+  if (!hasPresetConditions(preset)) {
+    status.textContent = preset.semantic ? T.search_save_empty : T.preset_conditions
+    return
+  }
+  activePreset = { ...preset, previousType: activeType }
+  setActiveType('all')
+  q.value = preset.query
+  q.focus()
+  drawBack()
+  historyResults.begin()
+  run()
+}
+
+function leavePreset() {
+  const previous = activePreset
+  if (previous) {
+    setActiveType(previous.previousType)
+    activePreset = null
+    drawBack()
+  }
+  return previous
+}
+
+function returnToShortcuts() {
+  const returnTo = leavePreset()
+  q.value = ''
+  q.focus()
+  run({ returnTo })
+}
+back.addEventListener('click', returnToShortcuts)
+
 function canEditRecent() {
-  return !pending && recentRows !== null && q.value === '' && !!hits[sel]
+  return !pending && recentRows !== null && q.value === '' && !!hits[sel]?.path
 }
 
 function pinNeighbor(delta) {
@@ -390,12 +528,12 @@ function pinNeighbor(delta) {
   return hits[sel]?.pinned && neighbor?.pinned ? neighbor : null
 }
 
-function redrawRecentRows(rows, index, selectedPath) {
+function redrawRecentRows(rows, index, restore = hits[sel]) {
   const selected = hits[sel]
-  setRecentRows(rows, index, selectedPath)
+  setRecentRows(rows, index, restore, shortcuts)
   // Keep an open menu and its trigger mounted only while the same file
   // remains selected inside the filtered, capped batch.
-  if (selected && hits[sel] === selected) {
+  if (selected && !selected.preset && hits[sel] === selected) {
     dayHeadings = currentDayHeadings()
     drawTypes()
     redrawRecentOptions()
@@ -422,7 +560,7 @@ function syncRecentRows(saved) {
       saved.some(file => previous.get(file.path)?.pinned !== (file.pinned === true))) {
     invalidateResults()
     pending = false
-    redrawRecentRows(withRecentMetadata(saved, recentRows), sel, hits[sel]?.path)
+    redrawRecentRows(withRecentMetadata(saved, recentRows), sel)
     return
   }
   // A reopen can change only the day or break a timestamp tie. A pin
@@ -437,7 +575,7 @@ function syncRecentRows(saved) {
     file.pinOrder = pinOrder
     return file
   })
-  redrawRecentRows(rows, sel, hits[sel]?.path)
+  redrawRecentRows(rows, sel)
 }
 
 async function reconcileRecentChange() {
@@ -496,7 +634,7 @@ async function editRecent(action) {
   const next = remove ? reindexRecentPins(recentRows.filter(file => file.path !== path))
     : withRecentMetadata(saved, recentRows)
   // Follow a reordered file by path. A type change owns its own selection.
-  redrawRecentRows(next, id === actionId ? index : sel, remove ? null : hits[sel]?.path)
+  redrawRecentRows(next, id === actionId ? index : sel, remove ? null : hits[sel])
   if (id !== actionId) return
   if (remove || !next.some(file => file.path === path)) status.textContent = T.recent_files_removed
   else if (neighbor) {
@@ -504,7 +642,7 @@ async function editRecent(action) {
     const other = pinNeighbor(-delta)
     const moved = hits[sel]?.path === path && hits[sel].pinOrder === neighbor.pinOrder &&
       other?.path === neighbor.path && other.pinOrder === pinOrder
-    status.textContent = moved ? T.quick_move_success(sel + 1) : T.quick_move_error
+    status.textContent = moved ? T.quick_move_success(sel - shortcuts.rows.length + 1) : T.quick_move_error
   } else status.textContent = pin ? T.quick_pin_success : T.quick_unpin_success
 }
 
@@ -514,6 +652,10 @@ async function act(action) {
   }
   const f = hits[sel]
   if (pending || !f) return
+  if (f.preset) {
+    if (action === 'open') runPreset(f.preset)
+    return
+  }
   const id = ++actionId, search = seq
   const current = () => id === actionId && search === seq && hits[sel] === f
   const preview = action === 'preview'
@@ -558,7 +700,6 @@ async function act(action) {
 }
 
 function setSelection(next, keyboard = true, eventTarget = null) {
-  // The panel has no next page to fetch or scroll position to restore.
   if (pending || next < 0 || next >= hits.length || next === sel || !selection) return
   const previous = selection.row
   const target = optionAt(selection, sel, next, hits.length)
@@ -568,8 +709,11 @@ function setSelection(next, keyboard = true, eventTarget = null) {
   const active = keyboard && (eventTarget === q || eventTarget === previous) ? eventTarget : document.activeElement
   selectOption(q, target, previous)
   selection.row = target
+  const changedGroup = !!hits[sel]?.preset !== !!hits[next]?.preset
   sel = next
-  if (keyboard) historyResults.select(q.value, hits[sel])
+  if (changedGroup) drawFooter()
+  if (keyboard && shortcuts) target.scrollIntoView({ block: 'nearest' })
+  if (keyboard && !hits[sel].preset) historyResults.select(q.value, hits[sel])
   actionId++
   status.textContent = ''
   if (active && active !== q && (active === previous || active.closest('.qr'))) target.focus({ preventScroll: true })
@@ -580,7 +724,7 @@ function setSelection(next, keyboard = true, eventTarget = null) {
 // another row with the pointer must not change the file under the commands.
 function openActions(origin, last = false) {
   const f = hits[sel]
-  if (pending || !f) return
+  if (pending || !f || f.preset) return
   actionId++
   menuOrigin = origin
   const items = [
@@ -678,7 +822,12 @@ addEventListener('pointerdown', e => {
   if (menuOrigin && !menu.contains(e.target) && !$('#qaction-toggle').contains(e.target)) closeActions(false)
 })
 addEventListener('blur', () => closeActions(false))
-q.addEventListener('input', () => { historyResults.begin(); invalidateResults(); timer = setTimeout(run, 40) })
+q.addEventListener('input', () => {
+  leavePreset()
+  historyResults.begin()
+  invalidateResults()
+  timer = setTimeout(run, 40)
+})
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
   // Focus returns before keyup. Don't let a held menu command type into
@@ -712,16 +861,18 @@ addEventListener('keydown', e => {
   }
   const action = searchKeyAction(e, q, !pending && hits.length > 0, true, selection)
   if (!action) return
+  if (action === 'show-all' && activePreset) return
   // One Escape press dismisses only one layer, even with key repeat.
   if ((action === 'close' || action === 'clear-query') && e.repeat) { e.preventDefault(); return }
   if (action === 'next') { e.preventDefault(); setSelection(sel + 1, true, e.target) }
   else if (action === 'previous') { e.preventDefault(); setSelection(sel - 1, true, e.target) }
-  else if (action === 'close') { e.preventDefault(); hide() }
-  else if (action === 'clear-query') { e.preventDefault(); q.value = ''; run() }
+  else if (action === 'close' && !activePreset) { e.preventDefault(); hide() }
+  else if (action === 'clear-query' || action === 'close') { e.preventDefault(); returnToShortcuts() }
   else if (action === 'first' || action === 'last') {
     e.preventDefault()
     setSelection(action === 'first' ? 0 : hits.length - 1, true, e.isTrusted ? e.target : null)
   } else {
+    if (!pending && hits[sel]?.preset && (action !== 'open' || e.shiftKey || e.altKey || e.ctrlKey)) return
     if (action === 'copy' && (getSelection().toString() || (document.activeElement === q && q.selectionStart !== q.selectionEnd))) return
     e.preventDefault()
     if (e.repeat) return
@@ -735,17 +886,17 @@ list.setAttribute('aria-label', T.aria_quick_results)
 list.addEventListener('mousemove', e => {
   if (menuOrigin) return
   const r = e.target.closest('.qr')
-  if (r) setSelection(Number(r.dataset.i), false)
+  if (r && list.contains(r)) setSelection(Number(r.dataset.i), false)
 })
 list.addEventListener('click', e => {
   const r = e.target.closest('.qr')
-  if (!r) return
+  if (!r || pending || !list.contains(r)) return
   setSelection(Number(r.dataset.i), false)
   act(e.metaKey ? 'reveal' : 'open')
 })
 list.addEventListener('contextmenu', e => {
   const r = e.target.closest('.qr')
-  if (!r || pending) return
+  if (!r || pending || !list.contains(r) || hits[Number(r.dataset.i)]?.preset) return
   e.preventDefault()
   setSelection(Number(r.dataset.i), false)
   openActions(r)
@@ -770,22 +921,34 @@ function summon() {
     preference = value
     if (!snap) return
     localize()
-    if (recentRows) drawRecentPanel(menuOrigin || document.activeElement)
+    if (shortcuts) drawRecentPanel(menuOrigin || document.activeElement)
     else draw()
   })
   // Invalidate in-flight results too. This webview stays alive while hidden.
   await api.on('app://content-search', enabled => {
-    setQuickResults([])
     if (snapshot) snapshot.config.content_search = enabled
-    draw()
-    run()
+    // Clear old content snippets immediately. The landing page contains
+    // only shortcuts and file metadata, so its focus can survive the read.
+    if (!shortcuts || activePreset || q.value.trim()) {
+      setQuickResults([])
+      draw()
+    }
+    return refreshResults()
   })
   await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
   await api.on('app://activity', action => { if (action === 'cleared') historyResults.cancel() })
+  await api.on('app://presets', async event => {
+    if (event?.kind === 'user_collections' || !snapshot || activePreset || q.value.trim()) return
+    // A preset notification must not interrupt a pending pin or deletion.
+    const search = seq
+    if (recentWrite) await recentWrite.catch(() => {})
+    if (search !== seq) return
+    return refreshResults()
+  })
   await api.on('app://recent-files', () => {
-    if (q.value.trim()) return
+    if (activePreset || q.value.trim()) return
     // A replacement read inherits whether this is a refresh or a new query.
-    if (pending && recentRead) return run(recentRead)
+    if ((pending && recentRead) || (!pending && shortcuts && !recentRows)) return refreshResults()
     if (!recentRows || (pending && !recentWrite)) return
     return reconcileRecentChange()
   })
@@ -799,10 +962,10 @@ function summon() {
       const next = await api.snapshot('quick')
       if (!current()) return
       snapshot = next
-      run({ keepRecentSelection: pending ? recentRead?.keepRecentSelection : recentRows !== null })
+      refreshResults()
     } catch {
       // A failed snapshot has no new metadata to replace focused rows with.
-      if (current() && !recentRows?.length) draw()
+      if (current() && !recentRows?.length) drawRecentPanel(document.activeElement)
     }
   })
   await api.on('app://theme', value => {
@@ -813,7 +976,7 @@ function summon() {
   home = snap.home; applyTheme(theme ?? snap.config.theme); localize()
   await api.on('quick://show', summon)
   // lumen://quick?q=…
-  await api.on('app://query', v => { q.value = v; historyResults.begin(); run() })
+  await api.on('app://query', v => { leavePreset(); q.value = v; historyResults.begin(); run() })
   const hash = decodeURIComponent(location.hash.slice(1))
   if (hash.startsWith('q=')) q.value = hash.slice(2)
   summon()

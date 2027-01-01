@@ -150,7 +150,7 @@ Choose **Edit** on a saved search or inside a collection to rename it or change 
 |---|---|
 | `⌥ Space` | Open Quick Search globally. The shortcut can be changed in Settings. |
 | `↑` `↓` | Move through results. |
-| `Return` | Open the selected file. |
+| `Return` | Run the selected saved search in Quick Search or open the selected file. |
 | `⌘ Return` | Show the selected file in Finder. |
 | `Space` | Toggle the focused row in main search. In Quick Search, preview the focused result. |
 | `⇧ Space` | Quick Look from the search field or a result. |
@@ -162,8 +162,12 @@ Choose **Edit** on a saved search or inside a collection to rename it or change 
 | `⌘1`–`⌘9` | Switch views in the main window. |
 | `⌘1`–`⌘7` | In Quick Search, select a result type from left to right. `⌘1` shows all loaded results. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
-| `⌘O` | Show the current Quick Search query in the main window. |
-| `Esc` | Close Quick Search. |
+| `⌘O` | Show a typed Quick Search query in the main window. |
+| `Esc` | Close the Actions menu, return from a search, or close Quick Search from the empty field. |
+
+Open **Quick Search** (`⌥ Space`) with an empty field to see **Saved searches** above **Recently opened**. Use `↑` / `↓` to select a search and press `Return`, or click its name. The panel runs the saved query with its file types and sort order, including rules with only a file type. **By meaning** searches use the saved file types and rank results by meaning. If the list is empty, choose **Save search** in the main window to add your first shortcut.
+
+Press `Esc` or click **Back to saved searches** to return to the selected shortcut, even when the rule has no text. Editing the field starts a regular keyword search. `⌘O` is available for typed queries. Shortcuts don't count toward the eight recent files or the file type totals.
 
 In **Quick Search** (`⌥ Space`), leave the search field empty to see up to eight **Recently opened** files. Select a file and choose **Actions → Pin** (`⌘K` or right-click). **Pinned** comes first, followed by **Today**, **Yesterday** and **Earlier**. Pinned files count toward the same eight slots. For example, two pins leave room for six other files. Within each date group, the most recently opened files come first. Quick Search fills the eight slots before applying the type filter.
 
@@ -173,7 +177,7 @@ Choose **Actions → Unpin** to return a file to its original date group if it s
 
 Dates use your current time zone and update at local midnight. Empty groups disappear. Headings don’t count toward the eight files, and `↑` and `↓` skip them.
 
-Press `Return` to open the selected file or `Esc` to close the panel. You can also click a file to open it. Start typing to switch to normal search results, and clear the query to return to the recent list. Click a type above the results or press `⌘1` through `⌘7` for **All**, **Folders**, **Documents**, **Images**, **Audio & video**, **Code** or **Other**. You can also press `Tab` to focus the selected type and use `←` / `→` to switch. The selection stays active when you change the query or clear it. If the filter hides every result, choose **Show all current results** to clear the filter and keep the query.
+Press `Return` to open the selected file or click it. Clear a typed query to return to saved searches and recent files. Click a type above the results or press `⌘1` through `⌘7` for **All**, **Folders**, **Documents**, **Images**, **Audio & video**, **Code** or **Other**. You can also press `Tab` to focus the selected type and use `←` / `→` to switch. The selection stays active when you change the query or clear it. If the filter hides every result, choose **Show all current results** to clear the filter and keep the query.
 
 Counts update with each batch of up to 8 search results or 8 recently opened files. Switching types keeps the original order and sends no search request. `⌘O` opens the full query in the main window without the Quick Search filter. Items marked as folders stay under **Folders** regardless of extension. The current native index returns files only, so this count is usually zero. File extensions are case-insensitive. Archives, design files and unknown types go under **Other**.
 

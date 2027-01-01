@@ -1,5 +1,12 @@
 // Shared by the main window and the quick-search panel.
 import { LANG, T } from './i18n.js'
+import { presetFields } from './presets.js'
+
+export function presetSummary(preset, type) {
+  const { query, kinds, sort, semantic } = presetFields(preset, type)
+  const types = kinds.map(k => T.kind[k]).filter(Boolean).join(', ')
+  return [query, types, semantic ? T.sem_btn : T.sort[sort]].filter(Boolean).join(' · ')
+}
 
 const needsEscape = /[&<>"']/
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }

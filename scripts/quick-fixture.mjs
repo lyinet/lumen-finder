@@ -20,6 +20,7 @@ class Element {
   removeAttribute(key) { this.attrs.delete(key) }
   addEventListener(type, fn) { this.listeners[type] = fn }
   focus() { document.activeElement = this }
+  scrollIntoView(options) { this.scrolled = options }
   select() { this.selectionStart = 0; this.selectionEnd = this.value.length }
   contains(item) { return item === this || this.children.includes(item) }
   closest(selector) {
@@ -55,7 +56,7 @@ class Element {
       item.hidden = tag.includes(' hidden')
       item.button = tag.startsWith('<button')
       item.disabled = tag.includes(' disabled')
-      for (const key of ['role', 'aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-controls', 'tabindex', 'title']) {
+      for (const key of ['role', 'aria-label', 'aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-controls', 'tabindex', 'title']) {
         if (attr(key) != null) item.setAttribute(key, attr(key))
       }
       if (heading || item.dataset.i != null) {
@@ -81,7 +82,7 @@ const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i
   const parent = i === 2 ? '/Volumes/Test' : '/Fixture'
   return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
 })
-const mock = { hits: files, opened: files }, requests = []
+const mock = { hits: files, opened: files, searches: [], savedReads: 0 }, requests = []
 function pinPaths() {
   return mock.opened.filter(f => f.pinned)
     .sort((a, b) => (a.pinOrder ?? Infinity) - (b.pinOrder ?? Infinity)).map(f => f.path)
@@ -92,10 +93,16 @@ function savedFiles() {
     ({ path, openCount: 1, lastOpened: lastOpened ?? 1000 - i, ...(pinned ? { pinned, pinOrder: pins.indexOf(path) } : {}) }))
 }
 async function invoke(cmd, args) {
-  if (['recent', 'recent_files', 'recently_opened', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
+  if (['recent', 'recent_files', 'recently_opened', 'search', 'semantic', 'snapshot'].includes(cmd)) requests.push([cmd, args])
   const { hits, failure, pause, pendingSearch } = mock
   if (cmd === 'snapshot') return mock.pendingSnapshot?.promise ??
-    { config: {}, status: { files: mock.indexFiles ?? 3 }, home: '/Fixture' }
+    { config: { semantic: mock.semantic }, semanticReady: mock.semanticReady ?? true,
+      semanticFiles: 3, status: { files: mock.indexFiles ?? 3 }, home: '/Fixture' }
+  if (cmd === 'saved_searches') {
+    mock.savedReads++
+    return mock.pendingSaved?.promise ?? structuredClone(mock.searches)
+  }
+  if (cmd === 'semantic') return mock.pendingSemantic?.promise ?? { hits, took_us: 1100 }
   if (cmd === 'recent') return hits
   if (cmd === 'recent_files') return mock.pendingRecent?.promise ?? savedFiles()
   if (cmd === 'recently_opened') return mock.pendingIndexed?.promise ??
