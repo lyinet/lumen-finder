@@ -1481,6 +1481,74 @@ fn saved_search_pin_batch_rejects_stale_or_duplicate_targets_without_writing() {
 }
 
 #[test]
+fn saved_search_delete_batch_compacts_surviving_pins_and_rolls_back_on_failure() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(6);
+    for (rank, index) in [4, 2, 5, 0].into_iter().enumerate() {
+        let row = &mut config.saved_searches[index];
+        row.pinned = true;
+        row.pin_order = Some(rank as u32);
+    }
+    config.saved_searches[5].use_count = 8;
+    config.saved_searches[5].last_used_at = 500;
+    let mut running = RunningConfig::new(config);
+    let before = running.saved_searches.clone();
+    let targets = [3, 2, 4].map(|i| before[i].clone());
+    std::fs::write(&path, b"blocked").unwrap();
+    assert!(running
+        .delete_saved_searches(&path.join("bad"), &targets)
+        .is_err());
+    assert_eq!(running.saved_searches, before);
+    let result = running.delete_saved_searches(&path, &targets).unwrap();
+    assert_eq!(result.deleted, 3);
+    let mut expected = vec![before[0].clone(), before[1].clone(), before[5].clone()];
+    expected[0].pin_order = Some(1);
+    expected[2].pin_order = Some(0);
+    assert_eq!(running.saved_searches, expected);
+    let disk: Config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.saved_searches, expected);
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        serde_json::json!({ "deleted": 3, "searches": expected })
+    );
+    let cleared = running.delete_saved_searches(&path, &expected).unwrap();
+    assert_eq!(cleared.deleted, 3);
+    assert!(running.saved_searches.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_delete_batch_rejects_any_unconfirmed_row_without_writing() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(5);
+    config.saved_searches[2].id = " ".into();
+    config.saved_searches[4].id = "s3".into();
+    let mut running = RunningConfig::new(config);
+    let before = running.saved_searches.clone();
+    let mut edited = before[1].clone();
+    edited.query.push_str(" changed");
+    let mut used = before[1].clone();
+    used.use_count = 1;
+    used.last_used_at = 123;
+    for targets in [
+        vec![],
+        vec![before[0].clone(), edited],
+        vec![before[0].clone(), used],
+        vec![before[0].clone(), before[0].clone()],
+        vec![before[0].clone(), before[2].clone()],
+        vec![before[0].clone(), before[3].clone()],
+    ] {
+        let result = running.delete_saved_searches(&path, &targets).unwrap();
+        assert_eq!(result.deleted, 0);
+        assert_eq!(running.saved_searches, before);
+        assert!(!path.exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn saved_search_pin_order_moves_only_adjacent_current_pins() {
     use std::fs;
 

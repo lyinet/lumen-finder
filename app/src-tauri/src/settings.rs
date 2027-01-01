@@ -201,6 +201,12 @@ pub(crate) struct SavedSearchImport {
     over_limit: usize,
 }
 
+#[derive(Serialize)]
+pub(crate) struct SavedSearchDeletion {
+    searches: PresetList<SavedSearch>,
+    pub(crate) deleted: usize,
+}
+
 // Ignore IDs, pin ranks and usage even if a caller sends them directly via IPC.
 #[derive(Deserialize)]
 struct ImportedSearch {
@@ -546,6 +552,42 @@ impl RunningConfig {
             .collect::<Vec<_>>();
         normalize_saved_search_pin_order(&mut next);
         self.save_saved_searches(path, next)
+    }
+
+    // Validate the entire confirmed selection under the config lock. Usage
+    // is part of this snapshot because it can change filter membership.
+    pub(crate) fn delete_saved_searches(
+        &mut self,
+        path: &Path,
+        expected: &[SavedSearch],
+    ) -> Result<SavedSearchDeletion, String> {
+        let mut ids = std::collections::HashSet::new();
+        if expected.is_empty()
+            || expected.len() > self.saved_searches.len()
+            || !expected.iter().all(|row| {
+                ids.insert(&row.id)
+                    && self
+                        .saved_search_index(row)
+                        .is_some_and(|index| &self.saved_searches[index] == row)
+            })
+        {
+            return Ok(SavedSearchDeletion {
+                searches: self.presets(),
+                deleted: 0,
+            });
+        }
+        let mut next = self
+            .saved_searches
+            .iter()
+            .filter(|row| !ids.contains(&row.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let deleted = self.saved_searches.len() - next.len();
+        normalize_saved_search_pin_order(&mut next);
+        Ok(SavedSearchDeletion {
+            searches: self.save_saved_searches(path, next)?,
+            deleted,
+        })
     }
 
     pub(crate) fn set_saved_search_pinned(

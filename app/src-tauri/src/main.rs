@@ -931,6 +931,23 @@ fn delete_saved_search(
 }
 
 #[tauri::command(async)]
+fn delete_saved_searches(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    expected: Vec<SavedSearch>,
+) -> Res<settings::SavedSearchDeletion> {
+    let result = state.config.lock().unwrap().delete_saved_searches(
+        &state.config_path,
+        &expected,
+    )?;
+    if result.deleted > 0 {
+        changed_presets(&app, &window, "saved_searches");
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
 fn user_collections(state: State<AppState>) -> Res<PresetList<UserCollection>> {
     Ok(state.config.lock().unwrap().presets())
 }
@@ -2234,6 +2251,7 @@ fn main() {
             set_saved_search_pins,
             move_saved_search_pin,
             delete_saved_search,
+            delete_saved_searches,
             search_history,
             save_search_history,
             delete_search_history,

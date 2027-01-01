@@ -4,7 +4,7 @@
 
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
+import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { appendSavedSearches } from './saved-search-transfer.js'
 import { previewSearch } from './preview-search.js'
@@ -76,6 +76,7 @@ function realBridge() {
     setSavedSearchPins: (expected, pinned) => invoke('set_saved_search_pins', { expected, pinned }),
     moveSavedSearchPin: (expected, neighbor) => invoke('move_saved_search_pin', { expected, neighbor }),
     deleteSavedSearch: (id, expected) => invoke('delete_saved_search', { id, expected }),
+    deleteSavedSearches: expected => invoke('delete_saved_searches', { expected }),
     favorites: options => options?.withGroups ? invoke('favorite_snapshot') : invoke('favorites'),
     fileCollections: () => invoke('file_collections'),
     replaceFileCollectionsIfUnchanged: (expected, next) =>
@@ -416,10 +417,10 @@ function mockBridge() {
     const i = values.findIndex(item => item.id === next.id)
     return i < 0 ? [...values, next] : values.with(i, next)
   }
-  function matchingSavedSearch(current, expected) {
+  function matchingSavedSearch(current, expected, same = sameSearch) {
     if (typeof expected?.id !== 'string' || !expected.id.trim()) return null
     const matches = current.filter(item => item.id === expected.id)
-    if (matches.length !== 1 || !sameSearch(matches[0], expected)) return null
+    if (matches.length !== 1 || !same(matches[0], expected)) return null
     return matches[0]
   }
   // All saved-search edits must read inside the same cross-tab lock. A
@@ -445,6 +446,12 @@ function mockBridge() {
     }
     return run(true)
   }
+  // Preserve unrecognized legacy entries when rewriting visible pin ranks.
+  function withSavedSearchRanks(stored, rows) {
+    const next = normalizeSavedSearches(rows)
+    let index = 0
+    return stored.map(row => isVisiblePreset(row) ? next[index++] : row)
+  }
   async function setSavedSearchPins(expected, pinned) {
     const targets = structuredClone(expected)
     return editSavedSearches((current, stored) => {
@@ -458,10 +465,7 @@ function mockBridge() {
         if (!row || changes.has(row) || (row.pinned === true) === pinned) return current
         changes.set(row, { ...row, pinned, pinOrder: pinned ? rank++ : undefined })
       }
-      const next = normalizeSavedSearches(current.map(row => changes.get(row) ?? row))
-      // Keep unrecognized legacy entries in their original storage slots.
-      let index = 0
-      return stored.map(row => isVisiblePreset(row) ? next[index++] : row)
+      return withSavedSearchRanks(stored, current.map(row => changes.get(row) ?? row))
     })
   }
   addEventListener('storage', e => {
@@ -872,6 +876,24 @@ function mockBridge() {
         return normalizeSavedSearches(current.filter(item => item !== row))
       })
       return result.searches
+    },
+    deleteSavedSearches: async expected => {
+      const targets = structuredClone(expected)
+      let deleted = 0
+      const result = await editSavedSearches((current, stored) => {
+        if (!targets.length || targets.length > current.length) return current
+        const ids = new Set()
+        for (const target of targets) {
+          // Usage can move a row out of the confirmed filter while waiting.
+          const row = matchingSavedSearch(current, target, sameSavedRow)
+          if (!row || ids.has(row.id)) return current
+          ids.add(row.id)
+        }
+        const remaining = stored.filter(row => !isVisiblePreset(row) || !ids.has(row.id))
+        deleted = stored.length - remaining.length
+        return withSavedSearchRanks(remaining, remaining.filter(isVisiblePreset))
+      })
+      return { searches: result.searches, deleted: result.status === 'saved' ? deleted : 0 }
     },
     fileCollections: async () => readFileCollections(),
     replaceFileCollectionsIfUnchanged: async (expected, next) => {

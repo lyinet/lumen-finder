@@ -79,6 +79,7 @@ Save a query, file-type selection, sort order and optional **Search by Meaning**
 - Pin searches and run the first nine pins with `⌘1`–`⌘9` or `Ctrl+1`–`Ctrl+9`. Reorder the pinned group with the arrows. Pins keep their assigned shortcut numbers when the list is sorted by usage.
 - Filter the list by name, query text, pinned status, run count or last-used range. The filters work together and retain row actions and shortcut behavior.
 - Pin or unpin every matching row with the visible-list batch actions. Copy the visible list as Markdown, export the visible list or export all searches as JSON, and import compatible JSON backups. Imported copies receive new IDs and start unpinned with no local usage history.
+- **Delete visible (n)** includes all matches, even those below the scroll area. With no filters it covers all saved searches. Check the count and click again within 3 seconds to confirm. Changing filters or sorting cancels confirmation. If a selected search changes in another window, the whole batch is canceled. Deletion leaves files, filters and sorting intact and renumbers the remaining pinned shortcuts.
 - Up to 1,000 saved searches can be added. Existing lists above that limit remain editable.
 
 ### Smart collections for changing sets of files

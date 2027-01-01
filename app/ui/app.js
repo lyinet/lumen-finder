@@ -582,7 +582,10 @@ function renderSavedRows(wrap, previous) {
   const pinnedCount = pinnedFirst.filter(row => row.pinned === true).length
   // Reapplying a time filter at the new instant can produce a different
   // list even when the saved data hasn't changed. Diff the actual display.
-  const previousRows = previous ? savedSearchDisplay.get(wrap)?.rows ?? [] : []
+  const display = savedSearchDisplay.get(wrap)
+  const previousRows = previous ? display.rows : []
+  display.rows = rows
+  display.midnight = nextLocalMidnight(now)
   const count = $('#saved-search-count', wrap)
   if (count) count.textContent = T.saved_search_count(rows.length, state.savedSearches.length)
   const usageCount = $('#saved-search-usage-counts', wrap)
@@ -631,7 +634,6 @@ function renderSavedRows(wrap, previous) {
   const resetPins = !previous || previous.filter(s => s.pinned === true).length !== pinnedCount
   const empty = state.savedSearches.length ? T.saved_searches_no_matches : T.saved_searches_empty
   updateSavedRows(list, resetPins ? [] : previousRows, rows, html, bind, `<div class="saved-empty">${empty}</div>`)
-  savedSearchDisplay.set(wrap, { rows, midnight: nextLocalMidnight(now) })
 }
 function savedSearchMarkdown(rows) {
   return rows.map(row => {
@@ -640,7 +642,7 @@ function savedSearchMarkdown(rows) {
     return `- ${pin}${markdownListField(row.name)} — ${markdownListField(presetSummary(row))} · ${runs}`
   }).join('\n')
 }
-// Keep imports and pin batches mutually exclusive across panel replacements.
+// Keep all saved-search batches mutually exclusive across panel replacements.
 let savedSearchBatch = null
 // A late clipboard response must not replace newer filter or transfer feedback.
 let savedSearchTransferRevision = 0
@@ -650,8 +652,14 @@ function syncSavedSearchActions(wrap, message = '') {
   for (const action of ['pin-visible', 'unpin-visible', 'copy-markdown', 'export-visible', 'import']) {
     $('#saved-search-' + action, wrap).disabled = busy
   }
+  const display = savedSearchDisplay.get(wrap)
+  // Even two filters with the same count can select different searches.
+  display.cancelDelete()
+  display.resetDelete()
   $('#saved-search-export', wrap).disabled = busy || !state.savedSearches.length
-  if (busy) message = savedSearchBatch === 'import' ? T.saved_search_importing : T.saved_search_pins_pending
+  if (savedSearchBatch === 'import') message = T.saved_search_importing
+  if (savedSearchBatch === 'pins') message = T.saved_search_pins_pending
+  if (savedSearchBatch === 'delete') message = T.saved_search_delete_pending
   const status = $('#saved-search-transfer-status', wrap)
   if (status.textContent !== message) status.textContent = message
 }
@@ -661,13 +669,35 @@ async function runSavedSearchBatch(wrap, kind, run) {
   syncSavedSearchActions(wrap)
   let message
   try { message = await run() }
-  catch { message = kind === 'import' ? T.saved_search_import_read_failed : T.saved_search_pins_error }
+  catch {
+    if (kind === 'import') message = T.saved_search_import_read_failed
+    if (kind === 'pins') message = T.saved_search_pins_error
+    if (kind === 'delete') message = T.saved_search_delete_error
+  }
   finally {
     savedSearchBatch = null
     const current = wrap.isConnected ? wrap : $('.saved-searches')
     if (current) syncSavedSearchActions(current, message)
     else toast(message)
   }
+}
+function deleteVisibleSavedSearches(wrap, confirmation) {
+  if (!confirmation?.rows.length) return
+  const { rows, armedAt } = confirmation
+  // After wake-up, a click can arrive before the day or confirmation timers.
+  const now = Date.now()
+  const lastUsed = state.savedSearchLastUsedFilter
+  if (lastUsed !== 'all' && filterSavedSearches(rows, { lastUsed }, now).length !== rows.length) {
+    renderSavedRows(wrap, state.savedSearches)
+    return
+  }
+  if (now < armedAt || now - armedAt >= ARM_TIMEOUT_MS) return
+  return runSavedSearchBatch(wrap, 'delete', async () => {
+    const result = await presets.savedBatch(api.deleteSavedSearches(rows))
+    if (!result.deleted) return T.saved_search_delete_batch_conflict
+    const summary = T.saved_search_deleted_count(result.deleted)
+    return result.refreshFailed ? summary + ' ' + T.saved_search_pins_refresh_failed : summary
+  })
 }
 function pinVisibleSavedSearches(wrap, rows, pinned) {
   const targets = rows.filter(row => (row.pinned === true) !== pinned)
@@ -754,6 +784,7 @@ function savedSearchesView() {
       <button class="btn small" type="button" id="saved-search-export-visible" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export_visible}</button>
       <button class="btn small" type="button" id="saved-search-export" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export}</button>
       <button class="btn small" type="button" id="saved-search-import" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_import}</button>
+      <button class="btn small danger" type="button" id="saved-search-delete-visible" aria-describedby="saved-search-transfer-status"></button>
       <input type="file" id="saved-search-import-file" accept=".json,application/json" hidden>
       <span id="saved-search-transfer-hint">${T.saved_search_transfer_hint}</span>
     </div>
@@ -767,6 +798,26 @@ function savedSearchesView() {
   const usage = $('#saved-search-usage', wrap)
   const lastUsed = $('#saved-search-last-used', wrap)
   const clear = $('#saved-search-clear', wrap)
+  const remove = $('#saved-search-delete-visible', wrap)
+  const display = { rows: [] }
+  savedSearchDisplay.set(wrap, display)
+  let confirmation
+  remove.onkeydown = e => {
+    // Holding Enter can generate multiple button clicks from a single press.
+    if (e.key === 'Enter' && e.repeat) e.preventDefault()
+  }
+  display.resetDelete = () => {
+    confirmation = null
+    remove.textContent = T.saved_search_delete_visible(display.rows.length)
+    remove.disabled = !!savedSearchBatch || !display.rows.length
+  }
+  display.cancelDelete = armed(remove, () => T.saved_search_delete_confirm(display.rows.length),
+    () => deleteVisibleSavedSearches(wrap, confirmation), '', () => {
+      // Keep the first click's selection and discard feedback from older actions.
+      confirmation = { rows: display.rows, armedAt: Date.now() }
+      savedSearchTransferRevision++
+      $('#saved-search-transfer-status', wrap).textContent = ''
+    }, display.resetDelete)
   order.value = state.savedSearchOrder
   nameFilter.value = state.savedSearchNameFilter
   queryFilter.value = state.savedSearchQueryFilter
@@ -3033,16 +3084,24 @@ async function viewDupes(v) {
   }
 }
 
+const ARM_TIMEOUT_MS = 3000
 /** A destructive button that needs a second click within 3 s. */
-function armed(btn, confirmText, run, icon = ICON.trash, onArm) {
+function armed(btn, confirmText, run, icon = ICON.trash, onArm, restore) {
   const label = btn.innerHTML; let t
-  const reset = () => { clearTimeout(t); btn.classList.remove('armed'); btn.innerHTML = label }
+  const reset = () => {
+    clearTimeout(t)
+    btn.classList.remove('armed')
+    if (restore) restore()
+    else btn.innerHTML = label
+  }
   btn.onclick = async e => {
     e.stopPropagation()
+    if (btn.disabled || btn.isConnected === false) return
     if (!btn.classList.contains('armed')) {
       onArm?.()
-      btn.classList.add('armed'); btn.innerHTML = `${icon}${confirmText}`
-      t = setTimeout(reset, 3000); return
+      const text = typeof confirmText === 'function' ? confirmText() : confirmText
+      btn.classList.add('armed'); btn.innerHTML = `${icon}${text}`
+      t = setTimeout(reset, ARM_TIMEOUT_MS); return
     }
     clearTimeout(t); btn.disabled = true
     try { await run() }

@@ -704,6 +704,28 @@ order(keyword, types)
   assert.equal(key('1', { ctrlKey: true }), false)
 }
 
+// Deleting two pins in the main window promotes the surviving third pin.
+// Its old shortcut must no longer launch anything.
+{
+  const first = { ...meaning, pinned: true, pinOrder: 0 }
+  const second = { ...types, pinned: true, pinOrder: 1 }
+  const third = { ...keyword, pinned: true, pinOrder: 2 }
+  await landing([third, second, first], [])
+  order(first, second, third)
+  assert.equal(row(2).getAttribute('aria-keyshortcuts'), 'Meta+3 Control+3')
+  const survivor = { ...third, pinOrder: 0 }
+  mock.searches = [survivor]
+  await notify()
+  order(survivor)
+  assert.equal(row(0).getAttribute('aria-keyshortcuts'), 'Meta+1 Control+1')
+  assert.equal(key('3', { ctrlKey: true }), false)
+  const count = mock.savedUses.length
+  assert.ok(key('1', { ctrlKey: true }))
+  await check()
+  assert.deepEqual(mock.savedUses.slice(count), [survivor])
+  await escapeTo(0)
+}
+
 // Pin numbers belong to the empty-field list. A launch uses the original
 // snapshot and returns the digit to type filtering on the results screen.
 {
