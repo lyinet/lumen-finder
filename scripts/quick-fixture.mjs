@@ -56,7 +56,7 @@ class Element {
       item.hidden = tag.includes(' hidden')
       item.button = tag.startsWith('<button')
       item.disabled = tag.includes(' disabled')
-      for (const key of ['role', 'aria-label', 'aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-controls', 'tabindex', 'title']) {
+      for (const key of ['role', 'aria-label', 'aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-expanded', 'aria-controls', 'tabindex', 'title']) {
         if (attr(key) != null) item.setAttribute(key, attr(key))
       }
       if (heading || item.dataset.i != null) {
@@ -113,6 +113,16 @@ async function invoke(cmd, args) {
     const resize = mock.resizeQueue?.length ? mock.resizeQueue.shift() : mock.pendingResize
     return resize?.promise ?? resize
   }
+  if (cmd === 'set_saved_search_pinned') {
+    const { expected, pinned } = args
+    calls.push([cmd, expected, pinned])
+    if (failure) throw failure
+    if (pause) await pause.promise
+    const index = mock.searches.findIndex(s => s.id === expected.id)
+    if (index < 0 || JSON.stringify(mock.searches[index]) !== JSON.stringify(expected)) return false
+    mock.searches = mock.searches.with(index, { ...mock.searches[index], pinned })
+    return true
+  }
   calls.push([cmd, args?.path ?? args?.query])
   if (failure) throw failure
   if (cmd === 'move_recent_file_pin' || cmd === 'set_recent_file_pinned') {
@@ -142,6 +152,7 @@ async function invoke(cmd, args) {
   if (pause) return pause.promise
 }
 globalThis.window = { __TAURI__: {
+  webviewWindow: { getCurrentWebviewWindow: () => ({ label: 'quick' }) },
   core: { invoke }, event: { listen: async (name, fn) => { events[name] = fn } },
 } }
 globalThis.location = { hash: '' }

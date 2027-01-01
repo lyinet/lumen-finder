@@ -52,10 +52,17 @@ export async function collectionCards(api, presets) {
   return slots.map(i => summaries[i] ?? null)
 }
 
+// Partition for display only. Keep the original order for edits and export.
+export function orderedSavedSearches(searches) {
+  if (!searches.some(s => s.pinned === true)) return searches
+  return searches.filter(s => s.pinned === true).concat(searches.filter(s => s.pinned !== true))
+}
+
 // Native writes and storage events return fresh objects. Only reuse a row
 // (including a pending delete confirmation) if the entire preset is unchanged.
-function sameSearch(a, b) {
-  return a.id === b.id && a.name === b.name && a.query === b.query &&
+export function sameSearch(a, b) {
+  return (a.pinned === true) === (b.pinned === true) &&
+    a.id === b.id && a.name === b.name && a.query === b.query &&
     a.sort === b.sort && a.semantic === b.semantic &&
     (a.kinds === b.kinds || (Array.isArray(a.kinds) && Array.isArray(b.kinds) &&
       a.kinds.length === b.kinds.length && a.kinds.every((kind, i) => kind === b.kinds[i])))
@@ -104,11 +111,23 @@ export function presetLists(api, state, changed) {
     // Even when a newer list won the race, the caller needs its own outcome.
     return result?.status
   }
-  const saved = pending => apply('savedSearches', pending)
+  const savedWrites = new Set()
+  function saved(pending) {
+    const write = apply('savedSearches', pending)
+    savedWrites.add(write)
+    return write.finally(() => savedWrites.delete(write))
+  }
   const collections = (pending, openId) => apply('userCollections', pending, openId)
   async function refresh(event) {
     if (event?.local) return
-    if (event?.kind !== 'user_collections') await saved(api.savedSearches())
+    if (event?.kind !== 'user_collections') {
+      // A pin notification may arrive before a local rename or delete
+      // commits. Reading now would give the old row a newer revision.
+      // Iterate the live set so edits started while waiting also finish.
+      // The caller handles write failures. Still fetch the remote change.
+      for (const write of savedWrites) await write.catch(() => {})
+      await apply('savedSearches', api.savedSearches())
+    }
     if (event?.kind !== 'saved_searches') await collections(api.userCollections())
   }
   async function initialize(snapshot) {
@@ -117,7 +136,7 @@ export function presetLists(api, state, changed) {
     const before = { ...revisions }
     const snap = await snapshot
     if (before.savedSearches === revisions.savedSearches) {
-      await saved(snap.config.saved_searches ?? api.savedSearches())
+      await apply('savedSearches', snap.config.saved_searches ?? api.savedSearches())
     }
     if (before.userCollections === revisions.userCollections) {
       await collections(snap.config.user_collections ?? api.userCollections())

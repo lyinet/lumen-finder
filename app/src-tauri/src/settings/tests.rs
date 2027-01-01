@@ -28,6 +28,7 @@ fn sample(count: usize) -> Config {
             kinds: vec!["pdf".into()],
             sort: "recent".into(),
             semantic: false,
+            pinned: false,
         });
         c.user_collections.push(UserCollection {
             id: format!("c{i}"),
@@ -1125,6 +1126,126 @@ fn repeated_saves_recheck_disk_and_only_reuse_successful_edits() {
     assert_eq!(fs::read(&path).unwrap(), to_vec(&c).unwrap());
     assert_eq!(to_vec(&*running).unwrap(), to_vec(&c).unwrap());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_pin_is_conditional_persistent_and_independent_of_edits() {
+    use std::fs;
+
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(2));
+    let old = running.saved_searches[1].clone();
+    assert!(!old.pinned);
+    assert!(running.set_saved_search_pinned(&path, &old, true).unwrap());
+    let pinned = running.saved_searches[1].clone();
+    assert!(pinned.pinned);
+    assert_eq!(pinned.id, old.id);
+    let disk: Config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.saved_searches, running.saved_searches);
+    assert!(!running
+        .set_saved_search_pinned(&path, &pinned, true)
+        .unwrap());
+    assert!(!running.set_saved_search_pinned(&path, &old, true).unwrap());
+    assert!(running
+        .set_saved_search_pinned(&path.join("bad"), &pinned, false)
+        .is_err());
+    assert_eq!(running.saved_searches, disk.saved_searches);
+    let mut edit = old.clone();
+    edit.name = "Renamed".into();
+    running.save_saved_search(&path, edit).unwrap();
+    assert!(!running
+        .set_saved_search_pinned(&path, &pinned, false)
+        .unwrap());
+    let renamed = running.saved_searches[1].clone();
+    assert!(renamed.pinned);
+    assert!(running
+        .set_saved_search_pinned(&path, &renamed, false)
+        .unwrap());
+    assert!(!running.saved_searches[1].pinned);
+    running
+        .delete_preset::<SavedSearch>(&path, &old.id)
+        .unwrap();
+    assert!(!running.set_saved_search_pinned(&path, &old, true).unwrap());
+    assert_eq!(running.saved_searches.len(), 1);
+    assert!(!running.saved_searches[0].pinned);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_delete_checks_the_confirmed_rule_before_writing() {
+    use std::fs;
+
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut running = RunningConfig::new(sample(2));
+    let before = running.saved_searches[0].clone();
+    let mut edited = before.clone();
+    edited.name = "Edited elsewhere".into();
+    running.save_saved_search(&path, edited.clone()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let other = running.saved_searches[1].clone();
+    let mut pinned = edited.clone();
+    pinned.pinned = true;
+    let mut query = edited.clone();
+    query.query.push('!');
+    let mut kinds = edited.clone();
+    kinds.kinds.push("image".into());
+    let mut sort = edited.clone();
+    sort.sort = "oldest".into();
+    let mut semantic = edited.clone();
+    semantic.semantic = true;
+    for stale in [
+        None,
+        Some(&before),
+        Some(&pinned),
+        Some(&other),
+        Some(&query),
+        Some(&kinds),
+        Some(&sort),
+        Some(&semantic),
+    ] {
+        assert!(matches!(
+            running.delete_saved_search(&path, &edited.id, stale),
+            Err(error) if error == "saved_search_changed"
+        ));
+        assert_eq!(running.saved_searches, [edited.clone(), other.clone()]);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    assert!(running
+        .delete_saved_search(&path.join("bad"), &edited.id, Some(&edited))
+        .is_err());
+    assert_eq!(running.saved_searches[0], edited);
+    running
+        .delete_saved_search(&path, &edited.id, Some(&edited))
+        .unwrap();
+    assert_eq!(Config::load(&path).saved_searches, [other]);
+    assert!(running
+        .delete_saved_search(&path, &edited.id, Some(&edited))
+        .is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_pin_and_delete_reject_ambiguous_or_blank_ids_without_writing() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    for id in ["s0", " "] {
+        let mut config = sample(2);
+        config.saved_searches[1].id = id.into();
+        let original = config.saved_searches.clone();
+        let mut running = RunningConfig::new(config);
+        for row in original.iter().filter(|row| row.id == id) {
+            assert!(matches!(
+                running.delete_saved_search(&path, &row.id, Some(row)),
+                Err(error) if error == "saved_search_changed"
+            ));
+            assert!(!running.set_saved_search_pinned(&path, row, true).unwrap());
+        }
+        assert_eq!(running.saved_searches, original);
+        assert!(!path.exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

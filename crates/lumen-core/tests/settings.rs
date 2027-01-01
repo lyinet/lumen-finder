@@ -15,6 +15,7 @@ fn settings(count: usize) -> Config {
             kinds: vec!["pdf".into()],
             sort: "recent".into(),
             semantic: i % 2 == 0,
+            pinned: false,
         });
         cfg.user_collections.push(UserCollection {
             id: format!("collection-{i}"),

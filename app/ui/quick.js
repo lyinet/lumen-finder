@@ -2,7 +2,7 @@
 // middle of the screen. ⌘K lists the actions for the current result.
 import { fileType } from './file-types.js'
 import { keywordRequest } from './search.js'
-import { hasPresetConditions, presetFields, presetRequest } from './presets.js'
+import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest, sameSearch } from './presets.js'
 import { resultHistory } from './activity.js'
 import { orderedRecentPins, recentFileHeadings, reindexRecentPins } from './recent-files.js'
 import { deriveEmptyState } from './empty-state.js'
@@ -26,7 +26,7 @@ let selection = null, menuOrigin = null, pending = false, actionId = 0, panelCom
 let recentRows = null, recentWrite = null, recentChange = null, recentRead = null, midnightTimer, dayHeadings
 // An active rule can have filters but no text. Only the landing page has
 // shortcuts, which are selectable options but never files or type counts.
-let shortcuts = null, activePreset = null
+let shortcuts = null, activePreset = null, savedWrite = null
 let menuActivationKey = null
 function clearPreviewError(resize = false) {
   previewError = null
@@ -61,7 +61,11 @@ function mergeTaskSnapshot(tasks) {
   if (typeof meaningFiles === 'number') snapshot.semanticFiles = Math.max(snapshot.semanticFiles || 0, meaningFiles)
   // Only empty-state copy depends on task progress. Keep focused rows and
   // preview controls mounted until a search or language change redraws them.
-  if (!byType.all.length && !searchFailed) drawRecentPanel(document.activeElement)
+  if (!byType.all.length && !searchFailed) {
+    // An empty recent list can still have a saved-search menu in use.
+    if (menuOrigin) draw({ keepMenu: true })
+    else drawRecentPanel(document.activeElement)
+  }
 }
 
 const shortPath = p => !home || !p.startsWith(home) ? p
@@ -100,8 +104,11 @@ function groupResults(rows) {
 async function readShortcuts() {
   try {
     const saved = await api.savedSearches()
-    const rows = saved.filter(s => s && typeof s.id === 'string' && typeof s.name === 'string')
-      .map(s => ({ preset: { id: s.id, name: s.name, ...presetFields(s) } }))
+    const valid = saved.filter(s => s && typeof s.id === 'string' && typeof s.name === 'string')
+    // Execution normalizes legacy filters. The pin check needs the original row.
+    const rows = orderedSavedSearches(valid).map(source => ({
+      source, preset: { id: source.id, name: source.name, ...presetFields(source) },
+    }))
     return { rows }
   } catch {
     return { rows: [], failed: true }
@@ -248,8 +255,9 @@ function shortcutMarkup() {
     const message = shortcuts.failed ? T.quick_saved_error : T.quick_saved_empty
     return `<div class="qp-saved-empty" role="${shortcuts.failed ? 'alert' : 'status'}"><b>${title}</b> ${esc(message)}</div>`
   }
-  const items = shortcuts.rows.map(({ preset }, i) => {
-    const name = esc(preset.name), summary = esc(presetSummary(preset))
+  const items = shortcuts.rows.map(({ preset, source }, i) => {
+    const name = (source.pinned === true ? esc(T.quick_pinned) + ' · ' : '') + esc(preset.name)
+    const summary = esc(presetSummary(preset))
     return `<div class="qr qp-shortcut" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.saved_search_run)} · ${name} · ${summary}" data-i="${i}">
       <div class="tile" aria-hidden="true">${ICON.search}</div>
       <div class="qt"><div class="qn">${name}</div><div class="qsub">${summary}</div></div></div>`
@@ -306,8 +314,9 @@ function redrawRecentOptions() {
 addEventListener('visibilitychange', refreshRecentDays)
 addEventListener('focus', refreshRecentDays)
 
-function draw() {
-  prepareResultsRedraw()
+function draw({ keepMenu = false } = {}) {
+  if (!keepMenu) prepareResultsRedraw()
+  const menuFromRow = keepMenu && menuOrigin === selection.row
   dayHeadings = currentDayHeadings()
   drawTypes()
   if (previewError && previewError.path !== hits[sel]?.path) clearPreviewError()
@@ -341,7 +350,8 @@ function draw() {
     drawOptions(query)
     if (previewError) showPreviewError()
   }
-  drawFooter()
+  if (menuFromRow) menuOrigin = selection.row
+  if (!keepMenu) drawFooter()
   fit()
 }
 
@@ -353,20 +363,22 @@ function drawBack() {
 
 function drawFooter() {
   foot.hidden = !hits.length
-  if (hits[sel]?.preset) {
-    foot.innerHTML = `<span><kbd>↑</kbd><kbd>↓</kbd>${T.saved_searches_title}</span><span><kbd>↵</kbd>${T.saved_search_run}</span>`
-    return
-  }
   const hasQuery = !!q.value.trim() && !activePreset
   const allLabel = hits.length && hasQuery ? T.quick_all(total.toLocaleString(LANG)) : ''
+  const hints = hits[sel]?.preset
+    ? `<span><kbd>↑</kbd><kbd>↓</kbd>${T.saved_searches_title}</span><span><kbd>↵</kbd>${T.saved_search_run}</span>`
+    : `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
+      (hasQuery ? `<button id="qall" aria-label="${esc(allLabel)}"><kbd>⌘O</kbd>${allLabel}</button>` : '')
   foot.innerHTML = hits.length
-    ? `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
-      (hasQuery ? `<button id="qall" aria-label="${esc(allLabel)}"><kbd>⌘O</kbd>${allLabel}</button>` : '') +
-      `<button id="qaction-toggle" aria-haspopup="menu" aria-controls="qactions" aria-expanded="false" aria-keyshortcuts="Meta+k"><kbd aria-hidden="true">⌘K</kbd>${T.quick_actions}</button>`
+    ? hints + `<button id="qaction-toggle" aria-haspopup="menu" aria-controls="qactions" aria-expanded="false" aria-keyshortcuts="Meta+k"><kbd aria-hidden="true">⌘K</kbd>${T.quick_actions}</button>`
     : ''
   $('#qall')?.addEventListener('click', showAll)
   const toggle = $('#qaction-toggle')
-  toggle?.addEventListener('click', () => menuOrigin ? closeActions() : openActions(toggle))
+  toggle?.addEventListener('click', () => {
+    if (toggle !== $('#qaction-toggle')) return
+    if (menuOrigin) closeActions()
+    else openActions(toggle)
+  })
   toggle?.addEventListener('keydown', e => {
     if (e.isComposing || e.defaultPrevented) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.metaKey && e.key.toLowerCase() === 'k')) {
@@ -414,9 +426,10 @@ async function run({ keepRecentSelection = false, returnTo = null } = {}) {
     if (!query && !preset) {
       historyResults.cancel()
       // A return to recents during a write must read the committed list.
+      recentRead = { keepRecentSelection, returnTo }
+      if (savedWrite) await savedWrite.catch(() => {})
       if (recentWrite) await recentWrite.catch(() => {})
       if (my !== seq) return
-      recentRead = { keepRecentSelection, returnTo }
       const saved = await api.recentFiles().catch(() => null)
       if (my !== seq) return
       const metadata = saved?.length ? await api.recentlyOpened(ROWS).catch(() => []) : []
@@ -646,6 +659,37 @@ async function editRecent(action) {
   } else status.textContent = pin ? T.quick_pin_success : T.quick_unpin_success
 }
 
+async function editSavedPin(row, pinned) {
+  if (!shortcuts || activePreset || q.value.trim() || shortcuts.rows[sel] !== row ||
+      !list.contains(selection.row) || (row.source.pinned === true) === pinned) return
+  invalidateResults()
+  const my = seq, id = ++actionId
+  recentRead = { keepRecentSelection: true }
+  let changed
+  try {
+    savedWrite = api.setSavedSearchPinned(row.source, pinned)
+    changed = await savedWrite
+  } catch {
+    if (my === seq) {
+      pending = false
+      if (id === actionId && hits[sel] === row) status.textContent = T.quick_saved_pin_error
+    }
+    return
+  } finally {
+    savedWrite = null
+  }
+  if (my !== seq) return
+  // A rejected comparison also needs a fresh list. Restore by ID, never by
+  // the row's former position, and let a newer query own its own feedback.
+  const refreshed = run({ keepRecentSelection: true })
+  const search = seq
+  if (!await refreshed || search !== seq || id !== actionId) return
+  if (!changed) status.textContent = T.quick_saved_pin_error
+  else if (hits[sel]?.source && sameSearch(hits[sel].source, { ...row.source, pinned })) {
+    status.textContent = pinned ? T.quick_saved_pinned : T.quick_saved_unpinned
+  }
+}
+
 async function act(action) {
   if (pinMoves.has(action) || action === 'remove-recent' || action === 'pin-recent' || action === 'unpin-recent') {
     return editRecent(action)
@@ -654,6 +698,7 @@ async function act(action) {
   if (pending || !f) return
   if (f.preset) {
     if (action === 'open') runPreset(f.preset)
+    else if (action === 'pin-saved' || action === 'unpin-saved') return editSavedPin(f, action === 'pin-saved')
     return
   }
   const id = ++actionId, search = seq
@@ -704,19 +749,25 @@ function setSelection(next, keyboard = true, eventTarget = null) {
   const previous = selection.row
   const target = optionAt(selection, sel, next, hits.length)
   if (!target) return
+  // A click from assistive technology can skip the pointerdown that
+  // normally dismisses Actions. Never transfer a menu to another option.
+  if (menuOrigin) closeActions()
   // After a context action, hover must move an existing row focus along
   // with the selection. Leave focus in the search field when editing.
   const active = keyboard && (eventTarget === q || eventTarget === previous) ? eventTarget : document.activeElement
+  const changedGroup = !!hits[sel]?.preset !== !!hits[next]?.preset
+  // Switching groups replaces the footer, including a menu's return target.
+  const followRow = active && active !== q &&
+    (active === previous || active.closest('.qr') || (changedGroup && foot.contains(active)))
   selectOption(q, target, previous)
   selection.row = target
-  const changedGroup = !!hits[sel]?.preset !== !!hits[next]?.preset
   sel = next
   if (changedGroup) drawFooter()
   if (keyboard && shortcuts) target.scrollIntoView({ block: 'nearest' })
   if (keyboard && !hits[sel].preset) historyResults.select(q.value, hits[sel])
   actionId++
   status.textContent = ''
-  if (active && active !== q && (active === previous || active.closest('.qr'))) target.focus({ preventScroll: true })
+  if (followRow) target.focus({ preventScroll: true })
   if (previewError) clearPreviewError(true)
 }
 
@@ -724,10 +775,14 @@ function setSelection(next, keyboard = true, eventTarget = null) {
 // another row with the pointer must not change the file under the commands.
 function openActions(origin, last = false) {
   const f = hits[sel]
-  if (pending || !f || f.preset) return
+  if (pending || !f || !selection || !list.contains(selection.row)) return
+  if (origin !== q && origin !== selection.row && origin !== $('#qaction-toggle')) return
   actionId++
   menuOrigin = origin
-  const items = [
+  const items = f.preset ? [
+    ['open', T.saved_search_run, '↵', 'Enter'],
+    f.source.pinned === true ? ['unpin-saved', T.quick_unpin_saved] : ['pin-saved', T.quick_pin_saved],
+  ] : [
     ['open', T.menu_open, '↵', 'Enter'],
     ['reveal', T.menu_reveal, '⌘↵', 'Meta+Enter'],
     ['copy', T.menu_copy, '⌘C', 'Meta+c'],
@@ -741,7 +796,7 @@ function openActions(origin, last = false) {
     items.push(f.pinned ? ['unpin-recent', T.quick_unpin_recent] : ['pin-recent', T.quick_pin_recent])
     items.push(['remove-recent', T.quick_remove_recent, '⌫', 'Delete Backspace'])
   }
-  menu.setAttribute('aria-label', T.aria_menu + ' · ' + f.name)
+  menu.setAttribute('aria-label', T.aria_menu + ' · ' + (f.preset?.name ?? f.name))
   menu.innerHTML = items.map(([action, label, hint, keys]) =>
     `<button role="menuitem" tabindex="-1" data-action="${action}"${keys ? ` aria-keyshortcuts="${keys}"` : ''}>` +
     (hint ? `<kbd aria-hidden="true">${hint}</kbd>` : '') + esc(label) + '</button>'
@@ -830,6 +885,11 @@ q.addEventListener('input', () => {
 })
 addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing) return
+  // A key event queued on a replaced option or menu cannot act on its successor.
+  if (e.target?.closest?.('.qr') && e.target !== selection?.row) return
+  if (menuOrigin) {
+    if (e.target !== document.activeElement || !menu.contains(e.target)) return
+  } else if (e.target?.closest?.('[data-action]')) return
   // Focus returns before keyup. Don't let a held menu command type into
   // the search field or activate the trigger on the next keydown.
   if (menuActivationKey) {
@@ -872,7 +932,8 @@ addEventListener('keydown', e => {
     e.preventDefault()
     setSelection(action === 'first' ? 0 : hits.length - 1, true, e.isTrusted ? e.target : null)
   } else {
-    if (!pending && hits[sel]?.preset && (action !== 'open' || e.shiftKey || e.altKey || e.ctrlKey)) return
+    if (!pending && hits[sel]?.preset &&
+        ((action !== 'open' && action !== 'actions') || (e.shiftKey && e.key !== 'F10') || e.altKey || e.ctrlKey)) return
     if (action === 'copy' && (getSelection().toString() || (document.activeElement === q && q.selectionStart !== q.selectionEnd))) return
     e.preventDefault()
     if (e.repeat) return
@@ -896,7 +957,7 @@ list.addEventListener('click', e => {
 })
 list.addEventListener('contextmenu', e => {
   const r = e.target.closest('.qr')
-  if (!r || pending || !list.contains(r) || hits[Number(r.dataset.i)]?.preset) return
+  if (!r || pending || !list.contains(r)) return
   e.preventDefault()
   setSelection(Number(r.dataset.i), false)
   openActions(r)
@@ -938,7 +999,7 @@ function summon() {
   await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
   await api.on('app://activity', action => { if (action === 'cleared') historyResults.cancel() })
   await api.on('app://presets', async event => {
-    if (event?.kind === 'user_collections' || !snapshot || activePreset || q.value.trim()) return
+    if (event?.local || event?.kind === 'user_collections' || !snapshot || activePreset || q.value.trim()) return
     // A preset notification must not interrupt a pending pin or deletion.
     const search = seq
     if (recentWrite) await recentWrite.catch(() => {})

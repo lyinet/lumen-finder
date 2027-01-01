@@ -129,6 +129,9 @@ pub struct SavedSearch {
     pub kinds: Vec<String>,
     pub sort: String,
     pub semantic: bool,
+    /// A display preference. The stored list always retains its original order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// A dynamic collection backed by the same search rule as the search screen.
@@ -1336,6 +1339,12 @@ mod tests {
     fn saved_searches_and_user_collections_survive_restart() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
+        let legacy: SavedSearch = serde_json::from_str(r#"{"id":"old","name":"Plans"}"#).unwrap();
+        assert!(!legacy.pinned);
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("pinned")
+            .is_none());
         let cfg = Config {
             saved_searches: vec![SavedSearch {
                 id: "search-1".into(),
@@ -1344,6 +1353,7 @@ mod tests {
                 kinds: vec!["pdf".into()],
                 sort: "recent".into(),
                 semantic: false,
+                pinned: true,
             }],
             user_collections: vec![UserCollection {
                 id: "collection-1".into(),

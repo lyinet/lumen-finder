@@ -90,9 +90,25 @@ assert.equal(events.length, eventCount)
 assert.deepEqual(await reopened.savedSearches(), [changed, external])
 const lower = { ...changed, name: 'contracts' }
 assert.deepEqual(await api.saveSavedSearch(lower), { status: 'saved', searches: [lower, external] })
-assert.equal((await api.saveSavedSearch({ ...lower, query: 'edited' })).status, 'saved')
+const latest = { ...lower, query: 'edited' }
+assert.equal((await api.saveSavedSearch(latest)).status, 'saved')
 
-await api.deleteSavedSearch('search-1')
+// An ID alone cannot tell us which version the user confirmed. Even a
+// single field changing must invalidate the confirmation without publishing.
+const beforeConflicts = events.length
+for (const expected of [
+  undefined, null, external, lower, { ...latest, name: 'Old' },
+  { ...latest, kinds: ['image'] }, { ...latest, sort: 'oldest' },
+  { ...latest, semantic: true }, { ...latest, pinned: true },
+]) {
+  await assert.rejects(api.deleteSavedSearch(latest.id, expected), /saved_search_changed/)
+  assert.deepEqual(await reopened.savedSearches(), [latest, external])
+  assert.equal(events.length, beforeConflicts)
+}
+await api.deleteSavedSearch(latest.id, latest)
+assert.equal(events.length, beforeConflicts + 1)
+await assert.rejects(api.deleteSavedSearch(latest.id, latest), /saved_search_changed/)
+assert.equal(events.length, beforeConflicts + 1)
 await api.deleteUserCollection('collection-1')
 assert.deepEqual(await api.savedSearches(), [external])
 assert.deepEqual(await api.userCollections(), [])
@@ -113,7 +129,7 @@ assert.deepEqual(state.savedSearches, [external, changed])
 assert.deepEqual(redraws, [['savedSearches', undefined]])
 await lists.collections(api.saveUserCollection(editedCollection), editedCollection.id)
 assert.deepEqual(redraws.at(-1), ['userCollections', editedCollection.id])
-await lists.saved(api.deleteSavedSearch(changed.id))
+await lists.saved(api.deleteSavedSearch(changed.id, changed))
 await lists.collections(api.deleteUserCollection(editedCollection.id))
 assert.deepEqual(reads, [], 'local edits never fetch either list again')
 assert.equal(redraws.length, 4, 'one notification per write')
@@ -138,6 +154,53 @@ await boot
 assert.deepEqual(state, { savedSearches: [changed], userCollections: [empty] })
 await assert.rejects(lists.saved(Promise.reject(new Error('write failed'))), /write failed/)
 assert.deepEqual(state.savedSearches, [changed])
+
+// A Quick Search pin can commit while the main window is still waiting
+// for its own rename or deletion. The notification must not bring back the
+// old name or a deleted rule, even if the pending write started first.
+for (const change of ['rename', 'delete', 'failed']) {
+  const view = { savedSearches: [external] }
+  const pending = Promise.withResolvers()
+  let stored = view.savedSearches
+  const main = presetLists({ savedSearches: async () => stored }, view, () => {})
+  const writing = main.saved(pending.promise)
+  stored = [{ ...external, pinned: true }]
+  const updating = main.refresh({ kind: 'saved_searches' })
+  if (change === 'failed') {
+    pending.reject(new Error('simulated failure'))
+    await assert.rejects(writing, /simulated failure/)
+  } else {
+    stored = change === 'delete' ? [] : [{ ...stored[0], name: 'Renamed' }]
+    pending.resolve(change === 'delete' ? stored : { status: 'saved', searches: stored })
+    await writing
+  }
+  await updating
+  assert.deepEqual(view.savedSearches, stored, 'pin notification during ' + change)
+}
+
+// A second edit may start while the notification is waiting for the first.
+// Neither write's return value includes the final pin from the other window.
+{
+  const view = { savedSearches: [saved] }
+  const first = Promise.withResolvers(), second = Promise.withResolvers()
+  const renamed = { ...saved, name: changed.name }
+  const pinned = { ...changed, pinned: true }
+  let stored = [renamed], reads = 0
+  const main = presetLists({ savedSearches: async () => { reads++; return stored } }, view, () => {})
+  const renaming = main.saved(first.promise)
+  const updating = main.refresh({ kind: 'saved_searches' })
+  const editing = main.saved(second.promise)
+  first.resolve({ status: 'saved', searches: stored })
+  await renaming
+  assert.equal(reads, 0, 'wait for the second edit before reading the pin')
+  assert.deepEqual(view.savedSearches, [renamed])
+  stored = [pinned]
+  second.resolve({ status: 'saved', searches: [changed] })
+  assert.equal(await editing, 'saved')
+  await updating
+  assert.equal(reads, 1)
+  assert.deepEqual(view.savedSearches, [pinned])
+}
 
 // Model the direct children and count work, including a fresh native object
 // for each unchanged preset. Every update must match a complete render.
@@ -184,13 +247,18 @@ async function display(next, writes, binds) {
 }
 await display([one, three], 1, 2)
 const [firstRow, lastRow] = rows.children
+// A pin alone invalidates a pending confirmation even at the same index.
+await display([{ ...one, pinned: true }, three], 0, 1)
+assert.notEqual(rows.children[0], firstRow)
+await display([one, three], 0, 1)
+const unpinnedRow = rows.children[0]
 await display([one, two, three], 0, 1)
 await display([one, two, three], 0, 0)
 const edited = { ...two, query: '發票 <新>', name: '简体 & 繁體' }
 await display([one, edited, three], 0, 1)
 await display([one, { ...edited, kinds: ['image'] }, three], 0, 1)
 await display([one, three], 0, 0)
-assert.equal(rows.children[0], firstRow)
+assert.equal(rows.children[0], unpinnedRow)
 assert.equal(rows.children[1], lastRow)
 await display([one, three, two], 0, 1)
 await display([three, two], 0, 0)
@@ -213,9 +281,11 @@ await deliver({ payload: { kind: 'saved_searches', source: 'main' } })
 assert.deepEqual(calls, [])
 await deliver({ payload: { kind: 'user_collections', source: 'quick' } })
 await deliver({ payload: { kind: 'saved_searches', source: 'quick' } })
+await native.deleteSavedSearch(external.id, external)
 await native.collectionSummaries(requests)
 assert.deepEqual(calls, [
   ['user_collections', undefined], ['saved_searches', undefined],
+  ['delete_saved_search', { id: external.id, expected: external }],
   ['collection_summaries', { requests }],
 ])
 console.log('Collection create/edit/delete, empty result, saved-search round trip and shared-window persistence OK')

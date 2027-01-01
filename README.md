@@ -144,6 +144,8 @@ In **Search**, enter a query, select file types or do both. For example, search 
 
 Choose **Edit** on a saved search or inside a collection to rename it or change its conditions. Click **Delete** twice to confirm removal. Lumen stores these rules locally across restarts and runs them against the current index. Removing a rule leaves your files untouched.
 
+If another window changes a saved search, even just by pinning or unpinning it, Lumen cancels any pending deletion from the list or an open edit dialog. Review the updated search before confirming again.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
@@ -158,7 +160,7 @@ Choose **Edit** on a saved search or inside a collection to rename it or change 
 | `⌘`/`Ctrl`-click, `Shift`-click | Toggle a result or add a result range to the selection. |
 | `⌘A` / `Ctrl+A` | Select all loaded results while a main search row has focus. |
 | `⌘C` | Copy selected paths in result order, one per line. With no selection, copy the focused path. Selected text in the search field takes priority. `Ctrl+C` also works on a focused main search row. |
-| `⌘K` | Focus search in the main window. In Quick Search, toggle **Actions** for the selected result. |
+| `⌘K` | Focus search in the main window. In Quick Search, toggle **Actions** for the selected saved search or file. |
 | `⌘1`–`⌘9` | Switch views in the main window. |
 | `⌘1`–`⌘7` | In Quick Search, select a result type from left to right. `⌘1` shows all loaded results. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
@@ -166,6 +168,8 @@ Choose **Edit** on a saved search or inside a collection to rename it or change 
 | `Esc` | Close the Actions menu, return from a search, or close Quick Search from the empty field. |
 
 Open **Quick Search** (`⌥ Space`) with an empty field to see **Saved searches** above **Recently opened**. Use `↑` / `↓` to select a search and press `Return`, or click its name. The panel runs the saved query with its file types and sort order, including rules with only a file type. **By meaning** searches use the saved file types and rank results by meaning. If the list is empty, choose **Save search** in the main window to add your first shortcut.
+
+To pin a saved search, select it, press `⌘K`, press `↓` to choose **Pin search**, then press `Return`. Repeat with **Unpin search** to undo it. You can also right-click the search or click **Actions**. Quick Search and the main window show **Pinned** searches first. Both groups keep their original saved order. Pins survive restarts and renames on this device and are left out of JSON exports.
 
 Press `Esc` or click **Back to saved searches** to return to the selected shortcut, even when the rule has no text. Editing the field starts a regular keyword search. `⌘O` is available for typed queries. Shortcuts don't count toward the eight recent files or the file type totals.
 
@@ -181,7 +185,7 @@ Press `Return` to open the selected file or click it. Clear a typed query to ret
 
 Counts update with each batch of up to 8 search results or 8 recently opened files. Switching types keeps the original order and sends no search request. `⌘O` opens the full query in the main window without the Quick Search filter. Items marked as folders stay under **Folders** regardless of extension. The current native index returns files only, so this count is usually zero. File extensions are case-insensitive. Archives, design files and unknown types go under **Other**.
 
-In Quick Search, press `⌘K`, click **Actions**, or right-click a result. Choose Open, Show in Finder, Copy Path or Quick Look with the arrow keys, then press `Return` or `Space`. `Esc` closes the menu and keeps your query. Copy Path also works for disconnected drives.
+In Quick Search, press `⌘K`, click **Actions**, or right-click a file. Choose Open, Show in Finder, Copy Path or Quick Look with the arrow keys, then press `Return` or `Space`. `Esc` closes the menu and keeps your query. Copy Path also works for disconnected drives.
 
 With the search field empty, select a file in **Recently opened** and press `Delete` or `Backspace`, or choose **Actions → Remove from Recents**. Both keys also work while the menu has focus. Press either key without modifiers. Holding it down removes only one entry.
 

@@ -20,7 +20,10 @@ globalThis.localStorage = {
     storage.set(key, String(value))
   },
 }
-globalThis.addEventListener = () => {}
+let mainStorage
+globalThis.addEventListener = (name, listener) => {
+  if (name === 'storage') mainStorage ??= listener
+}
 
 // Only model the controls used by the form, saved row and collection header.
 // Derive defaults from the HTML so a missing checked/selected flag fails.
@@ -82,6 +85,7 @@ function element(html = '') {
       if (selector !== '[data-a="delete"]') return []
       this.buttons = [...this.innerHTML.matchAll(/class="saved-item" data-id="([^"]+)"/g)].map(([, id]) => {
         const button = element(), item = { dataset: { id } }
+        Object.defineProperty(item, 'isConnected', { get: () => this.buttons.includes(button) })
         button.closest = s => s === '.saved-item' ? item : button
         return button
       })
@@ -243,7 +247,7 @@ const [[filename, blob]] = downloads
 assert.equal(filename, 'lumen-saved-searches.json')
 assert.equal(blob.type, 'application/json;charset=utf-8')
 assert.deepEqual(JSON.parse(await blob.text()), JSON.parse(searchBackup([phrase, photos])))
-for (const { id } of imported) await ui.presets.saved(api.deleteSavedSearch(id))
+for (const rule of imported) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
 assert.equal(exportButton.disabled, true, 'deleting the last search disables export without rebuilding the view')
 assert.equal(status.textContent, '')
 
@@ -273,7 +277,7 @@ for (const [write, name] of [[saveSearch, 'Café'], [peer.saveSavedSearch, 'Cafe
   assert.equal(persisted.length, 2)
   assert.deepEqual(persisted, [winner, { ...photos, id: persisted[1].id }])
   assert.deepEqual(state.savedSearches, persisted)
-  for (const { id } of persisted) await ui.presets.saved(api.deleteSavedSearch(id))
+  for (const rule of persisted) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
 }
 
 // The current list must be read *after* acquiring the lock. No later row
@@ -296,6 +300,20 @@ try {
   assert.deepEqual(state.savedSearches, [held])
   assert.equal(exportButton.disabled, false)
 
+  // Simulate a caller changing a nested field while waiting for the lock.
+  // The captured rule must still differ from the one in storage.
+  const original = { ...held, kinds: [...held.kinds, 'image'] }
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    async request(key, run) {
+      assert.equal(key, storeKey)
+      original.kinds.pop()
+      return run()
+    },
+  } })
+  await assert.rejects(api.deleteSavedSearch(held.id, original), /saved_search_changed/)
+  assert.deepEqual(original, held)
+  assert.deepEqual(await api.savedSearches(), [held])
+
   // Without Web Locks, recheck the live list and report a lost write.
   Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true })
   const conflict = await saveSearch(phrase)
@@ -314,7 +332,7 @@ try {
   localStorage.setItem = originalSetItem
   failWrite = false
 }
-await ui.presets.saved(api.deleteSavedSearch(held.id))
+await ui.presets.saved(api.deleteSavedSearch(held.id, held))
 
 // Restore the actual download while the UI is rebuilt in another language.
 // The first write returns the latest list, including a concurrent addition.
@@ -340,7 +358,7 @@ assert.equal(savedPanel.querySelector('#saved-search-import').disabled, false)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, false)
 assert.deepEqual(state.savedSearches[0], concurrent)
 assert.notEqual(state.savedSearches[1].id, imported[0].id)
-for (const { id } of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(id))
+for (const rule of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
 setLanguage('en')
 savedPanel = null
 
@@ -465,11 +483,19 @@ assert.deepEqual(await api.userCollections(), [edited], 'first click must only a
 await click(remove)
 assert.deepEqual(await api.userCollections(), [])
 failWrite = true
-await assert.rejects(api.deleteSavedSearch(first.id))
+await assert.rejects(api.deleteSavedSearch(renamed.id, renamed), /simulated storage failure/)
 assert.deepEqual(await api.savedSearches(), [renamed])
 failWrite = false
+// This original row is still mounted in the fixture. Its confirmation
+// predates the rename, even if the notification has not reached this view.
 await click(row)
 await click(row)
+assert.deepEqual(await api.savedSearches(), [renamed], 'a stale confirmation must not delete a renamed search')
+assert.equal(messages.at(-1), T.saved_search_delete_conflict)
+const currentRow = ui.savedSearchesView().querySelector('.saved-search-list').buttons[0]
+await click(currentRow)
+await click(currentRow)
+assert.equal(messages.at(-1), T.saved_search_deleted)
 const final = await reopen(5)
 assert.deepEqual(await final.userCollections(), [])
 assert.deepEqual(await final.savedSearches(), [])
@@ -512,7 +538,7 @@ assert.deepEqual(images, { id: images.id, name: 'Images only', query: '', kinds:
 assert.equal(state.query, invoice.query)
 assert.deepEqual([...state.kinds], invoice.kinds)
 assert.equal(state.sort, invoice.sort)
-await ui.presets.saved(api.deleteSavedSearch(images.id))
+await ui.presets.saved(api.deleteSavedSearch(images.id, images))
 
 state.semantic = true
 state.query = ''
@@ -531,6 +557,185 @@ assert.deepEqual(await api.userCollections(), [{ ...invoice, name: 'Bills' }])
 for (const value of [{ kinds: ['unknown'] }, { kinds: ['pdf'], semantic: true }, { query: '  ' }]) {
   assert.throws(() => presetInput({ name: 'Empty', ...value }), /invalid_preset/)
 }
+
+// A second preview window pins a legacy search. Render in display order,
+// bind actions by that order and leave storage/export in insertion order.
+const [meaning] = state.savedSearches
+await ui.presets.saved(api.deleteSavedSearch(meaning.id, meaning))
+const otherWindow = (await import('../app/ui/bridge.js?pin-window')).api
+const pinA = presetInput({ id: 'pin-a', name: 'First', query: 'alpha' })
+const pinB = presetInput({ id: 'pin-b', name: 'Second', query: 'beta' })
+for (const item of [pinA, pinB]) await ui.presets.saved(api.saveSavedSearch(item))
+state.view = 'search'
+savedPanel = ui.savedSearchesView()
+const pinnedList = savedPanel.querySelector('.saved-search-list')
+const displayedIds = () => pinnedList.buttons.map(button => button.closest('.saved-item').dataset.id)
+assert.deepEqual(displayedIds(), [pinA.id, pinB.id])
+let refreshing
+await api.on('app://presets', event => { refreshing = ui.presets.refresh(event) })
+const refreshMain = async () => {
+  refreshing = null
+  mainStorage({ key: storeKey, newValue: storage.get(storeKey) })
+  assert.ok(refreshing)
+  await refreshing
+}
+// Commit in the other window between clicks, but don't deliver its storage
+// event until after the stale confirmation. Both controls are still mounted.
+for (const [locale, viaDialog] of [['zh', false], ['zh-TW', true]]) {
+  setLanguage(locale)
+  const row = pinnedList.buttons[1]
+  let confirm = row
+  if (viaDialog) {
+    row.dataset.a = 'edit'
+    await pinnedList.onclick({ target: row })
+    confirm = dialog.querySelector('[data-a="delete"]')
+  }
+  await click(confirm)
+  const edited = { ...pinB, name: 'Edited' }
+  await otherWindow.saveSavedSearch(edited)
+  assert.equal(row.closest('.saved-item').isConnected, true)
+  assert.deepEqual(state.savedSearches, [pinA, pinB])
+  const count = messages.length
+  failWrite = true // Even a write that preserves the new row would be wrong.
+  try { await click(confirm) } finally { failWrite = false }
+  assert.deepEqual(messages.slice(count), [T.saved_search_delete_conflict])
+  assert.equal(dialog, null)
+  assert.deepEqual(await otherWindow.savedSearches(), [pinA, edited])
+  assert.deepEqual(state.savedSearches, [pinA, edited], 'refresh before the delayed event')
+  assert.ok(pinnedList.innerHTML.includes(edited.name))
+  await refreshMain()
+  assert.deepEqual(state.savedSearches, [pinA, edited])
+  assert.equal(messages.length, count + 1)
+  await otherWindow.saveSavedSearch(pinB)
+  await refreshMain()
+}
+setLanguage('en')
+
+// Native commands reject with a string. A failed follow-up read must still
+// tell the user that the stale delete did not commit.
+{
+  const { deleteSavedSearch, savedSearches } = api
+  const confirm = pinnedList.buttons[1]
+  const count = messages.length
+  try {
+    api.deleteSavedSearch = async (id, expected) => {
+      assert.equal(id, pinB.id)
+      assert.deepEqual(expected, pinB)
+      throw 'saved_search_changed'
+    }
+    api.savedSearches = async () => { throw new Error('simulated read failure') }
+    await click(confirm)
+    await click(confirm)
+  } finally {
+    Object.assign(api, { deleteSavedSearch, savedSearches })
+  }
+  assert.deepEqual(messages.slice(count), [T.saved_search_delete_refresh_failed])
+  assert.deepEqual(state.savedSearches, [pinA, pinB])
+  assert.deepEqual(await otherWindow.savedSearches(), [pinA, pinB])
+}
+
+assert.equal(await otherWindow.setSavedSearchPinned(pinB, true), true)
+await refreshMain()
+assert.deepEqual(displayedIds(), [pinB.id, pinA.id])
+await click(savedPanel.querySelector('#saved-search-export'))
+const exportedPins = JSON.parse(await downloads.at(-1)[1].text()).searches
+assert.deepEqual(exportedPins, [pinA, pinB].map(({ id, ...fields }) => fields))
+assert.ok(pinnedList.innerHTML.includes(T.quick_pinned))
+pinnedList.buttons[0].dataset.a = 'run'
+await pinnedList.onclick({ target: pinnedList.buttons[0] })
+assert.equal(state.query, 'beta')
+// A confirmation belongs to the rendered row. A queued second click
+// after the other window has changed that row must not delete its successor.
+const armedBeforeRefresh = pinnedList.buttons[0]
+await click(armedBeforeRefresh)
+const pinEdit = { ...pinB, name: 'Edited' }
+await api.saveSavedSearch(pinEdit)
+assert.deepEqual(await otherWindow.savedSearches(), [pinA, { ...pinEdit, pinned: true }])
+assert.equal(await otherWindow.setSavedSearchPinned({ ...pinB, pinned: true }, false), false)
+assert.equal(await otherWindow.setSavedSearchPinned({ ...pinEdit, pinned: true }, false), true)
+await refreshMain()
+assert.deepEqual(displayedIds(), [pinA.id, pinB.id])
+assert.ok(!pinnedList.innerHTML.includes(T.quick_pinned))
+assert.ok(pinnedList.innerHTML.includes(pinEdit.name))
+await click(armedBeforeRefresh)
+assert.deepEqual((await api.savedSearches()).map(s => s.name), [pinA.name, pinEdit.name])
+state.query = 'new selection'
+await pinnedList.onclick({ target: armedBeforeRefresh })
+assert.equal(state.query, 'new selection')
+armedBeforeRefresh.dataset.a = 'edit'
+const beforeEdit = dialog
+await pinnedList.onclick({ target: armedBeforeRefresh })
+assert.equal(dialog, beforeEdit, 'a detached row must not reopen its stale edit dialog')
+pinnedList.buttons[1].dataset.a = 'run'
+await pinnedList.onclick({ target: pinnedList.buttons[1] })
+assert.equal(state.query, pinEdit.query, 'the replacement row must still work')
+// An open edit dialog can outlive the row that launched it. Refreshing
+// the list alone must not authorize its old delete confirmation.
+pinnedList.buttons[1].dataset.a = 'edit'
+await pinnedList.onclick({ target: pinnedList.buttons[1] })
+const dialogDelete = dialog.querySelector('[data-a="delete"]')
+await click(dialogDelete)
+const latest = { ...pinEdit, name: 'Updated elsewhere' }
+await otherWindow.saveSavedSearch(latest)
+await refreshMain()
+await click(dialogDelete)
+assert.deepEqual(await api.savedSearches(), [pinA, latest], 'stale dialog must preserve the new name')
+assert.equal(dialog, null)
+assert.equal(messages.at(-1), T.saved_search_delete_conflict)
+
+// A pin can also commit after the second click, before the preview gets
+// the write lock. No notification has been sent to the main view yet.
+const delayedDelete = pinnedList.buttons[1]
+await click(delayedDelete)
+const beforeLock = messages.length
+const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+try {
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    async request(key, run) {
+      assert.equal(key, storeKey)
+      entered.resolve()
+      await resume.promise
+      return run()
+    },
+  } })
+  const deleting = click(delayedDelete)
+  await entered.promise
+  Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true })
+  assert.equal(await otherWindow.setSavedSearchPinned(latest, true), true)
+  resume.resolve()
+  await deleting
+} finally {
+  resume.resolve()
+  if (originalLocks) Object.defineProperty(navigator, 'locks', originalLocks)
+  else delete navigator.locks
+}
+assert.deepEqual(await api.savedSearches(), [pinA, { ...latest, pinned: true }])
+assert.deepEqual(state.savedSearches, await api.savedSearches())
+assert.deepEqual(displayedIds(), [pinB.id, pinA.id])
+assert.deepEqual(messages.slice(beforeLock), [T.saved_search_delete_conflict])
+assert.equal(await otherWindow.setSavedSearchPinned({ ...latest, pinned: true }, false), true)
+await refreshMain()
+pinnedList.buttons[1].dataset.a = 'edit'
+await pinnedList.onclick({ target: pinnedList.buttons[1] })
+const currentDelete = dialog.querySelector('[data-a="delete"]')
+await click(currentDelete)
+await click(currentDelete)
+assert.equal(messages.at(-1), T.saved_search_deleted)
+assert.equal(dialog, null)
+savedPanel = null
+assert.equal(await otherWindow.setSavedSearchPinned(latest, true), false)
+assert.deepEqual(await api.savedSearches(), [pinA])
+await ui.presets.saved(api.deleteSavedSearch(pinA.id, pinA))
+
+// A stale preview tab must not write even when the stale row is an exact
+// match for one of two legacy entries with the same ID.
+for (const rules of [[pinA, { ...pinA, name: 'Collision' }], [{ ...pinA, id: ' ' }]]) {
+  storage.set(storeKey, JSON.stringify(rules))
+  assert.equal(await otherWindow.setSavedSearchPinned(rules[0], true), false)
+  await assert.rejects(otherWindow.deleteSavedSearch(rules[0].id, rules[0]), /saved_search_changed/)
+  assert.deepEqual(await api.savedSearches(), rules)
+}
+storage.delete(storeKey)
 
 // Bypass the write validator, just like an old snapshot. Exercise both
 // click paths, the summary and the edit form without rewriting the store.

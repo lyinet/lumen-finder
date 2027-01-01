@@ -237,7 +237,7 @@ impl RunningConfig {
     pub(crate) fn save_saved_search(
         &mut self,
         path: &Path,
-        search: SavedSearch,
+        mut search: SavedSearch,
     ) -> Result<SavedSearchWrite, String> {
         // The config lock covers both the latest name check and persistence.
         // A conflict returns that same snapshot without writing or notifying.
@@ -249,7 +249,51 @@ impl RunningConfig {
         {
             return Ok(SavedSearchWrite::Duplicate(self.presets()));
         }
+        // An edit dialog can predate a pin change in the other window.
+        search.pinned = self
+            .saved_searches
+            .iter()
+            .find(|old| old.id == search.id)
+            .is_some_and(|old| old.pinned);
         self.save_preset(path, search).map(SavedSearchWrite::Saved)
+    }
+
+    // Check the full original row while holding the config lock. A delayed
+    // pin or delete must not affect a replacement with the same ID.
+    fn matches_saved_search(&self, expected: &SavedSearch) -> bool {
+        let mut matches = self.saved_searches.iter().filter(|s| s.id == expected.id);
+        !trim_preset_name(&expected.id).is_empty()
+            && matches.next() == Some(expected)
+            && matches.next().is_none()
+    }
+
+    pub(crate) fn delete_saved_search(
+        &mut self,
+        path: &Path,
+        id: &str,
+        expected: Option<&SavedSearch>,
+    ) -> Result<PresetList<SavedSearch>, String> {
+        // An older window may send only an ID. It cannot confirm which
+        // version was displayed, so treat that like a stale confirmation.
+        if !expected.is_some_and(|row| row.id == id && self.matches_saved_search(row)) {
+            return Err("saved_search_changed".into());
+        }
+        self.delete_preset(path, id)
+    }
+
+    pub(crate) fn set_saved_search_pinned(
+        &mut self,
+        path: &Path,
+        expected: &SavedSearch,
+        pinned: bool,
+    ) -> Result<bool, String> {
+        if expected.pinned == pinned || !self.matches_saved_search(expected) {
+            return Ok(false);
+        }
+        let mut next = expected.clone();
+        next.pinned = pinned;
+        self.save_preset(path, next)?;
+        Ok(true)
     }
 
     pub(crate) fn save_user_collection(

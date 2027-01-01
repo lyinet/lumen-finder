@@ -794,13 +794,37 @@ fn save_saved_search(
 }
 
 #[tauri::command(async)]
+fn set_saved_search_pinned(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    expected: SavedSearch,
+    pinned: bool,
+) -> Res<bool> {
+    let changed = state.config.lock().unwrap().set_saved_search_pinned(
+        &state.config_path,
+        &expected,
+        pinned,
+    )?;
+    if changed {
+        changed_presets(&app, &window, "saved_searches");
+    }
+    Ok(changed)
+}
+
+#[tauri::command(async)]
 fn delete_saved_search(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
     id: String,
+    expected: Option<SavedSearch>,
 ) -> Res<PresetList<SavedSearch>> {
-    let searches = state.config.lock().unwrap().delete_preset(&state.config_path, id.trim())?;
+    let searches = state.config.lock().unwrap().delete_saved_search(
+        &state.config_path,
+        &id,
+        expected.as_ref(),
+    )?;
     changed_presets(&app, &window, "saved_searches");
     Ok(searches)
 }
@@ -2102,6 +2126,7 @@ fn main() {
             collection,
             saved_searches,
             save_saved_search,
+            set_saved_search_pinned,
             delete_saved_search,
             search_history,
             save_search_history,

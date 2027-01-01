@@ -1,7 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, hasPresetConditions, presetFields, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
+import { collectionCards, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport, savedSearchInput } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
@@ -438,9 +438,10 @@ function presetDialog(type, existing = null) {
   const remove = $('[data-a="delete"]', modal)
   const submit = $('[type="submit"]', modal)
   if (remove) armed(remove, T.preset_confirm_delete, async () => {
+    let message = T.collection_deleted
     if (collection) await presets.collections(api.deleteUserCollection(existing.id))
-    else await presets.saved(api.deleteSavedSearch(existing.id))
-    close(); toast(collection ? T.collection_deleted : T.saved_search_deleted)
+    else message = await deleteSavedSearch(existing)
+    close(); toast(message)
   })
   form.onsubmit = async e => {
     e.preventDefault()
@@ -480,27 +481,49 @@ function presetDialog(type, existing = null) {
   form.oninput = () => { error.textContent = '' }
   trapFocus(modal, close, '#preset-name')
 }
+// The dialog or row can still be mounted when a different window commits
+// an edit. Compare the confirmed rule under the store's write lock.
+async function deleteSavedSearch(preset) {
+  try {
+    await presets.saved(api.deleteSavedSearch(preset.id, preset))
+    return T.saved_search_deleted
+  } catch (error) {
+    if ((error?.message ?? error) !== 'saved_search_changed') throw error
+    try { await presets.refresh({ kind: 'saved_searches' }) }
+    catch { return T.saved_search_delete_refresh_failed }
+    return T.saved_search_delete_conflict
+  }
+}
+
 // Bind each rendered row once. Unchanged rows keep an equivalent preset,
 // and removed rows can be collected without rebuilding a lookup table.
 const savedByRow = new WeakMap()
+// A refresh can detach the target of a queued click or delete confirmation.
+function currentSavedSearch(item) {
+  return item?.isConnected ? savedByRow.get(item) : null
+}
 function renderSavedRows(wrap, previous) {
   const list = $('.saved-search-list', wrap)
+  const rows = orderedSavedSearches(state.savedSearches)
   syncSavedSearchTransfer(wrap)
   const html = s => {
     const summary = esc(presetSummary(s))
     return `<div class="saved-item" data-id="${esc(s.id)}">
-      <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${esc(s.name)}</b><code title="${summary}">${summary}</code></button>
+      <button class="saved-main" data-a="run" title="${esc(T.saved_search_run)}"><b>${s.pinned === true ? esc(T.quick_pinned) + ' · ' : ''}${esc(s.name)}</b><code title="${summary}">${summary}</code></button>
       <button class="saved-act" data-a="edit" aria-haspopup="dialog" aria-label="${esc(T.saved_search_edit)} · ${esc(s.name)}">${T.saved_search_edit}</button>
       <button class="saved-act danger" data-a="delete" aria-label="${esc(T.saved_search_delete)} · ${esc(s.name)}">${T.saved_search_delete}</button>
     </div>`
   }
   const bind = (button, index) => {
     const item = button.closest('.saved-item')
-    const { id } = item.dataset
-    savedByRow.set(item, state.savedSearches[index])
-    armed(button, T.preset_confirm_delete, async () => { await presets.saved(api.deleteSavedSearch(id)); toast(T.saved_search_deleted) })
+    savedByRow.set(item, rows[index])
+    armed(button, T.preset_confirm_delete, async () => {
+      const preset = currentSavedSearch(item)
+      if (!preset) return
+      toast(await deleteSavedSearch(preset))
+    })
   }
-  updateSavedRows(list, previous, state.savedSearches, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
+  updateSavedRows(list, orderedSavedSearches(previous), rows, html, bind, `<div class="saved-empty">${T.saved_searches_empty}</div>`)
 }
 // A search rerender (for example, changing language) must not start a second
 // import while the first one is still writing the saved searches.
@@ -576,8 +599,8 @@ function savedSearchesView() {
   const list = $('.saved-search-list', wrap)
   renderSavedRows(wrap, [])
   list.onclick = async e => {
-    const item = e.target.closest('.saved-item'); if (!item) return
-    const preset = savedByRow.get(item); if (!preset) return
+    const preset = currentSavedSearch(e.target.closest('.saved-item'))
+    if (!preset) return
     const action = e.target.closest('[data-a]')?.dataset.a
     if (action === 'run') usePreset(preset)
     else if (action === 'edit') presetDialog('search', preset)

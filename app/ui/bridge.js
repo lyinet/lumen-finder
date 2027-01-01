@@ -4,7 +4,7 @@
 
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { presetInput } from './presets.js'
+import { presetInput, sameSearch } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
@@ -68,7 +68,8 @@ function realBridge() {
     collection: (id, limit) => invoke('collection', { id, limit }),
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
-    deleteSavedSearch: id => invoke('delete_saved_search', { id }),
+    setSavedSearchPinned: (expected, pinned) => invoke('set_saved_search_pinned', { expected, pinned }),
+    deleteSavedSearch: (id, expected) => invoke('delete_saved_search', { id, expected }),
     favorites: options => options?.withGroups ? invoke('favorite_snapshot') : invoke('favorites'),
     fileCollections: () => invoke('file_collections'),
     replaceFileCollectionsIfUnchanged: (expected, next) =>
@@ -403,7 +404,13 @@ function mockBridge() {
     const i = values.findIndex(item => item.id === next.id)
     return i < 0 ? [...values, next] : values.with(i, next)
   }
-  // Both saves and deletes must read inside the same cross-tab lock. A
+  function matchingSavedSearch(current, expected) {
+    if (typeof expected?.id !== 'string' || !expected.id.trim()) return null
+    const matches = current.filter(item => item.id === expected.id)
+    if (matches.length !== 1 || !sameSearch(matches[0], expected)) return null
+    return matches[0]
+  }
+  // Saves, deletes and pins must read inside the same cross-tab lock. A
   // delayed storage event must never make an edit replace a newer list.
   const editSavedSearches = edit => {
     const kind = 'saved_searches'
@@ -411,6 +418,7 @@ function mockBridge() {
       const current = loadPresets(kind)
       const next = edit(current)
       if (!next) return { status: 'duplicate', searches: current }
+      if (next === current) return { status: 'stale', searches: current }
       return { status: 'saved', searches: writePresets(kind, next, verify) }
     }
     if (globalThis.navigator?.locks?.request) {
@@ -756,10 +764,29 @@ function mockBridge() {
       const name = presetNameKey(next.name)
       return editSavedSearches(current => {
         if (current.some(item => item.id !== next.id && presetNameKey(item.name) === name)) return null
+        const old = current.find(item => item.id === next.id)
+        if (old?.pinned === true) next.pinned = true
         return upsertPreset(current, next)
       })
     },
-    deleteSavedSearch: async id => (await editSavedSearches(current => current.filter(x => x.id !== id))).searches,
+    setSavedSearchPinned: async (expected, pinned) => {
+      const result = await editSavedSearches(current => {
+        const row = matchingSavedSearch(current, expected)
+        if (!row || (row.pinned === true) === pinned) return current
+        return upsertPreset(current, { ...row, pinned })
+      })
+      return result.status === 'saved'
+    },
+    deleteSavedSearch: async (id, expected) => {
+      // Capture the confirmation before waiting, just as IPC serializes it.
+      const confirmed = structuredClone(expected)
+      const result = await editSavedSearches(current => {
+        const row = matchingSavedSearch(current, confirmed)
+        if (!row || row.id !== id) throw new Error('saved_search_changed')
+        return current.filter(item => item !== row)
+      })
+      return result.searches
+    },
     fileCollections: async () => readFileCollections(),
     replaceFileCollectionsIfUnchanged: async (expected, next) => {
       // Serialize the preview's read/check/write across tabs when supported.

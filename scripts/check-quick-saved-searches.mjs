@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { setImmediate as settle, setTimeout as wait } from 'node:timers/promises'
 import { translations } from '../app/ui/i18n.js'
 import { esc } from '../app/ui/common.js'
-import { el, q, list, status, menu, mock, requests, files, emit, key, cmd, row, check } from './quick-fixture.mjs'
+import { el, q, list, status, menu, mock, requests, files, emit, key, cmd, row, toggle, active, check } from './quick-fixture.mjs'
 
 const en = translations.en, back = el('quick-back'), foot = el('qfoot')
 const keyword = Object.freeze({ id: 'a', name: 'Plans & <draft> "A"', query: '  <team> after:2025  ',
@@ -64,9 +64,20 @@ selected(0)
 for (const extra of [{ isComposing: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }]) {
   key('Enter', extra)
 }
-for (const k of ['Delete', 'Backspace', 'ContextMenu', ' ']) assert.equal(key(k), false)
-for (const k of ['k', 'c', 'y']) assert.equal(cmd(k), false)
-list.listeners.contextmenu({ target: row(0) })
+for (const k of ['Delete', 'Backspace', ' ']) assert.equal(key(k), false)
+for (const [k, extra] of [['ContextMenu'], ['F10', { shiftKey: true }]]) {
+  assert.ok(key(k, extra))
+  assert.equal(active(), 'open')
+  key('Escape')
+}
+for (const k of ['c', 'y']) assert.equal(cmd(k), false)
+assert.ok(cmd('k'))
+assert.deepEqual(menu.children.map(i => i.dataset.action), ['open', 'pin-saved'])
+assert.ok(key('Escape'))
+list.listeners.contextmenu({ target: row(0), preventDefault() {} })
+assert.equal(active(), 'open')
+key('Escape')
+q.focus()
 key('Enter', { repeat: true })
 assert.ok(menu.hidden)
 assert.equal(countSearches(), 0)
@@ -432,4 +443,199 @@ await escapeTo(0)
 assert.ok(list.html.includes(en.quick_type_reset))
 key('Escape')
 await check(['quick_hide', undefined])
-console.log('Quick saved searches OK — locales, navigation, complete rules, recents, errors and stale replies')
+// Pin in reverse order. Neither subgroup may follow click order or consume
+// a file slot. The native command receives the untouched legacy rule.
+const pinCall = (search, pinned) => ['set_saved_search_pinned', search, pinned]
+const order = (...rules) => rules.forEach((s, i) => {
+  const label = row(i).getAttribute('aria-label')
+  assert.ok(label.includes(esc(s.name)), label)
+  assert.equal(label.includes(en.quick_pinned), s.pinned === true)
+})
+function choosePin(action) {
+  assert.ok(cmd('k'))
+  assert.equal(active(), 'open')
+  assert.ok(key('ArrowDown'))
+  assert.equal(active(), action)
+  assert.ok(key('Enter'))
+  assert.ok(menu.hidden)
+}
+emit('app://language', 'en')
+const fourth = { ...meaning, id: 'd', name: 'Fourth' }
+const pinnedC = { ...meaning, pinned: true }, pinnedA = { ...keyword, pinned: true }
+await landing([...saved, fourth], [])
+key('ArrowDown')
+key('ArrowDown')
+row(2).focus()
+// With no recent files, background indexing can refresh the empty-state
+// copy between keystrokes. Keep the menu, target and focused action.
+assert.ok(cmd('k'))
+key('ArrowDown')
+emit('tasks://changed', { scan: { status: 'running' } })
+assert.equal(active(), 'pin-saved')
+assert.ok(key(' '))
+assert.ok(key(' ', { repeat: true }))
+await check(pinCall(meaning, true))
+order(pinnedC, keyword, types, fourth)
+selected(0)
+assert.equal(document.activeElement, row(0))
+assert.equal(status.textContent, en.quick_saved_pinned)
+key('ArrowDown')
+choosePin('pin-saved')
+await check(pinCall(keyword, true))
+order(pinnedA, pinnedC, types, fourth)
+assert.deepEqual(mock.searches, [pinnedA, types, pinnedC, fourth])
+selected(0)
+for (const [locale, t] of Object.entries(translations)) {
+  emit('app://language', locale)
+  assert.ok(row(0).getAttribute('aria-label').includes(t.quick_pinned))
+  assert.ok(el('qfoot').html.includes(t.quick_actions))
+  assert.ok(cmd('k'))
+  assert.ok(menu.html.includes(t.quick_unpin_saved))
+  key('Escape')
+}
+emit('app://language', 'en')
+toggle().focus()
+key('ArrowUp')
+assert.equal(active(), 'unpin-saved')
+key('Enter')
+await check(pinCall(pinnedA, false))
+order(pinnedC, keyword, types, fourth)
+selected(1)
+assert.equal(document.activeElement, toggle())
+assert.equal(status.textContent, en.quick_saved_unpinned)
+
+// A menu detached by a cross-window edit must never target its replacement.
+q.focus()
+key('ArrowDown')
+assert.ok(cmd('k'))
+const detached = menu.children[1], oldRow = row(2), oldToggle = toggle()
+const renamed = { ...types, name: 'Renamed' }
+mock.searches = [renamed, fourth, pinnedC]
+await notify()
+assert.ok(menu.hidden)
+order(pinnedC, renamed, fourth)
+selected(1)
+list.listeners.contextmenu({ target: oldRow })
+key('k', { metaKey: true, target: oldRow })
+oldToggle.listeners.click()
+assert.ok(menu.hidden)
+cmd('k')
+key('ArrowDown')
+assert.equal(active(), 'pin-saved')
+menu.listeners.click({ target: detached })
+for (const target of [detached, oldRow, oldToggle]) {
+  key('Enter', { target })
+  assert.ok(!menu.hidden, 'a detached control must not submit the current pin action')
+}
+key('Escape')
+await check()
+
+// Assistive activation can deliver click without pointerdown. An obsolete
+// type-only shortcut cannot run, so no new search will close the old menu.
+const retired = { ...types, name: 'Retired', kinds: ['obsolete'] }
+await landing([keyword, retired], [])
+assert.ok(cmd('k'))
+const previousPin = menu.children[1]
+click(row(1))
+selected(1)
+menu.listeners.click({ target: previousPin })
+await check()
+assert.ok(menu.hidden)
+assert.ok(mock.searches.every(s => !s.pinned))
+
+// An assistive click can cross from a recent file to an obsolete shortcut
+// while Actions has focus. Replacing the footer must not strand focus.
+await landing([retired], files)
+assert.ok(cmd('1'))
+list.listeners.mousemove({ target: row(1) })
+selected(1)
+toggle().focus()
+toggle().listeners.click()
+assert.equal(active(), 'open')
+const oldFileCommand = menu.children[0]
+click(row(0))
+selected(0)
+assert.ok(menu.hidden)
+assert.equal(toggle().getAttribute('aria-expanded'), 'false')
+assert.equal(status.textContent, en.preset_conditions)
+assert.ok(document.activeElement === row(0), 'lost focus after replacing the Actions trigger')
+menu.listeners.click({ target: oldFileCommand })
+await check()
+
+// The store can change before the notification arrives. Neither a rename
+// nor a deletion followed by a different rule with the same ID is an upsert.
+for (const replacement of [{ ...renamed, name: 'Elsewhere' }, { ...renamed, query: 'new' }, null]) {
+  await landing([renamed, fourth], [])
+  mock.searches = replacement ? [replacement, fourth] : [fourth]
+  choosePin('pin-saved')
+  await check(pinCall(renamed, true))
+  order(...mock.searches)
+  assert.ok(mock.searches.every(s => !s.pinned))
+  assert.equal(status.textContent, en.quick_saved_pin_error)
+}
+
+await landing([keyword, types], [])
+mock.failure = new Error('simulated write failure')
+choosePin('pin-saved')
+await check(pinCall(keyword, true))
+mock.failure = null
+order(keyword, types)
+assert.equal(status.textContent, en.quick_saved_pin_error)
+// A successful write can be followed by a different rule with the same
+// ID before the refresh finishes. Its pin is not our success to announce.
+const afterPin = mock.pendingSaved = Promise.withResolvers()
+choosePin('pin-saved')
+await check(pinCall(keyword, true))
+mock.pendingSaved = null
+const replacement = { ...pinnedA, query: 'other', name: 'Replacement' }
+mock.searches = [replacement, types]
+afterPin.resolve(mock.searches)
+await check()
+order(replacement, types)
+assert.equal(status.textContent, '')
+
+// Local echoes do not dismiss the menu. A remote edit while the write is
+// waiting must win, even if Quick Search reopens before the reply arrives.
+await landing([keyword, types], [])
+const heldPin = mock.pause = Promise.withResolvers()
+const beforePin = mock.savedReads
+choosePin('pin-saved')
+await emit('app://presets', { kind: 'saved_searches', source: 'quick' })
+assert.equal(mock.savedReads, beforePin)
+mock.searches = [types, { ...keyword, name: 'Other window' }]
+const remoteEdit = notify()
+emit('quick://show')
+cmd('k')
+assert.ok(menu.hidden)
+await check(pinCall(keyword, true))
+assert.equal(mock.savedReads, beforePin)
+heldPin.resolve()
+mock.pause = null
+await remoteEdit
+await check()
+order(...mock.searches)
+selected(0)
+assert.ok(mock.searches.every(s => !s.pinned))
+assert.equal(status.textContent, '')
+
+await landing([keyword, types], [])
+const pinReply = mock.pause = Promise.withResolvers()
+choosePin('pin-saved')
+cmd('k')
+assert.ok(menu.hidden)
+emit('app://query', 'fresh')
+await check(pinCall(keyword, true))
+assert.equal(q.value, 'fresh')
+const newList = list.html, newStatus = status.textContent
+pinReply.resolve()
+mock.pause = null
+await check()
+assert.equal(list.html, newList)
+assert.equal(status.textContent, newStatus)
+await landing(mock.searches, [])
+order(pinnedA, types)
+choosePin('unpin-saved')
+await check(pinCall(pinnedA, false))
+order(keyword, types)
+
+console.log('Quick saved searches OK — locales, rules, recents, pin order, focus, cross-window edits and stale replies')
