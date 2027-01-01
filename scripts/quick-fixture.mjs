@@ -38,20 +38,32 @@ class Element {
     if (this.children.includes(globalThis.document?.activeElement)) document.activeElement = document.body
     for (const item of this.children) if (item.id) ids.delete(item.id)
     this.children = []
+    // The fixture exposes a flat collection of controls. Model sibling
+    // navigation inside each actual listbox group, including its title.
+    this.headings = []
+    let previous
     for (const [tag] of html.matchAll(/<(?:div|button|span|input)\b[^>]*>/g)) {
       const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
       const id = attr('id'), action = attr('data-action'), type = attr('data-type')
-      if (!id && !action && !type) continue
+      const heading = attr('class') === 'qp-day'
+      if (attr('role') === 'group') previous = null
+      if (!id && !action && !type && !heading) continue
       const item = new Element()
       item.id = id
       item.parentElement = this
       item.dataset = { action, type, i: attr('data-i') }
       item.hidden = tag.includes(' hidden')
       item.button = tag.startsWith('<button')
-      for (const key of ['aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-controls', 'tabindex', 'title']) {
+      for (const key of ['role', 'aria-keyshortcuts', 'aria-pressed', 'aria-selected', 'aria-controls', 'tabindex', 'title']) {
         if (attr(key) != null) item.setAttribute(key, attr(key))
       }
-      this.children.push(item)
+      if (heading || item.dataset.i != null) {
+        item.previousElementSibling = previous
+        if (previous) previous.nextElementSibling = item
+        previous = item
+      }
+      if (heading) this.headings.push(item)
+      else this.children.push(item)
       if (id) ids.set(id, item)
     }
   }
@@ -75,8 +87,8 @@ async function invoke(cmd, args) {
   if (cmd === 'snapshot') return mock.pendingSnapshot?.promise ??
     { config: {}, status: { files: mock.indexFiles ?? 3 }, home: '/Fixture' }
   if (cmd === 'recent') return hits
-  if (cmd === 'recent_files') return mock.pendingRecent?.promise ?? mock.opened.map(({ path }, i) =>
-    ({ path, openCount: 1, lastOpened: 1000 - i }))
+  if (cmd === 'recent_files') return mock.pendingRecent?.promise ?? mock.opened.map(({ path, lastOpened }, i) =>
+    ({ path, openCount: 1, lastOpened: lastOpened ?? 1000 - i }))
   if (cmd === 'recently_opened') return (mock.indexed ?? mock.opened).slice(0, args?.limit || 20)
   if (cmd === 'search') return pendingSearch?.promise ?? { hits, total: mock.total ?? hits.length, took_us: 1000 }
   if (cmd === 'quick_resize') {

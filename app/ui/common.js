@@ -62,11 +62,12 @@ export function optionAt(selection, from, to, count) {
     const delta = to - from
     if (delta === 0) return current
     const sibling = delta === 1 ? current.nextElementSibling : delta === -1 ? current.previousElementSibling : null
-    if (sibling) return sibling
+    // The first option in a day group has a non-selectable title before it.
+    if (sibling?.id === selection.prefix + to) return sibling
   }
   if (to === 0 && selection.first) return selection.first
   if (to === count - 1 && selection.last) return selection.last
-  // Resolve jumps and missing siblings by ID, skipping the optional heading.
+  // Resolve jumps and group boundaries by option ID.
   const row = selection.input.ownerDocument.getElementById(selection.prefix + to)
   if (to === 0) selection.first = row
   if (to === count - 1) selection.last = row

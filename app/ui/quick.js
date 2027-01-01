@@ -3,6 +3,7 @@
 import { fileType } from './file-types.js'
 import { keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
+import { recentFileHeadings } from './recent-files.js'
 import { deriveEmptyState } from './empty-state.js'
 import { api, isApp } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
@@ -20,7 +21,7 @@ const ROWS = 8
 let activeType = 'all', byType = groupResults([]), searchFailed = false
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
 let selection = null, menuOrigin = null, pending = false, actionId = 0, panelCommandId = 0
-let recentRows = null, removal = null
+let recentRows = null, removal = null, midnightTimer, dayHeadings
 let menuActivationKey = null
 function clearPreviewError(resize = false) {
   previewError = null
@@ -180,8 +181,56 @@ function prepareResultsRedraw() {
   }
 }
 
+// Only the filtered, capped batch gets headings. IDs and actions index hits.
+function currentDayHeadings() {
+  clearTimeout(midnightTimer)
+  if (!recentRows || !hits.length || q.value.trim()) return null
+  const now = new Date()
+  const headings = recentFileHeadings(hits, now, { includeWeek: false })
+  // Once all entries are Earlier, another midnight won't change them.
+  if (headings.get(0).period !== 'earlier') {
+    const nextMidnight = new Date(now).setHours(24, 0, 0, 0)
+    midnightTimer = setTimeout(refreshRecentDays, nextMidnight - now)
+  }
+  return headings
+}
+
+function drawOptions(query) {
+  const mark = highlighterForQuery(query), age = ageFormatter()
+  const rows = hits.map((f, i) => row(f, mark, i, age))
+  if (dayHeadings) {
+    list.innerHTML = `<div class="qp-label">${esc(T.quick_recent)}</div>` +
+      Array.from(dayHeadings, ([start, { period, count }]) => {
+        const label = esc(T.recent_files_groups[period])
+        return `<div role="group" aria-label="${label}"><div class="qp-day" aria-hidden="true">${label}</div>` +
+          rows.slice(start, start + count).join('') + '</div>'
+      }).join('')
+  } else list.innerHTML = rows.join('')
+  selection = initOptionSelection(q, 'quick-result-', sel, hits.length)
+}
+
+// A day change must leave an open menu, its return target and status intact.
+function refreshRecentDays() {
+  if (document.hidden || pending || !dayHeadings) return
+  // Zones can share the next midnight but disagree on yesterday's start.
+  const next = currentDayHeadings()
+  if (!next) return
+  const resize = next.size !== dayHeadings.size
+  if (!resize && [...next].every(([i, group]) => dayHeadings.get(i)?.period === group.period)) return
+  dayHeadings = next
+  const focused = document.activeElement === selection.row
+  const menuFromRow = menuOrigin === selection.row
+  drawOptions(q.value)
+  if (menuFromRow) menuOrigin = selection.row
+  if (focused) selection.row.focus({ preventScroll: true })
+  if (resize) fit()
+}
+addEventListener('visibilitychange', refreshRecentDays)
+addEventListener('focus', refreshRecentDays)
+
 function draw() {
   prepareResultsRedraw()
+  dayHeadings = currentDayHeadings()
   drawTypes()
   if (previewError && previewError.path !== hits[sel]?.path) clearPreviewError()
   const query = q.value, hasQuery = !!query.trim()
@@ -208,9 +257,7 @@ function draw() {
     selection = null
     q.removeAttribute('aria-activedescendant')
   } else {
-    const mark = highlighterForQuery(query), age = ageFormatter()
-    list.innerHTML = (hasQuery ? '' : `<div class="qp-label">${T.quick_recent}</div>`) + hits.map((f, i) => row(f, mark, i, age)).join('')
-    selection = initOptionSelection(q, 'quick-result-', sel, hits.length)
+    drawOptions(query)
     if (previewError) showPreviewError()
   }
   const allLabel = hits.length && hasQuery ? T.quick_all(total.toLocaleString(LANG)) : ''
@@ -267,7 +314,7 @@ async function run() {
       const metadata = saved.length ? await api.recentlyOpened(ROWS).catch(() => []) : []
       if (my !== seq) return
       const indexed = new Map(metadata.map(file => [file.path, file]))
-      setRecentRows(saved.map(file => recentRow(file.path, indexed)))
+      setRecentRows(saved.map(({ path, lastOpened }) => ({ ...recentRow(path, indexed), lastOpened })))
       $('#qtook').textContent = ''
     } else {
       const r = await api.search(keywordRequest(query, ROWS))
@@ -323,6 +370,8 @@ async function removeRecent() {
   } catch {
     if (my === seq) {
       pending = false
+      // A failed write keeps the old list, possibly across midnight.
+      refreshRecentDays()
       if (id === actionId) status.textContent = T.recent_files_error
     }
     return
