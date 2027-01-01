@@ -12,6 +12,9 @@ class Element {
   classList = { add() {}, remove() {} }
   value = ''
   get ownerDocument() { return document }
+  // selectOption updates the property, which reflects back to the DOM attribute.
+  get tabIndex() { return Number(this.getAttribute('tabindex') ?? (this.button ? 0 : -1)) }
+  set tabIndex(value) { this.setAttribute('tabindex', value) }
   setAttribute(key, value) { this.attrs.set(key, String(value)) }
   getAttribute(key) { return this.attrs.get(key) ?? null }
   removeAttribute(key) { this.attrs.delete(key) }
@@ -67,15 +70,27 @@ const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i
 })
 const mock = { hits: files, opened: files }, requests = []
 async function invoke(cmd, args) {
-  if (['recent', 'recently_opened', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
+  if (['recent', 'recent_files', 'recently_opened', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
   const { hits, failure, pause, pendingSearch } = mock
-  if (cmd === 'snapshot') return { config: {}, status: { files: 3 }, home: '/Fixture' }
+  if (cmd === 'snapshot') return mock.pendingSnapshot?.promise ??
+    { config: {}, status: { files: mock.indexFiles ?? 3 }, home: '/Fixture' }
   if (cmd === 'recent') return hits
-  if (cmd === 'recently_opened') return mock.opened.slice(0, args?.limit || 20)
+  if (cmd === 'recent_files') return mock.pendingRecent?.promise ?? mock.opened.map(({ path }, i) =>
+    ({ path, openCount: 1, lastOpened: 1000 - i }))
+  if (cmd === 'recently_opened') return (mock.indexed ?? mock.opened).slice(0, args?.limit || 20)
   if (cmd === 'search') return pendingSearch?.promise ?? { hits, total: mock.total ?? hits.length, took_us: 1000 }
-  if (cmd === 'quick_resize') { sizes.push(args.height); return }
+  if (cmd === 'quick_resize') {
+    sizes.push(args.height)
+    const resize = mock.resizeQueue?.length ? mock.resizeQueue.shift() : mock.pendingResize
+    return resize?.promise ?? resize
+  }
   calls.push([cmd, args?.path ?? args?.query])
   if (failure) throw failure
+  if (cmd === 'delete_recent_file') {
+    if (pause) await pause.promise
+    mock.opened = mock.opened.filter(file => file.path !== args.path)
+    return
+  }
   if (pause) return pause.promise
 }
 globalThis.window = { __TAURI__: {

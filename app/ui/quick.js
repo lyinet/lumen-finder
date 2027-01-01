@@ -19,7 +19,8 @@ const resultTypes = ['all', 'folder', 'document', 'image', 'media', 'code', 'oth
 const ROWS = 8
 let activeType = 'all', byType = groupResults([]), searchFailed = false
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
-let selection = null, menuOrigin = null, pending = false, actionId = 0
+let selection = null, menuOrigin = null, pending = false, actionId = 0, panelCommandId = 0
+let recentRows = null, removal = null
 let menuActivationKey = null
 function clearPreviewError(resize = false) {
   previewError = null
@@ -67,10 +68,12 @@ function row(f, mark, i, age) {
     ? `<span class="qs"><b>${f.kind === 'image' || f.ocr ? T.in_image : T.in_text}</b>${mark(f.snippet)}</span>`
     : `<span>${esc(parent)}</span>`
   const offlineLabel = f.offline ? ` · ${T.offline_tip((f.path.match(/^\/Volumes\/([^/]+)/) || [])[1] || f.parent)}` : ''
+  const details = f.offline ? ICON.drive : f.cloud ? ICON.cloud + age(f.mtime)
+    : f.size == null ? '' : `${bytes(f.size)} · ${age(f.mtime)}`
   return `<div class="qr${f.offline ? ' off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, parent) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="qt"><div class="qn">${mark(f.name)}</div><div class="qsub">${sub}</div></div>
-    <div class="qm">${f.offline ? ICON.drive : f.cloud ? `${ICON.cloud}${age(f.mtime)}` : `${bytes(f.size)} · ${age(f.mtime)}`}</div></div>`
+    <div class="qm">${details}</div></div>`
 }
 
 // Keep the backend order and the original records. Counts describe only
@@ -89,11 +92,29 @@ function groupResults(rows) {
 }
 
 function setQuickResults(rows, count = rows.length, failed = false) {
+  recentRows = null
   byType = groupResults(rows)
   hits = byType[activeType]
   total = count
   sel = 0
   searchFailed = failed
+}
+
+// Recent & Frequent owns membership and order. The index also counts
+// Reveal actions and retains removed paths, so use it only for metadata.
+function setRecentRows(rows, index = 0) {
+  setQuickResults(rows.slice(0, ROWS))
+  recentRows = rows
+  sel = hits.length ? Math.min(index, hits.length - 1) : 0
+}
+
+function recentRow(path, indexed) {
+  if (indexed.has(path)) return indexed.get(path)
+  // An unindexed or disconnected file can still be removed by exact path.
+  const slash = path.lastIndexOf('/'), name = path.slice(slash + 1)
+  const dot = name.lastIndexOf('.'), kind = fileType(name)
+  return { path, name, parent: path.slice(0, slash) || '/', ext: dot > 0 ? name.slice(dot + 1) : '',
+    kind: ICON.k[kind] ? kind : 'document' }
 }
 
 function drawTypes() {
@@ -167,7 +188,8 @@ function draw() {
   if (!hits.length) {
     const stateInfo = deriveEmptyState({ snapshot, tasks: snapshot?.tasks, query })
     if (searchFailed) {
-      list.innerHTML = `<div class="qp-empty" role="alert"><b>${T.search_error_title}</b><span>${T.search_error_sub}</span><button id="quick-retry">${T.retry}</button></div>`
+      const message = hasQuery ? `<b>${T.search_error_title}</b><span>${T.search_error_sub}</span>` : `<b>${T.recent_files_error}</b>`
+      list.innerHTML = `<div class="qp-empty" role="alert">${message}<button id="quick-retry">${T.retry}</button></div>`
       $('#quick-retry').onclick = run
     } else if (byType.all.length) {
       list.innerHTML = `<div class="qp-empty"><b role="status">${esc(T.quick_type_empty(T.quick_types[activeType]))}</b><button id="quick-empty-action">${T.quick_type_reset}</button></div>`
@@ -179,7 +201,8 @@ function draw() {
         'scan-error': ['scan_error_title', 'scan_error_sub'], 'content-pending': ['content_pending_title', 'content_pending_sub'],
         'content-error': ['content_error_title', 'content_error_sub'], 'no-results': ['no_results', 'no_results_sub'],
       }[stateInfo.id] || ['quick_none', 'no_results_sub']
-      list.innerHTML = `<div class="qp-empty"><b>${T[copy[0]]}</b><span>${T[copy[1]]}</span><button id="quick-empty-action">${T.quick_open_main}</button></div>`
+      const recentEmpty = !hasQuery && recentRows ? `<span role="status">${T.quick_recent_empty}</span>` : ''
+      list.innerHTML = `<div class="qp-empty">${recentEmpty}<b>${T[copy[0]]}</b><span>${T[copy[1]]}</span><button id="quick-empty-action">${T.quick_open_main}</button></div>`
       $('#quick-empty-action').onclick = showAll
     } else list.innerHTML = `<div class="qp-empty" role="status">${T.quick_recent_empty}</div>`
     selection = null
@@ -214,7 +237,7 @@ function draw() {
 function fit() {
   // Measure layout before the entrance animation scales the panel.
   const panel = $('#qp')
-  api.quickResize(panel.offsetHeight).catch(actionFailed)
+  panelCommand(api.quickResize(panel.offsetHeight))
   // Menu focus uses preventScroll. Keep its buttons visible at the native cap.
   if (!menu.hidden && panel.scrollHeight > panel.clientHeight) panel.scrollTop = panel.scrollHeight - panel.clientHeight
 }
@@ -223,10 +246,11 @@ function fit() {
 function invalidateResults() {
   clearTimeout(timer)
   pending = true
-  seq++
+  // Resizes from closing the old menu or preview belong to the old results.
   if (menuOrigin) { closeActions(false); q.focus() }
   status.textContent = ''
   clearPreviewError(true)
+  seq++
 }
 
 async function run() {
@@ -235,9 +259,15 @@ async function run() {
   try {
     if (!query) {
       historyResults.cancel()
-      const r = await api.recentlyOpened(ROWS)
+      // A return to recents during a write must read the committed list.
+      if (removal) await removal.catch(() => {})
       if (my !== seq) return
-      setQuickResults(r)
+      const saved = await api.recentFiles()
+      if (my !== seq) return
+      const metadata = saved.length ? await api.recentlyOpened(ROWS).catch(() => []) : []
+      if (my !== seq) return
+      const indexed = new Map(metadata.map(file => [file.path, file]))
+      setRecentRows(saved.map(file => recentRow(file.path, indexed)))
       $('#qtook').textContent = ''
     } else {
       const r = await api.search(keywordRequest(query, ROWS))
@@ -260,8 +290,57 @@ async function run() {
 }
 
 const actionFailed = () => { status.textContent = T.action_error }
-const hide = () => api.quickHide().catch(actionFailed)
+
+// Layout changes belong to the current action. Hiding the panel and
+// switching windows each start a new action, even for an unchanged query.
+function panelCommand(promise) {
+  const command = ++panelCommandId, search = seq, id = actionId
+  return promise.catch(() => {
+    if (command === panelCommandId && search === seq && id === actionId) actionFailed()
+  })
+}
+function hide() {
+  actionId++
+  return panelCommand(api.quickHide())
+}
+function showAll() {
+  actionId++
+  return panelCommand(api.showInMain(q.value.trim()))
+}
+
+function canRemoveRecent() {
+  return !pending && recentRows !== null && q.value === '' && !!hits[sel]
+}
+
+async function removeRecent() {
+  if (!canRemoveRecent()) return
+  const { path } = hits[sel], id = actionId, index = sel
+  invalidateResults()
+  const my = seq
+  try {
+    removal = api.deleteRecentFile(path)
+    await removal
+  } catch {
+    if (my === seq) {
+      pending = false
+      if (id === actionId) status.textContent = T.recent_files_error
+    }
+    return
+  } finally {
+    removal = null
+  }
+  if (my !== seq) return
+  pending = false
+  const refocus = document.activeElement === selection?.row
+  // A type change keeps its own selection and status during the write.
+  setRecentRows(recentRows.filter(file => file.path !== path), id === actionId ? index : sel)
+  draw()
+  if (refocus) selection?.row.focus({ preventScroll: true })
+  if (id === actionId) status.textContent = T.recent_files_removed
+}
+
 async function act(action) {
+  if (action === 'remove-recent') return removeRecent()
   const f = hits[sel]
   if (pending || !f) return
   const id = ++actionId, search = seq
@@ -306,7 +385,6 @@ async function act(action) {
     actionFailed()
   }
 }
-function showAll() { api.showInMain(q.value.trim()).catch(actionFailed) }
 
 function setSelection(next, keyboard = true, eventTarget = null) {
   // The panel has no next page to fetch or scroll position to restore.
@@ -332,6 +410,7 @@ function setSelection(next, keyboard = true, eventTarget = null) {
 function openActions(origin, last = false) {
   const f = hits[sel]
   if (pending || !f) return
+  actionId++
   menuOrigin = origin
   const items = [
     ['open', T.menu_open, '↵', 'Enter'],
@@ -339,6 +418,7 @@ function openActions(origin, last = false) {
     ['copy', T.menu_copy, '⌘C', 'Meta+c'],
     ['preview', T.menu_ql, '⌘Y', 'Meta+y'],
   ]
+  if (canRemoveRecent()) items.push(['remove-recent', T.quick_remove_recent, '⌫', 'Delete Backspace'])
   menu.setAttribute('aria-label', T.aria_menu + ' · ' + f.name)
   menu.innerHTML = items.map(([action, label, hint, keys]) =>
     `<button role="menuitem" tabindex="-1" data-action="${action}" aria-keyshortcuts="${keys}"><kbd aria-hidden="true">${hint}</kbd>${label}</button>`
@@ -412,6 +492,14 @@ addEventListener('keydown', e => {
   if (menuActivationKey) {
     if (e.repeat && e.key === menuActivationKey) { e.preventDefault(); return }
     menuActivationKey = null
+  }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+    && (menuOrigin ? menu.contains(e.target) : e.target === q || e.target === selection?.row) && canRemoveRecent()) {
+    e.preventDefault()
+    if (e.repeat) return
+    if (menuOrigin) menuActivationKey = e.key
+    chooseAction('remove-recent')
+    return
   }
   if (menuOrigin) { menuKey(e); return }
   if (!typeBar.hidden && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && /^[1-7]$/.test(e.key)) {
@@ -488,8 +576,18 @@ function summon() {
   })
   await api.on('tasks://changed', tasks => mergeTaskSnapshot(tasks))
   await api.on('app://activity', action => { if (action === 'cleared') historyResults.cancel() })
+  let refreshId = 0
   await api.on('index://changed', async () => {
-    try { snapshot = await api.snapshot('quick'); run() } catch { draw() }
+    // The pending write owns the next recents redraw and its selection.
+    if (removal && !q.value.trim()) return
+    const refresh = ++refreshId, search = seq, id = actionId
+    const current = () => refresh === refreshId && search === seq && id === actionId
+    try {
+      const next = await api.snapshot('quick')
+      if (!current()) return
+      snapshot = next
+      run()
+    } catch { if (current()) draw() }
   })
   await api.on('app://theme', value => {
     theme = value

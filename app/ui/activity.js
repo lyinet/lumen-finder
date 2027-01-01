@@ -1,8 +1,10 @@
 // Only deliberate searches arm the timer. Background refreshes, pagination
 // and returning to an old query after clearing history must not refill it.
 export function resultHistory(api, onError, delay = 600) {
-  let pending, timer, requested = false
+  let pending, timer, requested = false, generation = 0
   function clearPending() {
+    // A write already dispatched to the bridge can still reject later.
+    generation++
     clearTimeout(timer)
     timer = null
     pending = null
@@ -13,8 +15,14 @@ export function resultHistory(api, onError, delay = 600) {
   }
   function flush() {
     const path = pending
-    cancel()
-    if (path) return api.recordSearchResult(path).catch(onError)
+    requested = false
+    // An empty flush after the timer fired does not cancel that write.
+    if (!path) return
+    clearPending()
+    const write = generation
+    return api.recordSearchResult(path).catch(error => {
+      if (write === generation) return onError(error)
+    })
   }
   function select(query, file) {
     clearPending()

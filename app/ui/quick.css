@@ -69,6 +69,6 @@ body.quick-body:not(.browser) .qp { width: 100%; max-height: 640px; overflow-y: 
 .qp-foot button { padding: 5px 7px; border-radius: 6px; color: var(--text-2); font-size: 11px; }
 .qp-foot button:first-of-type { margin-left: auto; }
 .qp-foot button:hover, .qp-foot button[aria-expanded="true"] { color: var(--text); background: var(--panel-2); }
-.qp-actions:not([hidden]) { display: flex; gap: 6px; padding: 6px; border-top: 1px solid var(--line); background: var(--panel); }
+.qp-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-top: 1px solid var(--line); background: var(--panel); }
 .qp-actions button { flex: 1; padding: 7px 4px; border-radius: 7px; font-size: 12px; white-space: nowrap; }
 .qp-actions button:hover, .qp-actions button:focus { background: color-mix(in srgb, var(--accent) 22%, transparent); }

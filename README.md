@@ -171,6 +171,10 @@ Counts update with each batch of up to 8 search results or 8 recently opened fil
 
 In Quick Search, press `⌘K`, click **Actions**, or right-click a result. Choose Open, Show in Finder, Copy Path or Quick Look with the arrow keys, then press `Return` or `Space`. `Esc` closes the menu and keeps your query. Copy Path also works for disconnected drives.
 
+With the search field empty, select a file in **Recently opened** and press `Delete` or `Backspace`, or choose **Actions → Remove from Recents**. Both keys also work while the menu has focus. Press either key without modifiers. Holding it down removes only one entry.
+
+Removal affects only that entry in **Recent & Frequent**. The file, search history and sidebar activity stay intact. The next matching row takes its place, or the previous row becomes selected if you removed the last one. When you type a query, the keys edit the text and the removal action disappears.
+
 The main result toolbar shows the selected count. An empty selection disables batch actions. **Group by type** keeps the same result order inside each type heading, and its keyboard-focusable headings expose expanded or collapsed state. **Copy selected paths**, **Export Markdown**, **Export CSV** and **Clear selection** apply to one or more selected results. In both list and grouped views, loading more results keeps keyboard focus on the same file and preserves your selection. Changing the query, filters, sort order or search mode clears the selection.
 
 Both formats list each selected path once in result order, with localized column headings and UTC timestamps. CSV adds a leading apostrophe to names that could be read as spreadsheet formulas. Copy paths to get the original text.

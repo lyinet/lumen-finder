@@ -42,6 +42,29 @@ regression.select('new-search', { path: '/virtual/old-row.pdf' })
 regression.results('new-search', { path: '/virtual/new-result.pdf' })
 await wait(15)
 assert.deepEqual(regressionCalls, ['/virtual/new-result.pdf'], 'new results must replace an old provisional selection')
+
+// Cancellation also applies after the timer has handed a write to the bridge.
+// Re-selecting the very same path must still supersede the previous attempt.
+const errors = []
+let write
+const delayed = resultHistory({ recordSearchResult: () => write.promise }, error => errors.push(error))
+for (const supersede of [delayed.cancel, delayed.begin, () => delayed.select('again', a), () => delayed.results('filter', null)]) {
+  write = Promise.withResolvers()
+  delayed.select('old', a)
+  const stale = delayed.flush()
+  supersede()
+  write.reject('cancelled write')
+  await stale
+  assert.deepEqual(errors, [])
+}
+write = Promise.withResolvers()
+delayed.select('current', a)
+const current = delayed.flush()
+await delayed.flush()
+write.reject('current write')
+await current
+assert.deepEqual(errors, ['current write'])
+
 history.results('background', a)
 history.begin()
 history.results('  ', a)
