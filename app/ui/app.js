@@ -642,6 +642,7 @@ let savedSearchTransferRevision = 0
 function syncSavedSearchTransfer(wrap, message = importingSavedSearches ? T.saved_search_importing : '') {
   savedSearchTransferRevision++
   $('#saved-search-copy-markdown', wrap).disabled = importingSavedSearches
+  $('#saved-search-export-visible', wrap).disabled = importingSavedSearches
   $('#saved-search-export', wrap).disabled = importingSavedSearches || !state.savedSearches.length
   $('#saved-search-import', wrap).disabled = importingSavedSearches
   const status = $('#saved-search-transfer-status', wrap)
@@ -659,6 +660,19 @@ async function copySavedSearchMarkdown(wrap, rows) {
     message = T.saved_search_markdown_copied(rows.length)
   } catch { message = T.file_list_copy_failed }
   if (status.isConnected && revision === savedSearchTransferRevision) status.textContent = message
+}
+function exportSavedSearches(wrap, rows, filename) {
+  if (importingSavedSearches) return
+  savedSearchTransferRevision++
+  const status = $('#saved-search-transfer-status', wrap)
+  if (!rows.length) {
+    status.textContent = T.saved_search_export_empty
+    return
+  }
+  try {
+    downloadFile(savedSearchExport(rows), 'application/json;charset=utf-8', filename)
+    status.textContent = T.saved_search_exported(rows.length)
+  } catch { status.textContent = T.saved_search_export_failed }
 }
 async function readTransferFile(file) {
   return new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
@@ -701,6 +715,7 @@ function savedSearchesView() {
         <option value="most">${T.saved_search_order_most}</option>
       </select>
       <button class="btn small" type="button" id="saved-search-copy-markdown" aria-describedby="saved-search-transfer-status">${T.saved_search_copy_markdown}</button>
+      <button class="btn small" type="button" id="saved-search-export-visible" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export_visible}</button>
       <button class="btn small" type="button" id="saved-search-export" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_export}</button>
       <button class="btn small" type="button" id="saved-search-import" aria-describedby="saved-search-transfer-hint saved-search-transfer-status">${T.saved_search_import}</button>
       <input type="file" id="saved-search-import-file" accept=".json,application/json" hidden>
@@ -750,17 +765,20 @@ function savedSearchesView() {
     state.savedSearchOrder = order.value
     renderSavedRows(wrap, [])
   }
+  const visibleExportButton = $('#saved-search-export-visible', wrap)
   const exportButton = $('#saved-search-export', wrap)
   const importButton = $('#saved-search-import', wrap)
   const picker = $('#saved-search-import-file', wrap)
   const status = $('#saved-search-transfer-status', wrap)
+  visibleExportButton.onclick = () => {
+    if (!visibleExportButton.isConnected) return
+    // A filter or a refresh may have changed the displayed rows since the click was queued.
+    const { rows } = savedSearchDisplay.get(wrap)
+    exportSavedSearches(wrap, rows, 'lumen-saved-searches-visible.json')
+  }
   exportButton.onclick = () => {
     if (exportButton.disabled || !state.savedSearches.length) return
-    savedSearchTransferRevision++
-    try {
-      downloadFile(savedSearchExport(state.savedSearches), 'application/json;charset=utf-8', 'lumen-saved-searches.json')
-      status.textContent = T.saved_search_exported(state.savedSearches.length)
-    } catch { status.textContent = T.saved_search_export_failed }
+    exportSavedSearches(wrap, state.savedSearches, 'lumen-saved-searches.json')
   }
   importButton.onclick = () => { if (!importButton.disabled) picker.click() }
   picker.onchange = async () => {

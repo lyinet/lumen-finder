@@ -200,12 +200,25 @@ for (const locale of ['zh', 'zh-TW', 'en']) {
   assert.ok(savedPanel.querySelector('.saved-search-list').innerHTML.includes(T.saved_searches_empty))
   assert.match(T.saved_searches_empty, /JSON/)
   assert.match(status.attrs, /role="status" aria-live="polite"/)
-  for (const action of ['export', 'import']) {
+  for (const action of ['export', 'export-visible', 'import']) {
     const button = savedPanel.querySelector('#saved-search-' + action)
-    assert.equal(button.textContent, T['saved_search_' + action])
+    assert.ok(button, 'missing saved search action: ' + action)
+    assert.equal(button.textContent, T['saved_search_' + action.replace('-', '_')])
     assert.match(button.attrs, /aria-describedby="saved-search-transfer-hint saved-search-transfer-status"/)
     assert.equal(button.disabled, action === 'export')
   }
+  assert.notEqual(T.saved_search_export_visible, T.saved_search_export)
+}
+async function downloadVisibleSearches() {
+  const before = downloads.length
+  const button = savedPanel.querySelector('#saved-search-export-visible')
+  assert.equal(button.disabled, false)
+  await click(button)
+  assert.equal(downloads.length, before + 1)
+  const [name, file] = downloads.at(-1)
+  assert.equal(name, 'lumen-saved-searches-visible.json')
+  assert.equal(file.type, 'application/json;charset=utf-8')
+  return file
 }
 const exportButton = savedPanel.querySelector('#saved-search-export')
 const importButton = savedPanel.querySelector('#saved-search-import')
@@ -255,6 +268,10 @@ const importing = selectFile(searchBackup([
 ]))
 assert.equal(importButton.disabled, true)
 assert.equal(exportButton.disabled, true)
+const visibleExport = savedPanel.querySelector('#saved-search-export-visible')
+assert.equal(visibleExport.disabled, true)
+await click(visibleExport)
+assert.equal(downloads.length, 0)
 assert.equal(status.textContent, T.saved_search_importing)
 await click(importButton)
 assert.equal(opened, 1)
@@ -290,9 +307,27 @@ const [[filename, blob]] = downloads
 assert.equal(filename, 'lumen-saved-searches.json')
 assert.equal(blob.type, 'application/json;charset=utf-8')
 assert.deepEqual(JSON.parse(await blob.text()), JSON.parse(searchBackup([phrase, photos].map(row => ({ ...row, pinned: false })))))
+// Restore the filtered download through the actual picker and in-memory writer.
+typeFilter(savedPanel.querySelector('#saved-search-filter'), ' CAFÉ ')
+failDownload = true
+await click(visibleExport)
+failDownload = false
+assert.equal(status.textContent, T.saved_search_export_failed)
+assert.equal(downloads.length, 1)
+assert.equal(dialog, null)
+const filteredFile = await downloadVisibleSearches()
+assert.equal(status.textContent, T.saved_search_exported(1))
+savedPanel.querySelector('#saved-search-clear').onclick()
 for (const rule of state.savedSearches) await ui.presets.saved(api.deleteSavedSearch(rule.id, rule))
 assert.equal(exportButton.disabled, true, 'deleting the last search disables export without rebuilding the view')
 assert.equal(status.textContent, '')
+picker.files = [filteredFile]
+await picker.onchange()
+assert.equal(status.textContent, T.saved_search_import_result(1, 0, 0))
+const [restoredSearch] = state.savedSearches
+assert.notEqual(restoredSearch.id, imported[0].id)
+assert.deepEqual(await api.savedSearches(), [{ id: restoredSearch.id, ...phrase }])
+await ui.presets.saved(api.deleteSavedSearch(restoredSearch.id, restoredSearch))
 
 // A write in another window while the file is being read wins its name.
 // Only one batch crosses the bridge and its reply refreshes the entire panel.
@@ -420,6 +455,7 @@ const newStatus = savedPanel.querySelector('#saved-search-transfer-status')
 assert.equal(newStatus.textContent, T.saved_search_importing)
 assert.equal(savedPanel.querySelector('#saved-search-import').disabled, true)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, true)
+assert.equal(savedPanel.querySelector('#saved-search-export-visible').disabled, true)
 assert.equal(savedPanel.querySelector('#saved-search-copy-markdown').disabled, true)
 await restoring
 api.importSavedSearches = importBatch
@@ -428,6 +464,7 @@ assert.equal(newStatus.textContent, T.saved_search_import_result(2, 0, 0))
 assert.equal(state.savedSearches[2].name, 'Photos (2)')
 assert.equal(savedPanel.querySelector('#saved-search-import').disabled, false)
 assert.equal(savedPanel.querySelector('#saved-search-export').disabled, false)
+assert.equal(savedPanel.querySelector('#saved-search-export-visible').disabled, false)
 assert.equal(savedPanel.querySelector('#saved-search-copy-markdown').disabled, false)
 assert.deepEqual(state.savedSearches[0], concurrent)
 assert.notEqual(state.savedSearches[1].id, imported[0].id)
@@ -984,7 +1021,7 @@ for (const value of [{ kinds: ['unknown'] }, { kinds: ['pdf'], semantic: true },
 }
 
 // A second preview window pins a legacy search. Render in display order,
-// bind actions by that order and leave storage/export in insertion order.
+// bind actions by that order and leave storage/full export in insertion order.
 const [meaning] = state.savedSearches
 await ui.presets.saved(api.deleteSavedSearch(meaning.id, meaning))
 const otherWindow = (await import('../app/ui/bridge.js?pin-window')).api
@@ -1013,6 +1050,8 @@ await otherWindow.saveSavedSearch({ ...pinB, query: 'release' })
 await refreshMain()
 assert.deepEqual(displayedIds(), [pinA.id])
 assert.equal(oldMatch.closest('.saved-item').isConnected, false)
+const refreshedFile = await downloadVisibleSearches()
+assert.deepEqual(JSON.parse(await refreshedFile.text()).searches.map(s => s.query), ['Beta version'])
 await otherWindow.saveSavedSearch(pinA)
 await otherWindow.saveSavedSearch(pinB)
 await refreshMain()
@@ -1411,7 +1450,7 @@ let writeResult
 Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
   writeText(text) { writes.push(text); return writeResult },
 } } })
-// Saved searches use the same visible rows for actions and Markdown. Store the
+// Saved searches use the same visible rows for actions, JSON and Markdown. Store the
 // pins out of rank order and give recency and frequency different winners.
 {
   state.view = 'search'
@@ -1447,6 +1486,12 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
       await click(copy)
       assert.equal(writes.length, before)
       assert.equal(status.textContent, T.saved_search_markdown_empty)
+      const count = downloads.length
+      assert.equal(control('export-visible').disabled, false)
+      await click(control('export-visible'))
+      assert.equal(downloads.length, count)
+      assert.equal(status.textContent, T.saved_search_export_empty)
+      assert.equal(control('export').disabled, !state.savedSearches.length)
     }
     typeFilter(query, ' <TAG> ')
     assert.equal(control('count').textContent, T.saved_search_count(0, 0))
@@ -1455,6 +1500,26 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     await ui.presets.saved(rules)
     const snapshot = structuredClone(state.savedSearches)
     const stored = storage.get(storeKey)
+    const checkFullExport = async () => {
+      const before = downloads.length
+      await click(control('export'))
+      assert.equal(downloads.length, before + 1)
+      const [name, file] = downloads.at(-1)
+      assert.equal(name, 'lumen-saved-searches.json')
+      assert.deepEqual(JSON.parse(await file.text()).searches.map(s => s.name), rules.map(s => s.name))
+      assert.equal(status.textContent, T.saved_search_exported(rules.length))
+    }
+    const checkVisibleExport = async (...rows) => {
+      const buttons = list.buttons
+      const file = await downloadVisibleSearches()
+      const searches = rows.map(({ name, query, kinds, sort = 'relevance', semantic = false, pinned = false }) =>
+        ({ name, query, kinds, sort, semantic, pinned }))
+      assert.deepEqual(JSON.parse(await file.text()), { format: 'lumen-finder.saved-searches', version: 1, searches })
+      assert.equal(status.textContent, T.saved_search_exported(rows.length))
+      assert.equal(list.buttons, buttons, 'export must not recreate action targets')
+      assert.deepEqual(state.savedSearches, snapshot)
+      assert.equal(storage.get(storeKey), stored)
+    }
     const escapedQuery = 'a\\\\b \\| \\`q\\`<br>\\- \\<tag\\>&amp;&#9;\\_'
     const lineA = `- ${T.quick_pinned} · Plan \\[x\\]\\* — ${escapedQuery} · PDF · ${T.sort.recent} · ${T.saved_search_runs(6)}`
     const lineB = `- Plan notes — forest · ${T.sem_btn} · ${T.saved_search_runs(1)}`
@@ -1477,6 +1542,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     assert.equal(control('count').textContent, T.saved_search_count(0, 4))
     assert.ok(list.innerHTML.includes(T.saved_searches_no_matches))
     await checkEmpty()
+    await checkFullExport()
     control('clear').onclick()
     // This week includes last December, while this month only includes B.
     // Check visible Markdown order, full JSON scope and both sets of counts.
@@ -1485,6 +1551,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
       Date.now = () => new Date(2025, 0, 1, 12).getTime()
       selectPeriod('never')
       await checkCopy(lineC, lineD)
+      await checkVisibleExport(types, other)
       selectPeriod('month')
       await checkCopy(lineB)
       selectPeriod('week')
@@ -1494,6 +1561,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
       order.value = 'recent'
       order.onchange()
       await checkCopy(lineB, lineA)
+      await checkVisibleExport(meaning, special)
       usage.value = 'frequent'
       usage.onchange()
       selectPeriod('today')
@@ -1509,9 +1577,8 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
       pinned.checked = true
       pinned.onchange()
       await checkCopy(lineA)
-      await click(control('export'))
-      const backup = JSON.parse(await downloads.at(-1)[1].text())
-      assert.deepEqual(backup.searches.map(s => s.name), rules.map(s => s.name))
+      await checkVisibleExport(special)
+      await checkFullExport()
       control('clear').onclick()
       assert.equal(order.value, 'recent')
       await checkCopy(lineB, lineA, lineC, lineD)
@@ -1537,6 +1604,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     await checkCopy(lineA)
     control('clear').onclick()
     await checkCopy(lineC, lineA, lineD, lineB)
+    await checkVisibleExport(types, special, other, meaning)
     typeFilter(filter, ' plan ')
     await checkCopy(lineC, lineA, lineB)
     pinned.checked = true
@@ -1545,6 +1613,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     order.value = 'most'
     order.onchange()
     await checkCopy(lineA, lineC)
+    await checkVisibleExport(special, types)
     typeFilter(query, '<tag>')
     await checkCopy(lineA)
     assert.deepEqual(
@@ -1585,24 +1654,27 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     await earlier
     assert.equal(status.textContent, T.file_list_copy_failed)
 
-    // Export still uses the full storage order. Either filter supersedes copy feedback.
-    for (const action of ['export', 'filter', 'query-filter']) {
+    // Both export scopes and either filter supersede late copy feedback.
+    for (const action of ['export', 'export-visible', 'filter', 'query-filter']) {
       typeFilter(query, 'e')
       const pending = Promise.withResolvers()
       writeResult = pending.promise
       const copying = click(copy)
       writeResult = undefined
       assert.equal(writes.at(-1), [lineB, lineD].join('\n'))
-      if (action === 'export') {
-        await click(control('export'))
-        const backup = JSON.parse(await downloads.at(-1)[1].text())
-        assert.deepEqual(backup.searches.map(s => s.name), rules.map(s => s.name))
+      let expected = ''
+      if (action === 'export-visible') {
+        await checkVisibleExport(meaning, other)
+        expected = T.saved_search_exported(2)
+      } else if (action === 'export') {
+        await checkFullExport()
+        expected = T.saved_search_exported(rules.length)
       } else {
         typeFilter(control(action), 'missing')
       }
       pending.resolve()
       await copying
-      assert.equal(status.textContent, action === 'export' ? T.saved_search_exported(rules.length) : '')
+      assert.equal(status.textContent, expected)
       control('clear').onclick()
     }
     order.value = 'original'
@@ -1615,7 +1687,22 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
   assert.equal(lines.length, SAVED_SEARCH_LIMIT)
   assert.match(lines[0], /^- Full 0 — /)
   assert.match(lines.at(-1), /^- Plan notes — /)
+  const visibleFile = await downloadVisibleSearches()
+  assert.deepEqual(JSON.parse(await visibleFile.text()).searches.map(s => s.name), [...nearCapacity, meaning].map(s => s.name))
+
+  // A queued action must use the latest display, and expire with its panel.
+  const exportButton = savedPanel.querySelector('#saved-search-export-visible')
+  const queuedExport = exportButton.onclick
+  const before = downloads.length
+  typeFilter(savedPanel.querySelector('#saved-search-filter'), 'no matching name')
+  await queuedExport()
+  assert.equal(downloads.length, before, 'a queued export must not download rows hidden by a newer filter')
+  assert.equal(savedPanel.querySelector('#saved-search-transfer-status').textContent, T.saved_search_export_empty)
+  savedPanel.querySelector('#saved-search-clear').onclick()
+  exportButton.isConnected = false
   savedPanel = null
+  await click(exportButton)
+  assert.equal(downloads.length, before, 'a detached export button must not start a download')
   await ui.presets.saved(previousRules)
 }
 
@@ -1768,4 +1855,4 @@ for (const leave of [false, true]) {
   await slow
   assert.equal(ui.messages.length, count)
 }
-console.log('Saved search UI OK — numbered pins, duplication, JSON backup, atomic import, numbered names, capacity, transfer hints, presets, filters, edits, Markdown for visible searches and collections (order, collection limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
+console.log('Saved search UI OK — numbered pins, duplication, full and visible JSON exports, atomic import, numbered names, capacity, transfer hints, presets, filters, edits, Markdown for visible searches and collections (order, collection limit, escaping, empty states, focus, actions, clipboard races and 3 locales)')
