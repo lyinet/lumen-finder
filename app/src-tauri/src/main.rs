@@ -12,7 +12,7 @@ use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotC
 use tasks::{Job, Progress, Report, Tasks};
 
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
-use lumen_core::config::{prepare_excluded_names, volume_offline, Config as CoreConfig, UiLanguage, SEARCH_HISTORY_LIMIT};
+use lumen_core::config::{prepare_excluded_names, volume_offline, Config as CoreConfig, FavoriteGroup, UiLanguage, SEARCH_HISTORY_LIMIT};
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
 use lumen_core::{
@@ -1516,6 +1516,15 @@ fn favorites(state: State<AppState>) -> Res<Vec<String>> {
 }
 
 #[tauri::command(async)]
+fn favorite_snapshot(state: State<AppState>) -> Res<settings::FavoriteSnapshot> {
+    let config = state.config.lock().unwrap();
+    Ok(settings::FavoriteSnapshot {
+        paths: config.favorites.clone(),
+        groups: config.favorite_groups.clone(),
+    })
+}
+
+#[tauri::command(async)]
 fn check_favorite_paths(
     state: State<AppState>,
     paths: Vec<String>,
@@ -1533,12 +1542,13 @@ fn replace_favorites_if_unchanged(
     state: State<AppState>,
     expected: Vec<String>,
     paths: Vec<String>,
+    group_edit: Option<settings::FavoriteGroupEdit>,
 ) -> Res<()> {
     let changed = state
         .config
         .lock()
         .unwrap()
-        .replace_favorites_if_unchanged(&state.config_path, &expected, paths)?;
+        .replace_favorites_if_unchanged(&state.config_path, &expected, paths, group_edit)?;
     if changed {
         let _ = app.emit("app://favorites", ());
     }
@@ -1577,12 +1587,18 @@ fn import_favorites(
 }
 
 #[tauri::command(async)]
-fn clear_favorites(app: AppHandle, state: State<AppState>) -> Res<Vec<String>> {
-    let previous = state
-        .config
-        .lock()
-        .unwrap()
-        .clear_favorites(&state.config_path)?;
+fn clear_favorites(
+    app: AppHandle,
+    state: State<AppState>,
+    expected_groups: Option<Vec<FavoriteGroup>>,
+) -> Res<Vec<String>> {
+    let previous = {
+        let mut config = state.config.lock().unwrap();
+        if expected_groups.is_some_and(|groups| groups != config.favorite_groups) {
+            return Err("favorites_changed".into());
+        }
+        config.clear_favorites(&state.config_path)?
+    };
     if !previous.is_empty() {
         let _ = app.emit("app://favorites", ());
     }
@@ -1986,6 +2002,7 @@ fn main() {
             show_in_main,
             take_link,
             favorites,
+            favorite_snapshot,
             check_favorite_paths,
             replace_favorites_if_unchanged,
             set_favorite,

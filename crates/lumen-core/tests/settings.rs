@@ -72,6 +72,46 @@ fn favorites_preserve_exact_paths_and_skip_malformed_entries() {
 }
 
 #[test]
+fn favorites_groups_survive_load_without_reordering_or_reviving_paths() {
+    use lumen_core::config::FavoriteGroup;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut data = json!({"roots":["/virtual"], "favorites":["/virtual/b", "/virtual/a"]});
+    fs::write(&path, data.to_string()).unwrap();
+    let legacy = Config::load(&path);
+    assert!(legacy.favorite_groups.is_empty());
+    assert_eq!(legacy.favorites, ["/virtual/b", "/virtual/a"]);
+
+    data["favorite_groups"] = json!([
+        {"name":"  One ", "paths":["/virtual/a", "/virtual/a", "/virtual/gone"]},
+        null,
+        {"name":"One", "paths":["/virtual/b"]},
+        {"name":" ", "paths":["/virtual/b"]},
+        {"name":"Two", "paths":["/virtual/a"]},
+    ]);
+    fs::write(&path, data.to_string()).unwrap();
+    let config = Config::load(&path);
+    assert_eq!(config.favorites, legacy.favorites);
+    assert_eq!(
+        config.favorite_groups,
+        [
+            FavoriteGroup {
+                name: "One".into(),
+                paths: vec!["/virtual/a".into()]
+            },
+            FavoriteGroup {
+                name: "Two".into(),
+                paths: vec![]
+            },
+        ]
+    );
+    config.save(&path).unwrap();
+    assert_eq!(Config::load(&path).favorite_groups, config.favorite_groups);
+}
+
+#[test]
 fn recent_files_clean_individual_entries_and_keep_the_latest_fifty() {
     use serde_json::json;
     let legacy: Config = serde_json::from_value(json!({"roots": []})).unwrap();

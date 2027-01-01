@@ -21,8 +21,16 @@ export function element(html = '') {
       // Mirror the tab order in the dialog, including the currently rendered rows.
       if (k.includes('input:not(:disabled)') && html.includes('id="file-list-filter"')) {
         const list = item.querySelector('.recent-files-list')
-        const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter'),
-          ...item.querySelectorAll('[data-order]')]
+        const controls = [item.querySelector('#recent-files-close'), item.querySelector('#file-list-filter')]
+        if (html.includes('id="favorites-group"')) {
+          controls.push(item.querySelector('#favorites-group'), item.querySelector('#favorites-group-new'),
+            item.querySelector('#favorites-group-rename'), item.querySelector('#favorites-group-delete'))
+          if (!item.querySelector('#favorites-group-editor').hidden) {
+            controls.push(item.querySelector('#favorites-group-name'), item.querySelector('#favorites-group-editor [type="submit"]'),
+              item.querySelector('#favorites-group-cancel'))
+          }
+        }
+        controls.push(...item.querySelectorAll('[data-order]'))
         if (html.includes('id="favorites-copy-markdown"')) {
           controls.push(item.querySelector('#favorites-cleanup'))
           controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))

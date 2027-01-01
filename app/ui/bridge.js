@@ -7,7 +7,7 @@ import { presetInput } from './presets.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference } from './i18n.js'
 import { textSnippet } from './common.js'
-import { mergeFavorites, normalizeFavorites, sameFavorites, setFavorite } from './favorites.js'
+import { mergeFavorites, normalizeFavoriteGroups, normalizeFavorites, sameFavoriteGroups, sameFavorites, setFavorite } from './favorites.js'
 import { normalizeRecentFiles, recordRecentFile, removeRecentFile } from './recent-files.js'
 import { normalizeSearchHistory, rememberSearchHistory, removeSearchHistory } from './search-history.js'
 
@@ -67,12 +67,14 @@ function realBridge() {
     savedSearches: () => invoke('saved_searches'),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
     deleteSavedSearch: id => invoke('delete_saved_search', { id }),
-    favorites: () => invoke('favorites'),
+    favorites: options => options?.withGroups ? invoke('favorite_snapshot') : invoke('favorites'),
     checkFavoritePaths: paths => invoke('check_favorite_paths', { paths }),
-    replaceFavoritesIfUnchanged: (expected, paths) => invoke('replace_favorites_if_unchanged', { expected, paths }),
+    replaceFavoritesIfUnchanged: (expected, paths, groupEdit) =>
+      invoke('replace_favorites_if_unchanged', { expected, paths, ...(groupEdit && { groupEdit }) }),
     setFavorite: (path, pinned) => invoke('set_favorite', { path, pinned }),
     importFavorites: (paths, options) => invoke('import_favorites', { ...options, paths }),
-    clearFavorites: () => invoke('clear_favorites'),
+    clearFavorites: expectedGroups => expectedGroups
+      ? invoke('clear_favorites', { expectedGroups }) : invoke('clear_favorites'),
     recentFiles: () => invoke('recent_files'),
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
     clearRecentFiles: () => invoke('clear_recent_files'),
@@ -261,20 +263,29 @@ function mockBridge() {
   const favoritesKey = storageKey('favorites')
   function readFavorites() {
     const raw = localStorage.getItem(favoritesKey)
-    return raw == null ? [] : normalizeFavorites(JSON.parse(raw))
+    const saved = raw == null ? [] : JSON.parse(raw)
+    const paths = normalizeFavorites(Array.isArray(saved) ? saved : saved?.paths)
+    return { paths, groups: normalizeFavoriteGroups(saved?.groups, paths) }
   }
   function bootFavorites() {
     // Unavailable preview storage must not block startup. Edits always
     // read again and fail before writing if the original is unreadable.
-    try { return readFavorites() } catch { return [] }
+    try {
+      const { paths, groups } = readFavorites()
+      return { favorites: paths, ...(groups.length && { favorite_groups: groups }) }
+    } catch { return { favorites: [] } }
   }
-  function editFavorites(edit) {
-    const paths = readFavorites()
+  function editFavorites(edit, groupEdit) {
+    const { paths, groups } = readFavorites()
+    if (groupEdit && !sameFavoriteGroups(groups, groupEdit.expected)) throw new Error('favorites_changed')
     const next = edit(paths)
-    if (next !== paths) writeFavorites(next)
+    const updated = normalizeFavoriteGroups(groupEdit?.next ?? groups, next)
+    if (groupEdit && !sameFavoriteGroups(updated, groupEdit.next)) throw new Error('invalid_favorite')
+    if (next !== paths || !sameFavoriteGroups(groups, updated)) writeFavorites(next, updated)
   }
-  function writeFavorites(paths) {
-    localStorage.setItem(favoritesKey, JSON.stringify(paths))
+  function writeFavorites(paths, groups) {
+    // One storage event and one atomic write for both pins and memberships.
+    localStorage.setItem(favoritesKey, JSON.stringify(groups.length ? { paths, groups } : paths))
     emit('app://favorites')
   }
   const recentFilesKey = storageKey('recent_files')
@@ -411,7 +422,7 @@ function mockBridge() {
     if (view === 'settings' || knownScope !== undefined) return config
     return {
       ...config, saved_searches: structuredClone(savedSearches), user_collections: structuredClone(userCollections),
-      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(), favorites: bootFavorites(),
+      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(), ...bootFavorites(),
     }
   }
 
@@ -684,27 +695,31 @@ function mockBridge() {
     savedSearches: async () => structuredClone(savedSearches),
     saveSavedSearch: async value => writePresets('saved_searches', upsertPreset(savedSearches, presetInput(value, 'search'))),
     deleteSavedSearch: async id => writePresets('saved_searches', savedSearches.filter(x => x.id !== id)),
-    favorites: async () => readFavorites(),
+    favorites: async options => {
+      const snapshot = readFavorites()
+      return options?.withGroups ? snapshot : snapshot.paths
+    },
     // The preview knows only its synthetic files. An unknown path (including
     // an imported one) is not evidence that the real file is missing.
     checkFavoritePaths: async paths => paths.map(path => actionFile(path).offline ? 'offline' : 'present'),
-    replaceFavoritesIfUnchanged: async (expected, paths) => editFavorites(current => {
+    replaceFavoritesIfUnchanged: async (expected, paths, groupEdit) => editFavorites(current => {
       if (!sameFavorites(current, expected)) throw new Error('favorites_changed')
       if (!sameFavorites(normalizeFavorites(paths), paths)) throw new Error('invalid_favorite')
       return sameFavorites(current, paths) ? current : paths
-    }),
+    }, groupEdit),
     setFavorite: async (path, pinned) => editFavorites(paths => setFavorite(paths, path, pinned)),
     importFavorites: async (paths, { onlyIfEmpty = false } = {}) => {
-      const current = readFavorites()
+      const { paths: current, groups } = readFavorites()
       if (onlyIfEmpty && current.length) throw new Error('favorites_changed')
       const { paths: next, ...counts } = mergeFavorites(current, paths)
       if (onlyIfEmpty && counts.added !== paths.length) throw new Error('invalid_favorite')
-      if (counts.added) writeFavorites(next)
+      if (counts.added) writeFavorites(next, groups)
       return counts
     },
-    clearFavorites: async () => {
-      const previous = readFavorites()
-      if (previous.length) writeFavorites([])
+    clearFavorites: async expectedGroups => {
+      const { paths: previous, groups } = readFavorites()
+      if (expectedGroups && !sameFavoriteGroups(groups, expectedGroups)) throw new Error('favorites_changed')
+      if (previous.length) writeFavorites([], normalizeFavoriteGroups(groups, []))
       return previous
     },
     recentFiles: async () => readRecentFiles(),

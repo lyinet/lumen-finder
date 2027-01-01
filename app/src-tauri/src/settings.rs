@@ -1,7 +1,10 @@
 //! The main window starts with a full snapshot. Later replies send only
 //! the settings or preset list requested by the window.
 use lumen_core::{
-    config::{valid_file_path, volume_offline, PreparedConfig, UiLanguage, FAVORITES_LIMIT},
+    config::{
+        normalize_favorite_groups, valid_file_path, volume_offline, FavoriteGroup, PreparedConfig,
+        UiLanguage, FAVORITES_LIMIT,
+    },
     Config, RecentFile, SavedSearch, SearchHistory, UserCollection,
 };
 use serde::{Deserialize, Serialize, Serializer};
@@ -20,6 +23,18 @@ pub(crate) struct RunningConfig {
     scope_revisions: ScopeRevisions,
     scope: OnceLock<Arc<Scope>>,
     saved: Option<PreparedConfig>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FavoriteSnapshot {
+    pub(crate) paths: Vec<String>,
+    pub(crate) groups: Vec<FavoriteGroup>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FavoriteGroupEdit {
+    pub(crate) expected: Vec<FavoriteGroup>,
+    pub(crate) next: Vec<FavoriteGroup>,
 }
 
 #[derive(Default, Serialize)]
@@ -337,6 +352,7 @@ impl RunningConfig {
         path: &Path,
         expected: &[String],
         next: Vec<String>,
+        group_edit: Option<FavoriteGroupEdit>,
     ) -> Result<bool, String> {
         if self.config.favorites != expected {
             return Err("favorites_changed".into());
@@ -347,16 +363,42 @@ impl RunningConfig {
         {
             return Err("invalid_favorite".into());
         }
+        if let Some(edit) = group_edit {
+            if self.config.favorite_groups != edit.expected {
+                return Err("favorites_changed".into());
+            }
+            let mut groups = edit.next.clone();
+            normalize_favorite_groups(&mut groups, &next);
+            if groups != edit.next {
+                return Err("invalid_favorite".into());
+            }
+            return self.persist_favorites(path, next, groups);
+        }
         self.replace_favorites(path, next)
     }
 
     fn replace_favorites(&mut self, path: &Path, next: Vec<String>) -> Result<bool, String> {
-        if self.config.favorites == next {
+        let mut groups = self.config.favorite_groups.clone();
+        normalize_favorite_groups(&mut groups, &next);
+        self.persist_favorites(path, next, groups)
+    }
+
+    fn persist_favorites(
+        &mut self,
+        path: &Path,
+        next: Vec<String>,
+        groups: Vec<FavoriteGroup>,
+    ) -> Result<bool, String> {
+        if self.config.favorites == next && self.config.favorite_groups == groups {
             return Ok(false);
         }
-        let previous = std::mem::replace(&mut Arc::make_mut(&mut self.config).favorites, next);
+        let config = Arc::make_mut(&mut self.config);
+        let previous = std::mem::replace(&mut config.favorites, next);
+        let previous_groups = std::mem::replace(&mut config.favorite_groups, groups);
         if let Err(error) = self.persist(path, true) {
-            Arc::make_mut(&mut self.config).favorites = previous;
+            let config = Arc::make_mut(&mut self.config);
+            config.favorites = previous;
+            config.favorite_groups = previous_groups;
             return Err(error);
         }
         Ok(true)

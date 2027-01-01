@@ -39,6 +39,7 @@ const fullConfig = {
   user_collections: [{ id: 'c1', name: 'Synthetic collection', query: 'notes', kinds: ['document'], sort: 'name', semantic: false }],
   search_history: [{ query: 'invoice', kinds: ['pdf'], sort: 'recent', semantic: false }],
   favorites: ['/synthetic/pinned.pdf'],
+  favorite_groups: [{ name: 'Example', paths: ['/synthetic/pinned.pdf'] }],
   recent_files: [{ path: '/synthetic/report.pdf', openCount: 1, lastOpened: 100 }],
 }
 const snapshot = () => ({ config: structuredClone(fullConfig), settingsRevision: 0, home: '/synthetic', hold: null,
@@ -53,16 +54,20 @@ assert.equal(replies.length, 2, 'boot must have two overlapping snapshot request
 replies[0](snapshot())
 await first
 ui.initializeFileLists()
+assert.deepEqual(ui.state.favoriteGroups, fullConfig.favorite_groups)
 assert.deepEqual([...ui.state.favorites], fullConfig.favorites)
 assert.deepEqual(ui.state.searchHistory, fullConfig.search_history)
 assert.ok(!('favorites' in ui.state.snapshot.config))
+assert.ok(!('favorite_groups' in ui.state.snapshot.config))
 ui.state.ready = true
 const outdated = snapshot()
 outdated.config.favorites = ['/synthetic/outdated.pdf']
+outdated.config.favorite_groups = []
 replies[1](outdated)
 await late
-for (const key of ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites'])
+for (const key of ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups'])
   assert.equal(key in ui.state.snapshot.config, false, `${key} must stay out of the ready main-window config`)
 assert.equal(ui.state.snapshot.config.language, 'en')
+assert.deepEqual(ui.state.favoriteGroups, fullConfig.favorite_groups)
 assert.deepEqual([...ui.state.favorites], fullConfig.favorites)
 console.log('Startup snapshot race OK — two boot requests, no edits, late full response keeps dedicated lists detached')

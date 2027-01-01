@@ -47,6 +47,55 @@ export function setFavorite(paths, path, pinned) {
   return [path, ...paths]
 }
 
+// Keep group membership separate from the ordered pins. A path can occur
+// in only one group, and a group can outlive all its members.
+function groupName(name) {
+  if (typeof name !== 'string' || /[\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]/u.test(name)) return ''
+  return name.trim()
+}
+
+export function normalizeFavoriteGroups(values, paths) {
+  const unassigned = new Set(paths), names = new Set(), groups = []
+  if (!Array.isArray(values)) return groups
+  for (const value of values) {
+    const name = groupName(value?.name)
+    if (!name || names.has(name)) continue
+    names.add(name)
+    const members = Array.isArray(value.paths) ? value.paths.filter(path => unassigned.delete(path)) : []
+    groups.push({ name, paths: members })
+  }
+  return groups
+}
+
+export function sameFavoriteGroups(a, b) {
+  return a.length === b.length && a.every(({ name, paths }, i) =>
+    name === b[i].name && sameFavorites(paths, b[i].paths))
+}
+
+// null denotes a new group. Names are unique within this local list.
+export function saveFavoriteGroup(groups, original, input) {
+  const name = groupName(input).normalize('NFC')
+  if (!name) throw new Error('invalid_group_name')
+  if (groups.some(group => group.name !== original && group.name.normalize('NFC') === name)) {
+    throw new Error('duplicate_group')
+  }
+  if (original === null) return [...groups, { name, paths: [] }]
+  if (!groups.some(group => group.name === original)) throw new Error('favorites_changed')
+  return groups.map(group => group.name === original ? { ...group, name } : group)
+}
+
+export function moveFavorite(groups, path, name) {
+  if (name && !groups.some(group => group.name === name)) throw new Error('favorites_changed')
+  return groups.map(group => {
+    if (group.name === name) return group.paths.includes(path) ? group : { ...group, paths: [...group.paths, path] }
+    return group.paths.includes(path) ? { ...group, paths: group.paths.filter(p => p !== path) } : group
+  })
+}
+
+export function favoriteGroupFor(groups, path) {
+  return groups.find(group => group.paths.includes(path))?.name ?? ''
+}
+
 // Mirror textPaths and markdownLinks. Never resolve a URL first: normalization
 // would silently turn dot segments into a different, apparently valid path.
 function importPath(line) {

@@ -12,7 +12,10 @@ import { searchHasFocus, searchKeyAction, moveSelection } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownLinks, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults } from './result-groups.js'
-import { FAVORITES_LIMIT, favoriteOrder, normalizeFavorites, parseFavoriteImport, sameFavorites, saveFavoriteOrder, sortFavorites } from './favorites.js'
+import {
+  FAVORITES_LIMIT, favoriteGroupFor, favoriteOrder, moveFavorite, normalizeFavoriteGroups, normalizeFavorites,
+  parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
+} from './favorites.js'
 import { RECENT_FILES_LIMIT, sortRecentFiles } from './recent-files.js'
 import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
@@ -94,6 +97,7 @@ const state = {
   month: null, monthKind: null, monthOffset: 0,
   savedSearches: [], userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   favorites: new Set(),
+  favoriteGroups: [],
   resultLayout: 'list', collapsedResultGroups: new Set(),
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
@@ -186,10 +190,10 @@ function favoriteButton(path, inResults = false) {
 }
 
 let favoritesRequest = 0, favoritesApplied = 0
-async function refreshFavorites(savedPaths) {
+async function refreshFavorites(savedPaths, savedGroups) {
   const id = ++favoritesRequest
-  let paths
-  try { paths = await api.favorites() }
+  let snapshot
+  try { snapshot = await api.favorites({ withGroups: true }) }
   catch (error) {
     if (!savedPaths) {
       if (id !== favoritesRequest) return
@@ -199,17 +203,19 @@ async function refreshFavorites(savedPaths) {
       if (id >= favoritesApplied) {
         favoritesApplied = id
         state.favorites = new Set()
+        state.favoriteGroups = []
         fileListDialog?.favoritesChanged()
       }
       throw error
     }
     // A successful write supplies an authoritative fallback for its own
     // follow-up read. The saved batch is still safer than showing old rows.
-    paths = savedPaths
+    snapshot = { paths: savedPaths, groups: savedGroups }
   }
   if (id < favoritesApplied) return
   favoritesApplied = id
-  state.favorites = new Set(normalizeFavorites(paths))
+  state.favorites = new Set(normalizeFavorites(Array.isArray(snapshot) ? snapshot : snapshot.paths))
+  state.favoriteGroups = normalizeFavoriteGroups(snapshot.groups, state.favorites)
   for (const button of $('#rows')?.querySelectorAll('.file-star') ?? []) {
     const path = button.closest('.row').dataset.path
     button.title = favoriteLabel(path)
@@ -586,6 +592,17 @@ function showFileList(opener, favorites = false) {
         <span id="file-list-count" aria-live="polite" aria-atomic="true"></span>
       </div>
       ${favorites ? `<div class="favorites-tools">
+        <select id="favorites-group" class="tagin" aria-label="${esc(T.favorites_group_filter)}" aria-controls="file-list-results"></select>
+        <button class="btn small" id="favorites-group-new" aria-controls="favorites-group-editor">${T.favorites_group_new}</button>
+        <button class="btn small" id="favorites-group-rename" aria-controls="favorites-group-editor" hidden>${T.favorites_group_rename}</button>
+        <button class="btn small danger" id="favorites-group-delete" hidden>${T.favorites_group_delete}</button>
+      </div>
+      <form class="favorites-tools" id="favorites-group-editor" hidden>
+        <input class="tagin" id="favorites-group-name" aria-label="${esc(T.favorites_group_name)}" placeholder="${esc(T.favorites_group_name)}" autocomplete="off">
+        <button type="submit" class="btn small primary">${T.search_save_confirm}</button>
+        <button type="button" class="btn small" id="favorites-group-cancel">${T.cancel}</button>
+      </form>
+      <div class="favorites-tools">
         <div class="recent-files-orders" role="group" aria-label="${esc(T.favorites_sort)}">
           <button class="btn small" data-order="added" aria-pressed="${order === 'added'}">${T.favorites_added_order}</button>
           <button class="btn small" data-order="name" aria-pressed="${order === 'name'}">${T.favorites_name_order}</button>
@@ -630,18 +647,32 @@ function showFileList(opener, favorites = false) {
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
   let undoState = null, missing = new Set(), offline = new Set()
-  function setUndo(paths, kept) {
-    undoState = paths.length ? { paths, kept } : null
+  const groupFilter = $('#favorites-group', modal), editor = $('#favorites-group-editor', modal)
+  const groupName = $('#favorites-group-name', modal), rename = $('#favorites-group-rename', modal)
+  const deleteGroup = $('#favorites-group-delete', modal)
+  let selectedGroup = null, editingGroup = null, cancelDelete
+  const filtered = () => !!filter.value || selectedGroup !== null
+
+  function setUndo(paths, kept, groups) {
+    undoState = paths.length ? { paths, kept, groups } : null
     undo.textContent = kept ? T.favorites_undo_cleanup : T.favorites_undo
     undo.hidden = !paths.length
   }
-  async function favoriteWriteError(error) {
+  function reportFavoritesChanged() {
+    // Discard the obsolete undo before draw() can clear the new message.
+    setUndo([])
+    status.textContent = T.favorites_changed
+  }
+  async function favoriteWriteError(error, target) {
     if (!String(error).includes('favorites_changed')) {
       status.textContent = errorMessage
       return
     }
-    setUndo([])
-    status.textContent = T.favorites_changed
+    if (target && selectedGroup === target.name) {
+      selectedGroup = null
+      closeEditor()
+    }
+    reportFavoritesChanged()
     await refresh()
   }
   function close(restore = true) {
@@ -655,8 +686,13 @@ function showFileList(opener, favorites = false) {
     if (restore) opener.focus()
   }
   const release = trapFocus(modal, () => {
-    if (!filter.value) return close()
-    filter.value = ''
+    if (favorites && !editor.hidden) {
+      status.textContent = ''
+      return closeEditor()
+    }
+    if (!filtered()) return close()
+    if (filter.value) filter.value = ''
+    else selectedGroup = null
     filter.focus()
     applyFilter()
   }, '#file-list-filter')
@@ -668,6 +704,129 @@ function showFileList(opener, favorites = false) {
     list.scrollTop = 0
   }
   filter.oninput = applyFilter
+
+  // A null filter shows all pins. The empty name means ungrouped. Prefix
+  // named options so even a literal group named "all" is selectable.
+  function groupOptions(current) {
+    const ungrouped = '<option value=""' + (current === '' ? ' selected' : '') + '>' + T.favorites_ungrouped + '</option>'
+    const named = state.favoriteGroups.map(({ name }) =>
+      `<option value="g:${esc(name)}"${current === name ? ' selected' : ''}>${esc(name)}</option>`).join('')
+    return ungrouped + (named ? `<optgroup label="${esc(T.favorites_groups)}">${named}</optgroup>` : '')
+  }
+  function drawGroups() {
+    if (selectedGroup && !state.favoriteGroups.some(group => group.name === selectedGroup)) {
+      if (!busy && ((!editor.hidden && editingGroup) || deleteGroup.classList.contains('armed'))) {
+        closeEditor()
+        reportFavoritesChanged()
+      }
+      cancelDelete()
+      selectedGroup = null
+    }
+    groupFilter.innerHTML = `<option value="all">${T.favorites_all}</option>` + groupOptions(selectedGroup)
+    groupFilter.value = selectedGroup === null ? 'all' : selectedGroup ? 'g:' + selectedGroup : ''
+    rename.hidden = deleteGroup.hidden = !selectedGroup
+  }
+  function groupPicker(path) {
+    if (!state.favoriteGroups.length) return ''
+    const current = favoriteGroupFor(state.favoriteGroups, path)
+    return `<select class="tagin favorite-group-picker" data-a="group" aria-label="${esc(T.favorites_group_move + ' · ' + path)}"
+      title="${esc(current || T.favorites_ungrouped)}">${groupOptions(current)}</select>`
+  }
+  function closeEditor() {
+    editor.hidden = true
+    editingGroup = null
+    groupFilter.focus()
+  }
+  // Refresh replaces the whole group list. Keep the one the user saw when
+  // starting the action, since another window can reuse a name before submit.
+  function groupTarget(name) {
+    return { name, groups: state.favoriteGroups }
+  }
+  async function changeGroups(update, message, onSaved, target) {
+    if (busy) return
+    cancelClear()
+    busy = true
+    const paths = [...state.favorites], expected = target?.groups ?? state.favoriteGroups
+    try {
+      if (target && !sameFavoriteGroups(expected, state.favoriteGroups)) throw new Error('favorites_changed')
+      const next = update(expected)
+      await api.replaceFavoritesIfUnchanged(paths, paths, { expected, next })
+      if (!sameFavoriteGroups(expected, next)) setUndo([])
+      if (fileListDialog?.close === close) onSaved?.()
+      await refreshFavorites(paths, next)
+      status.textContent = message
+    } catch (error) {
+      if (error?.message === 'invalid_group_name' || error?.message === 'duplicate_group') {
+        status.textContent = error.message === 'duplicate_group' ? T.favorites_group_duplicate : T.favorites_group_invalid
+        groupName.focus()
+      } else {
+        await favoriteWriteError(error, target)
+        if (fileListDialog?.close !== close) return
+        // A refresh during the write may have cleared the selection even if
+        // the same name has already reappeared by the time the write fails.
+        if (!editor.hidden && editingGroup && selectedGroup !== editingGroup.name) closeEditor()
+        draw()
+      }
+    } finally { busy = false }
+  }
+  if (favorites) {
+    editor.hidden = true
+    function editGroup(original) {
+      if (busy) return
+      cancelClear()
+      editingGroup = original === null ? null : groupTarget(original)
+      editor.hidden = false
+      groupName.value = original ?? ''
+      status.textContent = ''
+      groupName.focus()
+    }
+    groupFilter.onchange = () => {
+      selectedGroup = groupFilter.value === 'all' ? null : groupFilter.value.slice(2)
+      editor.hidden = true
+      status.textContent = ''
+      applyFilter()
+    }
+    $('#favorites-group-new', modal).onclick = () => editGroup(null)
+    rename.onclick = () => { if (selectedGroup) editGroup(selectedGroup) }
+    $('#favorites-group-cancel', modal).onclick = () => {
+      status.textContent = ''
+      closeEditor()
+    }
+    editor.onsubmit = event => {
+      event.preventDefault()
+      if (editor.hidden) return
+      const original = editingGroup?.name ?? null, input = groupName.value
+      return changeGroups(groups => saveFavoriteGroup(groups, original, input),
+        original === null ? T.favorites_group_created : T.favorites_group_renamed, () => {
+          if (editor.hidden) return
+          // Keep the current view on creation so pins can be moved immediately.
+          if (original !== null) selectedGroup = input.trim().normalize('NFC')
+          closeEditor()
+        }, editingGroup)
+    }
+    let deletingGroup
+    cancelDelete = armed(deleteGroup, T.favorites_group_confirm, () => {
+      const removed = deletingGroup.name
+      if (!removed || removed !== selectedGroup) return
+      return changeGroups(groups => groups.filter(group => group.name !== removed),
+        T.favorites_group_deleted, () => {
+          if (selectedGroup === removed) selectedGroup = null
+          if (selectedGroup === null) groupFilter.focus()
+        }, deletingGroup)
+    }, '', () => {
+      cancelClear()
+      editor.hidden = true
+      deletingGroup = groupTarget(selectedGroup)
+    })
+    list.onchange = event => {
+      const picker = event.target
+      if (picker.dataset.a !== 'group') return
+      const file = files[picker.closest('.recent-file')?.dataset.i]
+      if (!file || busy) return draw()
+      const name = picker.value.slice(2)
+      return changeGroups(groups => moveFavorite(groups, file.path, name), T.favorites_group_moved)
+    }
+  }
 
   // A pending clipboard write must not overwrite feedback for a newer action or filter.
   let exportRequest = 0
@@ -695,14 +854,15 @@ function showFileList(opener, favorites = false) {
     undo.onclick = async () => {
       if (busy || undo.hidden || !undoState) return
       cancelClear()
-      const { paths, kept } = undoState
+      const { paths, kept, groups } = undoState
       busy = undo.disabled = true
       try {
-        if (kept) await api.replaceFavoritesIfUnchanged(kept, paths)
-        else await api.importFavorites(paths, { onlyIfEmpty: true })
+        if (kept || groups.length) {
+          await api.replaceFavoritesIfUnchanged(kept ?? [], paths, { expected: normalizeFavoriteGroups(groups, kept ?? []), next: groups })
+        } else await api.importFavorites(paths, { onlyIfEmpty: true })
         setUndo([])
         status.textContent = T.favorites_restored
-        await refreshFavorites(paths)
+        await refreshFavorites(paths, groups)
       } catch (error) {
         await favoriteWriteError(error)
       } finally {
@@ -842,13 +1002,16 @@ function showFileList(opener, favorites = false) {
     const all = favorites ? sortFavorites(state.favorites, order, LANG) : sortRecentFiles(source, order)
     // The full path includes the filename. Keep original paths for every row action.
     const query = filter.value.normalize('NFC').toLowerCase()
-    files = query ? all.filter(file => file.path.normalize('NFC').toLowerCase().includes(query)) : all
+    if (favorites) drawGroups()
+    files = all.filter(file => (selectedGroup === null || favoriteGroupFor(state.favoriteGroups, file.path) === selectedGroup)
+      && (!query || file.path.normalize('NFC').toLowerCase().includes(query)))
     count.textContent = T.file_list_count(fmt(files.length), fmt(all.length))
-    clear.hidden = !all.length || !!filter.value
+    clear.hidden = !all.length || filtered()
     if (favorites) {
-      cleanup.hidden = !missing.size || !!filter.value
-      checkStatus.hidden = !!filter.value && missing.size > 0
-      if (undoState && !sameFavorites(undoState.kept ?? [], [...state.favorites])) {
+      cleanup.hidden = !missing.size || filtered()
+      checkStatus.hidden = filtered() && missing.size > 0
+      if (undoState && (!sameFavorites(undoState.kept ?? [], [...state.favorites]) ||
+          !sameFavoriteGroups(normalizeFavoriteGroups(undoState.groups, undoState.kept ?? []), state.favoriteGroups))) {
         setUndo([])
         status.textContent = ''
       }
@@ -868,7 +1031,7 @@ function showFileList(opener, favorites = false) {
       return `<div class="recent-file" data-i="${i}">
         <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + (detail ? ' · ' + detail : ''))}">
           <b>${esc(name)}</b><code>${esc(path)}</code>${detail ? `<small${missing.has(path) ? ' class="favorite-missing"' : ''}>${esc(detail)}</small>` : ''}</button>
-        ${favorites ? '' : favoriteButton(path)}
+        ${favorites ? groupPicker(path) : favoriteButton(path)}
         <button class="saved-act danger" data-a="remove" aria-label="${esc(removeLabel + ' · ' + path)}">${removeLabel}</button>
       </div>`
     }).join('') || `<div class="saved-empty">${empty}</div>`
@@ -904,7 +1067,7 @@ function showFileList(opener, favorites = false) {
   list.onclick = async e => {
     const button = e.target.closest('[data-a]')
     const file = files[button?.closest('.recent-file')?.dataset.i]
-    if (!file || busy || e.detail > 1) return
+    if (!file || busy || button.dataset.a === 'group' || e.detail > 1) return
     cancelClear()
     busy = true
     status.textContent = ''
@@ -935,17 +1098,19 @@ function showFileList(opener, favorites = false) {
     try {
       const confirmed = [...missing]
       const paths = [...state.favorites]
-      if (!await checkFavorites(true) || filter.value) return
+      const groups = state.favoriteGroups
+      if (!await checkFavorites(true) || filtered()) return
       if (!sameFavorites(confirmed, [...missing])) {
         status.textContent = T.favorites_recheck
         return
       }
       const kept = paths.filter(path => !missing.has(path))
-      await api.replaceFavoritesIfUnchanged(paths, kept)
-      await refreshFavorites(kept)
+      const next = normalizeFavoriteGroups(groups, kept)
+      await api.replaceFavoritesIfUnchanged(paths, kept, { expected: groups, next })
+      await refreshFavorites(kept, next)
       if (fileListDialog?.close !== close) return
-      if (sameFavorites(kept, [...state.favorites])) {
-        setUndo(paths, kept)
+      if (sameFavorites(kept, [...state.favorites]) && sameFavoriteGroups(next, state.favoriteGroups)) {
+        setUndo(paths, kept, groups)
         status.textContent = T.favorites_cleaned(confirmed.length)
       } else {
         setUndo([])
@@ -957,29 +1122,34 @@ function showFileList(opener, favorites = false) {
       busy = false
       if (fileListDialog?.close === close) filter.focus()
     }
-  }, '', () => cancelAll())
+  }, '', () => { cancelAll(); cancelDelete?.() })
   const cancelAll = armed(clear, favorites ? T.favorites_clear_confirm : T.activity_confirm, async () => {
     if (busy || clear.hidden) return
     busy = true
     try {
       if (favorites) {
-        const previous = await api.clearFavorites()
+        const groups = state.favoriteGroups, next = normalizeFavoriteGroups(groups, [])
+        const previous = await api.clearFavorites(groups)
         // The filter can redraw stale rows until the read completes.
-        await refreshFavorites([])
+        await refreshFavorites([], next)
         if (fileListDialog?.close !== close) return
-        if (!state.favorites.size) setUndo(previous)
+        const changed = state.favorites.size || !sameFavoriteGroups(next, state.favoriteGroups)
+        if (!changed) setUndo(previous, undefined, groups)
         else setUndo([])
-        status.textContent = state.favorites.size ? T.favorites_completed_changed : T.favorites_cleared
+        status.textContent = changed ? T.favorites_completed_changed : T.favorites_cleared
       } else {
         await api.clearRecentFiles()
         status.textContent = T.recent_files_cleared
         await refresh()
       }
       if (fileListDialog?.close === close) filter.focus()
-    } catch { status.textContent = errorMessage }
-    finally { busy = false }
-  }, '', () => cancelCleanup?.())
+    } catch (error) {
+      if (favorites) await favoriteWriteError(error)
+      else status.textContent = errorMessage
+    } finally { busy = false }
+  }, '', () => { cancelCleanup?.(); cancelDelete?.() })
   function cancelClear() {
+    cancelDelete?.()
     cancelAll()
     cancelCleanup?.()
   }
@@ -2638,7 +2808,7 @@ function setSnapshotConfig({ settingsRevision, ...patch }) {
 
 // Dedicated lists arrive at startup. Even a late full snapshot must not
 // add them to the preferences retained by the main window.
-const dedicatedLists = ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites']
+const dedicatedLists = ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups']
 function detachConfigLists(snapshot) {
   const source = snapshot.config
   if (dedicatedLists.some(key => key in source)) {
@@ -2649,9 +2819,12 @@ function detachConfigLists(snapshot) {
 }
 
 function initializeFileLists() {
-  const { search_history, favorites } = detachConfigLists(state.snapshot)
+  const { search_history, favorites, favorite_groups } = detachConfigLists(state.snapshot)
   state.searchHistory = normalizeSearchHistory(search_history)
-  if (!favoritesApplied) state.favorites = new Set(normalizeFavorites(favorites))
+  if (!favoritesApplied) {
+    state.favorites = new Set(normalizeFavorites(favorites))
+    state.favoriteGroups = normalizeFavoriteGroups(favorite_groups, state.favorites)
+  }
 }
 
 let snapshotRequest = 0, snapshotApplied = 0, holdRevision = 0

@@ -103,6 +103,13 @@ pub struct Config {
     /// Explicit pins, newest first. Do not check availability at load time.
     #[serde(default, deserialize_with = "deserialize_favorites")]
     pub favorites: Vec<String>,
+    /// Named groups are independent of pin order. Missing membership means ungrouped.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_favorite_groups"
+    )]
+    pub favorite_groups: Vec<FavoriteGroup>,
 }
 
 /// A named search the user can reopen from any Lumen window.
@@ -148,6 +155,42 @@ pub fn valid_file_path(path: &str) -> bool {
         && path
             .strip_prefix('/')
             .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteGroup {
+    pub name: String,
+    pub paths: Vec<String>,
+}
+
+fn deserialize_favorite_groups<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<FavoriteGroup>, D::Error> {
+    let serde_json::Value::Array(values) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    // A damaged group must not prevent loading settings or other favorites.
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
+}
+
+pub fn normalize_favorite_groups(groups: &mut Vec<FavoriteGroup>, paths: &[String]) {
+    let mut unassigned: std::collections::HashSet<_> = paths.iter().map(String::as_str).collect();
+    let mut names = std::collections::HashSet::new();
+    groups.retain_mut(|group| {
+        let name = group.name.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+        if name.is_empty()
+            || group.name.chars().any(char::is_control)
+            || !names.insert(name.to_owned())
+        {
+            return false;
+        }
+        group.name = name.to_owned();
+        group.paths.retain(|path| unassigned.remove(path.as_str()));
+        true
+    });
 }
 
 fn deserialize_favorites<'de, D: serde::Deserializer<'de>>(
@@ -433,6 +476,7 @@ impl Config {
             search_history: Vec::new(),
             recent_files: Vec::new(),
             favorites: Vec::new(),
+            favorite_groups: Vec::new(),
         }
     }
 }
@@ -639,6 +683,7 @@ impl Config {
         else {
             return Self::default().unconfirmed();
         };
+        normalize_favorite_groups(&mut cfg.favorite_groups, &cfg.favorites);
         if !matches!(cfg.theme.as_str(), "light" | "dark" | "auto") {
             cfg.theme = "auto".into();
         }

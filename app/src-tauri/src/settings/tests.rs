@@ -45,6 +45,10 @@ fn sample(count: usize) -> Config {
 fn snapshot_fields_match_the_full_config() {
     let mut guarded = sample(2);
     guarded.favorites.push("/virtual/file".into());
+    guarded.favorite_groups.push(FavoriteGroup {
+        name: "One".into(),
+        paths: guarded.favorites.clone(),
+    });
     guarded.scope_needs_review = true;
     guarded.roots.clear();
     for c in [
@@ -65,6 +69,7 @@ fn snapshot_fields_match_the_full_config() {
         expected.as_object_mut().unwrap().remove("search_history");
         expected.as_object_mut().unwrap().remove("recent_files");
         expected.as_object_mut().unwrap().remove("favorites");
+        expected.as_object_mut().unwrap().remove("favorite_groups");
         assert_eq!(snapshot(Some(settings)), expected);
         assert_eq!(to_value(uncached_settings(&c)).unwrap(), expected);
 
@@ -109,6 +114,51 @@ fn favorites_persist_independently_and_roll_back_on_failure() {
     assert_eq!(restored.saved_searches, running.saved_searches);
     assert_eq!(running.revision, 0);
     assert_eq!(to_value(running.settings()).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn favorites_groups_validate_snapshots_and_roll_back_both_lists() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut running = RunningConfig::new(sample(0));
+    let paths = vec!["/virtual/pin".to_string()];
+    running.set_favorite(&path, paths[0].clone(), true).unwrap();
+    let groups = vec![FavoriteGroup {
+        name: "One".into(),
+        paths: paths.clone(),
+    }];
+    let update = |running: &mut RunningConfig, expected, next| {
+        running.replace_favorites_if_unchanged(
+            &path,
+            &paths,
+            paths.clone(),
+            Some(FavoriteGroupEdit { expected, next }),
+        )
+    };
+    assert!(update(&mut running, vec![], groups.clone()).unwrap());
+    assert_eq!(Config::load(&path).favorite_groups, groups);
+    assert_eq!(
+        update(&mut running, vec![], vec![]).unwrap_err(),
+        "favorites_changed"
+    );
+    let mut invalid = groups.clone();
+    invalid[0].paths.push("/virtual/not-pinned".into());
+    assert_eq!(
+        update(&mut running, groups.clone(), invalid).unwrap_err(),
+        "invalid_favorite"
+    );
+    assert!(running.clear_favorites(&path.join("bad")).is_err());
+    assert_eq!(running.favorites, paths);
+    assert_eq!(running.favorite_groups, groups);
+    assert!(update(&mut running, groups.clone(), vec![]).unwrap());
+    assert_eq!(Config::load(&path).favorites, paths);
+    assert!(Config::load(&path).favorite_groups.is_empty());
+    assert!(update(&mut running, vec![], groups).unwrap());
+    running
+        .set_favorite(&path, paths[0].clone(), false)
+        .unwrap();
+    assert!(Config::load(&path).favorite_groups[0].paths.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -243,7 +293,7 @@ fn favorites_cleanup_and_undo_are_atomic_and_reject_stale_snapshots() {
     config.favorites = original.clone();
     let mut running = RunningConfig::new(config);
     let replace = |running: &mut RunningConfig, expected: &[String], next| {
-        running.replace_favorites_if_unchanged(&path, expected, next)
+        running.replace_favorites_if_unchanged(&path, expected, next, None)
     };
     for invalid in [
         vec!["relative".into()],
@@ -264,7 +314,7 @@ fn favorites_cleanup_and_undo_are_atomic_and_reject_stale_snapshots() {
         "favorites_changed"
     );
     assert!(running
-        .replace_favorites_if_unchanged(&path.join("bad"), &kept, original.clone())
+        .replace_favorites_if_unchanged(&path.join("bad"), &kept, original.clone(), None)
         .is_err());
     assert_eq!(running.favorites, kept);
     assert_eq!(Config::load(&path).favorites, kept);
