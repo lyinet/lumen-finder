@@ -503,6 +503,77 @@ fn recent_files_survive_restart_and_failed_edits_without_changing_settings() {
 }
 
 #[test]
+fn recent_cleanup_rechecks_paths_and_commits_only_the_confirmed_history() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let file = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let (present, gone, other) = (file("keep"), file("gone"), file("other"));
+    // An overlong component makes try_exists fail even with elevated permissions.
+    let unknown = file(&"x".repeat(5000));
+    std::fs::write(&present, b"synthetic").unwrap();
+    let mut config = sample(1);
+    config.favorites.push(gone.clone());
+    for (i, name) in [&unknown, &present, &other, &gone].iter().enumerate() {
+        RecentFile::record(&mut config.recent_files, name.to_string(), i as u64 + 1);
+    }
+    let mut running = RunningConfig::new(config);
+    running.set_recent_file_pinned(&path, &gone, true).unwrap();
+    let snapshot = running
+        .set_recent_file_pinned(&path, &present, true)
+        .unwrap();
+    let state = Mutex::new(running);
+    let missing = missing_recent_paths(&state, &snapshot).unwrap();
+    assert_eq!(missing, [gone.clone(), other.clone()]);
+    let cleanup = |path: &std::path::Path, targets: &[String]| {
+        remove_missing_recent_files(&state, path, &snapshot, targets)
+    };
+    // The count stays at two but the original target has returned.
+    std::fs::rename(&present, &gone).unwrap();
+    assert_eq!(
+        cleanup(&path, &missing).unwrap_err(),
+        "recent_files_changed"
+    );
+    std::fs::rename(&gone, &present).unwrap();
+    for targets in [
+        &missing[..0],
+        &missing[..1],
+        &[present.clone(), other.clone()],
+    ] {
+        assert_eq!(cleanup(&path, targets).unwrap_err(), "recent_files_changed");
+    }
+    assert!(cleanup(&path.join("invalid"), &missing).is_err());
+    assert_eq!(state.lock().unwrap().recent_files, snapshot);
+    assert_eq!(Config::load(&path).recent_files, snapshot);
+
+    // A concurrent re-open must invalidate the preview, even for the same paths.
+    state
+        .lock()
+        .unwrap()
+        .edit_recent_files(&path, |files| RecentFile::record(files, gone.clone(), 9))
+        .unwrap();
+    assert_eq!(
+        cleanup(&path, &missing).unwrap_err(),
+        "recent_files_changed"
+    );
+    let updated = state.lock().unwrap().recent_files.clone();
+    assert_eq!(updated[0].open_count, 2);
+    assert_eq!(
+        remove_missing_recent_files(&state, &path, &updated, &missing).unwrap(),
+        2
+    );
+    let restored = Config::load(&path);
+    assert_eq!(restored.recent_files, state.lock().unwrap().recent_files);
+    assert_eq!(restored.recent_files.len(), 2);
+    assert_eq!(restored.recent_files[0].path, present);
+    assert_eq!(restored.recent_files[0].pin_order, Some(0));
+    assert_eq!(restored.recent_files[1].path, unknown);
+    assert_eq!(restored.favorites, [gone]);
+    assert_eq!(state.lock().unwrap().revision, 0);
+    assert_eq!(std::fs::read(&present).unwrap(), b"synthetic");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn recent_pin_moves_persist_without_reordering_history() {
     let dir = test_dir();
     let path = dir.join("config.json");

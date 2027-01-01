@@ -92,6 +92,8 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 **Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. **Recently opened** is grouped by local date, while **Most opened** sorts by open count and recency. Filter by filename or path, copy the visible list as Markdown, pin a file for Quick Search, remove one record or clear the history. These actions do not delete files, favorites or search history.
 
+With all filters cleared, **Remove missing** shows how many entries point to files that no longer exist. Review the marked rows, then click the button and confirm within three seconds. Lumen rechecks the paths and shows how many records it removed. It keeps entries on disconnected drives and paths it can’t verify. If the history or the set of missing paths changes before confirmation, review the refreshed list and confirm again.
+
 ### Keep a small favorites list
 
 Star a search result or a recent file to add it to **Favorites**. Up to 100 paths are stored locally. Create groups, move pins between groups, filter by group or path and choose added order or name order. Export groups as versioned JSON, import groups, export visible paths as text or copy local `file:///` Markdown links. Missing-path cleanup and clear-all both provide an undo step, and neither deletes the underlying files.

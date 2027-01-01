@@ -1061,8 +1061,9 @@ function showFileList(opener, favorites = false, saved = null) {
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
-      <div class="recent-files-footer"><span role="status"></span>
-        ${favorites ? `<button class="btn small" id="favorites-undo" hidden>${T.favorites_undo}</button>` : ''}
+      <div class="recent-files-footer"><span role="status" id="file-list-status"></span>
+        ${favorites ? `<button class="btn small" id="favorites-undo" hidden>${T.favorites_undo}</button>`
+          : `<button class="btn small danger" id="recent-files-cleanup" aria-describedby="recent-files-hint file-list-status" aria-live="polite" hidden disabled></button>`}
         <button class="btn small danger" id="recent-files-clear" hidden>${favorites ? T.favorites_clear : T.recent_files_clear}</button></div>
     </div></div>`)
   document.body.append(modal)
@@ -1077,7 +1078,7 @@ function showFileList(opener, favorites = false, saved = null) {
   const renameRule = $('#file-rule-rename', modal), deleteRule = $('#file-rule-delete', modal)
   const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
   const undo = favorites ? $('#favorites-undo', modal) : null
-  const cleanup = favorites ? $('#favorites-cleanup', modal) : null
+  const cleanup = $(favorites ? '#favorites-cleanup' : '#recent-files-cleanup', modal)
   const checkStatus = $('#favorites-check-status', modal)
   const copyMarkdown = $(favorites ? '#favorites-copy-markdown' : '#recent-files-copy-markdown', modal)
   const exportText = favorites ? $('#favorites-export-text', modal) : null
@@ -1086,6 +1087,7 @@ function showFileList(opener, favorites = false, saved = null) {
   let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
   let invalidateGroupTransfer
   let undoState = null, missing = new Set(), offline = new Set()
+  let recentCheckLabel = '', recentArmedAt, clearingRecent = false
   const groupFilter = $('#favorites-group', modal), editor = $('#favorites-group-editor', modal)
   const groupName = $('#favorites-group-name', modal), rename = $('#favorites-group-rename', modal)
   const deleteGroup = $('#favorites-group-delete', modal)
@@ -1719,8 +1721,8 @@ function showFileList(opener, favorites = false, saved = null) {
     list.setAttribute('aria-busy', String(waiting))
     count.textContent = T.file_list_count(waiting ? '…' : fmt(files.length), fmt(all.length))
     clear.hidden = !all.length || filtered()
+    cleanup.hidden = clear.hidden || (favorites && !missing.size)
     if (favorites) {
-      cleanup.hidden = !missing.size || filtered()
       checkStatus.hidden = filtered() && missing.size > 0
       if (undoState && (!sameFavorites(undoState.kept ?? [], [...state.favorites]) ||
           !sameFavoriteGroups(normalizeFavoriteGroups(undoState.groups, undoState.kept ?? []), state.favoriteGroups))) {
@@ -1745,8 +1747,9 @@ function showFileList(opener, favorites = false, saved = null) {
     list.innerHTML = files.map(({ path, openCount, lastOpened }, i) => {
       const group = headings?.get(i)
       const name = path.split('/').pop()
-      const detail = !favorites ? T.recent_files_count(fmt(openCount)) + ' · ' + dates.format(lastOpened)
-        : missing.has(path) ? T.favorites_missing : offline.has(path) ? T.favorites_offline : ''
+      const pathStatus = missing.has(path) ? T.favorites_missing : offline.has(path) ? T.favorites_offline : ''
+      const detail = favorites ? pathStatus
+        : [pathStatus, T.recent_files_count(fmt(openCount)), dates.format(lastOpened)].filter(Boolean).join(' · ')
       return `${group ? recentHeading(group) : ''}<div class="recent-file" data-i="${i}">
         <button class="recent-file-open" data-a="open" title="${esc(path)}" aria-label="${esc(T.menu_open + ' · ' + path + (detail ? ' · ' + detail : ''))}">
           <b>${esc(name)}</b><code>${esc(path)}</code>${detail ? `<small${missing.has(path) ? ' class="favorite-missing"' : ''}>${esc(detail)}</small>` : ''}</button>
@@ -1763,15 +1766,63 @@ function showFileList(opener, favorites = false, saved = null) {
     } else if ((active === clear && clear.hidden) || (active === undo && undo?.hidden) ||
       (active === cleanup && cleanup?.hidden)) filter.focus()
   }
-  async function refresh() {
+  function showRecentCleanup() {
+    if (cleanup.classList.contains('armed')) return
+    cleanup.textContent = recentCheckLabel || T.recent_files_cleanup(missing.size)
+    cleanup.disabled = clearingRecent || !!recentCheckLabel || !missing.size
+  }
+  async function checkRecentPaths(id, retryOnChange) {
+    try {
+      const paths = await api.missingRecentPaths(source)
+      if (id !== request) return
+      if (!Array.isArray(paths) || new Set(paths).size !== paths.length ||
+          paths.some(path => !source.some(file => file.path === path))) throw new Error('invalid_path_check')
+      missing = new Set(paths)
+      recentCheckLabel = ''
+      if (missing.size) draw(true)
+    } catch (error) {
+      if (id !== request) return
+      // A peer may have edited the history between the read and the probe.
+      // Refresh once, without retrying a conflict or a post-write reload.
+      if (retryOnChange && String(error).includes('recent_files_changed')) {
+        return refresh(T.recent_files_recheck)
+      }
+      recentCheckLabel = T.recent_files_check_failed
+    }
+    showRecentCleanup()
+  }
+  async function refresh(notice = '') {
     const id = ++request
+    if (notice) status.textContent = notice
+    if (!favorites) {
+      cancelAll()
+      cancelCleanup()
+      missing = new Set()
+      recentCheckLabel = T.favorites_checking
+      showRecentCleanup()
+    }
     try {
       if (favorites) { await refreshFavorites(); return }
       const values = await api.recentFiles()
       if (id !== request) return
       source = values
       await refreshMetadata(true)
-    } catch { if (id === request) status.textContent = errorMessage }
+      if (id !== request) return
+      if (source.length) await checkRecentPaths(id, !notice)
+      else {
+        recentCheckLabel = ''
+        showRecentCleanup()
+      }
+    } catch {
+      if (id !== request) return
+      status.textContent = notice ? notice + ' ' + T.recent_files_refresh_failed : errorMessage
+      if (!favorites) {
+        recentCheckLabel = T.recent_files_check_failed
+        // The last successful probe no longer describes a verified list.
+        draw(true)
+        showRecentCleanup()
+      }
+    }
   }
   for (const button of orders) button.onclick = () => {
     cancelClear()
@@ -1811,7 +1862,35 @@ function showFileList(opener, favorites = false, saved = null) {
         : reason.includes('offline') ? T.offline_action : T.action_error
     } finally { busy = false }
   }
-  const cancelCleanup = cleanup && armed(cleanup, T.favorites_cleanup_confirm, async () => {
+  async function cleanRecentFiles() {
+    const elapsed = Date.now() - recentArmedAt
+    if (busy || cleanup.hidden || filtered() || !missing.size || elapsed < 0 || elapsed >= ARM_TIMEOUT_MS) return
+    busy = true
+    clear.disabled = true
+    const expected = source, targets = missing
+    try {
+      const removed = await api.removeMissingRecentFiles(expected, [...targets])
+      const notice = T.recent_files_cleaned(removed)
+      if (fileListDialog?.close !== close) return toast(notice)
+      // Retire committed rows even if the following read fails. Never
+      // filter a newer snapshot delivered by another window.
+      if (source === expected && removed === targets.size) {
+        source = expected.filter(file => !targets.has(file.path))
+        missing = new Set()
+        draw()
+      }
+      await refresh(notice)
+    } catch (error) {
+      if (fileListDialog?.close !== close) return
+      if (String(error).includes('recent_files_changed')) {
+        await refresh(T.recent_files_recheck)
+      } else status.textContent = errorMessage
+    } finally {
+      busy = clear.disabled = false
+      if (fileListDialog?.close === close) filter.focus()
+    }
+  }
+  async function cleanFavorites() {
     if (busy || cleanup.hidden || !missing.size) return
     busy = true
     try {
@@ -1841,7 +1920,17 @@ function showFileList(opener, favorites = false, saved = null) {
       busy = false
       if (fileListDialog?.close === close) filter.focus()
     }
-  }, '', () => { cancelAll(); cancelDelete?.() })
+  }
+  if (!favorites) cleanup.onkeydown = e => {
+    if (e.key === 'Enter' && e.repeat) e.preventDefault()
+  }
+  const cancelCleanup = favorites
+    ? armed(cleanup, T.favorites_cleanup_confirm, cleanFavorites, '', () => { cancelAll(); cancelDelete?.() })
+    : armed(cleanup, () => T.recent_files_cleanup_confirm(missing.size), cleanRecentFiles, '', () => {
+      cancelAll()
+      recentArmedAt = Date.now()
+      status.textContent = ''
+    }, showRecentCleanup)
   const cancelAll = armed(clear, favorites ? T.favorites_clear_confirm : T.activity_confirm, async () => {
     if (busy || clear.hidden) return
     busy = true
@@ -1857,6 +1946,8 @@ function showFileList(opener, favorites = false, saved = null) {
         else setUndo([])
         status.textContent = changed ? T.favorites_completed_changed : T.favorites_cleared
       } else {
+        clearingRecent = true
+        showRecentCleanup()
         await api.clearRecentFiles()
         status.textContent = T.recent_files_cleared
         await refresh()
@@ -1865,13 +1956,19 @@ function showFileList(opener, favorites = false, saved = null) {
     } catch (error) {
       if (favorites) await favoriteWriteError(error)
       else status.textContent = errorMessage
-    } finally { busy = false }
-  }, '', () => { cancelCleanup?.(); cancelDelete?.() })
+    } finally {
+      busy = false
+      if (!favorites) {
+        clearingRecent = false
+        showRecentCleanup()
+      }
+    }
+  }, '', () => { cancelCleanup(); cancelDelete?.() })
   function cancelClear() {
     cancelDelete?.()
     cancelRuleDelete()
     cancelAll()
-    cancelCleanup?.()
+    cancelCleanup()
   }
   fileListDialog = {
     close, refresh, refreshMetadata, invalidateGroupTransfer,

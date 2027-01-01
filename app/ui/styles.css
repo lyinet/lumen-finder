@@ -226,7 +226,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .batch-actions { flex-wrap: wrap; justify-content: flex-end; }
 .batch-actions .btn.small { padding: 4px 7px; font-size: 10.5px; white-space: nowrap; }
 .batch-actions .btn:disabled, .favorites-tools .btn:disabled, .recent-files-tools .btn:disabled,
-.head-actions .btn:disabled { opacity: .5; cursor: default; transform: none; border-color: var(--line); }
+.recent-files-footer .btn:disabled, .head-actions .btn:disabled { opacity: .5; cursor: default; transform: none; border-color: var(--line); }
 .result-view-actions { display: flex; align-items: center; gap: 7px; }
 .result-view-actions > .btn[aria-pressed="true"] { color: var(--text); background: var(--panel-2); border-color: var(--line-2); }
 @media (max-width: 1140px) {

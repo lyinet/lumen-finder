@@ -65,6 +65,7 @@ export function element(html = '') {
           }
         }
         if (html.includes('id="favorites-undo"')) controls.push(item.querySelector('#favorites-undo'))
+        if (html.includes('id="recent-files-cleanup"')) controls.push(item.querySelector('#recent-files-cleanup'))
         controls.push(item.querySelector('#recent-files-clear'))
         return controls.filter(control => !control.disabled && !control.hidden)
       }

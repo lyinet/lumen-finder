@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The config and its revision share one lock. Reads can borrow the config,
 /// but preference changes must update the revision before releasing it.
@@ -108,11 +108,47 @@ pub(crate) fn check_favorite_paths(paths: &[String]) -> Result<Vec<FavoritePathS
         .collect()
 }
 
-// Probe only saved pins, outside the config lock. An unreadable path or an
-// unmounted volume is not evidence that the file has disappeared.
+// An unreadable path or an unmounted volume is not evidence that the file
+// has disappeared.
 pub(crate) fn recent_path_missing(path: &str) -> bool {
     let path = Path::new(path);
     !volume_offline(path) && matches!(path.try_exists(), Ok(false))
+}
+
+// Only probe the stored history. Drop the lock before touching any volume.
+pub(crate) fn missing_recent_paths(
+    config: &Mutex<RunningConfig>,
+    expected: &[RecentFile],
+) -> Result<Vec<String>, String> {
+    if config.lock().unwrap().recent_files != expected {
+        return Err("recent_files_changed".into());
+    }
+    Ok(expected
+        .iter()
+        .filter(|file| recent_path_missing(&file.path))
+        .map(|file| file.path.clone())
+        .collect())
+}
+
+pub(crate) fn remove_missing_recent_files(
+    config: &Mutex<RunningConfig>,
+    config_path: &Path,
+    expected: &[RecentFile],
+    missing: &[String],
+) -> Result<usize, String> {
+    // A different set can have the same count. Require a new confirmation
+    // if anything changed, including a reopen or pin move during the probe.
+    if missing.is_empty() || missing_recent_paths(config, expected)? != missing {
+        return Err("recent_files_changed".into());
+    }
+    let mut current = config.lock().unwrap();
+    if current.recent_files != expected {
+        return Err("recent_files_changed".into());
+    }
+    current.edit_recent_files(config_path, |files| {
+        files.retain(|file| !missing.contains(&file.path));
+    })?;
+    Ok(expected.len() - current.recent_files.len())
 }
 
 // A single client revision suffices, even if it missed several different edits.

@@ -1889,6 +1889,30 @@ fn delete_recent_file(app: AppHandle, state: State<AppState>, path: String) -> R
 }
 
 #[tauri::command(async)]
+fn missing_recent_paths(state: State<AppState>, expected: Vec<RecentFile>) -> Res<Vec<String>> {
+    settings::missing_recent_paths(&state.config, &expected)
+}
+
+#[tauri::command(async)]
+fn remove_missing_recent_files(
+    app: AppHandle,
+    state: State<AppState>,
+    expected: Vec<RecentFile>,
+    missing: Vec<String>,
+) -> Res<usize> {
+    let removed = settings::remove_missing_recent_files(
+        &state.config,
+        &state.config_path,
+        &expected,
+        &missing,
+    )?;
+    if removed > 0 {
+        let _ = app.emit("app://recent-files", ());
+    }
+    Ok(removed)
+}
+
+#[tauri::command(async)]
 fn clear_recent_files(app: AppHandle, state: State<AppState>) -> Res<()> {
     edit_recent_files(&app, &state, Vec::clear)
 }
@@ -2281,6 +2305,8 @@ fn main() {
             set_recent_file_pinned,
             move_recent_file_pin,
             delete_recent_file,
+            missing_recent_paths,
+            remove_missing_recent_files,
             clear_recent_files,
             open_path,
             reveal,

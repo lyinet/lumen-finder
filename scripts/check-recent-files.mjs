@@ -234,6 +234,212 @@ for (const locale of Object.keys(translations)) {
   assert.equal(document.activeElement, trigger)
 }
 
+// Cleanup checks the whole history, never the displayed order or the index.
+// Simulate missing metadata even for a file that still exists.
+const history = [entry(missing, 1, 4), { ...offlinePin, pinOrder: 0 }, entry(first, 9, 1), entry(b, 3, 3)]
+const expected = normalizeRecentFiles(history)
+const targets = [missing, b]
+const kept = expected.slice(2)
+const metadata = api.fileListMetadata
+api.fileListMetadata = async () => []
+const unlistedDrive = { ...entry('/Volumes/OfflineFixture/unlisted.pdf', 1, 1), pinned: true, pinOrder: 0 }
+storage.set(key, JSON.stringify([unlistedDrive]))
+assert.deepEqual(await api.recentFiles(), [unlistedDrive])
+assert.deepEqual(await api.missingRecentPaths([unlistedDrive]), [])
+storage.set(key, JSON.stringify(expected))
+assert.deepEqual(await api.missingRecentPaths(expected), targets)
+for (const wrong of [[], [missing], [first, b], [missing, missing], [offline.path, b]]) {
+  await assert.rejects(api.removeMissingRecentFiles(expected, wrong), /recent_files_changed/)
+}
+assert.deepEqual(await restarted.recentFiles(), expected)
+for (const locale of Object.keys(translations)) {
+  setLanguage(locale)
+  storage.set(key, JSON.stringify(expected))
+  click(ui.searchHistoryView().querySelector('.recent-files-trigger'))
+  await wait(0)
+  const { modal } = fixture
+  const get = id => modal.querySelector('#' + id)
+  const cleanup = get('recent-files-cleanup'), clear = get('recent-files-clear')
+  const list = modal.querySelector('.recent-files-list'), status = modal.querySelector('[role="status"]')
+  const filter = get('file-list-filter')
+  const armed = button => button.classList.contains('armed')
+  assert.match(modal.html, /id="recent-files-cleanup"[^>]*aria-live="polite"/)
+  assert.equal(cleanup.hidden, false)
+  assert.equal(cleanup.disabled, false)
+  assert.equal(cleanup.textContent, T.recent_files_cleanup(2))
+  assert.equal(list.innerHTML.match(/class="favorite-missing"/g)?.length, 2)
+
+  // The reverse direction matters too. A pending clear must not leave
+  // cleanup armed if saving the clear fails.
+  const clearHistory = api.clearRecentFiles
+  let rejectClear
+  api.clearRecentFiles = () => new Promise((_, reject) => { rejectClear = reject })
+  await click(clear)
+  const clearing = click(clear)
+  const blockedDuringClear = cleanup.disabled
+  await click(cleanup)
+  rejectClear(new Error('synthetic clear failure'))
+  await clearing
+  api.clearRecentFiles = clearHistory
+  assert.ok(blockedDuringClear && !armed(cleanup), 'cleanup must stay blocked during clear')
+  assert.ok(!cleanup.disabled && !clear.disabled)
+  assert.deepEqual(await api.recentFiles(), expected)
+  await click(clear)
+  await click(cleanup)
+  assert.ok(!armed(clear) && armed(cleanup))
+  assert.equal(cleanup.innerHTML, T.recent_files_cleanup_confirm(2))
+  assert.deepEqual(await api.recentFiles(), expected)
+  let blocked = false
+  cleanup.onkeydown({ key: 'Enter', repeat: true, preventDefault() { blocked = true } })
+  assert.ok(blocked)
+  const now = Date.now
+  Date.now = () => now() + 3000
+  try { await click(cleanup) } finally { Date.now = now }
+  assert.deepEqual(await api.recentFiles(), expected, 'a delayed timer cannot extend confirmation')
+  await click(cleanup)
+  await click(clear)
+  assert.ok(!armed(cleanup) && armed(clear))
+  await click(cleanup)
+  filter.value = 'pdf'
+  filter.oninput()
+  assert.ok(cleanup.hidden && !armed(cleanup))
+  filter.value = ''
+  filter.oninput()
+  await click(cleanup)
+  click(modal.querySelectorAll('[data-order]')[1])
+  assert.ok(!armed(cleanup))
+  assert.equal(cleanup.textContent, T.recent_files_cleanup(2))
+
+  // Simulate an edit in another window without delivering the change event.
+  await click(cleanup)
+  const reopened = recordRecentFile(expected, missing, 10)
+  storage.set(key, JSON.stringify(reopened))
+  await click(cleanup)
+  assert.equal(status.textContent, T.recent_files_recheck)
+  assert.deepEqual(await api.recentFiles(), reopened)
+  const before = events.length
+  failWrite = true
+  await click(cleanup)
+  await click(cleanup)
+  failWrite = false
+  assert.equal(status.textContent, T.recent_files_error)
+  assert.equal(events.length, before)
+  assert.deepEqual(await api.recentFiles(), reopened)
+  deliverRecentEvents = locale !== 'en'
+  await click(cleanup)
+  await click(cleanup)
+  assert.equal(status.textContent, T.recent_files_cleaned(2))
+  assert.equal(events.length, before + 1)
+  assert.deepEqual(await restarted.recentFiles(), kept, 'keep offline pins and unindexed files')
+  assert.equal(document.activeElement, filter)
+  assert.ok(cleanup.disabled && !armed(cleanup) && !clear.hidden)
+  assert.equal(cleanup.textContent, T.recent_files_cleanup(0))
+  assert.ok(!list.innerHTML.includes('favorite-missing'))
+  click(get('recent-files-close'))
+}
+api.fileListMetadata = metadata
+
+// Ignore late responses and fail closed on an incomplete or failed check.
+storage.set(key, JSON.stringify([entry(missing, 1, 1)]))
+click(ui.searchHistoryView().querySelector('.recent-files-trigger'))
+await wait(0)
+const cleanup = fixture.modal.querySelector('#recent-files-cleanup')
+const probe = api.missingRecentPaths
+const reload = () => ui.fileListDialog.recentChanged()
+// A read failure invalidates all badges from the previous check.
+failRead = true
+await reload()
+failRead = false
+assert.ok(cleanup.disabled)
+assert.ok(!fixture.modal.querySelector('.recent-files-list').innerHTML.includes('favorite-missing'),
+  'failed read must retire the old missing markers')
+
+// A missed change between reading the history and probing it needs one
+// fresh snapshot. Continuous changes must not cause a reload loop.
+let probes = 0
+api.missingRecentPaths = async snapshot => {
+  if (++probes === 1) storage.set(key, JSON.stringify(kept))
+  return probe(snapshot)
+}
+await reload()
+assert.equal(probes, 2)
+assert.equal(fixture.modal.querySelector('[role="status"]').textContent, T.recent_files_recheck)
+assert.equal(cleanup.textContent, T.recent_files_cleanup(0))
+assert.ok(cleanup.disabled)
+probes = 0
+api.missingRecentPaths = async () => {
+  if (++probes > 2) throw new Error('excessive retries')
+  throw new Error('recent_files_changed')
+}
+await reload()
+assert.equal(probes, 2)
+assert.ok(cleanup.disabled)
+assert.equal(cleanup.textContent, T.recent_files_check_failed)
+storage.set(key, JSON.stringify([entry(missing, 1, 1)]))
+let finishProbe
+api.missingRecentPaths = () => new Promise(resolve => { finishProbe = resolve })
+const staleProbe = reload()
+await wait(0)
+assert.ok(cleanup.disabled)
+api.missingRecentPaths = async () => [first]
+await reload()
+assert.equal(cleanup.textContent, T.recent_files_check_failed)
+api.missingRecentPaths = async () => { throw new Error('synthetic probe failure') }
+await reload()
+finishProbe([missing])
+await staleProbe
+assert.ok(cleanup.disabled)
+assert.equal(cleanup.textContent, T.recent_files_check_failed)
+api.missingRecentPaths = probe
+await reload()
+await click(cleanup)
+await reload()
+assert.ok(!cleanup.classList.contains('armed'))
+await click(cleanup)
+await click(cleanup)
+assert.equal(fixture.modal.querySelector('[role="status"]').textContent, T.recent_files_cleaned(1))
+assert.ok(cleanup.hidden && cleanup.disabled && fixture.modal.querySelector('#recent-files-clear').hidden)
+assert.equal(cleanup.textContent, T.recent_files_cleanup(0))
+assert.deepEqual(await api.recentFiles(), [])
+click(fixture.modal.querySelector('#recent-files-close'))
+
+// A slow write cannot overlap a second cleanup or a clear. If the read
+// after commit fails, keep the actual count and retire the removed rows.
+deliverRecentEvents = false
+storage.set(key, JSON.stringify(expected))
+click(ui.searchHistoryView().querySelector('.recent-files-trigger'))
+await wait(0)
+const pendingModal = fixture.modal
+const pendingCleanup = pendingModal.querySelector('#recent-files-cleanup')
+const pendingClear = pendingModal.querySelector('#recent-files-clear')
+const removeMissing = api.removeMissingRecentFiles
+let finishWrite, attempts = 0
+api.removeMissingRecentFiles = async (...args) => {
+  attempts++
+  await new Promise(resolve => { finishWrite = resolve })
+  const count = await removeMissing(...args)
+  failRead = true
+  return count
+}
+await click(pendingCleanup)
+const saving = click(pendingCleanup)
+assert.ok(pendingCleanup.disabled && pendingClear.disabled)
+await click(pendingCleanup)
+await click(pendingClear)
+assert.equal(attempts, 1)
+assert.ok(!pendingClear.classList.contains('armed'))
+finishWrite()
+await saving
+failRead = false
+api.removeMissingRecentFiles = removeMissing
+assert.deepEqual(await api.recentFiles(), kept)
+assert.equal(pendingModal.querySelector('[role="status"]').textContent,
+  T.recent_files_cleaned(2) + ' ' + T.recent_files_refresh_failed,
+  'a failed reload must preserve the successful removal count')
+assert.ok(!pendingModal.querySelector('.recent-files-list').innerHTML.includes('&lt;gone&gt;'))
+assert.ok(pendingCleanup.disabled && !pendingClear.disabled)
+click(pendingModal.querySelector('#recent-files-close'))
+
 // Pin order belongs to the entry, independently of history order or the window.
 const [aPin, bPin, cPin] = paths
 const base = [aPin, bPin, cPin].map((path, i) => entry(path, 5 - i, 300 - i))
@@ -289,12 +495,16 @@ await native.setRecentFilePinned(a, true)
 await native.moveRecentFilePin(a, b, 2, 0)
 await native.setRecentFilePinned(a, false)
 await native.deleteRecentFile(a)
+await native.missingRecentPaths(expected)
+await native.removeMissingRecentFiles(expected, targets)
 await native.clearRecentFiles()
 assert.deepEqual(calls, [
   ['open_path', { path: a }], ['recent_files', undefined],
   ['set_recent_file_pinned', { path: a, pinned: true }],
   ['move_recent_file_pin', { path: a, neighbor: b, expectedOrder: 2, expectedNeighborOrder: 0 }],
   ['set_recent_file_pinned', { path: a, pinned: false }],
-  ['delete_recent_file', { path: a }], ['clear_recent_files', undefined],
+  ['delete_recent_file', { path: a }],
+  ['missing_recent_paths', { expected }], ['remove_missing_recent_files', { expected, missing: targets }],
+  ['clear_recent_files', undefined],
 ])
-console.log('Recent files OK — pin ordering, successful opens, counts, 50-file cap, both orders, restart, invalid entries, rollback, 3 locales, missing and offline files, remove, clear and IPC')
+console.log('Recent files OK — pins, opens, counts, 50-file cap, sorting, restart, rollback, 3 locales, missing cleanup, stale checks, offline files, remove, clear and IPC')
