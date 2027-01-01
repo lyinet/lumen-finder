@@ -508,10 +508,38 @@ const renamed = { ...first, name: '改名', lastUsedAt: firstUsed, useCount: 1 }
 assert.deepEqual(state.savedSearches, [renamed])
 assert.deepEqual(await (await reopen(2)).savedSearches(), [renamed])
 
-// Name filtering and the pinned-only toggle are display-only and compose with
-// the existing order. Use synthetic rows to cover counts, distinct empty
-// states, clear-all, row targets, pin boundaries and numbered shortcuts.
+// Preserve the existing name filter's normalization and string conversion.
 assert.equal(savedSearchNameKey('  Cafe\u0301  '), 'café')
+assert.equal(savedSearchNameKey(2025), '2025')
+assert.deepEqual(filterSavedSearches([{ name: '2025' }, { name: '2026' }], { name: 2025 }), [{ name: '2025' }])
+
+// Each active condition must hold on the same row. Match literal query text,
+// including Unicode equivalents, without falling back to names or file types.
+{
+  const rows = [
+    { name: 'Trip', query: '東京 Cafe\u0301 [x]', pinned: true },
+    { name: 'Other', query: 'Café [x]', pinned: true },
+    { name: 'Trip Café [x]', query: '', kinds: ['pdf'], pinned: true },
+    { name: 'Trip', query: 'Café [x]' },
+    { name: 'Trip', kinds: ['pdf'] },
+    { name: 'Trip', query: ['Café [x]'] },
+  ]
+  const before = structuredClone(rows)
+  const query = '  CAFÉ [x]  '
+  assert.deepEqual(filterSavedSearches(rows, { query }), [rows[0], rows[1], rows[3]])
+  assert.deepEqual(filterSavedSearches(rows, { name: 'trip', query, pinnedOnly: true }), [rows[0]])
+  assert.deepEqual(filterSavedSearches(rows, { query: '東京' }), [rows[0]])
+  assert.deepEqual(filterSavedSearches(rows, { query: 'PDF' }), [])
+  assert.deepEqual(filterSavedSearches(rows, { query: '  ' }), rows)
+  assert.deepEqual(rows, before)
+}
+
+// Use synthetic rows to cover counts, clear-all, row targets, pin boundaries
+// and numbered shortcuts with the first pin hidden.
+function typeFilter(input, value) {
+  input.value = value
+  input.oninput()
+}
 const filterRows = [
   { id: 'filter-alpha', name: 'Alpha invoices', query: 'alpha', kinds: ['pdf'], sort: 'recent', semantic: false },
   { id: 'filter-beta', name: 'Beta invoices', query: 'beta', kinds: ['image'], sort: 'oldest', semantic: false },
@@ -526,45 +554,66 @@ setLanguage('en')
 savedPanel = ui.savedSearchesView()
 let savedList = savedPanel.querySelector('.saved-search-list')
 const nameFilter = savedPanel.querySelector('#saved-search-filter')
+const queryFilter = savedPanel.querySelector('#saved-search-query-filter')
 const pinnedOnly = savedPanel.querySelector('#saved-search-pinned')
 const savedCount = savedPanel.querySelector('#saved-search-count')
 const clearFilter = savedPanel.querySelector('#saved-search-clear')
 assert.equal(savedCount.textContent, 'Showing 4 of 4')
-nameFilter.value = 'invoice'
-nameFilter.oninput()
+typeFilter(queryFilter, '   ')
+assert.equal(clearFilter.disabled, true)
+typeFilter(queryFilter, ' AFTER:2025 ')
+assert.equal(savedCount.textContent, 'Showing 1 of 4')
+assert.equal(clearFilter.disabled, false)
+assert.equal(state.query, '', 'filtering must leave the main search alone')
+clearFilter.onclick()
+typeFilter(nameFilter, 'invoice')
 assert.equal(savedCount.textContent, 'Showing 2 of 4')
 assert.ok(savedList.innerHTML.includes('filter-alpha') && savedList.innerHTML.includes('filter-beta'))
 assert.ok(!savedList.innerHTML.includes('filter-gamma'))
 pinnedOnly.checked = true
 pinnedOnly.onchange()
 assert.equal(savedCount.textContent, 'Showing 2 of 4')
-nameFilter.value = 'gamma'
-nameFilter.oninput()
+typeFilter(queryFilter, ' ET ')
+assert.equal(savedCount.textContent, 'Showing 1 of 4')
+assert.match(savedList.innerHTML, /data-id="filter-beta"/)
+assert.match(savedList.innerHTML, /aria-keyshortcuts="Meta\+2 Control\+2"/)
+assert.doesNotMatch(savedList.innerHTML, /data-a="move-up"[^>]*disabled/)
+assert.match(savedList.innerHTML, /data-a="move-down"[^>]*disabled/)
+const rebuilt = ui.savedSearchesView()
+assert.equal(rebuilt.querySelector('#saved-search-query-filter').value, ' ET ')
+assert.equal(rebuilt.querySelector('#saved-search-count').textContent, 'Showing 1 of 4')
+assert.equal(rebuilt.querySelector('#saved-search-clear').disabled, false)
+typeFilter(nameFilter, 'gamma')
 assert.equal(savedCount.textContent, 'Showing 0 of 4')
 assert.ok(savedList.innerHTML.includes(T.saved_searches_no_matches))
 assert.ok(!savedList.innerHTML.includes(T.saved_searches_empty))
 assert.equal(clearFilter.disabled, false)
 clearFilter.onclick()
 assert.equal(state.savedSearchNameFilter, '')
+assert.equal(state.savedSearchQueryFilter, '')
 assert.equal(state.savedSearchPinnedOnly, false)
+assert.deepEqual([nameFilter.value, queryFilter.value, pinnedOnly.checked], ['', '', false])
 assert.equal(savedCount.textContent, 'Showing 4 of 4')
 assert.ok(savedList.innerHTML.includes('filter-gamma'))
 assert.equal(clearFilter.disabled, true)
 
-nameFilter.value = 'beta'
-nameFilter.oninput()
+typeFilter(nameFilter, 'invoice')
+typeFilter(queryFilter, 'beta')
+pinnedOnly.checked = true
+pinnedOnly.onchange()
 savedList = savedPanel.querySelector('.saved-search-list')
 const betaRow = savedList.buttons[0]
 betaRow.dataset.a = 'run'
 await savedList.onclick({ target: betaRow })
 assert.equal(state.query, 'beta', 'filtered row must run its own saved search')
 assert.equal(state.savedSearches.find(row => row.id === 'filter-beta').useCount, 1)
-clearFilter.onclick()
 await new Promise(setImmediate)
 mainKeydown({ key: '1', metaKey: true, target: { id: 'q' }, preventDefault() {} })
 await new Promise(setImmediate)
 assert.equal(state.query, 'alpha', 'numbered shortcut must keep using the full pinned order')
 assert.equal(state.savedSearches.find(row => row.id === 'filter-alpha').useCount, 1)
+assert.equal(savedCount.textContent, 'Showing 1 of 4')
+clearFilter.onclick()
 for (const row of filterRows) await ui.presets.saved(api.deleteSavedSearch(row.id, state.savedSearches.find(item => item.id === row.id)))
 await ui.presets.refresh({ kind: 'saved_searches' })
 assert.deepEqual(state.savedSearches, [renamed])
@@ -773,6 +822,21 @@ const refreshMain = async () => {
   assert.ok(refreshing)
   await refreshing
 }
+// A peer edit can change which row matches without changing the match count.
+typeFilter(savedPanel.querySelector('#saved-search-query-filter'), 'beta')
+assert.deepEqual(displayedIds(), [pinB.id])
+const oldMatch = pinnedList.buttons[0]
+await otherWindow.saveSavedSearch({ ...pinA, query: 'Beta version' })
+await otherWindow.saveSavedSearch({ ...pinB, query: 'release' })
+await refreshMain()
+assert.deepEqual(displayedIds(), [pinA.id])
+assert.equal(oldMatch.closest('.saved-item').isConnected, false)
+await otherWindow.saveSavedSearch(pinA)
+await otherWindow.saveSavedSearch(pinB)
+await refreshMain()
+assert.deepEqual(displayedIds(), [pinB.id])
+savedPanel.querySelector('#saved-search-clear').onclick()
+
 // Commit in the other window between clicks, but don't deliver its storage
 // event until after the stale confirmation. Both controls are still mounted.
 for (const [locale, viaDialog] of [['zh', false], ['zh-TW', true]]) {
@@ -1182,8 +1246,10 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     savedPanel = ui.savedSearchesView()
     const control = id => savedPanel.querySelector('#saved-search-' + id)
     const copy = control('copy-markdown'), status = control('transfer-status')
-    const filter = control('filter'), pinned = control('pinned'), order = control('order')
+    const filter = control('filter'), query = control('query-filter'), pinned = control('pinned'), order = control('order')
     const list = savedPanel.querySelector('.saved-search-list')
+    assert.ok(savedPanel.html.includes(`aria-label="${T.saved_search_query_filter}"`))
+    assert.ok(savedPanel.html.includes(`placeholder="${T.saved_search_query_filter_ph}"`))
     assert.ok(copy, 'the saved searches header must offer Markdown copy')
     assert.equal(copy.textContent, T.saved_search_copy_markdown)
     assert.match(copy.attrs, /aria-describedby="saved-search-transfer-status"/)
@@ -1194,6 +1260,9 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
       assert.equal(writes.length, before)
       assert.equal(status.textContent, T.saved_search_markdown_empty)
     }
+    typeFilter(query, ' <TAG> ')
+    assert.equal(control('count').textContent, T.saved_search_count(0, 0))
+    assert.ok(list.innerHTML.includes(T.saved_searches_empty))
     await checkEmpty()
     await ui.presets.saved(rules)
     const snapshot = structuredClone(state.savedSearches)
@@ -1214,9 +1283,15 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
       assert.deepEqual(state.savedSearches, snapshot)
       assert.equal(storage.get(storeKey), stored)
     }
+    assert.equal(control('count').textContent, T.saved_search_count(1, 4))
+    await checkCopy(lineA)
+    typeFilter(query, 'pdf')
+    assert.equal(control('count').textContent, T.saved_search_count(0, 4))
+    assert.ok(list.innerHTML.includes(T.saved_searches_no_matches))
+    await checkEmpty()
+    control('clear').onclick()
     await checkCopy(lineC, lineA, lineD, lineB)
-    filter.value = ' plan '
-    filter.oninput()
+    typeFilter(filter, ' plan ')
     await checkCopy(lineC, lineA, lineB)
     pinned.checked = true
     pinned.onchange()
@@ -1224,24 +1299,34 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     order.value = 'most'
     order.onchange()
     await checkCopy(lineA, lineC)
-    assert.deepEqual([state.savedSearchNameFilter, state.savedSearchPinnedOnly, state.savedSearchOrder], [' plan ', true, 'most'])
+    typeFilter(query, '<tag>')
+    await checkCopy(lineA)
+    assert.deepEqual(
+      [state.savedSearchNameFilter, state.savedSearchQueryFilter, state.savedSearchPinnedOnly, state.savedSearchOrder],
+      [' plan ', '<tag>', true, 'most'])
     const firstRow = list.buttons[0]
     firstRow.dataset.a = 'edit'
     await list.onclick({ target: firstRow })
     assert.equal(field('name').value, special.name)
     dialog.querySelector('[data-a="cancel"]').onclick()
-    filter.value = 'notes'
-    filter.oninput()
+    control('clear').onclick()
+    assert.equal(order.value, 'most')
+    await checkCopy(lineA, lineB, lineC, lineD)
+    pinned.checked = true
+    pinned.onchange()
+    typeFilter(filter, 'notes')
     await checkEmpty()
     pinned.checked = false
     pinned.onchange()
     await checkCopy(lineB)
-    filter.value = 'plan'
-    filter.oninput()
+    typeFilter(filter, 'plan')
     await checkCopy(lineA, lineB, lineC)
     order.value = 'recent'
     order.onchange()
     await checkCopy(lineB, lineA, lineC)
+    typeFilter(filter, '')
+    typeFilter(query, 'e')
+    await checkCopy(lineB, lineD)
 
     // A slow success must not hide a more recent clipboard failure.
     const slow = Promise.withResolvers()
@@ -1254,26 +1339,26 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     await earlier
     assert.equal(status.textContent, T.file_list_copy_failed)
 
-    // Export still uses the full storage order. Both actions supersede copy feedback.
-    for (const action of ['export', 'filter']) {
+    // Export still uses the full storage order. Either filter supersedes copy feedback.
+    for (const action of ['export', 'filter', 'query-filter']) {
+      typeFilter(query, 'e')
       const pending = Promise.withResolvers()
       writeResult = pending.promise
       const copying = click(copy)
       writeResult = undefined
-      assert.equal(writes.at(-1), [lineB, lineA, lineC].join('\n'))
+      assert.equal(writes.at(-1), [lineB, lineD].join('\n'))
       if (action === 'export') {
         await click(control('export'))
         const backup = JSON.parse(await downloads.at(-1)[1].text())
         assert.deepEqual(backup.searches.map(s => s.name), rules.map(s => s.name))
       } else {
-        filter.value = 'missing'
-        filter.oninput()
+        typeFilter(control(action), 'missing')
       }
       pending.resolve()
       await copying
       assert.equal(status.textContent, action === 'export' ? T.saved_search_exported(rules.length) : '')
+      control('clear').onclick()
     }
-    control('clear').onclick()
     order.value = 'original'
     order.onchange()
   }

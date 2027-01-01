@@ -164,7 +164,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .saved-searches .section-title { margin: 0; }
 .saved-search-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 6px; }
 .saved-search-filter { display: inline-flex; min-width: min(180px, 42vw); }
-#saved-search-filter { width: 100%; height: 25px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); font-size: 11px; }
+.saved-search-filter input { width: 100%; height: 25px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); font-size: 11px; }
 .saved-search-pin-filter { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 11px; white-space: nowrap; }
 #saved-search-count { color: var(--text-2); font-size: 11px; white-space: nowrap; }
 #saved-search-order { height: 25px; max-width: 100%; padding: 0 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text-2); font-size: 11px; }

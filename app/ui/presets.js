@@ -128,15 +128,18 @@ export function orderedSavedSearches(searches, order = 'original') {
 }
 
 // Display-only filtering keeps storage order, pin ranks and usage metadata intact.
-export function savedSearchNameKey(name) {
-  return String(name ?? '').trim().normalize('NFC').toLowerCase()
+function savedSearchFilterKey(text) {
+  return String(text ?? '').trim().normalize('NFC').toLowerCase()
 }
+export { savedSearchFilterKey as savedSearchNameKey }
 
-export function filterSavedSearches(searches, { name = '', pinnedOnly = false } = {}) {
-  const needle = savedSearchNameKey(name)
+export function filterSavedSearches(searches, { name = '', query = '', pinnedOnly = false } = {}) {
+  const nameKey = savedSearchFilterKey(name)
+  const queryKey = savedSearchFilterKey(query)
   return searches.filter(search =>
     (!pinnedOnly || search?.pinned === true) &&
-    (!needle || savedSearchNameKey(search?.name).includes(needle)))
+    (!nameKey || savedSearchFilterKey(search?.name).includes(nameKey)) &&
+    (!queryKey || (typeof search?.query === 'string' && savedSearchFilterKey(search.query).includes(queryKey))))
 }
 
 // Assign digits before usage sorting so running a search never changes its key.

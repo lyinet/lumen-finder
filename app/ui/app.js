@@ -103,7 +103,8 @@ const state = {
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
-  savedSearches: [], savedSearchOrder: 'original', savedSearchNameFilter: '', savedSearchPinnedOnly: false, userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
+  savedSearches: [], savedSearchOrder: 'original', savedSearchNameFilter: '', savedSearchQueryFilter: '', savedSearchPinnedOnly: false,
+  userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   favorites: new Set(),
   favoriteGroups: [],
   resultLayout: 'list', collapsedResultGroups: new Set(),
@@ -552,10 +553,11 @@ function renderSavedRows(wrap, previous) {
   const pinnedFirst = orderedSavedSearches(state.savedSearches)
   const shortcuts = savedSearchShortcuts(pinnedFirst)
   const ordered = order === 'original' ? pinnedFirst : orderedSavedSearches(state.savedSearches, order)
-  const rows = filterSavedSearches(ordered, { name: state.savedSearchNameFilter, pinnedOnly: state.savedSearchPinnedOnly })
+  const filters = { name: state.savedSearchNameFilter, query: state.savedSearchQueryFilter, pinnedOnly: state.savedSearchPinnedOnly }
+  const rows = filterSavedSearches(ordered, filters)
   const pinnedCount = pinnedFirst.filter(row => row.pinned === true).length
   const previousOrdered = order === 'original' ? orderedSavedSearches(previous) : orderedSavedSearches(previous, order)
-  const previousRows = filterSavedSearches(previousOrdered, { name: state.savedSearchNameFilter, pinnedOnly: state.savedSearchPinnedOnly })
+  const previousRows = filterSavedSearches(previousOrdered, filters)
   const count = $('#saved-search-count', wrap)
   if (count) count.textContent = T.saved_search_count(rows.length, state.savedSearches.length)
   syncNavShortcuts(shortcuts.length)
@@ -647,7 +649,8 @@ function savedSearchesView() {
   const wrap = h(`<section class="saved-searches" aria-label="${esc(T.saved_searches_title)}">
     <div class="saved-search-header">
       <span class="section-title">${T.saved_searches_title}</span>
-      <label class="saved-search-filter"><span class="sr-only">${T.saved_search_filter}</span><input id="saved-search-filter" type="search" aria-label="${esc(T.saved_search_filter)}" placeholder="${esc(T.saved_search_filter_ph)}" value="${esc(state.savedSearchNameFilter)}"></label>
+      <label class="saved-search-filter"><span class="sr-only">${T.saved_search_filter}</span><input id="saved-search-filter" type="search" aria-label="${esc(T.saved_search_filter)}" placeholder="${esc(T.saved_search_filter_ph)}"></label>
+      <label class="saved-search-filter"><span class="sr-only">${T.saved_search_query_filter}</span><input id="saved-search-query-filter" type="search" aria-label="${esc(T.saved_search_query_filter)}" placeholder="${esc(T.saved_search_query_filter_ph)}"></label>
       <label class="saved-search-pin-filter"><input id="saved-search-pinned" type="checkbox">${T.saved_search_pinned_only}</label>
       <span id="saved-search-count" role="status" aria-live="polite" aria-atomic="true"></span>
       <button class="btn small" type="button" id="saved-search-clear" disabled>${T.saved_search_filter_clear}</button>
@@ -666,25 +669,30 @@ function savedSearchesView() {
     <div class="saved-search-list"></div>
   </section>`)
   const order = $('#saved-search-order', wrap)
-  const filter = $('#saved-search-filter', wrap)
+  const nameFilter = $('#saved-search-filter', wrap)
+  const queryFilter = $('#saved-search-query-filter', wrap)
   const pinned = $('#saved-search-pinned', wrap)
   const clear = $('#saved-search-clear', wrap)
   order.value = state.savedSearchOrder
-  filter.value = state.savedSearchNameFilter
+  nameFilter.value = state.savedSearchNameFilter
+  queryFilter.value = state.savedSearchQueryFilter
   pinned.checked = state.savedSearchPinnedOnly
   const refreshFilter = () => {
-    state.savedSearchNameFilter = filter.value
+    state.savedSearchNameFilter = nameFilter.value
+    state.savedSearchQueryFilter = queryFilter.value
     state.savedSearchPinnedOnly = pinned.checked
-    clear.disabled = !state.savedSearchNameFilter.trim() && !state.savedSearchPinnedOnly
+    clear.disabled = !nameFilter.value.trim() && !queryFilter.value.trim() && !pinned.checked
     renderSavedRows(wrap, [])
   }
-  filter.oninput = refreshFilter
+  nameFilter.oninput = refreshFilter
+  queryFilter.oninput = refreshFilter
   pinned.onchange = refreshFilter
   clear.onclick = () => {
-    filter.value = ''
+    nameFilter.value = ''
+    queryFilter.value = ''
     pinned.checked = false
     refreshFilter()
-    filter.focus()
+    nameFilter.focus()
   }
   order.onchange = () => {
     state.savedSearchOrder = order.value
@@ -720,8 +728,7 @@ function savedSearchesView() {
     }
   }
   const list = $('.saved-search-list', wrap)
-  clear.disabled = !state.savedSearchNameFilter.trim() && !state.savedSearchPinnedOnly
-  renderSavedRows(wrap, [])
+  refreshFilter()
   list.onclick = async e => {
     const button = e.target.closest('[data-a]')
     const action = button?.dataset.a
