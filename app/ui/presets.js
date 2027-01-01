@@ -132,6 +132,33 @@ function matchesSavedSearchUsage(search, filter) {
   return filter === 'unused' ? count === 0 : filter === 'light' ? count >= 1 && count <= 5 : count >= 6
 }
 
+// Use local calendar boundaries like file collections. A week can cross into
+// the previous month, and a day need not be exactly 24 hours long.
+function savedSearchLastUsedRanges(now) {
+  const date = new Date(now)
+  const year = date.getFullYear(), month = date.getMonth(), day = date.getDate()
+  const monday = day - (date.getDay() + 6) % 7
+  const since = start => time => time > 0 && time >= start && time <= now
+  return new Map([
+    ['today', since(new Date(year, month, day).getTime())],
+    ['week', since(new Date(year, month, monday).getTime())],
+    ['month', since(new Date(year, month, 1).getTime())],
+    ['never', time => time === 0],
+  ])
+}
+
+export function savedSearchLastUsedCounts(searches, now = Date.now()) {
+  const ranges = savedSearchLastUsedRanges(now)
+  const counts = { all: searches.length, today: 0, week: 0, month: 0, never: 0 }
+  for (const search of searches) {
+    const { lastUsedAt } = savedSearchUsage(search)
+    for (const [key, matches] of ranges) {
+      if (matches(lastUsedAt)) counts[key]++
+    }
+  }
+  return counts
+}
+
 // Stable sorts leave ties in storage order, independent of pins and previous views.
 export function orderedSavedSearches(searches, order = 'original') {
   if (order === 'recent' || order === 'most') {
@@ -151,14 +178,18 @@ function savedSearchFilterKey(text) {
 }
 export { savedSearchFilterKey as savedSearchNameKey }
 
-export function filterSavedSearches(searches, { name = '', query = '', pinnedOnly = false, usage = 'all' } = {}) {
+export function filterSavedSearches(searches, {
+  name = '', query = '', pinnedOnly = false, usage = 'all', lastUsed = 'all',
+} = {}, now = Date.now()) {
   const nameKey = savedSearchFilterKey(name)
   const queryKey = savedSearchFilterKey(query)
+  const inRange = lastUsed !== 'all' && savedSearchLastUsedRanges(now).get(lastUsed)
   return searches.filter(search =>
     (!pinnedOnly || search?.pinned === true) &&
     (!nameKey || savedSearchFilterKey(search?.name).includes(nameKey)) &&
     (!queryKey || (typeof search?.query === 'string' && savedSearchFilterKey(search.query).includes(queryKey))) &&
-    matchesSavedSearchUsage(search, usage))
+    matchesSavedSearchUsage(search, usage) &&
+    (!inRange || inRange(savedSearchUsage(search).lastUsedAt)))
 }
 
 // Assign digits before usage sorting so running a search never changes its key.

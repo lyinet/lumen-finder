@@ -5,7 +5,7 @@ import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { T, setLanguage } from '../app/ui/i18n.js'
-import { SAVED_SEARCH_LIMIT, collectionCards, filterSavedSearches, presetInput, presetRequest, savedSearchNameKey, savedSearchUsageCounts } from '../app/ui/presets.js'
+import { SAVED_SEARCH_LIMIT, collectionCards, filterSavedSearches, presetInput, presetRequest, savedSearchLastUsedCounts, savedSearchNameKey, savedSearchUsageCounts } from '../app/ui/presets.js'
 import { markdownFileList } from '../app/ui/result-selection.js'
 
 const storage = new Map()
@@ -20,10 +20,12 @@ globalThis.localStorage = {
     storage.set(key, String(value))
   },
 }
-let mainStorage, mainKeydown
+let mainStorage, mainKeydown, mainFocus, mainVisibility
 globalThis.addEventListener = (name, listener) => {
   if (name === 'storage') mainStorage ??= listener
   if (name === 'keydown') mainKeydown ??= listener
+  if (name === 'focus') mainFocus ??= listener
+  if (name === 'visibilitychange') mainVisibility ??= listener
 }
 
 // Only model the controls used by the form, saved row and collection header.
@@ -177,6 +179,19 @@ for (const locale of ['zh', 'zh-TW', 'en']) {
   for (const mode of ['original', 'recent', 'most']) {
     assert.ok(savedPanel.html.includes(`value="${mode}">${T['saved_search_order_' + mode]}</option>`))
   }
+  const lastUsed = savedPanel.querySelector('#saved-search-last-used')
+  assert.equal(lastUsed.value, 'all')
+  assert.ok(savedPanel.html.includes(`aria-label="${T.saved_search_last_used_filter}" aria-describedby="saved-search-last-used-counts"`))
+  for (const period of ['all', 'today', 'week', 'month', 'never']) {
+    assert.ok(savedPanel.html.includes(`value="${period}">${T['saved_search_last_used_' + period]}</option>`))
+  }
+  const counts = savedPanel.querySelector('#saved-search-last-used-counts')
+  assert.match(counts.attrs, /role="status" aria-live="polite"/)
+  assert.equal(counts.textContent, T.saved_search_last_used_counts({ all: 0, today: 0, week: 0, month: 0, never: 0 }))
+  lastUsed.value = 'today'
+  lastUsed.onchange()
+  assert.ok(savedPanel.querySelector('.saved-search-list').innerHTML.includes(T.saved_searches_empty))
+  savedPanel.querySelector('#saved-search-clear').onclick()
   const hint = savedPanel.querySelector(hintId)
   const status = savedPanel.querySelector('#saved-search-transfer-status')
   assert.ok(hint && status, 'the transfer hint and live status must be rendered inside the saved searches section')
@@ -533,6 +548,40 @@ assert.deepEqual(filterSavedSearches([{ name: '2025' }, { name: '2026' }], { nam
   assert.deepEqual(filterSavedSearches(rows, { usage: 'unknown' }), rows)
 }
 
+// Sunday in a week that started last year. Exercise both sides of local
+// midnight, Monday and the first of the month, including the exact instant now.
+{
+  const today = new Date(2025, 0, 5).getTime()
+  const monday = new Date(2024, 11, 30).getTime()
+  const month = new Date(2025, 0, 1).getTime()
+  const now = new Date(2025, 0, 5, 12).getTime()
+  const rows = [now, today - 1, monday, month - 1, today, month, monday - 1, now + 1, 0, -1, NaN, 9e15]
+    .map(lastUsedAt => Object.freeze({ lastUsedAt }))
+  rows.push(Object.freeze({}))
+  const expected = {
+    all: rows, today: [rows[0], rows[4]], week: rows.slice(0, 6),
+    month: [rows[0], rows[1], rows[4], rows[5]], never: rows.slice(8),
+  }
+  const counts = savedSearchLastUsedCounts(rows, now)
+  assert.deepEqual(counts, { all: 13, today: 2, week: 6, month: 4, never: 5 })
+  for (const [lastUsed, matches] of Object.entries(expected)) {
+    const result = filterSavedSearches(rows, { lastUsed }, now)
+    assert.equal(result.length, counts[lastUsed])
+    result.forEach((row, i) => assert.equal(row, matches[i]))
+  }
+  assert.deepEqual(filterSavedSearches(rows, { lastUsed: 'unknown' }, now), rows)
+  assert.deepEqual(savedSearchLastUsedCounts(rows, new Date(2025, 0, 6)), {
+    all: 13, today: 0, week: 0, month: 5, never: 5,
+  })
+  // Run under a DST-observing time zone too. The local day can be 23 or 25 hours.
+  for (const [month, day] of [[2, 9], [10, 2]]) {
+    const start = new Date(2025, month, day).getTime()
+    const end = new Date(2025, month, day + 1).getTime() - 1
+    const times = [start - 1, start, end, end + 1].map(lastUsedAt => ({ lastUsedAt }))
+    assert.deepEqual(filterSavedSearches(times, { lastUsed: 'today' }, end), times.slice(1, 3))
+  }
+}
+
 // Each active condition must hold on the same row. Match literal query text,
 // including Unicode equivalents, without falling back to names or file types.
 {
@@ -574,7 +623,7 @@ storage.set(storeKey, JSON.stringify(state.savedSearches.map(row => ({
   ...row,
   useCount: Object.hasOwn(usageById, row.id) ? usageById[row.id] : row.useCount,
   lastUsedAt: Object.hasOwn(usageById, row.id)
-    ? (usageById[row.id] ? 1_700_000_000_000 : 0)
+    ? (usageById[row.id] ? new Date(2025, 0, 5, 10).getTime() : 0)
     : row.lastUsedAt,
 }))))
 await ui.presets.refresh({ kind: 'saved_searches' })
@@ -586,6 +635,8 @@ const nameFilter = savedPanel.querySelector('#saved-search-filter')
 const queryFilter = savedPanel.querySelector('#saved-search-query-filter')
 const pinnedOnly = savedPanel.querySelector('#saved-search-pinned')
 const usageFilter = savedPanel.querySelector('#saved-search-usage')
+const lastUsedFilter = savedPanel.querySelector('#saved-search-last-used')
+const lastUsedCounts = savedPanel.querySelector('#saved-search-last-used-counts')
 const savedCount = savedPanel.querySelector('#saved-search-count')
 const usageCounts = savedPanel.querySelector('#saved-search-usage-counts')
 const clearFilter = savedPanel.querySelector('#saved-search-clear')
@@ -640,6 +691,88 @@ assert.equal(savedCount.textContent, 'Showing 4 of 4')
 assert.ok(savedList.innerHTML.includes('filter-gamma'))
 assert.equal(clearFilter.disabled, true)
 
+// Only the visible panel should refresh at local midnight. Simulate the
+// rollover from Sunday to Monday while a filtered pin is visible.
+{
+  const realNow = Date.now, realTimeout = globalThis.setTimeout
+  let now = new Date(2025, 0, 5, 9, 59, 59, 999).getTime()
+  let timer
+  try {
+    Date.now = () => now
+    lastUsedFilter.value = 'today'
+    lastUsedFilter.onchange()
+    assert.equal(clearFilter.disabled, false)
+    assert.equal(ui.savedSearchesView().querySelector('#saved-search-last-used').value, 'today')
+    typeFilter(nameFilter, 'invoices')
+    typeFilter(queryFilter, 'a')
+    pinnedOnly.checked = true
+    pinnedOnly.onchange()
+    // A clock correction can put a recorded use just ahead of the clock.
+    // The empty placeholder is one DOM child, just like a single result.
+    assert.ok(savedList.innerHTML.includes(T.saved_searches_no_matches))
+    savedList.children.push(element())
+    now++
+    await ui.presets.saved(state.savedSearches.slice())
+    savedList.children.length = 0
+    assert.equal(savedCount.textContent, 'Showing 1 of 4')
+    assert.match(savedList.innerHTML, /data-id="filter-beta"/, 'the new match must replace the empty placeholder')
+    assert.equal(lastUsedCounts.textContent, 'Last used · All 2 · Today 1 · This week 1 · This month 1 · Never 1')
+    assert.equal(usageCounts.textContent, 'Run counts: All 1 · Never used 0 · 1–5 runs 1 · 6+ runs 0')
+    usageFilter.value = 'light'
+    usageFilter.onchange()
+    assert.equal(lastUsedCounts.textContent, 'Last used · All 1 · Today 1 · This week 1 · This month 1 · Never 0')
+    assert.equal(savedCount.textContent, 'Showing 1 of 4')
+    assert.match(savedList.innerHTML, /data-id="filter-beta"/)
+    assert.match(savedList.innerHTML, /aria-keyshortcuts="Meta\+2 Control\+2"/)
+    const target = savedList.buttons[0]
+    target.dataset.a = 'edit'
+    await savedList.onclick({ target })
+    assert.equal(field('name').value, 'Beta invoices')
+    dialog.querySelector('[data-a="cancel"]').onclick()
+    now = new Date(2025, 0, 5, 23, 59, 59, 900).getTime()
+    savedPanel.isConnected = true
+    globalThis.setTimeout = (run, delay) => (timer = { run, delay })
+    mainFocus()
+    assert.equal(timer.delay, 100)
+    now += timer.delay
+    timer.run()
+    assert.equal(savedCount.textContent, 'Showing 0 of 4')
+    assert.equal(lastUsedCounts.textContent, 'Last used · All 1 · Today 0 · This week 0 · This month 1 · Never 0')
+    assert.ok(savedList.innerHTML.includes(T.saved_searches_no_matches))
+    await savedList.onclick({ target })
+    assert.equal(dialog, null, 'a click queued on yesterday’s row must not open an editor')
+    assert.equal(timer.delay, new Date(2025, 0, 7).getTime() - now)
+    // On resume, a suspended webview may not have delivered its timer.
+    lastUsedFilter.value = 'month'
+    lastUsedFilter.onchange()
+    assert.equal(savedCount.textContent, 'Showing 1 of 4')
+    now = new Date(2025, 1, 1, 8).getTime()
+    document.hidden = true
+    mainVisibility()
+    document.hidden = false
+    mainVisibility()
+    assert.equal(savedCount.textContent, 'Showing 0 of 4', 'refresh the displayed month before scheduling the next midnight')
+    assert.ok(savedList.innerHTML.includes(T.saved_searches_no_matches))
+    assert.equal(timer.delay, new Date(2025, 1, 2).getTime() - now)
+    savedPanel.isConnected = false
+    const detached = timer
+    detached.run()
+    mainFocus()
+    assert.equal(timer, detached)
+  } finally {
+    Date.now = realNow
+    globalThis.setTimeout = realTimeout
+    delete document.hidden
+    delete savedPanel.isConnected
+  }
+  clearFilter.onclick()
+  assert.deepEqual([nameFilter.value, queryFilter.value, pinnedOnly.checked, usageFilter.value, lastUsedFilter.value],
+    ['', '', false, 'all', 'all'])
+  assert.equal(state.savedSearchLastUsedFilter, 'all')
+  assert.equal(savedCount.textContent, 'Showing 4 of 4')
+  assert.equal(clearFilter.disabled, true)
+}
+
 typeFilter(nameFilter, 'invoice')
 typeFilter(queryFilter, 'beta')
 pinnedOnly.checked = true
@@ -651,10 +784,16 @@ await savedList.onclick({ target: betaRow })
 assert.equal(state.query, 'beta', 'filtered row must run its own saved search')
 assert.equal(state.savedSearches.find(row => row.id === 'filter-beta').useCount, 4)
 await new Promise(setImmediate)
+lastUsedFilter.value = 'never'
+lastUsedFilter.onchange()
+assert.equal(savedCount.textContent, 'Showing 0 of 4')
 mainKeydown({ key: '1', metaKey: true, target: { id: 'q' }, preventDefault() {} })
 await new Promise(setImmediate)
 assert.equal(state.query, 'alpha', 'numbered shortcut must keep using the full pinned order')
 assert.equal(state.savedSearches.find(row => row.id === 'filter-alpha').useCount, 1)
+assert.equal(savedCount.textContent, 'Showing 0 of 4')
+lastUsedFilter.value = 'all'
+lastUsedFilter.onchange()
 assert.equal(savedCount.textContent, 'Showing 1 of 4')
 clearFilter.onclick()
 for (const row of filterRows) await ui.presets.saved(api.deleteSavedSearch(row.id, state.savedSearches.find(item => item.id === row.id)))
@@ -1277,8 +1416,8 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
 {
   state.view = 'search'
   const special = { id: 'md-a', name: 'Plan [x]*', query: 'a\\b | `q`\r\n- <tag>&\t_',
-    kinds: ['pdf'], sort: 'recent', pinned: true, pinOrder: 1, useCount: 6, lastUsedAt: 100 }
-  const meaning = { id: 'md-b', name: 'Plan notes', query: 'forest', kinds: [], semantic: true, useCount: 1, lastUsedAt: 300 }
+    kinds: ['pdf'], sort: 'recent', pinned: true, pinOrder: 1, useCount: 6, lastUsedAt: new Date(2024, 11, 30, 10).getTime() }
+  const meaning = { id: 'md-b', name: 'Plan notes', query: 'forest', kinds: [], semantic: true, useCount: 1, lastUsedAt: new Date(2025, 0, 1, 10).getTime() }
   const types = { id: 'md-c', name: 'PLAN types', query: '', kinds: ['pdf'], sort: 'name', pinned: true, pinOrder: 0 }
   const other = { id: 'md-d', name: 'Other', query: 'hidden', kinds: [], pinned: true, pinOrder: 2 }
   const rules = [special, meaning, types, other]
@@ -1290,6 +1429,8 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     const control = id => savedPanel.querySelector('#saved-search-' + id)
     const copy = control('copy-markdown'), status = control('transfer-status')
     const filter = control('filter'), query = control('query-filter'), pinned = control('pinned'), usage = control('usage'), order = control('order')
+    const lastUsed = control('last-used')
+    const selectPeriod = value => { lastUsed.value = value; lastUsed.onchange() }
     const list = savedPanel.querySelector('.saved-search-list')
     assert.ok(savedPanel.html.includes(`aria-label="${T.saved_search_query_filter}"`))
     assert.ok(savedPanel.html.includes(`placeholder="${T.saved_search_query_filter_ph}"`))
@@ -1337,6 +1478,55 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: {
     assert.ok(list.innerHTML.includes(T.saved_searches_no_matches))
     await checkEmpty()
     control('clear').onclick()
+    // This week includes last December, while this month only includes B.
+    // Check visible Markdown order, full JSON scope and both sets of counts.
+    const realNow = Date.now
+    try {
+      Date.now = () => new Date(2025, 0, 1, 12).getTime()
+      selectPeriod('never')
+      await checkCopy(lineC, lineD)
+      selectPeriod('month')
+      await checkCopy(lineB)
+      selectPeriod('week')
+      assert.equal(control('last-used-counts').textContent,
+        T.saved_search_last_used_counts({ all: 4, today: 1, week: 2, month: 1, never: 2 }))
+      await checkCopy(lineA, lineB)
+      order.value = 'recent'
+      order.onchange()
+      await checkCopy(lineB, lineA)
+      usage.value = 'frequent'
+      usage.onchange()
+      selectPeriod('today')
+      assert.equal(control('usage-counts').textContent,
+        T.saved_search_usage_counts({ all: 1, unused: 0, light: 1, frequent: 0 }))
+      assert.equal(control('last-used-counts').textContent,
+        T.saved_search_last_used_counts({ all: 1, today: 0, week: 1, month: 0, never: 0 }))
+      assert.ok(list.innerHTML.includes(T.saved_searches_no_matches))
+      await checkEmpty()
+      selectPeriod('week')
+      typeFilter(filter, 'plan')
+      typeFilter(query, '<tag>')
+      pinned.checked = true
+      pinned.onchange()
+      await checkCopy(lineA)
+      await click(control('export'))
+      const backup = JSON.parse(await downloads.at(-1)[1].text())
+      assert.deepEqual(backup.searches.map(s => s.name), rules.map(s => s.name))
+      control('clear').onclick()
+      assert.equal(order.value, 'recent')
+      await checkCopy(lineB, lineA, lineC, lineD)
+      order.value = 'original'
+      order.onchange()
+      selectPeriod('today')
+      await checkCopy(lineB)
+      Date.now = () => new Date(2025, 0, 2).getTime()
+      await ui.presets.saved(rules.slice())
+      assert.ok(list.innerHTML.includes(T.saved_searches_no_matches))
+      await checkEmpty()
+      control('clear').onclick()
+    } finally {
+      Date.now = realNow
+    }
     usage.value = 'frequent'
     usage.onchange()
     assert.equal(control('count').textContent, T.saved_search_count(1, 4))

@@ -1,7 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
-import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
+import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
@@ -103,7 +103,8 @@ const state = {
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
-  savedSearches: [], savedSearchOrder: 'original', savedSearchNameFilter: '', savedSearchQueryFilter: '', savedSearchPinnedOnly: false, savedSearchUsageFilter: 'all',
+  savedSearches: [], savedSearchOrder: 'original', savedSearchNameFilter: '', savedSearchQueryFilter: '',
+  savedSearchPinnedOnly: false, savedSearchUsageFilter: 'all', savedSearchLastUsedFilter: 'all',
   userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   favorites: new Set(),
   favoriteGroups: [],
@@ -171,9 +172,11 @@ const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: vi
 let searchSelection = null
 let closeResultDuplicates = null
 let fileListDialog = null
+let savedSearchMidnight
 const savedFiles = fileCollectionSidebar(api, showFileList, () => fileListDialog?.rulesChanged())
 const refreshFileCollections = () => savedFiles.refresh().catch(() => toast(T.file_rule_error))
 function render() {
+  clearTimeout(savedSearchMidnight)
   fileListDialog?.close(false)
   closeResultDuplicates?.(false)
   searchSelection = null
@@ -543,26 +546,48 @@ async function moveSavedSearch(preset, delta) {
 // Bind each rendered row once. Unchanged rows keep an equivalent preset,
 // and removed rows can be collected without rebuilding a lookup table.
 const savedByRow = new WeakMap()
+const savedSearchDisplay = new WeakMap()
 // A refresh can detach the target of a queued click or delete confirmation.
 function currentSavedSearch(item) {
   return item?.isConnected ? savedByRow.get(item) : null
 }
+const nextLocalMidnight = now => new Date(now).setHours(24, 0, 0, 0)
+function syncSavedSearchDay() {
+  if (state.view !== 'search' || document.hidden) return
+  const wrap = $('.saved-searches')
+  if (!wrap?.isConnected) return
+  clearTimeout(savedSearchMidnight)
+  // The webview can sleep through midnight, or mount after the date changed.
+  const next = nextLocalMidnight(Date.now())
+  if (savedSearchDisplay.get(wrap)?.midnight !== next) renderSavedRows(wrap, state.savedSearches)
+  savedSearchMidnight = setTimeout(syncSavedSearchDay, Math.max(0, next - Date.now()))
+}
+addEventListener('focus', syncSavedSearchDay)
+addEventListener('visibilitychange', syncSavedSearchDay)
 function renderSavedRows(wrap, previous) {
   const list = $('.saved-search-list', wrap)
   const order = state.savedSearchOrder
   const pinnedFirst = orderedSavedSearches(state.savedSearches)
   const shortcuts = savedSearchShortcuts(pinnedFirst)
   const ordered = order === 'original' ? pinnedFirst : orderedSavedSearches(state.savedSearches, order)
-  const filters = { name: state.savedSearchNameFilter, query: state.savedSearchQueryFilter, pinnedOnly: state.savedSearchPinnedOnly, usage: state.savedSearchUsageFilter }
-  const rows = filterSavedSearches(ordered, filters)
-  const usageCounts = savedSearchUsageCounts(filterSavedSearches(ordered, { name: filters.name, query: filters.query, pinnedOnly: filters.pinnedOnly }))
+  const now = Date.now()
+  const filters = {
+    name: state.savedSearchNameFilter, query: state.savedSearchQueryFilter, pinnedOnly: state.savedSearchPinnedOnly,
+    usage: state.savedSearchUsageFilter, lastUsed: state.savedSearchLastUsedFilter,
+  }
+  const rows = filterSavedSearches(ordered, filters, now)
+  // Each group previews its options with every other filter still applied.
+  const usageCounts = savedSearchUsageCounts(filterSavedSearches(ordered, { ...filters, usage: 'all' }, now))
+  const lastUsedCounts = savedSearchLastUsedCounts(filterSavedSearches(ordered, { ...filters, lastUsed: 'all' }, now), now)
   const pinnedCount = pinnedFirst.filter(row => row.pinned === true).length
-  const previousOrdered = order === 'original' ? orderedSavedSearches(previous) : orderedSavedSearches(previous, order)
-  const previousRows = filterSavedSearches(previousOrdered, filters)
+  // Reapplying a time filter at the new instant can produce a different
+  // list even when the saved data hasn't changed. Diff the actual display.
+  const previousRows = previous.length ? savedSearchDisplay.get(wrap)?.rows ?? [] : []
   const count = $('#saved-search-count', wrap)
   if (count) count.textContent = T.saved_search_count(rows.length, state.savedSearches.length)
   const usageCount = $('#saved-search-usage-counts', wrap)
   if (usageCount) usageCount.textContent = T.saved_search_usage_counts(usageCounts)
+  $('#saved-search-last-used-counts', wrap).textContent = T.saved_search_last_used_counts(lastUsedCounts)
   syncNavShortcuts(shortcuts.length)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'short' })
   syncSavedSearchTransfer(wrap)
@@ -598,6 +623,7 @@ function renderSavedRows(wrap, previous) {
   const resetPins = previous.filter(s => s.pinned === true).length !== pinnedCount
   const empty = state.savedSearches.length ? T.saved_searches_no_matches : T.saved_searches_empty
   updateSavedRows(list, resetPins ? [] : previousRows, rows, html, bind, `<div class="saved-empty">${empty}</div>`)
+  savedSearchDisplay.set(wrap, { rows, midnight: nextLocalMidnight(now) })
   // Copy the same ordered matches, including rows below the scroll area.
   $('#saved-search-copy-markdown', wrap).onclick = () => copySavedSearchMarkdown(wrap, rows)
 }
@@ -656,8 +682,18 @@ function savedSearchesView() {
       <label class="saved-search-filter"><span class="sr-only">${T.saved_search_query_filter}</span><input id="saved-search-query-filter" type="search" aria-label="${esc(T.saved_search_query_filter)}" placeholder="${esc(T.saved_search_query_filter_ph)}"></label>
       <label class="saved-search-pin-filter"><input id="saved-search-pinned" type="checkbox">${T.saved_search_pinned_only}</label>
       <label class="saved-search-usage-filter"><span class="sr-only">${T.saved_search_usage_filter}</span><select id="saved-search-usage" aria-label="${esc(T.saved_search_usage_filter)}"><option value="all">${T.saved_search_usage_all}</option><option value="unused">${T.saved_search_usage_unused}</option><option value="light">${T.saved_search_usage_light}</option><option value="frequent">${T.saved_search_usage_frequent}</option></select></label>
+      <label class="saved-search-usage-filter"><span class="sr-only">${T.saved_search_last_used_filter}</span>
+        <select id="saved-search-last-used" aria-label="${esc(T.saved_search_last_used_filter)}" aria-describedby="saved-search-last-used-counts">
+          <option value="all">${T.saved_search_last_used_all}</option>
+          <option value="today">${T.saved_search_last_used_today}</option>
+          <option value="week">${T.saved_search_last_used_week}</option>
+          <option value="month">${T.saved_search_last_used_month}</option>
+          <option value="never">${T.saved_search_last_used_never}</option>
+        </select>
+      </label>
       <span id="saved-search-count" role="status" aria-live="polite" aria-atomic="true"></span>
       <span id="saved-search-usage-counts" role="status" aria-live="polite" aria-atomic="true"></span>
+      <span id="saved-search-last-used-counts" role="status" aria-live="polite" aria-atomic="true"></span>
       <button class="btn small" type="button" id="saved-search-clear" disabled>${T.saved_search_filter_clear}</button>
       <select id="saved-search-order" aria-label="${esc(T.saved_search_order)}">
         <option value="original">${T.saved_search_order_original}</option>
@@ -678,29 +714,35 @@ function savedSearchesView() {
   const queryFilter = $('#saved-search-query-filter', wrap)
   const pinned = $('#saved-search-pinned', wrap)
   const usage = $('#saved-search-usage', wrap)
+  const lastUsed = $('#saved-search-last-used', wrap)
   const clear = $('#saved-search-clear', wrap)
   order.value = state.savedSearchOrder
   nameFilter.value = state.savedSearchNameFilter
   queryFilter.value = state.savedSearchQueryFilter
   pinned.checked = state.savedSearchPinnedOnly
   usage.value = state.savedSearchUsageFilter
+  lastUsed.value = state.savedSearchLastUsedFilter
   const refreshFilter = () => {
     state.savedSearchNameFilter = nameFilter.value
     state.savedSearchQueryFilter = queryFilter.value
     state.savedSearchPinnedOnly = pinned.checked
     state.savedSearchUsageFilter = usage.value
-    clear.disabled = !nameFilter.value.trim() && !queryFilter.value.trim() && !pinned.checked && usage.value === 'all'
+    state.savedSearchLastUsedFilter = lastUsed.value
+    clear.disabled = !nameFilter.value.trim() && !queryFilter.value.trim() && !pinned.checked &&
+      usage.value === 'all' && lastUsed.value === 'all'
     renderSavedRows(wrap, [])
   }
   nameFilter.oninput = refreshFilter
   queryFilter.oninput = refreshFilter
   pinned.onchange = refreshFilter
   usage.onchange = refreshFilter
+  lastUsed.onchange = refreshFilter
   clear.onclick = () => {
     nameFilter.value = ''
     queryFilter.value = ''
     pinned.checked = false
     usage.value = 'all'
+    lastUsed.value = 'all'
     refreshFilter()
     nameFilter.focus()
   }
@@ -1783,6 +1825,7 @@ function viewSearch(v) {
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
   v.append(h('<div class="search-history-suggestions" id="search-suggestions" role="region" aria-live="polite" hidden></div>'))
   v.append(savedSearchesView())
+  syncSavedSearchDay()
   v.append(searchHistoryView())
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
