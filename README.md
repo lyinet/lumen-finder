@@ -163,10 +163,11 @@ Choose **Edit** on a saved search or inside a collection to rename it or change 
 | `⌘1`–`⌘7` | In Quick Search, select a result type from left to right. `⌘1` shows all loaded results. |
 | `⌘Y` | Quick Look from the Quick Search panel. |
 | `⌘O` | Show the current Quick Search query in the main window. |
+| `Esc` | Close Quick Search. |
 
-In **Quick Search** (`⌥ Space`), click a type above the results or press `⌘1` through `⌘7` for **All**, **Folders**, **Documents**, **Images**, **Audio & video**, **Code** or **Other**. You can also press `Tab` to focus the selected type and use `←` / `→` to switch. The selection stays active when you change the query or clear it to see recent files. If the filter hides every result, choose **Show all current results** to clear the filter and keep the query.
+In **Quick Search** (`⌥ Space`), an empty query shows up to eight **Recently opened** files from the local **Recent & Frequent** history, newest first. Use `↑` / `↓`, `Return`, `Esc` or the mouse to navigate, open or close the panel. Start typing to switch to normal search results, and clear the query to return to the recent list. Click a type above the results or press `⌘1` through `⌘7` for **All**, **Folders**, **Documents**, **Images**, **Audio & video**, **Code** or **Other**. You can also press `Tab` to focus the selected type and use `←` / `→` to switch. The selection stays active when you change the query or clear it. If the filter hides every result, choose **Show all current results** to clear the filter and keep the query.
 
-Counts update with each batch of up to 8 search results or 6 recent files. Switching types keeps the original order and sends no search request. `⌘O` opens the full query in the main window without the Quick Search filter. Items marked as folders stay under **Folders** regardless of extension. The current native index returns files only, so this count is usually zero. File extensions are case-insensitive. Archives, design files and unknown types go under **Other**.
+Counts update with each batch of up to 8 search results or 8 recently opened files. Switching types keeps the original order and sends no search request. `⌘O` opens the full query in the main window without the Quick Search filter. Items marked as folders stay under **Folders** regardless of extension. The current native index returns files only, so this count is usually zero. File extensions are case-insensitive. Archives, design files and unknown types go under **Other**.
 
 In Quick Search, press `⌘K`, click **Actions**, or right-click a result. Choose Open, Show in Finder, Copy Path or Quick Look with the arrow keys, then press `Return` or `Space`. `Esc` closes the menu and keeps your query. Copy Path also works for disconnected drives.
 

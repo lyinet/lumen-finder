@@ -65,12 +65,13 @@ const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i
   const parent = i === 2 ? '/Volumes/Test' : '/Fixture'
   return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
 })
-const mock = { hits: files }, requests = []
+const mock = { hits: files, opened: files }, requests = []
 async function invoke(cmd, args) {
-  if (['recent', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
+  if (['recent', 'recently_opened', 'search', 'snapshot'].includes(cmd)) requests.push([cmd, args])
   const { hits, failure, pause, pendingSearch } = mock
   if (cmd === 'snapshot') return { config: {}, status: { files: 3 }, home: '/Fixture' }
   if (cmd === 'recent') return hits
+  if (cmd === 'recently_opened') return mock.opened.slice(0, args?.limit || 20)
   if (cmd === 'search') return pendingSearch?.promise ?? { hits, total: mock.total ?? hits.length, took_us: 1000 }
   if (cmd === 'quick_resize') { sizes.push(args.height); return }
   calls.push([cmd, args?.path ?? args?.query])

@@ -235,7 +235,7 @@ async function run() {
   try {
     if (!query) {
       historyResults.cancel()
-      const r = await api.recent(6)
+      const r = await api.recentlyOpened(ROWS)
       if (my !== seq) return
       setQuickResults(r)
       $('#qtook').textContent = ''

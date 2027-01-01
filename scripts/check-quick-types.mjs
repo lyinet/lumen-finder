@@ -18,6 +18,10 @@ const batch = [
   file('bundle.zip'), file('Dockerfile'), file('clip.MOV'), file('sheet.xlsx'),
 ]
 const counts = [8, 1, 2, 1, 2, 1, 1], zeros = types.map(() => 0)
+const hide = ['quick_hide', undefined]
+const opened = Array.from({ length: 10 }, (_, i) => file(`opened-${i}.pdf`, {
+  path: `/Fixture/opened-${i}.pdf`, mtime: 100 - i,
+}))
 const names = rows => rows.map(f => f.name)
 function assertTypes(active, expected, t = translations.en) {
   assert.equal(bar.hidden, false)
@@ -42,13 +46,21 @@ function assertRows(rows) {
 }
 async function query(value, hits) {
   mock.hits = hits
+  if (!value.trim()) mock.opened = hits
   emit('app://query', value)
   await settle()
 }
 
 assert.equal(document.documentElement.lang, 'en')
-assert.deepEqual(requests.at(-1), ['recent', { limit: 6 }])
+assert.deepEqual(requests.at(-1), ['recently_opened', { limit: 8 }])
 assertTypes('all', [3, 0, 3, 0, 0, 0, 0])
+await query('', opened)
+assert.deepEqual(requests.at(-1), ['recently_opened', { limit: 8 }])
+assertRows(opened.slice(0, 8))
+assert.ok(!list.html.includes(opened[8].name), 'empty Quick Search must cap recent files at eight')
+assert.ok(list.html.includes(translations.en.quick_recent))
+list.listeners.click({ target: row(2) })
+await check(['open_path', opened[2].path], hide)
 mock.total = 91
 await query('  lookup  ', batch)
 assert.deepEqual(requests.at(-1), ['search', { req: { query: 'lookup', kinds: [], limit: 8, sort: 'relevance', offset: 0 } }])
