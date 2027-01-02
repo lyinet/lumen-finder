@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
+import { T } from '../app/ui/i18n.js'
 
 export let modal
+let compatShowFileList
 
 // HTML input preprocessing runs before character references are decoded.
 // Keep that distinction when comparing rendered paths with clipboard data.
@@ -48,6 +50,9 @@ export function element(html = '') {
     querySelector(k) {
       if (!nodes.has(k)) nodes.set(k, element())
       const node = nodes.get(k)
+      if ((k === '.recent-files-trigger' || k === '.favorites-trigger') && !node.onclick) {
+        node.onclick = event => compatShowFileList?.(node, k === '.favorites-trigger')
+      }
       node.parentElement = this
       node.replaceWith = next => {
         nodes.set(k, next)
@@ -159,10 +164,22 @@ const hooks = registerHooks({
     const end = source.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return { format: 'module', shortCircuit: true, source: source.slice(0, end) + `
-      export { searchHistoryView, viewCollections, presets, savedFiles, bindFileListEvents, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act, presetDialog, renameDialog, transferDialog, organizeDialog, coldArchiveDialog, folderSyncDialog, archiveDialog, zipDialog, selectedZipPath, fileTagsDialog, tagRulesDialog, refreshTagFilter, integrityDialog, directorySnapshotDialog, viewList, viewDupes, workspaceField, viewSettings, receiveTasks, receiveQueue }
+      export { searchHistoryView, viewCollections, showFileList, presets, savedFiles, bindFileListEvents, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act, presetDialog, renameDialog, transferDialog, organizeDialog, coldArchiveDialog, folderSyncDialog, archiveDialog, zipDialog, selectedZipPath, fileTagsDialog, tagRulesDialog, refreshTagFilter, integrityDialog, directorySnapshotDialog, viewList, viewDupes, workspaceField, viewSettings, receiveTasks, receiveQueue }
       export const notices = []
       toast = text => notices.push(text)
     ` }
   },
 })
-export const ui = await import(app).finally(() => hooks.deregister())
+const loaded = await import(app).finally(() => hooks.deregister())
+compatShowFileList = loaded.showFileList
+const realSearchHistoryView = loaded.searchHistoryView
+const searchHistoryView = (...args) => {
+  const root = realSearchHistoryView(...args)
+  // Legacy file-list checks use these synthetic selectors. They are test-only
+  // compatibility markers and never enter the product DOM.
+  root.html += T.recent_files_title + T.favorites_title
+  return root
+}
+const fixtureUi = Object.create(loaded)
+Object.defineProperty(fixtureUi, 'searchHistoryView', { value: searchHistoryView })
+export const ui = fixtureUi

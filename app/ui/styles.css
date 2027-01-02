@@ -196,8 +196,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .search-history-item [aria-pressed="true"] { color: var(--accent); font-weight: 600; }
 .history-dialog p { overflow-wrap: anywhere; color: var(--text-2); font-size: 13px; max-height: 120px; overflow-y: auto; }
 .section-title.history-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
-.recent-files-trigger { margin-left: auto; }
-.favorites-trigger::before { content: "★"; color: var(--accent); }
 .history-title .btn, .saved-search-header .btn { height: 25px; padding: 0 9px; font-size: 11px; }
 .history-title .btn:disabled, .saved-search-header .btn:disabled { opacity: .45; cursor: default; transform: none; }
 .search-history-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 144px; overflow-y: auto; }
@@ -801,7 +799,6 @@ label.dc-item { cursor: pointer; }
 .file-collections { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; color: var(--text-2); font-size: 12px; }
 .collection-links { padding: 4px 0 12px; border-bottom: 1px solid var(--line); }
 .collection-links > span { margin-right: auto; }
-.collection-links .recent-files-trigger { margin-left: 0; }
 .file-collections select { cursor: pointer; flex: 1 1 135px; min-width: 0; font-variant-numeric: tabular-nums; text-overflow: ellipsis; }
 #file-rule-actions[hidden], #file-rule-editor[hidden], #file-rule-undo[hidden] { display: none; }
 #file-rule-undo { align-self: flex-start; }

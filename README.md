@@ -49,6 +49,8 @@ Press `⌥ Space` to open the global Quick Search panel. With an empty field it 
 
 Select a file and open **Actions** with `⌘K`, right-click or the Actions button. The menu can **Open**, **Show in Finder**, **Copy Path** or **Quick Look**. A disconnected drive can still provide its stored path. Recent files can be pinned, moved up or down, unpinned and removed from recents. Select a saved search to run it or pin and unpin it.
 
+The sidebar is the canonical navigation for **Search**, **Recent & Frequent**, **Collections** and **Saved searches**. Search keeps result-specific actions and the Save button. Saved-search management lives under **Saved searches**, while Quick Search and the command palette remain keyboard launchers. Recent files and Favorites no longer have duplicate buttons inside search history or the Collections landing page.
+
 On a search result, **Actions** also offers **Add to Favorites** and **Batch rename**. Use the arrow keys, Home or End to navigate and Enter or Space to run a command. Favorites and rename use the checked files when selecting multiple results. Quick Look uses the focused row. Review conflicts before applying a rename and undo it in the same dialog.
 
 The three most recently used search actions appear first, marked **Recent**. Only command names are saved locally. Use **Clear recent actions** at the end of the menu to reset the order. The menu is unavailable without a result or with an empty selection.
@@ -121,6 +123,8 @@ Open **Compare text files** on the search toolbar. Use **Choose original** and *
 Open **Permission audit** to check selected hits or, with nothing checked, the loaded results. **Choose folder…** checks the folder and its descendants. Scans stop at 5,000 entries. Check for an incomplete scan warning. Read the owner and group IDs, octal mode and owner read, write and execute bits. ACLs and mount restrictions can affect actual access.
 
 Filter for **Read-only for owner**, **World-writable** or **No access bits**. Unknown permissions are separate from `0000`. Links are listed without following them. **Review repair plan** shows possible changes such as `0444 → 0644` on eligible files you own. **Preview batch fixes** simulates every page in memory. **Undo batch** restores the original view. Closing or rescanning clears the preview. Disk permissions stay unchanged.
+
+The reliability regression uses synthetic POSIX metadata to cover missing entries, links, hard-link counts, directory scope, the 5,000-entry limit and complete preview undo. It never reads file contents or changes disk permissions.
 
 ### Copy or move selected files
 
@@ -214,6 +218,8 @@ In **Operation log**, find the collection name, operation and policy. Choose **U
 A keyword or file-type rule can be saved as a named smart collection. Open it from **Collections** to see current matches, copy the visible file list as Markdown, edit or delete it, or use **Open in Search** to restore the rule in the search bar. Named smart collections can be exported to or imported from versioned JSON.
 
 Cards under **My collections** show the current hit count and can be pinned to the front of the list. Pinning preserves the stored rule order. Click a card, or focus it and press **Enter** or **Space**, to restore its rule in Search. Rename, delete and **Undo delete** use conditional workspace writes so a concurrent edit is surfaced instead of overwritten.
+
+After an incremental index update, both the collection cards and an already open collection detail refresh from the new index snapshot. Ordinary and scoped cards keep the same count semantics. Versioned collection JSON exports round-trip through import without dropping the saved scope.
 
 In **Collections → Combine searches**, select two different sources. Each can be a saved keyword search, a custom smart collection or a built-in collection. **Intersection** keeps files in both sources. **Union** includes each matching file once. **Difference** keeps files in A that are absent from B. Choose **Swap A and B** to reverse the difference. The preview shows the full match count and up to 3 files, most recently modified first.
 
@@ -571,6 +577,8 @@ bash -n scripts/ci/*.sh
 python3 -B -m unittest discover -s scripts/ci -v
 cargo test --locked --workspace -- --test-threads=1
 ```
+
+The focused synthetic reliability regression is `node --single-threaded scripts/check-index-collection-reliability.mjs`.
 
 The current CI state is defined by the latest GitHub Actions run after a push. Local checks provide the equivalent failure signal and do not establish that Actions is green.
 

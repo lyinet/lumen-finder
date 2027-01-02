@@ -1,6 +1,6 @@
 // UI strings shared by the main window and the quick panel.
 const zh = {
-  nav_search: '搜索', nav_recent: '最近与常用', nav_insights: '洞察', nav_dupes: '重复文件',
+  nav_search: '搜索', nav_recent: '最近与常用', nav_saved: '已保存的搜索', nav_insights: '洞察', nav_dupes: '重复文件',
   command_open: '命令', command_title: '命令面板', command_prompt: '查找动作、已保存的搜索名称或查询内容',
   command_action: '动作', command_saved: '已保存的搜索', command_recent: '最近使用',
   command_help: '↑ ↓ 选择 · 回车执行 · Esc 关闭',
@@ -928,7 +928,7 @@ const zh = {
 const plural = (n, one, many = one + 's') => String(n) === '1' ? one : many
 
 const en = {
-  nav_search: 'Search', nav_recent: 'Recent & Frequent', nav_insights: 'Insights', nav_dupes: 'Duplicates',
+  nav_search: 'Search', nav_recent: 'Recent & Frequent', nav_saved: 'Saved searches', nav_insights: 'Insights', nav_dupes: 'Duplicates',
   command_open: 'Commands', command_title: 'Command palette', command_prompt: 'Find an action, saved search name or query',
   command_action: 'Action', command_saved: 'Saved search', command_recent: 'Recent',
   command_help: '↑ ↓ Select · Enter to run · Esc to close',
@@ -1854,7 +1854,7 @@ const en = {
 }
 
 const zhHant = {
-  nav_search: '搜尋', nav_recent: '最近與常用', nav_insights: '洞察', nav_dupes: '重複檔案',
+  nav_search: '搜尋', nav_recent: '最近與常用', nav_saved: '已儲存的搜尋', nav_insights: '洞察', nav_dupes: '重複檔案',
   command_open: '命令', command_title: '命令面板', command_prompt: '尋找動作、已儲存的搜尋名稱或查詢內容',
   command_action: '動作', command_saved: '已儲存的搜尋', command_recent: '最近使用',
   command_help: '↑ ↓ 選取 · Enter 執行 · Esc 關閉',

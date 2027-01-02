@@ -148,6 +148,7 @@ const NAV = [
   ['search', ICON.search, () => T.nav_search],
   ['recent', ICON.recent, () => T.nav_recent],
   ['collections', ICON.collections, () => T.nav_collections],
+  ['saved', ICON.saved, () => T.nav_saved],
   ['timeline', ICON.timeline, () => T.nav_timeline],
   ['insights', ICON.insights, () => T.nav_insights],
   'sep',
@@ -232,7 +233,7 @@ function go(view) {
 }
 
 // ------------------------------------------------------------ views ------
-const VIEWS = { storage: viewStorage, timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
+const VIEWS = { storage: viewStorage, timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, saved: viewSavedSearches, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
 let searchTimeline = null
@@ -470,7 +471,7 @@ const presets = presetLists(api, state, (key, openId, previous) => {
   if (key === 'savedSearches') {
     commandPanel?.refresh()
     // Keep the current results, selection, scroll and semantic search intact.
-    const wrap = state.view === 'search' && $('.saved-searches')
+    const wrap = (state.view === 'saved' || state.view === 'search') && $('.saved-searches')
     if (wrap) renderSavedRows(wrap, previous)
   } else if (state.view === 'collections') {
     if (openId) { state.customCollection = openId; state.collection = null }
@@ -1229,14 +1230,8 @@ function searchHistoryView() {
   const wrap = h(`<section class="search-history" aria-label="${esc(T.search_history_title)}"><div class="section-title history-title"><span>${T.search_history_title}</span>
     <input class="search-history-filter" type="search" autocomplete="off" aria-label="${esc(T.search_history_filter)}" placeholder="${esc(T.search_history_filter)}" aria-controls="history-results">
     <button class="btn small search-history-clear" type="button">${T.search_history_clear}</button>
-    <button class="btn small recent-files-trigger" type="button" aria-haspopup="dialog">${T.recent_files_title}</button>
-    <button class="btn small favorites-trigger" type="button" aria-haspopup="dialog">${T.favorites_title}</button>
     </div><div class="saved-empty search-history-full" role="status" hidden></div>
     <div class="search-history-list" id="history-results"></div></section>`)
-  const opener = $('.recent-files-trigger', wrap)
-  opener.onclick = () => showFileList(opener)
-  const favorites = $('.favorites-trigger', wrap)
-  favorites.onclick = () => showFileList(favorites, true)
   const list = $('.search-history-list', wrap)
   const filter = $('.search-history-filter', wrap)
   filter.onkeydown = e => e.stopPropagation()
@@ -2937,8 +2932,6 @@ function viewSearch(v, session) {
   }
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
   v.append(h('<div class="search-history-suggestions" id="search-suggestions" role="region" aria-live="polite" hidden></div>'))
-  v.append(savedSearchesView())
-  syncSavedSearchDay()
   v.append(searchHistoryView())
   v.append(h('<div class="saved-health" id="saved-health" role="status" hidden></div>'))
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
@@ -4022,6 +4015,14 @@ function bindDuplicateGroups(modal, groups) {
   update()
 }
 
+function viewSavedSearches(v) {
+  const head = h(`<div class="head"><div><h1>${T.saved_searches_title}</h1></div></div>`)
+  const sc = h('<div class="scroll saved-search-view"></div>')
+  sc.append(savedSearchesView())
+  v.append(head, sc)
+  syncSavedSearchDay()
+}
+
 // ---- recent and frequent
 let refreshActivity
 async function viewRecent(v) {
@@ -4248,8 +4249,6 @@ async function viewCollections(v) {
     <button class="btn small" id="combine-collections" type="button" aria-haspopup="dialog">${T.search_sets.title}</button>
     <button class="btn small" id="collection-board" type="button" aria-haspopup="dialog">${esc(T.board.title)}</button>
     <span>${T.file_collections_browse}</span>
-    <button type="button" class="btn small favorites-trigger" aria-haspopup="dialog">${T.favorites_title}</button>
-    <button type="button" class="btn small recent-files-trigger" aria-haspopup="dialog">${T.recent_files_title}</button>
   </div>`)
   sc.append(lists)
   const board = $('#collection-board', lists)
@@ -4265,9 +4264,6 @@ async function viewCollections(v) {
       onClose: () => { setDialog = null },
     })
   }
-  const pins = $('.favorites-trigger', lists), recent = $('.recent-files-trigger', lists)
-  pins.onclick = () => showFileList(pins, true)
-  recent.onclick = () => showFileList(recent)
   if (collectionUndo) showCollectionUndo(sc, collectionUndo)
   const stats = await api.collections(), by = Object.fromEntries(stats.map(s => [s.id, s]))
   if (!sc.isConnected) return
@@ -6015,7 +6011,7 @@ async function boot() {
     }
     await syncStatus()
     if ($('#stage').hidden && state.view === 'search') runSearch(true)
-    else if ($('#stage').hidden && state.view === 'collections' && !state.collection && !state.customCollection) render()
+    else if ($('#stage').hidden && state.view === 'collections') render()
     refreshActivity?.(true)
     if (b.upserted || b.removed) refreshSummary()
   })

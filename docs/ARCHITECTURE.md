@@ -181,17 +181,23 @@ Latin text and document text.
 
 Smart collections store a validated search rule and optional display scope. `collectionCards` batches ordinary rules through `collection_summaries` and uses a scoped search when result filters must be applied, so each card can show a current total and latest match time. The list keeps storage order for conditional writes, while `orderedCollections` moves pinned cards to the display front. A card click or Enter/Space calls the same preset restoration path as **Open in Search**. Rename, delete and undo use the expected collection snapshot and retain the original position on restoration.
 
+The sidebar is the canonical entry for Search, Recent & Frequent, Collections and Saved searches. Search retains result actions and saving, while saved-search management has one dedicated navigation view. On every `index://changed` event, the Collections landing page and an open collection detail re-read their counts and rows. Synthetic regression data checks ordinary and scoped count parity after incremental additions and removals, plus a versioned collection export/import round-trip.
+
 The engine CI check runs `node scripts/check-*.mjs`, `bash -n scripts/ci/*.sh` and `python3 -B -m unittest discover -s scripts/ci`. The macOS job depends on the engine job. Local equivalents help identify the first failure, while the latest post-push GitHub Actions run determines workflow status.
 
 ### 简体中文
 
 智能合集保存经过校验的搜索规则和可选显示范围。`collectionCards` 让普通规则批量调用 `collection_summaries`，需要应用结果筛选时改用带范围的搜索，因此每张卡片都能显示当前总数和最新命中时间。列表保留存储顺序用于条件写入，`orderedCollections` 只把置顶卡片移到显示前端。点击卡片或按 Enter/Space 会调用与「在搜索中打开」相同的规则恢复路径。重命名、删除和撤销都会核对预期合集快照，撤销时保留原位置。
 
+侧栏统一承载搜索、最近与常用、合集和已保存搜索入口。搜索页保留结果动作和保存操作，已保存搜索管理集中在独立导航页。每次收到 `index://changed` 后，合集首页和已打开的合集详情都会重新读取计数与文件行。合成回归数据检查增量添加、删除后的普通与带范围合集计数一致，并检查版本化合集导出导入往返。
+
 engine CI 检查依次运行 `node scripts/check-*.mjs`、`bash -n scripts/ci/*.sh` 和 `python3 -B -m unittest discover -s scripts/ci`。macOS job 依赖 engine job。本地等价命令用于定位首个失败项，工作流状态仍以推送后的最新 GitHub Actions run 为准。
 
 ### 繁體中文
 
 智慧型合集會儲存經過驗證的搜尋規則和選用的顯示範圍。`collectionCards` 讓一般規則批次呼叫 `collection_summaries`，需要套用結果篩選時改用帶範圍的搜尋，因此每張卡片都能顯示目前總數和最新命中時間。列表保留儲存順序供條件寫入，`orderedCollections` 只將置頂卡片移到顯示前端。點擊卡片或按 Enter/Space 會呼叫與「在搜尋中開啟」相同的規則復原路徑。重新命名、刪除和復原都會核對預期合集快照，復原時保留原位置。
+
+側欄統一承載搜尋、最近與常用、合集和已儲存搜尋入口。搜尋頁保留結果動作與儲存操作，已儲存搜尋管理集中在獨立導覽頁。每次收到 `index://changed` 後，合集首頁和已開啟的合集詳細頁都會重新讀取計數與檔案列。合成回歸資料檢查增量新增、刪除後的一般與帶範圍合集計數一致，也檢查版本化合集匯出匯入往返。
 
 engine CI 檢查依序執行 `node scripts/check-*.mjs`、`bash -n scripts/ci/*.sh` 和 `python3 -B -m unittest discover -s scripts/ci`。macOS job 依賴 engine job。本機等價命令用於定位第一個失敗項，工作流程狀態仍以推送後最新的 GitHub Actions run 為準。
 
