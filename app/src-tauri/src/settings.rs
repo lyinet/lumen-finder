@@ -12,6 +12,7 @@ use lumen_core::{
     Config, RecentFile, SavedSearch, SearchHistory, UserCollection,
 };
 use serde::{Deserialize, Serialize, Serializer};
+use lumen_core::config::collection_actions::CollectionAction;
 use lumen_core::config::collection_history::{MatchChange, MatchSnapshot};
 use lumen_core::config::IndexExclusion;
 use std::borrow::Cow;
@@ -859,8 +860,14 @@ impl RunningConfig {
         let history = &mut Arc::make_mut(&mut self.config).collection_history;
         let removed = history.iter().position(|s| s.matches(id, false))
             .map(|i| (i, history.remove(i)));
+        let actions = &mut Arc::make_mut(&mut self.config).collection_actions;
+        let removed_action = actions.iter().position(|a| a.matches(id, false))
+            .map(|i| (i, actions.remove(i)));
         let result = self.delete_preset(path, id);
         if result.is_err() {
+            if let Some((i, action)) = removed_action {
+                Arc::make_mut(&mut self.config).collection_actions.insert(i, action);
+            }
             if let Some((i, snapshot)) = removed {
                 Arc::make_mut(&mut self.config).collection_history.insert(i, snapshot);
             }
@@ -868,13 +875,9 @@ impl RunningConfig {
         result
     }
 
-    pub(crate) fn collection_history(
-        &mut self,
-        path: &Path,
-        id: &str,
-        expected: Option<&UserCollection>,
-        observation: Option<MatchObservation>,
-    ) -> Result<MatchHistory, String> {
+    pub(crate) fn collection_action(
+        &self, id: &str, expected: Option<&UserCollection>,
+    ) -> Result<Option<&CollectionAction>, String> {
         let builtin = expected.is_none();
         if let Some(rule) = expected {
             let mut matches = self.user_collections.iter().filter(|item| item.id == id);
@@ -884,6 +887,45 @@ impl RunningConfig {
         } else if !matches!(id, "invoices" | "contracts" | "ids" | "screenshots" | "resumes") {
             return Err("user_collections_changed".into());
         }
+        Ok(self.collection_actions.iter().find(|a| a.matches(id, builtin)))
+    }
+
+    pub(crate) fn save_collection_action(
+        &mut self, path: &Path, id: &str, expected: Option<&UserCollection>,
+        previous: Option<&CollectionAction>, next: Option<CollectionAction>,
+    ) -> Result<(), String> {
+        if self.collection_action(id, expected)? != previous {
+            return Err("actionChanged".into());
+        }
+        if let Some(action) = &next {
+            if !action.matches(id, expected.is_none()) || !action.valid() {
+                return Err("invalidTransfer".into());
+            }
+            if !Path::new(&action.target).symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Err("invalidFolder".into());
+            }
+        }
+        if previous == next.as_ref() { return Ok(()); }
+        let actions = &mut Arc::make_mut(&mut self.config).collection_actions;
+        let old = actions.clone();
+        actions.retain(|a| !a.matches(id, expected.is_none()));
+        actions.extend(next);
+        if let Err(error) = self.persist(path, true) {
+            Arc::make_mut(&mut self.config).collection_actions = old;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn collection_history(
+        &mut self,
+        path: &Path,
+        id: &str,
+        expected: Option<&UserCollection>,
+        observation: Option<MatchObservation>,
+    ) -> Result<MatchHistory, String> {
+        self.collection_action(id, expected)?;
+        let builtin = expected.is_none();
         if let Some(update) = observation {
             if let Some(next) = MatchSnapshot::observe(
                 &self.config.collection_history, id, builtin, update.revision, update.paths,

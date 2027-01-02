@@ -20,7 +20,19 @@ pub struct Transfers<R = ()> {
     pub history: VecDeque<Batch<R>>,
 }
 
+// Keep the rule snapshot native. Only the collection label, action mode
+// and conflict policy are exposed in the shared operation history.
+pub struct CollectionOrigin {
+    pub id: String,
+    pub name: Option<String>,
+    pub policy: String,
+    pub automatic: bool,
+    pub target_stamp: String,
+    pub rule: String,
+}
+
 pub struct Batch<R = ()> {
+    pub collection: Option<CollectionOrigin>,
     pub repair: Option<R>,
     pub revision: u64,
     pub operation: &'static str,
@@ -138,6 +150,83 @@ fn copy_new(from: &Path, to: &Path, expected: Identity, target: Folder) -> Resul
         .ok_or("changed")
 }
 
+// Collect only calls made by the native verifier. The next file must
+// still be verified after each move, including after a partial failure.
+#[derive(Default)]
+pub struct TrashMoves {
+    rows: Vec<Row>,
+    changed: Vec<PathBuf>,
+}
+
+impl TrashMoves {
+    pub fn duplicate(
+        &mut self,
+        path: &str,
+        discard: impl FnOnce(&Path) -> Result<Option<PathBuf>, Issue>,
+    ) -> Result<(), Issue> {
+        let from = PathBuf::from(path);
+        let source = identity(&from);
+        // Only the reviewed path is available. Undo validates the written
+        // file and both parents, and never uses the forward-only index ID.
+        self.push(0, from, source, discard)
+    }
+
+    /// Each volume can have a different Trash. Only the system can report
+    /// the actual destination (including any collision suffix).
+    fn push(
+        &mut self,
+        id: i64,
+        from: PathBuf,
+        source: Option<Identity>,
+        discard: impl FnOnce(&Path) -> Result<Option<PathBuf>, Issue>,
+    ) -> Result<(), Issue> {
+        let parent = from.parent().and_then(folder);
+        let mut row = Row {
+            from,
+            id,
+            parent,
+            source,
+            to: PathBuf::new(),
+            destination: None,
+            status: "changed",
+            undoable: false,
+            written: None,
+        };
+        let result = (|| -> Result<(), Issue> {
+            let expected = source.ok_or("changed")?;
+            if parent.is_none()
+                || !row.from.to_str().is_some_and(valid)
+                || identity(&row.from) != Some(expected)
+            {
+                return Err("changed");
+            }
+            let actual = discard(&row.from)?;
+            self.changed.push(row.from.clone());
+            // The system already moved the file. Never guess a name or
+            // claim undo is possible if the result cannot be verified.
+            row.to = actual.ok_or("manualRestore")?;
+            row.destination = row.to.parent().and_then(folder);
+            let written = identity(&row.to).ok_or("manualRestore")?;
+            if row.destination.is_none()
+                || row.from == row.to
+                || content(written) != content(expected)
+            {
+                return Err("manualRestore");
+            }
+            row.written = Some(written);
+            row.undoable = true;
+            Ok(())
+        })();
+        row.status = result.err().unwrap_or("done");
+        self.rows.push(row);
+        // A missing restore path does not mean the OS move failed.
+        match result {
+            Err("manualRestore") => Ok(()),
+            other => other,
+        }
+    }
+}
+
 impl<R> Transfers<R> {
     pub fn is_move(&self, revision: u64, undo: bool) -> bool {
         let batch = if undo {
@@ -158,8 +247,30 @@ impl<R> Transfers<R> {
         conflicts: impl Fn(&Path, &Path) -> bool,
         key: impl Fn(&Path) -> String,
     ) -> Result<&Batch<R>, Issue> {
+        self.preview_scoped(
+            items, target, operation, policy, indexed, conflicts, key, None,
+        )
+    }
+
+    pub fn pending_collection(&self, revision: u64) -> Option<&Batch<R>> {
+        self.pending
+            .as_ref()
+            .filter(|b| b.revision == revision && b.collection.is_some())
+    }
+
+    pub fn preview_scoped(
+        &mut self,
+        items: Vec<(i64, String)>,
+        target: String,
+        operation: &str,
+        policy: &str,
+        indexed: impl Fn(i64, &str) -> bool,
+        conflicts: impl Fn(&Path, &Path) -> bool,
+        key: impl Fn(&Path) -> String,
+        mut collection: Option<CollectionOrigin>,
+    ) -> Result<&Batch<R>, Issue> {
         self.pending = None;
-        if items.is_empty()
+        if (items.is_empty() && collection.is_none())
             || !matches!(policy, "skip" | "keepBoth")
             || !matches!(operation, "copy" | "move")
         {
@@ -170,7 +281,15 @@ impl<R> Transfers<R> {
         }
         let target = PathBuf::from(target);
         let destination = folder(&target).ok_or("invalidFolder")?;
+        if let Some(origin) = &mut collection {
+            let stamp = format!("{}:{}", destination.0, destination.1);
+            if origin.automatic && origin.target_stamp != stamp {
+                return Err("folderChanged");
+            }
+            origin.target_stamp = stamp;
+        }
         let moving = operation == "move";
+        let excluded = collection.as_ref().map(|_| PathBuf::from(key(&target)));
         let mut reserved = HashSet::new();
         let mut sources = HashSet::new();
         let mut rows = Vec::with_capacity(items.len());
@@ -192,12 +311,23 @@ impl<R> Transfers<R> {
                 if !valid(&path) || !sources.insert(path.clone()) {
                     return Err("invalid");
                 }
+                // A collection can match its own output. Exclude the whole
+                // destination subtree even for copy + keepBoth.
+                if excluded
+                    .as_ref()
+                    .is_some_and(|dir| Path::new(&key(&row.from)).starts_with(dir))
+                {
+                    return Err("inTarget");
+                }
                 if !indexed(id, &path) {
                     return Err("missing");
                 }
                 let src = identity(&row.from).ok_or("missing")?;
                 row.source = Some(src);
                 row.parent = Some(folder(row.from.parent().unwrap()).ok_or("missing")?);
+                if collection.is_some() && row.parent == Some(destination) {
+                    return Err("inTarget");
+                }
                 if moving && row.parent == Some(destination) {
                     return Err("same");
                 }
@@ -230,6 +360,7 @@ impl<R> Transfers<R> {
         }
         self.revision += 1;
         Ok(self.pending.insert(Batch {
+            collection,
             repair: None,
             revision: self.revision,
             operation: if moving { "move" } else { "copy" },
@@ -242,61 +373,39 @@ impl<R> Transfers<R> {
         }))
     }
 
-    /// Each volume can have a different Trash. Only the system can report
-    /// the actual destination (including any collision suffix).
     pub fn trash(
         &mut self,
         items: impl IntoIterator<Item = (i64, PathBuf, Option<Identity>)>,
         discard: impl Fn(&Path) -> Result<Option<PathBuf>, Issue>,
     ) -> (&mut Batch<R>, Vec<PathBuf>) {
-        let mut rows = Vec::new();
-        let mut changed = Vec::new();
+        let mut moves = TrashMoves::default();
         for (id, from, source) in items {
-            let parent = from.parent().and_then(folder);
-            let mut row = Row {
-                from,
-                id,
-                parent,
-                source,
-                to: PathBuf::new(),
-                destination: None,
-                status: "changed",
-                undoable: false,
-                written: None,
-            };
-            let result = (|| -> Result<(), Issue> {
-                let expected = source.ok_or("changed")?;
-                if parent.is_none()
-                    || !row.from.to_str().is_some_and(valid)
-                    || identity(&row.from) != Some(expected)
-                {
-                    return Err("changed");
-                }
-                let actual = discard(&row.from)?;
-                changed.push(row.from.clone());
-                // The system already moved the file. Never guess a name or
-                // claim undo is possible if the result cannot be verified.
-                row.to = actual.ok_or("manualRestore")?;
-                row.destination = row.to.parent().and_then(folder);
-                let written = identity(&row.to).ok_or("manualRestore")?;
-                if row.destination.is_none()
-                    || row.from == row.to
-                    || content(written) != content(expected)
-                {
-                    return Err("manualRestore");
-                }
-                row.written = Some(written);
-                row.undoable = true;
-                Ok(())
-            })();
-            row.status = result.err().unwrap_or("done");
-            rows.push(row);
+            let _ = moves.push(id, from, source, &discard);
         }
+        self.record_trash("trash", moves)
+    }
+
+    pub fn record_duplicates(
+        &mut self,
+        moves: TrashMoves,
+    ) -> Option<(&mut Batch<R>, Vec<PathBuf>)> {
+        // Stale revisions and groups rejected before any move must not
+        // displace a real batch from the bounded undo history.
+        (!moves.rows.is_empty()).then(|| self.record_trash("duplicates", moves))
+    }
+
+    fn record_trash(
+        &mut self,
+        operation: &'static str,
+        moves: TrashMoves,
+    ) -> (&mut Batch<R>, Vec<PathBuf>) {
+        let TrashMoves { rows, changed } = moves;
         self.revision += 1;
         self.history.push_front(Batch {
+            collection: None,
             repair: None,
             revision: self.revision,
-            operation: "trash",
+            operation,
             target: PathBuf::new(),
             rows,
             at: UNIX_EPOCH.elapsed().unwrap_or_default().as_secs(),
@@ -314,6 +423,7 @@ impl<R> Transfers<R> {
         self.revision += 1;
         self.pending = None;
         self.history.push_front(Batch {
+            collection: None,
             repair: Some(snapshot),
             revision: self.revision,
             operation: "repair",
@@ -408,7 +518,7 @@ impl<R> Transfers<R> {
                         return Err("conflict");
                     }
                     exclusive(from, to).map_err(issue)?;
-                    if batch.operation != "trash" {
+                    if !matches!(batch.operation, "trash" | "duplicates") {
                         changed.push(from.clone());
                     }
                     changed.push(to.clone());

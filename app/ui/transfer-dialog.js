@@ -3,12 +3,20 @@ import { esc } from './common.js'
 import { h, trapFocus } from './dialog.js'
 import { LANG, T } from './i18n.js'
 
-export function showTransferDialog(files, logOnly, onClose, onCommit, initialBatch) {
+const isTrash = batch => batch.operation === 'trash' || batch.operation === 'duplicates'
+
+export function showTransferDialog(files, logOnly, onClose, onCommit, initialBatch, onArm) {
+  const action = T.collection_action
+  const source = batch => {
+    const c = batch.collection
+    if (!c) return ''
+    return [c.name ?? T.col[c.id]?.[0] ?? c.id, c.automatic ? action.automatic : action.title, t[c.policy]].join(' · ')
+  }
   const t = T.file_transfer
   const date = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'medium' })
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="xf-title">
     <div class="modal-card matches-card transfer-card">
-      <div class="matches-head"><h3 id="xf-title">${esc(logOnly ? t.log : t.title)}</h3>
+      <div class="matches-head"><h3 id="xf-title">${esc(logOnly ? t.log : onArm ? action.preview : t.title)}</h3>
         <button class="btn small" id="xf-close">${esc(T.share_close)}</button></div>
       <div id="xf-options" ${logOnly ? 'hidden' : ''}>
         <div class="xf-controls">
@@ -26,11 +34,14 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
         <p>${esc(t.logHint)}</p>
         <select id="xf-history" aria-label="${esc(t.log)}" hidden></select>
       </div>
+      <strong id="xf-source" hidden></strong>
       <div class="xf-folder" id="xf-folder"><strong>${esc(t.target)}</strong> <bdi id="xf-target"></bdi></div>
       <div id="xf-status" role="status"></div>
       <div id="xf-error" role="alert"></div>
       <div id="xf-list" tabindex="0"></div>
+      <p id="xf-automation" hidden>${esc(action.consent)}</p>
       <div class="modal-acts">
+        <button class="btn" id="xf-arm" aria-describedby="xf-automation" hidden>${esc(action.enable)}</button>
         <button class="btn" id="xf-refresh">${esc(T.retry)}</button>
         <button class="btn" id="xf-cancel" hidden>${esc(t.cancel)}</button>
         <span class="grow"></span>
@@ -56,11 +67,12 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     modal.remove()
     onClose()
   }
-  const release = trapFocus(modal, close, logOnly ? '#xf-close' : '#xf-pick')
+  const release = trapFocus(modal, close, logOnly || onArm ? '#xf-close' : '#xf-pick')
   el('close').onclick = close
 
   function reset() {
     current = null
+    el('source').hidden = el('automation').hidden = el('arm').hidden = true
     confirming = false
     undo.hidden = el('cancel').hidden = refresh.hidden = true
     apply.disabled = true
@@ -74,13 +86,17 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
   function paint(batch, preview = false) {
     reset()
     current = batch
-    const moving = batch.operation === 'move', trash = batch.operation === 'trash', rows = batch.rows
+    const moving = batch.operation === 'move', trash = isTrash(batch), rows = batch.rows
     const count = value => rows.filter(row => row.status === value).length
     const ready = count('ready'), done = count('done') + count('manualRestore'), remaining = rows.filter(row => row.undoable).length
     const repair = batch.operation === 'repair'
     el('folder').hidden = repair
     el('target').textContent = trash ? t.trash : batch.target
-    el('options').hidden = !preview
+    el('source').hidden = !batch.collection
+    el('source').textContent = batch.collection ? [source(batch), t[batch.operation]].join(' · ') : ''
+    el('automation').hidden = el('arm').hidden = !preview || !onArm
+    el('options').hidden = !preview || !!batch.collection
+    apply.textContent = moving ? t.applyMove : t.applyCopy
     apply.hidden = !preview
     apply.disabled = !preview || !ready
     undo.hidden = !remaining
@@ -97,7 +113,9 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     status.textContent = preview ? t.preview(ready, rows.length - ready)
       : batch.undoAttempted ? t.undone(count('restored'), remaining)
         : t.result(done, rows.length - done)
-    if (repair && !batch.undoAttempted) status.textContent = t.repair + ' · ' + status.textContent
+    if ((repair || batch.operation === 'duplicates') && !batch.undoAttempted) {
+      status.textContent = (repair ? t.repair : t.duplicates) + ' · ' + status.textContent
+    }
     error.textContent = [batch.delayed && T.rename.delayed, batch.listsFailed && t.listsFailed].filter(Boolean).join(' ')
   }
 
@@ -131,7 +149,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       entries = data
       if (!entries.length) { status.textContent = t.emptyLog; return }
       history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
-        [date.format(batch.at * 1000), batch.operation === 'repair' ? t.repair : batch.operation === 'trash' ? t.trash : batch.operation === 'move' ? t.move : t.copy,
+        [date.format(batch.at * 1000), source(batch), t[batch.operation],
           batch.target].filter(Boolean).join(' · ')
       )}</option>`).join('')
       history.hidden = false
@@ -151,11 +169,11 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       confirming = true
       el('cancel').hidden = false
       undo.textContent = t.confirm
-      status.textContent = current.operation === 'repair' ? t.undoRepair : current.operation === 'trash' ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
+      status.textContent = current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
       return
     }
     busy = true
-    const controls = [el('close'), el('cancel'), undo, history, operation, policy, pick]
+    const controls = [el('close'), el('cancel'), el('arm'), undo, history, operation, policy, pick]
     for (const button of controls) button.disabled = true
     apply.disabled = true
     status.textContent = T.quick_batch_busy
@@ -167,9 +185,9 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     } catch (e) {
       // A lost reply can follow a completed operation. Never submit it twice.
       reset()
-      error.textContent = e === 'staleTransfer' ? t.stale : t.commitError
-      refresh.hidden = !logOnly && restoring
-      apply.hidden = restoring || logOnly
+      error.textContent = e === 'staleTransfer' || e === 'actionChanged' || e === 'user_collections_changed' ? t.stale : t.commitError
+      refresh.hidden = !!onArm || (!logOnly && restoring)
+      apply.hidden = !!onArm || restoring || logOnly
     } finally {
       busy = false
       for (const button of controls) button.disabled = false
@@ -197,9 +215,14 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
   apply.onclick = () => commit(false)
   undo.onclick = event => { if (!(event?.detail > 1)) return commit(true) }
   el('cancel').onclick = () => { if (!busy && current) paint(current) }
+  el('arm').onclick = () => {
+    if (!onArm || closed || busy || el('arm').hidden || current !== initialBatch) return
+    onArm()
+    close()
+  }
   if (initialBatch) {
     el('log').hidden = true
-    paint(initialBatch)
+    paint(initialBatch, !!onArm)
   } else if (logOnly) loadLog()
   else review()
 }

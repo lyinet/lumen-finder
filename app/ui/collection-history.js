@@ -23,7 +23,7 @@ function validSnapshot(row) {
 // the preview has migrated to the workspace store. Exports receive rules only.
 export function collectionStore(raw) {
   const data = JSON.parse(raw ?? '[]')
-  if (Array.isArray(data)) return { collections: data, history: [] }
+  if (Array.isArray(data)) return { collections: data, history: [], actions: [] }
   if (!Array.isArray(data?.collections)) throw new Error('workspace_invalid')
   const history = []
   if (Array.isArray(data.history)) {
@@ -33,12 +33,25 @@ export function collectionStore(raw) {
       if (history.length === SNAPSHOT_LIMIT) break
     }
   }
-  return { collections: data.collections, history }
+  const actions = Array.isArray(data.actions) ? data.actions.filter(validAction) : []
+  return { collections: data.collections, history, actions }
 }
 
-export function encodeCollections(collections, stored) {
+export function validAction(a) {
+  return typeof a?.id === 'string' && a.id && encoder.encode(a.id).length <= 160 && typeof a.builtin === 'boolean' &&
+    ['copy', 'move'].includes(a.operation) && ['skip', 'keepBoth'].includes(a.policy) &&
+    (a.target === '/' || valid([a.target]))
+}
+
+export function sameAction(a, b) {
+  return a === b || !!a && !!b && a.id === b.id && a.builtin === b.builtin &&
+    a.target === b.target && a.operation === b.operation && a.policy === b.policy
+}
+
+export function encodeCollections(collections, stored, localActions = []) {
   const history = stored.filter(s => s.builtin || collections.some(c => c?.id === s.id))
-  return JSON.stringify(history.length ? { collections, history } : collections)
+  const actions = localActions.filter(a => a.builtin || collections.some(c => c?.id === a.id))
+  return JSON.stringify(actions.length ? { collections, history, actions } : history.length ? { collections, history } : collections)
 }
 
 export function observeMatches(history, id, builtin, update) {

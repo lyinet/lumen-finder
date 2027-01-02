@@ -9,6 +9,7 @@ const numbered = (name, n) => {
   return name.slice(0, cut) + ' (' + n + ')' + name.slice(cut)
 }
 const view = batch => ({
+  ...(batch.collection ? { collection: { ...batch.collection } } : {}),
   revision: batch.revision, at: batch.at, operation: batch.operation, target: batch.target,
   undoAttempted: batch.undoAttempted, listsFailed: batch.listsFailed, delayed: false,
   rows: batch.rows.map(({ from, to, status, undoable }) => ({ from, to, status, undoable })),
@@ -103,8 +104,59 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     if (!selection || selection.ticket !== ticket) throw 'staleCleanup'
     const { rows } = selection
     scan = selection = null
+    return trashRows(rows, 'trash')
+  }
+
+  // The virtual disk uses known fixture contents in place of a native
+  // digest. Keep the scan private so callers cannot rewrite the snapshot.
+  let duplicates
+  function scanDuplicates() {
+    const buckets = new Map(), ambiguous = ambiguousPaths()
+    for (const file of indexed()) {
+      const data = bytes.get(file.path)
+      if (!data || file.size < 1024 ** 2 || !available(file) || !valid(file.path) || ambiguous.has(key(file.path))) continue
+      const digest = JSON.stringify([file.size, data])
+      if (!buckets.has(digest)) buckets.set(digest, [])
+      buckets.get(digest).push({ file, from: file.path, version: version(file) })
+    }
+    const groups = [...buckets.values()].filter(rows => rows.length >= 2).map(rows => {
+      rows.sort((a, b) => a.from < b.from ? -1 : a.from > b.from ? 1 : 0)
+      const size = rows[0].file.size
+      return { size, wasted: size * (rows.length - 1), rows }
+    }).sort((a, b) => b.wasted - a.wasted).slice(0, 40)
+    duplicates = { revision: ++revision, groups }
+    return { revision, groups: groups.map(({ size, wasted, rows }) => ({
+      size, wasted, files: rows.map(row => structuredClone(row.file)),
+    })) }
+  }
+
+  function trashDuplicates(id, choices, offline = false) {
+    const validScan = duplicates && id === duplicates.revision &&
+      new Set(choices.map(c => c.group)).size === choices.length
+    const current = new Set(indexed()), ambiguous = ambiguousPaths(), selected = []
+    const results = choices.map(({ group, keep }) => {
+      const reject = (reason, file = null) => ({ group, moved: [], issue: { reason, file } })
+      const bucket = validScan && Number.isInteger(group) && duplicates.groups[group]
+      if (!bucket) return reject('stale')
+      duplicates.groups[group] = null
+      const { rows } = bucket
+      if (!Number.isInteger(keep) || !rows[keep]) return reject('stale')
+      if (group === 0 && offline) return reject('offline', keep)
+      const bad = rows.findIndex(({ file, from, version: stamp }) => !current.has(file) ||
+        !available(file) || ambiguous.has(key(from)) || version(file) !== stamp)
+      if (bad >= 0) return reject('changed', bad)
+      const moved = []
+      rows.forEach((row, i) => {
+        if (i !== keep) { selected.push(row); moved.push(i) }
+      })
+      return { group, moved, issue: null }
+    })
+    return { results, batch: selected.length ? trashRows(selected, 'duplicates') : null }
+  }
+
+  function trashRows(rows, operation) {
     const current = new Set(indexed()), ambiguous = ambiguousPaths()
-    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation: 'trash',
+    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation,
       target: '', listsFailed: false, undoAttempted: false, rows }
     for (const [i, row] of rows.entries()) {
       const { file, from } = row
@@ -123,9 +175,9 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     return view(batch)
   }
 
-  async function previewTransfer(items, target, operation, policy) {
+  async function previewTransfer(items, target, operation, policy, collection, check) {
     pending = null
-    if (!items.length || !['copy', 'move'].includes(operation) || !['keepBoth', 'skip'].includes(policy)) throw 'invalidTransfer'
+    if ((!collection && !items.length) || !['copy', 'move'].includes(operation) || !['keepBoth', 'skip'].includes(policy)) throw 'invalidTransfer'
     if (target !== '/' && !valid(target)) throw 'invalidFolder'
     const reserved = new Set(files.map(file => key(file.path)))
     const seen = new Set(), moving = operation === 'move'
@@ -137,7 +189,8 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
       const row = { from, to: base + name, status: 'invalid', undoable: false, file }
       if (!valid(from) || seen.has(from)) return row
       seen.add(from)
-      if (!available(file)) row.status = 'missing'
+      if (collection && key(from).startsWith(key(base))) row.status = 'inTarget'
+      else if (!available(file)) row.status = 'missing'
       else if (moving && file.parent === target) row.status = 'same'
       else {
         row.status = 'conflict'
@@ -156,7 +209,7 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
       }
       return row
     })
-    pending = { revision: ++revision, target, operation, rows, at: 0, listsFailed: false, undoAttempted: false }
+    pending = { revision: ++revision, target, operation, collection, check, rows, at: 0, listsFailed: false, undoAttempted: false }
     return view(pending)
   }
 
@@ -164,6 +217,7 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     const batch = undo ? history.find(entry => entry.revision === ticket) : pending
     if (!batch || batch.revision !== ticket ||
         !batch.rows.some(row => undo ? row.undoable : row.status === 'ready')) throw 'staleTransfer'
+    if (!undo) batch.check?.()
     const moving = batch.operation === 'move'
     const lists = moving ? fileLists() : null
     pending = null
@@ -188,7 +242,7 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
         row.undoable = false
         continue
       }
-      if (batch.operation === 'trash') {
+      if (batch.operation === 'trash' || batch.operation === 'duplicates') {
         if (files.some(f => key(f.path) === key(to))) { row.status = 'conflict'; continue }
         files.push(file)
         if (row.contents !== undefined) bytes.set(to, row.contents)
@@ -229,5 +283,5 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
   }
 
   return { previewTransfer, commitTransfer, transferLog: async () => history.map(view),
-    scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries }
+    scanDuplicates, trashDuplicates, scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries }
 }

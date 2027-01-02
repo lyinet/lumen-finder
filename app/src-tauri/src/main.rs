@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod batch_rename;
+mod collection_actions;
 mod file_ops;
 mod recent_download;
 mod settings;
@@ -15,7 +16,8 @@ use recent_download::Format as RecentFormat;
 use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotConfig, SnapshotView};
 use tasks::{Job, Progress, Report, Tasks};
 
-use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
+use lumen_core::config::collection_actions::CollectionAction;
+use lumen_core::cleanup::{DuplicateChoice, DuplicateReview};
 use lumen_core::config::{
     prepare_excluded_names, volume_offline, Config as CoreConfig, FavoriteGroup, FileCollection,
     IndexExclusion, IndexScope, ScopePreset, UiLanguage,
@@ -319,6 +321,10 @@ fn transfer_view(batch: &file_ops::transfer::Batch<RepairUndo>) -> serde_json::V
     serde_json::json!({
         "revision": batch.revision, "at": batch.at, "target": batch.target,
         "operation": batch.operation, "rows": rows,
+        "collection": batch.collection.as_ref().map(|c| serde_json::json!({
+            "id": c.id, "name": c.name, "policy": c.policy, "automatic": c.automatic,
+            "targetStamp": c.target_stamp,
+        })),
         "delayed": batch.delayed, "listsFailed": batch.lists_failed, "undoAttempted": batch.undo_attempted,
     })
 }
@@ -451,7 +457,13 @@ fn commit_transfer(app: AppHandle, state: State<AppState>, revision: u64, undo: 
     }
     // Serialize path changes with pin edits. Copies may stream large files
     // and never change the original lists, so leave settings available.
-    let mut config = transfers.is_move(revision, undo).then(|| state.config.lock().unwrap());
+    let moving = transfers.is_move(revision, undo);
+    let pending = transfers.pending_collection(revision).filter(|_| !undo);
+    let mut config = (moving || pending.is_some()).then(|| state.config.lock().unwrap());
+    if let Some(batch) = pending {
+        collection_actions::check_pending(config.as_ref().unwrap(), batch)?;
+        if !moving { config = None; }
+    }
     let conflicts = config.as_ref().map(|cfg| cfg.rename_conflicts());
     let (batch, changed) = transfers.commit(revision, undo,
         |id, path| state.index.current_local_file(id, path).unwrap_or(false),
@@ -934,6 +946,29 @@ fn collections(state: State<AppState>) -> Res<Vec<CollectionStat>> {
 fn collection_search(state: State<AppState>, mut req: SearchRequest) -> Res<SearchResponse> {
     req.offset = 0;
     state.index.collection_search(&req).map_err(err)
+}
+
+#[tauri::command(async)]
+fn collection_action(state: State<AppState>, id: String, expected: Option<UserCollection>) -> Res<Option<CollectionAction>> {
+    Ok(state.config.lock().map_err(err)?.collection_action(&id, expected.as_ref())?.cloned())
+}
+
+#[tauri::command(async)]
+fn save_collection_action(
+    state: State<AppState>, id: String, expected: Option<UserCollection>,
+    previous: Option<CollectionAction>, next: Option<CollectionAction>,
+) -> Res<()> {
+    state.config.lock().map_err(err)?.save_collection_action(
+        &state.config_path, &id, expected.as_ref(), previous.as_ref(), next,
+    )
+}
+
+#[tauri::command(async)]
+fn preview_collection_action(
+    state: State<AppState>, action: CollectionAction, expected: Option<UserCollection>,
+    added: Option<Vec<(i64, String)>>, target_stamp: Option<String>,
+) -> Res<serde_json::Value> {
+    collection_actions::preview(&state, action, expected, added, target_stamp)
 }
 
 #[tauri::command(async)]
@@ -1913,19 +1948,25 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Res<Set
 /// Serialize verification and Trash moves across all windows. The webview
 /// cannot supply paths or fingerprints, even for a single group.
 #[tauri::command]
-async fn trash_duplicates(state: State<'_, AppState>, revision: u64, choices: Vec<DuplicateChoice>) -> Res<Vec<CleanupResult>> {
-    let index = state.index.clone();
-    let review = state.dup_review.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut review = review.lock().map_err(err)?;
-        Ok(review.cleanup(revision, &choices, |path| {
-            let result = trash::delete(path);
-            // Never forget skipped files, failed moves or a replacement.
-            if result.is_ok() && matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-                let _ = index.remove_path(path);
-            }
-            result
-        }))
+async fn trash_duplicates(app: AppHandle, revision: u64, choices: Vec<DuplicateChoice>) -> Res<serde_json::Value> {
+    // Whole-file verification and the system Trash call can both block.
+    tauri::async_runtime::spawn_blocking(move || -> Res<serde_json::Value> {
+        let state = app.state::<AppState>();
+        let mut transfers = state.transfers.lock().map_err(err)?;
+        let mut review = state.dup_review.lock().map_err(err)?;
+        if state.rebuilding.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let mut moves = file_ops::transfer::TrashMoves::default();
+        let results = review.cleanup(revision, &choices, |path| {
+            moves.duplicate(path, file_ops::move_to_trash)
+        });
+        drop(review);
+        let batch = transfers.record_duplicates(moves).map(|(batch, changed)| {
+            refresh_transfer(&app, &state, batch, &changed);
+            transfer_view(batch)
+        });
+        Ok(serde_json::json!({ "results": results, "batch": batch }))
     })
     .await
     .map_err(err)?
@@ -2802,6 +2843,9 @@ fn main() {
             collection_summaries,
             collection_search,
             collection_history,
+            collection_action,
+            save_collection_action,
+            preview_collection_action,
             collection,
             saved_searches,
             save_saved_search,

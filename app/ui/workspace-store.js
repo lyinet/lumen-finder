@@ -37,8 +37,8 @@ export function workspaceStore(key, keys) {
       }
       await lock([...keys, key], () => {
         if (JSON.stringify(read()) !== previous) throw new Error('workspace_changed')
-        const { history } = collectionStore(current()?.[keys[0]] ?? localStorage.getItem(keys[0]))
-        data[keys[0]] = encodeCollections(data[keys[0]], history)
+        const { history, actions } = collectionStore(current()?.[keys[0]] ?? localStorage.getItem(keys[0]))
+        data[keys[0]] = encodeCollections(data[keys[0]], history, actions)
         localStorage.setItem(key, JSON.stringify(data))
       })
     },

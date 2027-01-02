@@ -77,8 +77,13 @@ export function duplicateSummary(groups) {
 
 // Always keep one. Full paths break ties without depending on the current
 // search order or language. Changing the keeper never changes logical bytes.
-export function keeperPath(files, rule = 'path') {
+export function keeperPath(files, rule = 'path', folder = '') {
+  const prefix = folder.replace(/\/+$/, '') + '/'
   return files.reduce((best, file) => {
+    if (rule === 'folder' && folder && file.path.startsWith(prefix) !== best.path.startsWith(prefix)) {
+      return file.path.startsWith(prefix) ? file : best
+    }
+    if (rule === 'largest' && file.size !== best.size) return file.size > best.size ? file : best
     if (file.mtime !== best.mtime) {
       if (rule === 'newest') return file.mtime > best.mtime ? file : best
       if (rule === 'oldest') return file.mtime < best.mtime ? file : best

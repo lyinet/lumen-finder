@@ -25,11 +25,13 @@ import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
+import { showDuplicateCleanup } from './duplicate-cleanup.js'
 import { showLargeCleanup } from './large-cleanup.js'
 import { showIndexRepair } from './index-repair.js'
 import { indexHealthPanel } from './index-health.js'
 import { scopePresetField } from './scope-preset-field.js'
 import { exclusionField } from './index-exclusion-editor.js'
+import { bindCollectionAction, collectionActionMarkup } from './collection-action.js'
 import { MATCH_LIMIT } from './collection-history.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups, duplicateSummary, keeperPath } from './result-duplicates.js'
@@ -3880,11 +3882,13 @@ function matchChangeHTML(change) {
 }
 
 async function loadCollectionDetail(v, head, id, rule, edit) {
-  const sc = h(`<div class="scroll"><section class="match-history" aria-labelledby="match-title">
+  const sc = h(`<div class="scroll">${collectionActionMarkup()}<section class="match-history" aria-labelledby="match-title">
     <h3 id="match-title">${T.match_history.title}</h3><div id="match-notice" role="status">${T.summary_loading}</div>
     <div id="match-change"></div></section><div class="list" id="list"></div></div>`)
   v.append(sc)
   bindRows(sc)
+  const observeAction = await bindCollectionAction(sc, id, rule, () => { syncStatus(); render() })
+  if (sc.isConnected === false) return
   const notice = $('#match-notice', sc), change = $('#match-change', sc)
   const warn = (message, retry = true) => {
     notice.innerHTML = esc(message) + (retry ? ` <button class="btn small" id="match-retry">${T.retry}</button>` : '')
@@ -3925,6 +3929,8 @@ async function loadCollectionDetail(v, head, id, rule, edit) {
   }
   if (sc.isConnected === false) return
   showCollectionFiles(head, sc, files.slice(0, 300), total, edit)
+  if (valid) await observeAction?.(files, total)
+  if (sc.isConnected === false) return
   if (!before) return issue(readError)
   if (total > MATCH_LIMIT) return warn(T.match_history.limit, false)
   if (!valid || files.length !== total) return warn(T.match_history.incomplete)
@@ -4203,36 +4209,48 @@ async function viewInsights(v) {
 
 // ---- duplicates
 async function viewDupes(v) {
-  v.append(h(`<div class="head"><div><h1>${T.dupes_title}</h1><p>${T.dupes_sub}</p><p class="dupe-policy">${T.dupes_policy}</p></div><div class="s" id="dupe-total"></div></div>`))
+  const t = T.duplicate_cleanup, r = v.dataset.r
+  const current = () => state.view === 'dupes' && v.dataset.r === r
+  const header = h(`<div class="head"><div><h1>${T.dupes_title}</h1><p>${T.dupes_sub}</p><p class="dupe-policy">${T.dupes_policy}</p></div>
+    <div class="dupe-toolbar"><button class="btn small" id="dupe-log">${esc(T.file_transfer.log)}</button><div id="dupe-total"></div></div></div>`)
+  v.append(header)
+  const log = $('#dupe-log', header), head = $('#dupe-total', header)
+  function showLog(batch) {
+    let changed = false
+    showTransferDialog([], true, () => {
+      if (!current()) return
+      if (changed) render()
+      else log.focus()
+    }, () => { changed = true; syncStatus() }, batch)
+  }
+  log.onclick = () => showLog()
+  const notice = h('<div class="dupe-notice" role="status" hidden></div>')
+  v.append(notice)
   const sc = h(`<div class="scroll"><div class="empty" style="padding:60px"><div><div class="orb"></div><div class="big">${T.dupes_loading}</div><button class="btn small" id="dupe-stop" style="margin-top:14px">${T.dupes_stop}</button></div></div></div>`); v.append(sc)
   bindRows(sc)
   // The first look hashes big same-size files in full and can take minutes:
   // Stop ends it (v0.9); fingerprints already taken are kept.
   $('#dupe-stop', sc).onclick = () => api.cancelDuplicates()
-  const r = v.dataset.r
   let scan
   try { scan = await api.duplicates() } catch (e) {
-    if (state.view !== 'dupes' || v.dataset.r !== r) return
+    if (!current()) return
     const stopped = String(e).includes('cancelled')
     sc.innerHTML = `<div class="empty" style="padding:60px"><div><div class="big">${stopped ? T.dupes_stopped : esc(String(e))}</div><button class="btn small" id="dupe-again" style="margin-top:14px">${T.dupes_retry}</button></div></div>`
     $('#dupe-again', sc).onclick = () => render()
     return
   }
   // Left (or left and came back) while it loaded: the page on screen is not this one.
-  if (state.view !== 'dupes' || v.dataset.r !== r) return
+  if (!current()) return
   const { revision, groups } = scan
   if (!groups.length) { sc.innerHTML = `<div class="empty" style="padding:60px"><div><div class="big">${T.dupes_none}</div></div></div>`; return }
   let busy = false, problems = 0
   const keep = groups.map(() => 0)
-  const head = $('#dupe-total')
-  const notice = h('<div class="dupe-notice" role="status" hidden></div>')
-  sc.before(notice)
   const drawHead = () => {
     const live = groups.map((_, i) => i).filter(i => !groups[i].done)
     const wasted = live.reduce((a, i) => a + groups[i].wasted, 0)
-    head.innerHTML = wasted > 0 ? `<button class="btn danger" id="dupe-all">${ICON.trash}${T.dupes_trash_all(bytes(wasted))}</button>` : ''
+    head.innerHTML = wasted > 0 ? `<button class="btn primary" id="dupe-all">${esc(t.all(bytes(wasted)))}</button>` : ''
     const b = $('#dupe-all', head)
-    if (b) armed(b, T.dupes_all_confirm, () => cleanup(live))
+    if (b) b.onclick = () => review(live, b)
     notice.hidden = !problems
     if (problems) {
       notice.innerHTML = `<span>${T.dupes_review(problems)}</span><button class="btn small">${T.dupes_rescan}</button>`
@@ -4242,41 +4260,58 @@ async function viewDupes(v) {
   const age = ageFormatter()
   sc.innerHTML = groups.map((g, gi) => `<div class="list dupe" data-g="${gi}" style="animation:rowIn .5s var(--ease) ${gi * 60}ms both">
     <div class="dupe-head"><span>${esc(g.files[0].name)} · ${T.dupes_copies(g.files.length)}</span>
-      <span class="dupe-acts"><b>${T.dupes_wasted(bytes(g.wasted))}</b><button class="btn small danger" data-trash="${gi}">${ICON.trash}${T.dupes_trash(g.files.length - 1)}</button></span></div>
+      <span class="dupe-acts"><b>${T.dupes_wasted(bytes(g.wasted))}</b><button class="btn small" data-trash="${gi}">${esc(t.group)}</button></span></div>
     ${g.files.map((f, i) => rowHTML(f, i, { age, extra: `<button class="keep ${i === 0 ? 'on' : ''}" data-keep="${i}" title="${T.dupes_kept}" aria-label="${esc(T.dupes_kept)}" aria-pressed="${i === 0}">${ICON.check}<span>${T.dupes_keep}</span></button>` })).join('')}</div>`).join('')
   sc.querySelectorAll('.dupe').forEach(el => {
     const gi = Number(el.dataset.g)
     el.addEventListener('click', e => {
       const k = e.target.closest('[data-keep]'); if (!k || busy || groups[gi].done) return
-      e.stopPropagation(); keep[gi] = Number(k.dataset.keep)
-      el.querySelectorAll('[data-keep]').forEach(b => { const on = b === k; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on) })
-      el.querySelectorAll('.row').forEach((r, i) => r.classList.toggle('kept', i === keep[gi]))
+      e.stopPropagation()
+      markKeeper(el, gi, Number(k.dataset.keep))
     })
     el.querySelectorAll('.row')[0]?.classList.add('kept')
-    armed($('[data-trash]', el), T.dupes_confirm, () => cleanup([gi]))
+    const button = $('[data-trash]', el)
+    button.onclick = () => review([gi], button)
   })
   drawHead()
 
-  async function cleanup(indices) {
+  function markKeeper(el, group, choice) {
+    keep[group] = choice
+    el.querySelectorAll('[data-keep]').forEach((b, i) => {
+      b.classList.toggle('on', i === choice)
+      b.setAttribute('aria-pressed', i === choice)
+    })
+    el.querySelectorAll('.row').forEach((row, i) => row.classList.toggle('kept', i === choice))
+  }
+
+  function review(indices, opener) {
     if (busy) return
+    if (!current() || indices.some(i => groups[i].done)) return
     busy = true
-    const choices = indices.map(group => ({ group, keep: keep[group] }))
-    sc.querySelectorAll('button').forEach(b => { b.disabled = true })
-    head.textContent = ''
-    notice.hidden = false
-    notice.textContent = T.dupes_checking
-    let results
-    try { results = await api.trashDuplicates(revision, choices) }
-    catch { results = [] } // The outcome is unknown. Require a new scan.
-    let count = 0, total = 0, firstIssue
+    const initial = indices.map(group => ({ group, keep: keep[group] }))
+    showDuplicateCleanup(groups, initial, () => {
+      busy = false
+      if (current()) opener.focus()
+    }, choices => {
+      if (!current()) throw new Error('stale')
+      return api.trashDuplicates(revision, choices)
+    }, finish)
+  }
+
+  function finish(choices, { results, batch }) {
+    busy = false
+    if (!current()) {
+      toast(batch ? T.file_transfer.log : T.dupes_reason.unknown)
+      return
+    }
     for (const { group, keep } of choices) {
       const g = groups[group], el = $(`.dupe[data-g="${group}"]`, sc)
       const { moved, issue } = results.find(r => r.group === group) ?? { moved: [], issue: { reason: 'unknown' } }
+      markKeeper(el, group, keep)
       g.done = true
+      el.querySelectorAll('button').forEach(b => { b.disabled = true })
       const rows = el.querySelectorAll('.row')
       for (const i of moved) rows[i].classList.add('gone')
-      count += moved.length
-      total += moved.length * g.size
       const header = $('.dupe-head', el), acts = $('.dupe-acts', el)
       if (moved.length) header.firstElementChild.textContent = `${g.files[keep].name} · ${T.dupes_copies(g.files.length - moved.length)}`
       if (issue) {
@@ -4288,20 +4323,15 @@ async function viewDupes(v) {
         const note = h('<div class="dupe-issue"></div>')
         note.textContent = file ? `${message} ${label(shortPath(file.path))}` : message
         header.after(note)
-        firstIssue ??= note.textContent
       } else {
         acts.innerHTML = `<b class="ok">${ICON.check}${T.dupes_kept}</b>`
         setTimeout(() => el.classList.add('done'), 700)
       }
     }
-    if (count) toast(T.trashed(count, bytes(total)))
-    if (firstIssue && (state.view !== 'dupes' || v.dataset.r !== r)) toast(firstIssue)
-    sc.querySelectorAll('.dupe').forEach(el => {
-      if (!groups[el.dataset.g].done) el.querySelectorAll('button').forEach(b => { b.disabled = false })
-    })
-    busy = false
     drawHead()
-    if (count || firstIssue) syncStatus()
+    if (batch) showLog(batch)
+    else log.focus()
+    syncStatus()
   }
 }
 

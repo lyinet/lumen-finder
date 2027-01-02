@@ -102,7 +102,7 @@ The assistant scans the entire index, beyond the 60 files shown on the page. At 
 
 The estimate adds up selected file sizes. Moving files to the Trash keeps them on disk. After emptying it, the space reclaimed may be lower than the estimate.
 
-Check each result. Before emptying the Trash, choose **Undo batch** and **Confirm undo** on the result screen or reopen **Transfer log** from **Large Files** or **Search**. Large file cleanup, index cleanup, copies and moves share the last 20 batches in this app session. Undo skips changed files and occupied paths. Resolve a name conflict and retry to restore the remaining files. If Lumen cannot verify the Trash destination, restore the file manually in Finder.
+Check each result. Before emptying the Trash, choose **Undo batch** and **Confirm undo** on the result screen or reopen **Transfer log** from **Large Files**, **Duplicates** or **Search**. Large file cleanup, duplicate cleanup, index cleanup, copies and moves share the last 20 batches in this app session. Undo skips changed files and occupied paths. Resolve a name conflict and retry to restore the remaining files. If Lumen cannot verify the Trash destination, restore the file manually in Finder.
 
 ### Batch rename search results
 
@@ -132,6 +132,16 @@ Use **Remove saved condition** to drop the indicated filter or **Replace saved f
 - Pin or unpin every matching row with the visible-list batch actions. Copy the visible list as Markdown, export the visible list or export all searches as JSON, and import compatible JSON backups. Imported copies receive new IDs and start unpinned with no local usage history.
 - **Delete visible (n)** includes all matches, even those below the scroll area. With no filters it covers all saved searches. Check the count and click again within 3 seconds to confirm. Changing filters or sorting cancels confirmation. If a selected search changes in another window, the whole batch is canceled. Deletion leaves files, filters and sorting intact and renumbers the remaining pinned shortcuts.
 - Up to 1,000 saved searches can be added. Existing lists above that limit remain editable.
+
+### Run a collection action
+
+In **Collections**, open a built-in or custom collection and choose **Configure action**. Select **Copy** or **Move**, then **Choose destination**. **Skip conflicts** leaves existing files untouched. **Keep both** adds a number before the extension. Choose **Save action**, then **Dry run** to review source paths, destinations and skipped files. Neither step copies or moves files.
+
+The preview checks all matches, including those beyond the 300 displayed rows. If the list is incomplete or exceeds 2,048 matches, narrow the rule first. Files inside the destination or its subfolders are skipped. Use **Copy** across volumes. To process the preview now, choose **Copy files** or **Move files**.
+
+**Enable for new paths** leaves the current list untouched. During this session, opening or refreshing the collection automatically runs the saved action on newly seen paths without another prompt. Undoing a move does not trigger it again. Choose **Stop automation** to return to manual runs. The destination and conflict policy stay on this Mac across restarts. Automatic execution requires a new opt-in after restart. **Remove action** clears the settings. Rule exports omit actions.
+
+In **Transfer log**, find the collection name, operation and policy. Choose **Undo batch**, then **Confirm undo**. Undo sends unchanged copies to the Trash or moves unchanged files back without replacing existing files. The log retains the last 20 batches in this session. [繁體中文操作說明](docs/ARCHITECTURE.md#cleanup-actions-tw)
 
 ### Smart collections for changing sets of files
 
@@ -242,6 +252,12 @@ In **Search**, load at least two results and choose **Find duplicates**. The wor
 Each group starts with one **Keep** mark on the first full path in sort order. Use the radio buttons to change one group. To replace all marks, choose **First by path**, **Most recently modified** or **Least recently modified** from the **Keep** menu and click **Apply to all groups**. Ties use the first path. The workbench shows extra copies and their estimated size per group and overall. Three identical 4 MB files count as two extra copies totaling 8 MB. Actual disk usage can differ for linked or shared data.
 
 Closing the preview or refreshing the search clears the marks. **The workbench never moves or deletes files.** The separate **Duplicates** sidebar view has its own cleanup controls and rechecks identity, metadata and content before moving copies to the Trash. You can stop a comparison and reuse completed hashes later.
+
+### Duplicate cleanup
+
+Open **Duplicates** in the sidebar. It compares indexed files of at least 1 MiB and shows up to 40 groups. Choose **Clean up group…** or clean up all remaining groups in this view. Keep the current selections, choose **Most recently modified** or **Largest file**, or use **Prefer a folder…** to favor paths inside a folder and its subfolders. Ties and groups with no folder match use the first full path. Identical copies always tie on size. Adjust individual selections and choose **Preview Trash list**.
+
+Read the full paths marked **Keep** and **Trash**. **Edit choices** returns to the rules. Canceling leaves the files untouched. Confirm to recheck each group and move the extra copies to the macOS Trash. If a group stops partway through, review the completed moves in **Transfer log** under **Duplicate cleanup**. Before emptying the Trash, choose **Undo batch** and **Confirm undo**. The log holds the last 20 batches in this session. Undo skips changed files and occupied paths. Resolve a conflict and retry, or use Finder if the system could not verify the Trash location. [繁體中文操作說明](docs/ARCHITECTURE.md#cleanup-actions-tw)
 
 ## Configure scope, privacy and integrations
 

@@ -5,14 +5,14 @@
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { sameSmartCollections, smartCollectionName } from './smart-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, sameSearchRule, savedSearchCopy, savedSearchUsage } from './presets.js'
+import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, presetRequest, sameSavedRow, sameSearch, sameSearchRule, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { appendSavedSearches } from './saved-search-transfer.js'
 import { indexExcluded, previewExclusionHits, previewExclusionStore } from './index-exclusions.js'
 import { scopeFilter, scopeKeys } from './scope-presets.js'
 import { scopePreviewStore } from './scope-preview-store.js'
 import { workspaceStore } from './workspace-store.js'
-import { collectionStore, encodeCollections, observeMatches } from './collection-history.js'
+import { collectionStore, encodeCollections, observeMatches, MATCH_LIMIT, sameAction, validAction } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
 import { mockTransfers } from './file-transfer.js'
 import { absoluteFolders } from './saved-search-health.js'
@@ -104,6 +104,11 @@ function realBridge() {
     collections: () => invoke('collections'),
     collectionSummaries: requests => invoke('collection_summaries', { requests }),
     collection: (id, limit) => invoke('collection', { id, limit }),
+    collectionAction: (id, expected) => invoke('collection_action', { id, expected }),
+    saveCollectionAction: (id, expected, previous, next) => invoke('save_collection_action', { id, expected, previous, next }),
+    previewCollectionAction: (action, expected, added = null, targetStamp = null) => invoke('preview_collection_action', {
+      action, expected, added: added?.map(({ id, path }) => [id, path]) ?? null, targetStamp,
+    }),
     collectionSearch: req => invoke('collection_search', { req }),
     collectionHistory: (id, expected, observation = null) => invoke('collection_history', { id, expected, observation }),
     savedSearches: () => invoke('saved_searches'),
@@ -301,6 +306,18 @@ function mockBridge() {
     files.push({ id: files.length + 1, name, parent, path, ext: 'txt', kind: 'document', size: content.length, mtime: now - files.length })
     fixtureBytes.set(path, content)
   }
+  // Large duplicate groups live on the same virtual disk as transfers.
+  // Their short synthetic content markers stand in for full-size videos.
+  for (let i = 0; i < 8; i++) {
+    const name = 'Demo-clip-' + (i + 1) + '.mov'
+    const parents = ['Documents', 'Projects/Video', 'Downloads', 'Movies'].slice(0, 2 + i % 3)
+    for (const [j, dir] of parents.entries()) {
+      const parent = HOME + '/' + dir, path = parent + '/' + name
+      files.push({ id: files.length + 1, name, parent, path, kind: 'video', ext: 'mov',
+        size: (8 + i) * 1024 ** 2, mtime: now - (30 - j) * 86400 })
+      fixtureBytes.set(path, 'clip-' + i)
+    }
+  }
   // The repair scenario has index-only observations with no virtual bytes.
   if (location.hash.includes('repair')) {
     for (const name of ['missing-a.txt', 'missing-b.txt', 'outside.txt']) {
@@ -315,7 +332,7 @@ function mockBridge() {
     ? [{ at: lastScanAt, kind: 'walk', count: 2 }, { at: lastScanAt, kind: 'metadata', count: 1 }] : []
   const previewPaused = location.hash.includes('paused')
   let fdaChecks = 0
-  let dupStop = false, dupRevision = 0, dupGroups = []
+  let dupStop = false
   let contentFailures = location.hash.includes('ocr-fail-once') ? 1 : 0
   let semanticFailures = location.hash.includes('semantic-fail-once') ? 1 : 0
   const listeners = {}
@@ -613,8 +630,9 @@ function mockBridge() {
   // Publish only after persistence succeeds, just like the native config write.
   const writePresets = (kind, values, expected) => {
     const key = presetKey(kind)
-    const json = kind === 'user_collections'
-      ? encodeCollections(values, collectionStore(expected).history) : JSON.stringify(values)
+    const local = kind === 'user_collections' && collectionStore(expected)
+    const json = local
+      ? encodeCollections(values, local.history, local.actions) : JSON.stringify(values)
     // Without Web Locks compare the original bytes after serialization.
     // A mismatch before setItem is safe to retry. A lost write after it isn't.
     const verify = expected !== undefined
@@ -658,11 +676,56 @@ function mockBridge() {
     // Always return a promise to the lock manager, including on storage errors.
     return globalThis.navigator?.locks?.request ? workspace.edit(key, async () => run()) : run()
   }
+  function readAction(id, expected) {
+    const key = presetKey('user_collections'), raw = workspace.getItem(key)
+    const { collections, history, actions } = collectionStore(raw)
+    const builtin = expected == null
+    if (builtin ? !COLS.some(([name]) => name === id)
+      : !sameSmartCollections(collections.filter(row => row?.id === id), [expected])) throw 'user_collections_changed'
+    const current = actions.find(row => row.id === id && row.builtin === builtin) ?? null
+    return { key, raw, collections, history, actions, current }
+  }
+  async function saveCollectionAction(id, expected, previous, next) {
+    return workspace.edit(presetKey('user_collections'), async () => {
+      const { key, raw, collections, history, actions, current } = readAction(id, expected)
+      if (!sameAction(current, previous)) throw 'actionChanged'
+      if (next && (!validAction(next) || next.id !== id || next.builtin !== (expected == null))) throw 'invalidTransfer'
+      const rows = actions.filter(row => row !== current)
+      if (next) rows.push(next)
+      const value = encodeCollections(collections, history, rows)
+      if (workspace.getItem(key) !== raw) throw 'actionChanged'
+      workspace.setItem(key, value)
+      if (workspace.getItem(key) !== value) throw 'actionChanged'
+    })
+  }
+  async function previewCollectionAction(input, rule, added = null, targetStamp = null) {
+    const action = structuredClone(input), expected = structuredClone(rule)
+    const { id, target, operation, policy } = action
+    const check = () => {
+      if (action.builtin !== (expected == null) || !sameAction(readAction(id, expected).current, action)) throw 'actionChanged'
+    }
+    check()
+    const result = expected
+      ? await api.collectionSearch(presetRequest(presetInput(expected, 'collection'), MATCH_LIMIT))
+      : { hits: await api.collection(id, MATCH_LIMIT + 1) }
+    let files = result.hits
+    if (files.length > MATCH_LIMIT || (expected && files.length !== result.total)) throw 'actionLimit'
+    const stamp = 'virtual:' + target
+    if (added) {
+      const requested = new Map(added.map(f => [f.path, f.id]))
+      files = files.filter(f => requested.get(f.path) === f.id)
+      if (!files.length || files.length !== added.length || targetStamp !== stamp) throw 'actionChanged'
+    }
+    check()
+    return transfers.previewTransfer(files, target, operation, policy, {
+      id, name: expected?.name ?? null, policy, automatic: !!added, targetStamp: stamp,
+    }, check)
+  }
   async function collectionHistory(id, expected, observation = null) {
     const key = presetKey('user_collections')
     return workspace.edit(key, async () => {
       const raw = workspace.getItem(key)
-      const { collections, history } = collectionStore(raw)
+      const { collections, history, actions } = collectionStore(raw)
       const builtin = expected == null
       const matches = collections.filter(c => c?.id === id)
       if (builtin ? !COLS.some(([name]) => name === id) : !sameSmartCollections(matches, [expected])) {
@@ -670,7 +733,7 @@ function mockBridge() {
       }
       const result = observeMatches(history, id, builtin, observation)
       if (observation && result.revision !== observation.revision) {
-        const next = encodeCollections(collections, history)
+        const next = encodeCollections(collections, history, actions)
         if (workspace.getItem(key) !== raw) throw new Error('collection_history_changed')
         workspace.setItem(key, next)
         if (workspace.getItem(key) !== next) throw new Error('collection_history_changed')
@@ -1063,6 +1126,8 @@ function mockBridge() {
     trashLargeFiles: transfers.trashLargeFiles,
     search: async (req, resultType, parent) => query(req, resultType, parent),
     searchFolders: async (req, resultType = 'all') => query(req, resultType, null, true),
+    collectionAction: async (id, expected) => readAction(id, expected).current,
+    saveCollectionAction, previewCollectionAction,
     collectionSearch: req => api.search(req),
     collectionHistory,
     collectionSummaries: async requests => collectionSummaries(requests),
@@ -1088,18 +1153,7 @@ function mockBridge() {
       dupStop = false
       await new Promise(r => setTimeout(r, location.hash.includes('dupes-slow') ? 8000 : 900))
       if (dupStop) throw 'cancelled'
-      const groups = []
-      for (let i = 0; i < 8; i++) {
-        const f = visible().filter(x => x.size > 5e7)[i * 3]
-        if (!f) break
-        const copies = 2 + (i % 3)
-        const members = Array.from({ length: copies }, (_, j) => ({ ...metadata(f), id: f.id * 100 + j, parent: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}`, path: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}/${f.name}` }))
-        if (members.some(m => indexExcluded(scannedRules, m.path))) continue
-        members.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : a.id - b.id)
-        groups.push({ size: f.size, wasted: f.size * (copies - 1), files: members })
-      }
-      dupGroups = groups.sort((a, b) => b.wasted - a.wasted)
-      return { revision: ++dupRevision, groups: dupGroups.slice() }
+      return transfers.scanDuplicates()
     },
     indexHealth: async () => ({
       files: visible().length, last_scan_at: lastScanAt, exclusion_hits: exclusionHits,
@@ -1112,13 +1166,7 @@ function mockBridge() {
     cancelScan: async () => cancelScan(),
     trashDuplicates: async (revision, choices) => {
       await new Promise(r => setTimeout(r, 350))
-      return choices.map(({ group, keep }) => {
-        const files = revision === dupRevision && dupGroups[group]?.files
-        if (!files || !files[keep]) return { group, moved: [], issue: { reason: 'stale' } }
-        dupGroups[group] = null
-        if (group === 0 && location.hash.includes('dupes-offline')) return { group, moved: [], issue: { file: keep, reason: 'offline' } }
-        return { group, moved: files.map((_, i) => i).filter(i => i !== keep), issue: null }
-      })
+      return transfers.trashDuplicates(revision, choices, location.hash.includes('dupes-offline'))
     },
     setOptions: async o => {
       const map = { ocr: 'ocr', contentSearch: 'content_search', includeExternal: 'include_external', quickPanel: 'quick_panel', launchAtLogin: 'launch_at_login', theme: 'theme', autoUpdate: 'auto_update', semantic: 'semantic', includeIcloud: 'include_icloud', includeCloudStorage: 'include_cloud_storage', pauseOnBattery: 'pause_on_battery' }

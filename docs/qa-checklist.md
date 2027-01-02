@@ -48,6 +48,10 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 
 ### Search and accessibility
 
+- [ ] **D1 · Duplicate cleanup** In an isolated index create three identical 2 MiB files in separate folders. Prefer one folder, check the keeper and two Trash paths, cancel, then confirm a new preview. In the Transfer log undo with one original path occupied. Check that it survives, clear the conflict and retry.
+
+- [ ] **C1 · Collection action** Use a synthetic collection with 301 matches and a name conflict. Dry run both policies, verify no writes, execute copy and move separately, then undo each batch. Enable new paths, add one matching file, reopen, undo and reopen again. Verify no replay. Restart and check that the saved action remains manual.
+
 - [ ] **I1 · Index repair** Use an isolated synthetic index with a missing file, a cloud row, a path outside the roots, an orphaned supporting row and two spellings of the same path. In **Settings → Index health → Check and repair index**, choose **Check index**. Check **Missing paths**, **Orphan entries** and **Duplicate records**. Only missing paths have checkboxes. Choose **Review entries**, cancel once, then **Confirm index cleanup**. Verify unchanged disk contents and a lower index count. In **Transfer log → Index cleanup**, use **Undo batch → Confirm undo**. Verify conflict retry and restored search hits. A missing nested root must be skipped. Simulate a sibling `.report.pdf.icloud` after review and verify the whole cleanup rolls back. Repeat after cleanup and verify undo restores the other entries. Remove the synthetic placeholder and retry the conflict.
 
 - [ ] **F1 · Folder totals** In **Search**, reopen a saved `report ext:pdf size:>=1KB` query with more than 80 synthetic hits across two folders of the same name and a subfolder. Open **Folder totals** before loading more. Verify **Matches**, **Total size**, **Last modified** and **Folder path** sorting. Counts must sum to all matches, including later pages. Check the bars against each folder’s fraction of the count. Select a path, page through its direct results, then choose **Back to all folders**. Verify the original query, type filters and saved rule. Repeat in semantic mode using only returned suggestions.
@@ -120,6 +124,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 
 ### 搜索与辅助功能
 
+- [ ] **D1 · 重复文件清理** 在隔离索引的不同文件夹创建三份相同的 2 MiB 文件。指定优先文件夹，核对保留项和两条废纸篓路径，先取消，再重新预览并确认。占用一个原路径，从操作日志撤销，确认未覆盖，解决冲突后重试。
+
+- [ ] **C1 · 合集动作** 用 301 个合成命中和一个重名冲突，分别模拟两种策略，确认未写入文件。分别执行复制和移动并撤销。启用新路径自动执行后，新增一个匹配文件，重新打开合集，撤销后再打开，确认未重复处理。重启后确认动作保留且处于手动模式。
+
 - [ ] **I1 · 索引修复** 使用隔离的合成索引，包含缺失文件、云端记录、根目录外路径、缺少主记录的关联行及同一路径的两种写法。在「设置 → 索引健康 → 检查与修复索引」点击「检查索引」。核对「失效路径」「孤儿条目」「重复记录」，只有失效路径可勾选。点击「核对选择」，先取消一次，再核对并点击「确认清理索引」。核实磁盘内容不变，索引计数减少。在「操作日志 → 索引清理」点击「撤销本批 → 确认撤销」，核对冲突重试和搜索命中恢复。缺失的嵌套根目录本身应被跳过。核对后在同目录模拟 `.report.pdf.icloud`，确认清理整批回滚。改在清理后模拟，确认撤销能恢复其他条目，移除合成占位文件后可重试冲突项。
 
 - [ ] **F1 · 文件夹汇总** 在「搜索」重新打开已保存的 `report ext:pdf size:>=1KB`，准备两个同名目录和一个子目录，共超过 80 条合成命中。加载下一页前打开「文件夹汇总」，核对「命中数」「总大小」「最近修改」「目录路径」排序。计数之和应覆盖全部页，按命中数核对占比条。点击目录，翻页确认只显示该层命中，再点「返回全部文件夹」。核对原查询、类型筛选及已保存规则。语义模式按本次返回的建议复核。
@@ -191,6 +199,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
   - **通過條件**為原設定路徑保持離線，新路徑只在納入範圍後出現，開啟的是正確檔案。恢復卷宗名稱和設定。
 
 ### 搜尋與輔助使用
+
+- [ ] **D1 · 重複檔案清理** 在隔離索引的不同資料夾建立三份相同的 2 MiB 檔案。指定優先資料夾，核對保留項目和兩條垃圾桶路徑，先取消，再重新預覽並確認。佔用一個原路徑，從操作記錄復原，確認未覆寫，排除衝突後重試。
+
+- [ ] **C1 · 合集動作** 用 301 個合成相符項目和一個同名衝突，分別模擬兩種策略，確認未寫入檔案。分別執行複製和移動並復原。啟用新路徑自動執行後，新增一個相符檔案，重新開啟合集，復原後再開啟，確認未重複處理。重新啟動後確認動作保留且處於手動模式。
 
 - [ ] **I1 · 索引修復** 使用隔離的合成索引，包含遺失檔案、雲端記錄、根目錄外的路徑、缺少主記錄的關聯資料及同一路徑的兩種寫法。在「設定 → 索引健康 → 檢查與修復索引」按「檢查索引」。核對「失效路徑」「孤兒項目」「重複記錄」，只有失效路徑可勾選。按「核對選取項目」，先取消一次，再核對並按「確認清理索引」。確認磁碟內容不變，索引筆數減少。在「操作記錄 → 索引清理」按「復原本批 → 確認復原」，確認衝突可重試且搜尋結果已復原。遺失的巢狀根目錄本身應略過。核對後在同一資料夾模擬 `.report.pdf.icloud`，確認清理時整批回復。改在清理後模擬，確認復原可處理其他項目，移除合成佔位檔案後可重試衝突項目。
 

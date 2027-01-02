@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub mod collection_history;
+pub mod collection_actions;
 mod index_exclusions;
 mod scope_presets;
 pub use scope_presets::{IndexScope, ScopeImpact, ScopePreset};
@@ -106,6 +107,8 @@ pub struct Config {
     pub user_collections: Vec<UserCollection>,
     #[serde(default, deserialize_with = "collection_history::deserialize", skip_serializing_if = "Vec::is_empty")]
     pub collection_history: Vec<collection_history::MatchSnapshot>,
+    #[serde(default, deserialize_with = "collection_actions::deserialize", skip_serializing_if = "Vec::is_empty")]
+    pub collection_actions: Vec<collection_actions::CollectionAction>,
     /// Quick Search remembers command IDs only, never their file arguments.
     #[serde(default, deserialize_with = "deserialize_quick_actions", skip_serializing_if = "Vec::is_empty")]
     pub quick_actions: Vec<String>,
@@ -717,6 +720,7 @@ impl Config {
             saved_searches: Vec::new(),
             user_collections: Vec::new(),
             collection_history: Vec::new(),
+            collection_actions: Vec::new(),
             quick_actions: Vec::new(),
             search_history: Vec::new(),
             recent_files: Vec::new(),
@@ -952,6 +956,10 @@ impl Config {
             }
         }
         cfg.clean_search_history();
+        cfg.collection_actions.retain(|a| {
+            if a.builtin { crate::collections::rule(&a.id).is_some() }
+            else { cfg.user_collections.iter().any(|row| row.id == a.id) }
+        });
         cfg.collection_history.retain(|snapshot| {
             snapshot.builtin || cfg.user_collections.iter().any(|row| row.id == snapshot.id)
         });

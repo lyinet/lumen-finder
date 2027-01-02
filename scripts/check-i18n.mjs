@@ -47,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -80,8 +80,10 @@ for (const [section, keys] of Object.entries({
   index_health: aliases(health),
   index_repair: [...aliases(readFileSync(new URL('../app/ui/index-repair.js', import.meta.url), 'utf8')), 'missing', 'orphans', 'duplicates'],
   index_queue: aliases(readFileSync(new URL('../app/ui/index-queue.js', import.meta.url), 'utf8')),
+  collection_action: [...aliases(readFileSync(new URL('../app/ui/collection-action.js', import.meta.url), 'utf8')), 'consent', 'enable', 'automatic'],
+  duplicate_cleanup: [...aliases(readFileSync(new URL('../app/ui/duplicate-cleanup.js', import.meta.url), 'utf8')), 'group', 'all'],
   large_cleanup: aliases(readFileSync(new URL('../app/ui/large-cleanup.js', import.meta.url), 'utf8')),
-  file_transfer: [...aliases(readFileSync(new URL('../app/ui/transfer-dialog.js', import.meta.url), 'utf8')), 'manualRestore', 'repairConflict', 'repairExpired',
+  file_transfer: [...aliases(readFileSync(new URL('../app/ui/transfer-dialog.js', import.meta.url), 'utf8')), 'inTarget', 'manualRestore', 'repairConflict', 'repairExpired',
     'ready', 'same', 'invalid', 'missing', 'conflict', 'changed', 'permission', 'failed', 'folderChanged', 'crossDevice', 'restored'],
 })) {
   for (const locale of locales) for (const key of keys) {
@@ -119,6 +121,7 @@ for (const locale of locales) {
     'file_transfer.result': ['DONE_52', 'FAILED_34'],
     'file_transfer.undone': ['UNDONE_71', 'REMAINING_18'],
     syntax_locate: ['POSITION_24'], syntax_date_invalid: ['BAD_DATE_37'], syntax_size_invalid: ['BAD_SIZE_42'],
+    'duplicate_cleanup.all': ['SIZE_42'], dupes_trash: ['COPIES_18'],
     'large_cleanup.found': ['FOUND_26'],
     'large_cleanup.estimate': ['COUNT_17', 'SIZE_82'],
   })) {
@@ -161,6 +164,10 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
       t.set_roots, t.set_excl, t.set_skip, t.exclusions.title, t.scope_presets.save,
       t.scope_presets.current, t.scope_presets.custom].map(label)],
     [label(t.scope_presets.apply), [t.scope_presets.reload, t.scope_presets.remove, t.scope_presets.confirm].map(label)],
+    [label(t.collection_action.configure), [t.collection_action.save, t.collection_action.preview,
+      t.file_transfer.choose, t.file_transfer.skip, t.file_transfer.keepBoth].map(label)],
+    [label(t.collection_action.enable), [t.collection_action.stop, t.collection_action.remove].map(label)],
+    [label(t.duplicate_cleanup.review), [t.duplicate_cleanup.group, t.duplicate_cleanup.folder, t.duplicate_cleanup.largest].map(label)],
     [label(t.matches_apply), [t.dupes_keep, t.matches_rule, t.matches_path, t.matches_newest, t.matches_oldest].map(label)],
     [t.quick_type_reset, resultTypes.map(type => t.result_groups[type])],
     [t.saved_health.remove, [t.saved_searches_title, t.saved_search_edit, t.saved_health.replace,
@@ -190,6 +197,16 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
     t.workspace.choose, t.workspace.skip, t.workspace.rename, t.workspace.apply]) {
     if (!doc.includes(label)) issues.push(`${file} lacks the UI label “${label}”`)
   }
+}
+
+const guide = readFileSync(new URL('../docs/ARCHITECTURE.md', import.meta.url), 'utf8')
+const traditional = guide.split('<a id="cleanup-actions-tw"></a>')[1]?.split('### Targeted checks')[0]
+const tw = translations['zh-TW']
+for (const name of [tw.duplicate_cleanup.group, tw.duplicate_cleanup.folder, tw.duplicate_cleanup.review,
+  tw.duplicate_cleanup.back, tw.collection_action.configure, tw.collection_action.save, tw.collection_action.preview,
+  tw.collection_action.enable, tw.collection_action.stop, tw.collection_action.remove, tw.file_transfer.skip,
+  tw.file_transfer.keepBoth, tw.file_transfer.log, tw.file_transfer.undo, tw.file_transfer.confirm]) {
+  if (!traditional?.includes('「' + name + '」')) issues.push('Missing traditional Chinese guide label ' + name)
 }
 
 if (issues.length) {

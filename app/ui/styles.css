@@ -384,6 +384,21 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .activity summary { cursor: pointer; margin: 22px 2px 10px; color: var(--text-2); font-size: 13px; }
 .activity summary:hover { color: var(--text); }
 .dupe { margin-bottom: 12px; }
+.dupe-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; margin-left: 10px; }
+.dupe-toolbar button { white-space: nowrap; }
+#dc-path, .dc-item bdi { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#dc-status { line-height: 1.55; }
+#dc-list { min-height: min(140px, 32vh); overflow: auto; overscroll-behavior: contain; }
+#dc-list section { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+#dc-list section + section { margin-top: 12px; }
+#dc-list h4 { margin: 0; background: var(--panel-2); padding: 9px 12px; }
+.dc-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-top: 1px solid var(--line); }
+label.dc-item { cursor: pointer; }
+.dc-item small { display: block; margin-top: 3px; color: var(--text-2); font-size: 11px; }
+.dc-item strong { flex: none; min-width: 4em; }
+.dc-item span { min-width: 0; }
+.dc-item:has(:checked), .dc-item[data-action="keep"] { color: var(--accent-2); background: var(--panel-2); }
+.dc-item input { flex: none; accent-color: var(--accent); }
 .dupe-notice:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; font-size: 13px; color: var(--text-2); }
 .dupe-issue { padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; background: var(--panel-2); }
 .dupe button:disabled { cursor: default; }
@@ -590,6 +605,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .col-head .back svg { font-size: 16px; }
 .custom-col .col-icon { color: var(--accent-2); }
 .match-history { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); margin: 0 0 14px; padding: 12px 16px; font-size: 12px; }
+.ca-panel .xf-controls { align-items: center; }
+.ca-panel [hidden] { display: none; }
+.ca-panel #ca-settings { border-top: 1px solid var(--line); padding-top: 12px; }
+.ca-panel :is(#ca-target, #ca-summary), #xf-source { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+#ca-status { color: var(--text-2); line-height: 1.5; }
+#xf-automation { margin: 0; }
 .match-history h3 { margin: 0; font-size: 14px; }
 .match-history h4, .match-history ul { margin: 8px 0 0; }
 .match-history ul { padding-left: 20px; max-height: 200px; overflow: auto; }

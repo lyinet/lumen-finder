@@ -388,3 +388,190 @@ fn trash_rejects_replacements_and_never_guesses_a_restore_path() {
     assert_eq!(tree.read("trash/two"), "a/two");
     assert_eq!(tree.read("a/file.txt"), "changed before confirmation");
 }
+
+#[test]
+fn duplicate_cleanup_logs_partial_moves_and_retries_without_overwriting() {
+    let tree = Tree::new();
+    let mut log: Transfers = Transfers::default();
+    let mut moves = super::transfer::TrashMoves::default();
+    let from = tree.path("a/file.txt");
+    let kept = tree.path("b/file.txt");
+    fs::copy(&kept, &from).unwrap();
+    let to = tree.path("trash/file 2.txt");
+    moves
+        .duplicate(from.to_str().unwrap(), |source| {
+            super::exclusive(source, &to).unwrap();
+            Ok(Some(to.clone()))
+        })
+        .unwrap();
+    assert_eq!(
+        moves.duplicate(tree.path("a/two").to_str().unwrap(), |_| Err("permission")),
+        Err("permission")
+    );
+    let (batch, changed) = log.record_duplicates(moves).unwrap();
+    let rev = batch.revision;
+    assert_eq!(batch.operation, "duplicates");
+    assert_eq!(changed, [from.clone()]);
+    assert_eq!(batch.rows[0].to, to);
+    assert!(batch.rows[0].undoable);
+    assert_eq!(batch.rows[1].status, "permission");
+    assert!(!batch.rows[1].undoable);
+    assert!(!log.is_move(rev, true));
+    assert!(log.record_duplicates(Default::default()).is_none());
+    assert_eq!(log.history.len(), 1);
+    fs::write(&from, b"new occupant").unwrap();
+    assert_eq!(tree.commit(&mut log, rev, true).rows[0].status, "conflict");
+    assert_eq!(tree.read("a/file.txt"), "new occupant");
+    fs::remove_file(&from).unwrap();
+    let (batch, refreshed) = log
+        .commit(rev, true, |_, _| false, |_, _| false, |_| panic!())
+        .unwrap();
+    assert_eq!(refreshed, [from]);
+    assert_eq!(batch.rows[0].status, "restored");
+    assert_eq!(batch.rows[1].status, "permission");
+    assert_eq!(tree.read("a/file.txt"), tree.read("b/file.txt"));
+    assert_eq!(tree.read("a/two"), "a/two");
+    assert!(!to.exists());
+}
+
+#[test]
+fn duplicate_cleanup_counts_unlocatable_moves_but_never_restores_edits() {
+    let tree = Tree::new();
+    let mut log: Transfers = Transfers::default();
+    let mut moves = super::transfer::TrashMoves::default();
+    for name in ["a/two", "b/other"] {
+        moves
+            .duplicate(tree.path(name).to_str().unwrap(), |source| {
+                let to = tree.path("trash").join(source.file_name().unwrap());
+                super::exclusive(source, &to).unwrap();
+                Ok((name == "b/other").then_some(to))
+            })
+            .unwrap();
+    }
+    let (batch, changed) = log.record_duplicates(moves).unwrap();
+    let rev = batch.revision;
+    assert_eq!(changed.len(), 2);
+    assert_eq!(batch.rows[0].status, "manualRestore");
+    assert!(!batch.rows[0].undoable);
+    fs::write(tree.path("trash/other"), b"edited in trash").unwrap();
+    let batch = tree.commit(&mut log, rev, true);
+    assert_eq!(batch.rows[1].status, "changed");
+    assert!(!tree.path("b/other").exists());
+    assert_eq!(tree.read("trash/other"), "edited in trash");
+    assert_eq!(tree.read("trash/two"), "a/two");
+}
+
+fn action_origin(stamp: Option<String>) -> super::transfer::CollectionOrigin {
+    super::transfer::CollectionOrigin {
+        id: "action-test".into(),
+        name: Some("Test collection".into()),
+        policy: "keepBoth".into(),
+        automatic: stamp.is_some(),
+        target_stamp: stamp.unwrap_or_default(),
+        rule: "test".into(),
+    }
+}
+
+#[test]
+fn collection_action_preview_excludes_outputs_and_records_the_reviewed_copy() {
+    let tree = Tree::new();
+    let mut log: Transfers = Transfers::default();
+    fs::create_dir(tree.path("out/sub")).unwrap();
+    fs::write(tree.path("out/sub/child"), "nested").unwrap();
+    fs::write(tree.path("out/file.txt"), "occupied").unwrap();
+    let preview = log
+        .preview_scoped(
+            tree.items(&["a/file.txt", "b/file.txt", "out/file.txt", "out/sub/child"]),
+            tree.path("out").to_str().unwrap().into(),
+            "copy",
+            "keepBoth",
+            |_, _| true,
+            |_, _| false,
+            key,
+            Some(action_origin(None)),
+        )
+        .unwrap();
+    let revision = preview.revision;
+    assert_eq!(
+        statuses(preview),
+        ["ready", "ready", "inTarget", "inTarget"]
+    );
+    assert!(!tree.path("out/file (2).txt").exists());
+    assert_eq!(tree.read("out/file.txt"), "occupied");
+    assert!(log.history.is_empty());
+    assert!(log.pending_collection(revision).is_some());
+    let batch = tree.commit(&mut log, revision, false);
+    assert_eq!(batch.collection.as_ref().unwrap().id, "action-test");
+    assert_eq!(statuses(batch), ["done", "done", "inTarget", "inTarget"]);
+    assert_eq!(tree.read("out/file (2).txt"), "a/file.txt");
+    assert_eq!(tree.read("out/file (3).txt"), "b/file.txt");
+    assert!(log.pending_collection(revision).is_none());
+    assert_eq!(
+        statuses(tree.commit(&mut log, revision, true)),
+        ["restored", "restored", "inTarget", "inTarget"]
+    );
+    assert_eq!(tree.read("out/sub/child"), "nested");
+    assert_eq!(tree.read("out/file.txt"), "occupied");
+    assert_eq!(tree.read("a/file.txt"), "a/file.txt");
+    assert!(!tree.path("out/file (2).txt").exists());
+    assert_eq!(log.history.len(), 1);
+}
+
+#[test]
+fn collection_action_automatic_move_requires_the_same_destination_and_supports_undo() {
+    let tree = Tree::new();
+    let mut log: Transfers = Transfers::default();
+    let target = tree.path("out").to_str().unwrap().to_owned();
+    let empty = log
+        .preview_scoped(
+            Vec::new(),
+            target.clone(),
+            "move",
+            "keepBoth",
+            |_, _| true,
+            |_, _| false,
+            key,
+            Some(action_origin(None)),
+        )
+        .unwrap();
+    let stamp = empty.collection.as_ref().unwrap().target_stamp.clone();
+    assert!(empty.rows.is_empty());
+    let preview = log
+        .preview_scoped(
+            tree.items(&["a/two"]),
+            target.clone(),
+            "move",
+            "keepBoth",
+            |_, _| true,
+            |_, _| false,
+            key,
+            Some(action_origin(Some(stamp.clone()))),
+        )
+        .unwrap();
+    let revision = preview.revision;
+    assert_eq!(tree.read("a/two"), "a/two");
+    let batch = tree.commit(&mut log, revision, false);
+    assert!(batch.collection.as_ref().unwrap().automatic);
+    assert_eq!(tree.read("out/two"), "a/two");
+    assert!(!tree.path("a/two").exists());
+    assert_eq!(
+        statuses(tree.commit(&mut log, revision, true)),
+        ["restored"]
+    );
+    assert_eq!(tree.read("a/two"), "a/two");
+    fs::rename(tree.path("out"), tree.path("old")).unwrap();
+    fs::create_dir(tree.path("out")).unwrap();
+    let swapped = log.preview_scoped(
+        tree.items(&["a/two"]),
+        target,
+        "move",
+        "keepBoth",
+        |_, _| true,
+        |_, _| false,
+        key,
+        Some(action_origin(Some(stamp))),
+    );
+    assert_eq!(swapped.err(), Some("folderChanged"));
+    assert_eq!(log.history.len(), 1);
+    assert!(!tree.path("out/two").exists());
+}

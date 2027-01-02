@@ -179,6 +179,12 @@ Latin text and document text.
 
 ### English
 
+**Collection actions** use a separate local setting keyed by collection ID and built-in status. Saving checks the rule and previous settings. `preview_collection_action` reads the current index again and rejects incomplete results or more than 2,048 matches. `Transfers::preview_scoped` skips the destination subtree and reserves nonconflicting names without writing files. The detail page displays 300 rows. That display limit does not truncate the preview.
+
+After explicit opt-in, `bindCollectionAction` remembers the current paths for this session. Opening or refreshing the detail checks new paths against the current matches and the original destination directory identity. Attempted paths stay remembered after undo. `commit_transfer` validates the saved action before execution. The session log identifies the collection, policy and manual or automatic run. Undo remains available after action removal. Local actions do not travel in rule exports.
+
+**Duplicate cleanup** in the sidebar reuses the reviewed scan. The wizard keeps native group and file positions when applying a rule or changing one keeper. Preview lists full paths locally. Confirmation sends only the revision and keeper positions to `trash_duplicates`. `DuplicateReview::cleanup` rechecks the keeper and extra copies before each move. `TrashMoves` records the system destinations as one `duplicates` batch, including completed moves when a later file fails. Undo uses `commit_transfer` and never overwrites another file. A move without a verified destination requires manual recovery in Finder.
+
 **Large Files → Cleanup assistant** opens `app/ui/large-cleanup.js`. **Scan index** calls `scan_large_files` with a positive whole number of MiB (default 100). In `crates/lumen-core/src/large_files.rs`, `LargeReview` queries the full index with an inclusive threshold, releases the SQLite lock and checks local metadata. It skips stale versions, offline volumes, cloud placeholders, symbolic links, multiple hard links and Trash paths. Groups are ordered by total size, files by size then path. The estimate sums logical sizes. Space may be reclaimed only after emptying the Trash.
 
 **Review selection** sends a revision and distinct row keys to `preview_large_cleanup`. An empty, repeated or unknown selection fails. **Confirm move to Trash** sends only the single-use ticket to `trash_large_files`. A new scan invalidates earlier confirmations. The shell checks each original again and records the destination returned by Foundation in `app/src-tauri/src/file_ops/trash.m`. If verification fails after a move, use Finder to restore it manually.
@@ -191,6 +197,12 @@ Latin text and document text.
 
 ### 简体中文
 
+**合集动作**按合集 ID 和是否内置单独保存在本机。保存时核对规则和旧配置。`preview_collection_action` 重新读取索引，拒绝不完整或超过 2048 项的清单。`Transfers::preview_scoped` 跳过目标目录树并预留无冲突的文件名，不写入文件。详情页只显示前 300 项，预览不受这一显示上限影响。
+
+用户明确启用后，`bindCollectionAction` 在本次会话记住当前路径。打开或刷新详情时，程序核对新路径是否仍然命中，以及目标目录身份是否保持不变。已尝试的路径在撤销后仍保留在记录中。`commit_transfer` 在执行前复核已保存的动作。会话日志标明合集、策略和手动或自动执行方式。移除动作后仍可撤销。导出规则不含本机动作。
+
+侧栏的「重复文件清理」复用原生扫描快照。应用规则或手动改选时保留原始组号和文件序号。预览在本地列出完整路径，确认后只将扫描版本和保留位置传给 `trash_duplicates`。`DuplicateReview::cleanup` 在每次移动前复核保留项和多余副本。`TrashMoves` 将系统返回的位置记入同一批 `duplicates` 日志，后续失败仍可撤销已完成的移动。`commit_transfer` 撤销时不会覆盖其他文件。无法核实废纸篓位置时需在访达中手动恢复。
+
 「大文件 → 清理助手」打开 `app/ui/large-cleanup.js`。「扫描索引」调用 `scan_large_files`，最小大小为正整数，默认 100 MiB。`crates/lumen-core/src/large_files.rs` 的 `LargeReview` 按包含等值的阈值查询整个索引，释放 SQLite 锁后核对本地元数据。跳过过期记录、离线卷、云端占位文件、符号链接、多重硬链接和废纸篓路径。分组按总大小降序，组内按大小降序、路径升序排列。预估值为所选文件的逻辑大小之和，清空废纸篓后才可能释放空间。
 
 「核对所选文件」将扫描版本和所选行的键传给 `preview_large_cleanup`，拒绝空集、重复键和未知键。「确认移入废纸篓」只向 `trash_large_files` 发送一次性票据。重新扫描会使旧票据失效。命令层逐项复核原文件，通过 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 返回的实际路径。移入后若无法验证目标，请在访达中手动恢复。
@@ -202,6 +214,22 @@ Latin text and document text.
 `query_issue` 返回首个错误在原输入中的 UTF-16 左闭右开区间。界面通过 `app/ui/query-syntax.js` 在本地执行同样的检查。输入 `film date:0d` 后，点击「选中第 6 个字符处的错误」可选中无效条件。搜索时无效条件保留为普通文字。给整个条件加引号可按字面搜索。智能合集校验会拒绝格式错误的条件。
 
 ### 繁體中文
+
+<a id="cleanup-actions-tw"></a>
+
+**重複檔案與合集動作操作說明**
+
+從側欄開啟「重複檔案」，比對至少 1 MiB 的檔案，最多顯示 40 組。選擇「清理此組…」或清理本頁所有剩餘組。可依「修改時間最新」、「檔案最大」保留，或選擇「優先保留指定資料夾中的副本…」，範圍包含子資料夾。條件相同或指定資料夾沒有相符項目時，保留完整路徑排序最前的一份。同組檔案大小相同，因此依大小選擇也會依路徑決定。逐組改選後按「預覽垃圾桶清單」，核對保留與移至垃圾桶的完整路徑。「修改選擇」可返回上一步，取消不會變更檔案。確認後逐組複查內容，再移至垃圾桶。
+
+在「合集」開啟內建或自訂合集，按「設定動作」。選擇「複製」或「移動」，再按「選擇目標資料夾」。「略過同名」保留現有檔案，「保留兩份」在副檔名前加上編號。按「儲存動作」及「模擬執行」，核對原路徑、目標路徑和略過原因。這兩步都不會複製或移動檔案。要立即處理清單，按「執行複製」或「執行移動」。跨卷宗請用「複製」。
+
+按「對新路徑啟用自動執行」不會處理目前清單。啟用後，`bindCollectionAction` 在本次工作階段記住目前路徑。每次開啟或重新整理合集時，程式會核對新路徑是否仍符合規則及目標資料夾身分，自動處理首次出現的相符路徑，不再詢問。復原後同一路徑不會再次觸發。「停止自動執行」可切回手動模式。重新啟動後須再次啟用。按「移除動作」可清除本機設定。
+
+在「操作記錄」中選擇「重複檔案清理」或依合集名稱、策略及執行方式找到批次，按「復原本批」和「確認復原」。最近 20 批共用本次工作階段的記錄。復原會將未變更的副本移至垃圾桶，或將未變更的檔案移回原路徑，不會覆寫其他檔案。清空垃圾桶前可排除衝突後重試。
+
+合集動作依合集 ID 和是否內建分別儲存在本機，不隨規則匯出。儲存時核對規則和舊設定。`preview_collection_action` 重新讀取索引，拒絕不完整或超過 2048 項的清單。詳情頁只顯示前 300 項，預覽不受此限制。`Transfers::preview_scoped` 略過目標資料夾及子資料夾，預留不衝突的檔名，不寫入檔案。`commit_transfer` 在執行前複查動作設定。移除動作後仍可復原。
+
+側欄的「重複檔案清理」沿用原生掃描快照。套用規則或手動改選時保留原始組號和檔案序號。預覽在本機列出完整路徑，確認後只將掃描版本和保留位置傳給 `trash_duplicates`。`DuplicateReview::cleanup` 在每次移動前複查保留項目和多餘副本。`TrashMoves` 將系統傳回的位置記入同一批 `duplicates` 記錄，後續失敗仍可復原已完成的移動。`commit_transfer` 復原時不會覆寫其他檔案。無法核實垃圾桶位置時需在 Finder 中手動復原。
 
 「大檔案 → 清理助理」開啟 `app/ui/large-cleanup.js`。「掃描索引」呼叫 `scan_large_files`，最小大小為正整數，預設 100 MiB。`crates/lumen-core/src/large_files.rs` 的 `LargeReview` 查詢整個索引，包含剛好達到門檻的檔案，釋放 SQLite 鎖後核對本機中繼資料。略過過期記錄、離線卷宗、雲端佔位檔、符號連結、多重硬連結和垃圾桶路徑。群組依總大小由大到小排列，群組內依大小遞減、路徑遞增排列。預估值為所選檔案的邏輯大小總和，清空垃圾桶後才可能釋出空間。
 
@@ -224,6 +252,9 @@ cargo test --locked --jobs 1 -p lumen-core --lib large_files:: -- --test-threads
 cargo test --locked --jobs 1 -p lumen-core --lib search::query:: -- --test-threads=1
 rustc --edition=2021 --test app/src-tauri/src/file_ops/mod.rs -o target/cleanup-query/file-ops
 target/cleanup-query/file-ops --test-threads=1
+node --single-threaded scripts/check-duplicates.mjs
+node --single-threaded scripts/check-duplicate-cleanup.mjs
+node --single-threaded scripts/check-collection-action.mjs
 node --single-threaded scripts/check-large-cleanup.mjs
 node --single-threaded scripts/check-search-operators.mjs
 node --single-threaded scripts/check-quick-saved-searches.mjs
