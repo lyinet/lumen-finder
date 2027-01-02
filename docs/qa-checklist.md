@@ -54,6 +54,8 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 
 - [ ] **I1 · Index repair** Use an isolated synthetic index with a missing file, a cloud row, a path outside the roots, an orphaned supporting row and two spellings of the same path. In **Settings → Index health → Check and repair index**, choose **Check index**. Check **Missing paths**, **Orphan entries** and **Duplicate records**. Only missing paths have checkboxes. Choose **Review entries**, cancel once, then **Confirm index cleanup**. Verify unchanged disk contents and a lower index count. In **Transfer log → Index cleanup**, use **Undo batch → Confirm undo**. Verify conflict retry and restored search hits. A missing nested root must be skipped. Simulate a sibling `.report.pdf.icloud` after review and verify the whole cleanup rolls back. Repeat after cleanup and verify undo restores the other entries. Remove the synthetic placeholder and retry the conflict.
 
+- [ ] **T1 · Tags & notes** Give two synthetic files different notes. Add a shared tag, restart, filter by it and confirm both notes survived. Remove it from one file. Simulate an offline volume, reconnect and verify its annotations. Check that a blank bulk replacement clears notes only when replacement is enabled.
+- [ ] **Z1 · Browse ZIP** Open a synthetic ZIP with over 50 entries. Verify names, sizes and ratios. Filter to a later entry, cancel the picker, then extract into an empty folder. Verify its bytes and filename. Repeat and check that the first file stays intact. Confirm traversal, absolute paths, links and oversized entries cannot be extracted.
 - [ ] **H2 · SHA-256 checks** Save a folder with three synthetic files. Export outside the folder. Change one byte, delete a second file, leave the third intact and add a nested file. Verify again after restarting the app and after importing the JSON.
   - **Pass** when each of the four categories contains exactly one expected path. Check the session log and verify that a selected-file manifest ignores new siblings.
 - [ ] **F2 · Folder snapshots** Save a named snapshot in an isolated synthetic folder. Add, remove and resize separate files, then compare twice. Change only a fourth file’s modification time and compare again.
@@ -135,6 +137,8 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 
 - [ ] **I1 · 索引修复** 使用隔离的合成索引，包含缺失文件、云端记录、根目录外路径、缺少主记录的关联行及同一路径的两种写法。在「设置 → 索引健康 → 检查与修复索引」点击「检查索引」。核对「失效路径」「孤儿条目」「重复记录」，只有失效路径可勾选。点击「核对选择」，先取消一次，再核对并点击「确认清理索引」。核实磁盘内容不变，索引计数减少。在「操作日志 → 索引清理」点击「撤销本批 → 确认撤销」，核对冲突重试和搜索命中恢复。缺失的嵌套根目录本身应被跳过。核对后在同目录模拟 `.report.pdf.icloud`，确认清理整批回滚。改在清理后模拟，确认撤销能恢复其他条目，移除合成占位文件后可重试冲突项。
 
+- [ ] **T1 · 标签与备注** 给两个合成文件写不同备注。批量添加同一标签，重启后按标签筛选，确认原备注均保留。移除一个文件的标签。模拟卷离线再连接，确认记录仍在。验证多选时仅勾选替换并留空保存才会清空备注。
+- [ ] **Z1 · 浏览 ZIP** 打开超过 50 项的合成 ZIP，核对名称、大小与压缩比。筛选到后续页的条目，取消选择目录，再提取到空目录。核对文件名和内容，重复提取确认不覆盖。检查穿越、绝对路径、链接和超限项均不可提取。
 - [ ] **H2 · SHA-256 校验** 为含三个合成文件的目录保存清单并导出到目录外。改一个字节，删除第二个文件，保留第三个文件，再在子目录新增文件。重启应用和导入 JSON 后分别复验。
   - **通过条件**为四类结果各有一条正确路径，操作日志可回看。仅针对选中文件的清单忽略同级新增文件。
 - [ ] **F2 · 目录快照** 为隔离合成目录命名并保存快照。分别新增、删除、改变文件大小，连续对比两次，再只修改第四个文件的修改时间并对比。
@@ -216,6 +220,8 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 
 - [ ] **I1 · 索引修復** 使用隔離的合成索引，包含遺失檔案、雲端記錄、根目錄外的路徑、缺少主記錄的關聯資料及同一路徑的兩種寫法。在「設定 → 索引健康 → 檢查與修復索引」按「檢查索引」。核對「失效路徑」「孤兒項目」「重複記錄」，只有失效路徑可勾選。按「核對選取項目」，先取消一次，再核對並按「確認清理索引」。確認磁碟內容不變，索引筆數減少。在「操作記錄 → 索引清理」按「復原本批 → 確認復原」，確認衝突可重試且搜尋結果已復原。遺失的巢狀根目錄本身應略過。核對後在同一資料夾模擬 `.report.pdf.icloud`，確認清理時整批回復。改在清理後模擬，確認復原可處理其他項目，移除合成佔位檔案後可重試衝突項目。
 
+- [ ] **T1 · 標籤與備註** 為兩個合成檔案寫入不同備註。批次新增同一標籤，重新啟動後依標籤篩選，確認原備註均保留。移除其中一個檔案的標籤。模擬卷宗離線再連接，確認記錄仍在。驗證多選時僅勾選取代並留空儲存才會清空備註。
+- [ ] **Z1 · 瀏覽 ZIP** 開啟超過 50 項的合成 ZIP，核對名稱、大小與壓縮比。篩選到後續頁面的項目，取消選擇資料夾，再解壓縮至空資料夾。核對檔名與內容，重複操作確認不覆寫。檢查路徑穿越、絕對路徑、連結與超限項目均無法解壓縮。
 - [ ] **H2 · SHA-256 校驗** 為含三個合成檔案的資料夾儲存清單，匯出到資料夾外。改一個位元組，刪除第二個檔案，保留第三個檔案，再於子資料夾新增檔案。重新啟動應用程式及匯入 JSON 後分別複驗。
   - **通過條件**為四類結果各有一筆正確路徑，操作記錄可供查閱。只針對所選檔案的清單忽略同層新增檔案。
 - [ ] **F2 · 資料夾快照** 為隔離的合成資料夾命名並儲存快照。分別新增、刪除、改變檔案大小，連續比對兩次，再只變更第四個檔案的修改時間並比對。

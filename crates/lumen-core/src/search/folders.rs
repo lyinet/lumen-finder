@@ -22,7 +22,17 @@ impl Index {
         req: &SearchRequest,
         result_type: ResultType,
     ) -> Result<Vec<FolderSummary>> {
-        let filters = request_filters(req);
+        self.search_folders_scoped(req, result_type, None)
+    }
+
+    pub fn search_folders_scoped(
+        &self,
+        req: &SearchRequest,
+        result_type: ResultType,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<FolderSummary>> {
+        let mut filters = request_filters(req);
+        filters.exact_paths = paths.map(serde_json::to_string).transpose()?;
         let mut guard = self.conn();
         let tx = guard.transaction()?;
         let content = self.content_search_enabled() && !req.names_only;

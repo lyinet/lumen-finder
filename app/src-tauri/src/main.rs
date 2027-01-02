@@ -10,10 +10,12 @@ mod batch_rename;
 mod collection_actions;
 mod directory_snapshots;
 mod file_ops;
+mod file_tags;
 mod integrity;
 mod recent_download;
 mod settings;
 mod tasks;
+mod zip_browser;
 use recent_download::Format as RecentFormat;
 use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotConfig, SnapshotView};
 use tasks::{Job, Progress, Report, Tasks};
@@ -30,7 +32,7 @@ use lumen_core::large_files::{Estimate, LargeReview};
 use lumen_core::pace::{self, Hold};
 use lumen_core::watcher::queue::{ChangeQueue, Outcome, QueueStatus};
 use lumen_core::{
-    index_content, index_semantic, semantic_search, set_embed_helper, CollectionStat, Config,
+    index_content, index_semantic, set_embed_helper, CollectionStat, Config,
     DuplicateGroup, FileRecord, Index, IndexDiagnostics, IndexRecovery, IndexStatus, Kind,
     MonthStat, Overview, RecentFile, RecoveryReason, SavedSearch, SearchHistory, SearchRequest, SearchResponse,
     SemanticRequest, SemanticResponse, Suggestion, UserCollection, Watcher,
@@ -65,6 +67,7 @@ struct AppState {
     transfers: Mutex<file_ops::transfer::Transfers<RepairUndo>>,
     integrity_store: Mutex<()>,
     directory_snapshots: Mutex<()>,
+    zip_browser: Mutex<()>,
     repair_review: Mutex<RepairReview>,
     large_review: Mutex<LargeReview>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
@@ -214,16 +217,31 @@ fn lumen_home() -> String {
 }
 
 #[tauri::command(async)]
+fn file_tags(state: State<AppState>, request: file_tags::Request) -> Result<file_tags::Reply, file_tags::Error> {
+    let data = state.config_path.parent().ok_or(file_tags::Error::Storage)?;
+    file_tags::run(data, request)
+}
+
+fn tagged_paths(state: &AppState, tag: Option<String>) -> Res<Option<Vec<String>>> {
+    tag.map(|tag| {
+        let data = state.config_path.parent().ok_or("storage")?;
+        file_tags::matching_paths(data, &tag).map_err(|_| String::from("storage"))
+    }).transpose()
+}
+
+#[tauri::command(async)]
 fn search(
     state: State<AppState>,
     req: SearchRequest,
     result_type: Option<lumen_core::search::ResultType>,
     parent: Option<String>,
+    tag: Option<String>,
 ) -> Res<SearchResponse> {
     use lumen_core::search::ResultType;
-    match (result_type, parent.as_deref()) {
-        (None, None) => state.index.search(&req),
-        (filter, parent) => state.index.search_results_in(&req, filter.unwrap_or(ResultType::All), parent),
+    let paths = tagged_paths(&state, tag)?;
+    match (result_type, parent.as_deref(), paths.as_deref()) {
+        (None, None, None) => state.index.search(&req),
+        (filter, parent, paths) => state.index.search_results_scoped(&req, filter.unwrap_or(ResultType::All), parent, paths),
     }.map_err(err)
 }
 
@@ -232,18 +250,20 @@ fn search_folders(
     state: State<AppState>,
     req: SearchRequest,
     result_type: lumen_core::search::ResultType,
+    tag: Option<String>,
 ) -> Res<Vec<lumen_core::search::FolderSummary>> {
-    state.index.search_folders(&req, result_type).map_err(err)
+    let paths = tagged_paths(&state, tag)?;
+    state.index.search_folders_scoped(&req, result_type, paths.as_deref()).map_err(err)
 }
 
 /// Find files by what they are about (v0.6 beta).
 #[tauri::command]
-async fn semantic(state: State<'_, AppState>, req: SemanticRequest) -> Res<SemanticResponse> {
-    let index = state.index.clone();
-    tauri::async_runtime::spawn_blocking(move || semantic_search(&index, &req))
-        .await
-        .map_err(err)?
-        .map_err(err)
+async fn semantic(app: AppHandle, req: SemanticRequest, tag: Option<String>) -> Res<SemanticResponse> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let paths = tagged_paths(&state, tag)?;
+        lumen_core::semantic::semantic_search_scoped(&state.index, &req, paths.as_deref()).map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command(async)]
@@ -446,6 +466,20 @@ fn preview_transfer(
 #[tauri::command(async)]
 fn transfer_log(state: State<AppState>) -> Vec<serde_json::Value> {
     state.transfers.lock().unwrap().history.iter().map(transfer_view).collect()
+}
+
+#[tauri::command]
+async fn browse_zip(app: AppHandle, request: zip_browser::Request) -> Result<zip_browser::Reply, zip_browser::Error> {
+    use zip_browser::Error;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _guard = state.zip_browser.try_lock().map_err(|_| Error::Busy)?;
+        if volume_offline(Path::new(&request.path))
+            || !state.index.current_local_file(request.id, &request.path).unwrap_or(false) {
+            return Err(Error::Unavailable);
+        }
+        zip_browser::run(request)
+    }).await.map_err(|_| Error::Invalid)?
 }
 
 #[tauri::command]
@@ -2738,6 +2772,7 @@ fn main() {
                 transfers: Mutex::new(file_ops::transfer::Transfers::default()),
                 integrity_store: Mutex::new(()),
                 directory_snapshots: Mutex::new(()),
+                zip_browser: Mutex::new(()),
                 repair_review: Mutex::new(RepairReview::default()),
                 large_review: Mutex::new(LargeReview::default()),
                 rebuilding: AtomicBool::new(false),
@@ -2845,7 +2880,9 @@ fn main() {
             commit_transfer,
             transfer_log,
             file_integrity,
+            file_tags,
             directory_snapshot,
+            browse_zip,
             cancel_duplicates,
             index_health,
             index_queue,

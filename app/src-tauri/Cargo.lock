@@ -2493,6 +2493,8 @@ version = "0.9.2"
 dependencies = [
  "anyhow",
  "cc",
+ "crc32fast",
+ "flate2",
  "libc",
  "log",
  "lumen-core",
@@ -2510,6 +2512,7 @@ dependencies = [
  "tauri-plugin-updater",
  "trash",
  "walkdir",
+ "zip 2.6.1",
 ]
 
 [[package]]

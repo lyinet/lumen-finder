@@ -112,6 +112,7 @@ impl Key {
             && p.kinds.is_empty()
             && p.result_type == q.result_type
             && p.exact_parent == q.exact_parent
+            && p.exact_paths == q.exact_paths
             && p.terms == q.terms
             && p.name_terms == q.name_terms
             && p.folders == q.folders

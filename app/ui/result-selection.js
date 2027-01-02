@@ -33,8 +33,8 @@ export function selectedHits(hits, paths) {
 
 // Offset and page size are deliberately absent. A new search can return the
 // same files, so comparing the paths alone cannot detect a criteria change.
-export function selectionKey({ query, kinds, sort, semantic, snapshot, group, resultType = 'all', resultParent = null }) {
-  return JSON.stringify([query, [...kinds].sort(), sort, semantic, group, resultType, resultParent, snapshot?.config?.content_search])
+export function selectionKey({ query, kinds, sort, semantic, snapshot, group, resultType = 'all', resultParent = null, resultTag = '' }) {
+  return JSON.stringify([query, [...kinds].sort(), sort, semantic, group, resultType, resultParent, resultTag, snapshot?.config?.content_search])
 }
 
 export function exportTime(value) {

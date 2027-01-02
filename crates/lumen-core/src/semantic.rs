@@ -1244,6 +1244,14 @@ impl<'a> Scorer<'a> {
 }
 
 pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticResponse> {
+    semantic_search_scoped(index, req, None)
+}
+
+pub fn semantic_search_scoped(
+    index: &Index,
+    req: &SemanticRequest,
+    paths: Option<&[String]>,
+) -> Result<SemanticResponse> {
     let started = Instant::now();
     let limit = if req.limit == 0 {
         40
@@ -1251,6 +1259,7 @@ pub fn semantic_search(index: &Index, req: &SemanticRequest) -> Result<SemanticR
         req.limit.min(MAX_SEMANTIC_HITS)
     };
     let mut filters = crate::search::parse(&req.query);
+    filters.exact_paths = paths.map(serde_json::to_string).transpose()?;
     let words = crate::search::Relevance::new(&filters);
     let query = std::mem::take(&mut filters.terms).join(" ");
     let empty = |indexed| SemanticResponse {

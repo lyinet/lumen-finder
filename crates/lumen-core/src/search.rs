@@ -132,6 +132,8 @@ pub(crate) struct Parsed {
     result_type: Option<ResultType>,
     // A temporary drill-down is separate from the saved folder: substring syntax.
     exact_parent: Option<String>,
+    // Bound JSON keeps punctuation literal and uses one parameter for any selection.
+    pub(crate) exact_paths: Option<String>,
     pub terms: Vec<String>,
     /// Terms that must match the name (name:…), never the content.
     pub name_terms: Vec<String>,
@@ -625,6 +627,10 @@ fn add_filters(
     with_kinds: bool,
     content: bool,
 ) -> Result<()> {
+    if let Some(paths) = &p.exact_paths {
+        w.sql.push("f.path IN (SELECT value FROM json_each(?))".into());
+        w.args.push(Value::Text(paths.clone()));
+    }
     if let Some(parent) = &p.exact_parent {
         w.sql.push("f.parent = ?".into());
         w.args.push(Value::Text(parent.clone()));
@@ -845,15 +851,31 @@ impl Index {
         result_type: ResultType,
         parent: Option<&str>,
     ) -> Result<SearchResponse> {
+        self.search_results_scoped(req, result_type, parent, None)
+    }
+
+    /// Restrict the whole result set before counts, ranking and pagination.
+    /// Some(empty) deliberately matches nothing, even for a blank query.
+    pub fn search_results_scoped(
+        &self,
+        req: &SearchRequest,
+        result_type: ResultType,
+        parent: Option<&str>,
+        paths: Option<&[String]>,
+    ) -> Result<SearchResponse> {
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
-        Ok(self.search_window(req, true, limit, limit, Some(result_type), parent)?.0)
+        let mut parsed = request_filters(req);
+        parsed.result_type = Some(result_type);
+        parsed.exact_parent = parent.map(str::to_owned);
+        parsed.exact_paths = paths.map(serde_json::to_string).transpose()?;
+        Ok(self.search_window(req, paths.is_none(), limit, limit, parsed)?.0)
     }
 
     /// Use one read transaction for the displayed rows and the bounded
     /// history. A watcher update between pages must not invent removals.
     pub fn collection_search(&self, req: &SearchRequest) -> Result<SearchResponse> {
         let limit = crate::config::collection_history::MATCH_LIMIT;
-        Ok(self.search_window(req, false, limit, 300, None, None)?.0)
+        Ok(self.search_window(req, false, limit, 300, request_filters(req))?.0)
     }
 
     /// For benchmarks and parity tests. The flag in the result reports a
@@ -866,7 +888,7 @@ impl Index {
         use_cache: bool,
     ) -> Result<(SearchResponse, bool)> {
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
-        self.search_window(req, use_cache, limit, limit, None, None)
+        self.search_window(req, use_cache, limit, limit, request_filters(req))
     }
 
     fn search_window(
@@ -875,13 +897,9 @@ impl Index {
         use_cache: bool,
         limit: usize,
         snippet_limit: usize,
-        result_type: Option<ResultType>,
-        parent: Option<&str>,
+        parsed: Parsed,
     ) -> Result<(SearchResponse, bool)> {
         let started = std::time::Instant::now();
-        let mut parsed = request_filters(req);
-        parsed.result_type = result_type;
-        parsed.exact_parent = parent.map(str::to_owned);
 
         // Ranking, row lookup and snippets must agree even if a watcher
         // commits a replacement between these queries.

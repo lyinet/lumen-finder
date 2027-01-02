@@ -15,6 +15,8 @@ import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches, MATCH_LIMIT, sameAction, validAction } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
 import { mockTransfers } from './file-transfer.js'
+import { mockZip } from './zip-preview.js'
+import { mockFileTags, taggedPaths } from './file-tags-preview.js'
 import { mockIntegrity } from './integrity-preview.js'
 import { mockDirectorySnapshots } from './directory-snapshot-preview.js'
 import { absoluteFolders } from './saved-search-health.js'
@@ -45,11 +47,13 @@ function realBridge() {
   return {
     snapshot: (view, knownSettings) => invoke('snapshot', { view, knownSettings }),
     scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
-    search: (req, resultType, parent) => invoke('search', {
-      req, ...(resultType && { resultType }), ...(parent != null && { parent }),
+    browseZip: request => invoke('browse_zip', { request }),
+    fileTags: request => invoke('file_tags', { request }),
+    search: (req, resultType, parent, tag) => invoke('search', {
+      req, ...(resultType && { resultType }), ...(parent != null && { parent }), ...(tag && { tag }),
     }),
-    searchFolders: (req, resultType = 'all') => invoke('search_folders', { req, resultType }),
-    semantic: req => invoke('semantic', { req }),
+    searchFolders: (req, resultType = 'all', tag) => invoke('search_folders', { req, resultType, ...(tag && { tag }) }),
+    semantic: (req, tag) => invoke('semantic', { req, ...(tag && { tag }) }),
     overview: () => invoke('overview'),
     recent: limit => invoke('recent', { limit }),
     largest: limit => invoke('largest', { limit }),
@@ -1015,13 +1019,14 @@ function mockBridge() {
     })
   }
 
-  function query(req, resultType, parent, foldersOnly = false) {
+  function query(req, resultType, parent, foldersOnly = false, tag) {
+    const paths = taggedPaths(tag)
     const t0 = performance.now()
     const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
     const content = opts.content_search && !req.names_only
     const base = visible()
       .map(f => !opts.ocr && f.ocr ? { ...f, text: undefined } : f)
-      .filter(f => (parent == null || resultGroupKey(f) === parent) && matchFilters(f) && matchText(f, content))
+      .filter(f => (!paths || paths.has(f.path)) && (parent == null || resultGroupKey(f) === parent) && matchFilters(f) && matchText(f, content))
     const kind_counts = {}
     base.forEach(f => kind_counts[f.kind] = (kind_counts[f.kind] || 0) + 1)
     const order = {
@@ -1076,7 +1081,8 @@ function mockBridge() {
     const best = Math.max(...values), average = values.reduce((a, n) => a + n, 0) / values.length
     return Math.min(1, best * .65 + average * .35)
   }
-  function semantic(req) {
+  function semantic(req, tag) {
+    const paths = taggedPaths(tag)
     if (!opts.semantic) return { hits: [], indexed: 0, took_us: 0 }
     const { terms, matchKind, matchFilters, compare } = previewSearch(req)
     const query = terms.join(' ')
@@ -1084,7 +1090,7 @@ function mockBridge() {
     const qn = Math.hypot(...qv) || 1
     const hits = []
     for (const f of visible()) {
-      if (!query || !matchKind(f) || !matchFilters(f)) continue
+      if (!query || (paths && !paths.has(f.path)) || !matchKind(f) || !matchFilters(f)) continue
       const body = opts.content_search && (opts.ocr || !f.ocr) ? f.text || '' : ''
       const text = `${f.name} ${f.parent.split('/').slice(-2).join(' ')} ${f.ext} ${body}`
       const v = vec(text), n = Math.hypot(...v)
@@ -1101,7 +1107,9 @@ function mockBridge() {
   }
 
   return {
-    semantic: async req => semantic(req),
+    browseZip: mockZip(files, fixtureBytes, pickerFolder, () => { if (scanned) indexed = files.length }),
+    fileTags: mockFileTags,
+    semantic: async (req, tag) => semantic(req, tag),
     snapshot: async (view, knownSettings) => ({
       status: {
         files: visible().length, bytes: visible().reduce((a, f) => a + f.size, 0),
@@ -1130,8 +1138,8 @@ function mockBridge() {
     scanLargeFiles: transfers.scanLargeFiles,
     previewLargeCleanup: transfers.previewLargeCleanup,
     trashLargeFiles: transfers.trashLargeFiles,
-    search: async (req, resultType, parent) => query(req, resultType, parent),
-    searchFolders: async (req, resultType = 'all') => query(req, resultType, null, true),
+    search: async (req, resultType, parent, tag) => query(req, resultType, parent, false, tag),
+    searchFolders: async (req, resultType = 'all', tag) => query(req, resultType, null, true, tag),
     collectionAction: async (id, expected) => readAction(id, expected).current,
     saveCollectionAction, previewCollectionAction,
     collectionSearch: req => api.search(req),

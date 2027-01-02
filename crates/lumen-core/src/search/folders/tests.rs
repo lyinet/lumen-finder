@@ -162,3 +162,51 @@ fn saved_conditions_stay_intact_and_zero_byte_files_count() {
     );
     assert_eq!(serde_json::to_string(&req).unwrap(), before);
 }
+
+#[test]
+fn tagged_paths_apply_before_paging_ranking_folder_and_semantic_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("tags.db")).unwrap();
+    populate(&index);
+    let paths = [
+        format!("{PARENT}/report-0.pdf"),
+        format!("{CHILD}/report-102.pdf"),
+    ];
+    for query in ["", "report"] {
+        let mut req = SearchRequest {
+            query: query.into(),
+            limit: 1,
+            sort: Sort::Recent,
+            ..Default::default()
+        };
+        let scoped = |req: &SearchRequest, parent, paths| {
+            index
+                .search_results_scoped(req, ResultType::All, parent, Some(paths))
+                .unwrap()
+        };
+        assert_eq!(
+            index.search_results(&req, ResultType::All).unwrap().total,
+            107
+        );
+        let page = scoped(&req, None, &paths);
+        assert_eq!(page.total, 2);
+        assert_eq!(page.kind_counts["pdf"], 2);
+        assert_eq!(page.hits[0].path, paths[1]);
+        assert_eq!(scoped(&req, Some(PARENT), &paths).total, 1);
+        assert_eq!(scoped(&req, None, &[]).total, 0);
+        req.offset = 1;
+        assert_eq!(scoped(&req, None, &paths).hits[0].path, paths[0]);
+        let groups = index
+            .search_folders_scoped(&req, ResultType::All, Some(&paths))
+            .unwrap();
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().all(|g| g.count == 1));
+    }
+    let mut filters = crate::search::parse("");
+    filters.exact_paths = Some(serde_json::to_string(&paths).unwrap());
+    let db = index.conn();
+    let ids = crate::search::semantic_filter(&db, &filters, &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(ids.len(), 2);
+}

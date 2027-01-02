@@ -239,6 +239,20 @@ Star a search result or a recent file to add it to **Favorites**. Up to 100 path
 - Select results with checkboxes, `⌘`/`Ctrl`-click, `Shift`-click or `Space`. Copy selected paths or export Markdown and CSV with names, paths, byte sizes and UTC ISO 8601 modification times.
 - Group loaded results by their complete parent folder path while preserving the original search order inside each group. The folder header shows its path and count. Switch between grouped and flat results, and collapsing a group keeps its selected files in the batch. With no matches, Search keeps its clear empty-state message.
 
+### Tag files and leave notes
+
+Right-click a search result and choose **Tags & notes**, or select several files and use the same button in the toolbar. Enter tags separated by commas. Click an existing tag to mark it for removal and click again to undo that choice. **Save** applies the changes to the selection. Other tags stay in place.
+
+For one file, edit or clear **Note** directly. For multiple files, each keeps its note unless you check **Replace notes on all selected files**. Leave the replacement blank to clear them all. Each tag can have up to 64 characters and each note up to 4,000.
+
+Choose a tag from **All tags** to narrow the current search across pages. Choose **All tags** again to clear the filter. Tag names are case-sensitive. Lumen stores tags and notes locally by full path. They survive a restart or a disconnected volume. Moving or renaming a file leaves its annotations at the old path.
+
+### Browse a ZIP and extract one file
+
+Right-click a downloaded `.zip` in Search or select just that file and choose **Browse ZIP**. Search by name or path across all pages of 50 entries. **Ratio** is the original size divided by the compressed size. Choose **Extract to…** on a file and pick a folder. For example, `docs/report.txt` becomes `report.txt` directly in that folder. If the name is taken, choose a different folder. The existing file stays intact.
+
+Extraction supports ordinary files with UTF-8 names in classic, single-volume ZIPs using Stored or Deflate. Encrypted files, links, absolute paths and paths containing `..` are blocked. Limits are 2 GiB per archive, 10,000 entries, an 8 MiB central directory, 64 MiB per file both compressed and expanded, and a 200× ratio.
+
 ### Compare folders and open one folder’s matches
 
 In **Search**, open **Folder totals** above the results. The panel includes every matching file across all keyword result pages. **Group by folder** groups only the rows already loaded. Sort the panel by **Matches**, **Total size**, **Last modified** or **Folder path**. The bar and percentage show the folder’s share of matching files. Select a path to see only its direct matches. **Back to all folders** removes that filter while keeping the query and type filters.

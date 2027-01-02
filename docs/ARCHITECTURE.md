@@ -317,6 +317,35 @@ node --single-threaded scripts/check-result-interactions.mjs
 node --single-threaded scripts/check-i18n.mjs
 ```
 
+## File tags and ZIP browsing · 文件标签与 ZIP 浏览 · 檔案標籤與 ZIP 瀏覽
+
+### English
+
+- `file_tags` stores path-to-tag pairs and notes in `file-tags.sqlite3` under app data. One transaction applies the selected additions, removals and optional note change. A missing note field keeps each note. An empty string clears it. The store never checks whether annotated paths exist. The active tag restricts keyword counts, folder totals and semantic candidates before paging or ranking. An empty set of paths matches nothing.
+- `browse_zip` checks the current local index record and reads a bounded central directory. The UI keeps original entry indices across filtering and paging. Extraction checks the archive revision, path components, type and local header again. It streams a single Stored or Deflate entry to a private temporary file in the chosen directory. Only the final filename is used. Size, ratio and CRC checks precede exclusive publication. Destination traversal uses directory descriptors and rejects symlinks.
+
+### 简体中文
+
+- `file_tags` 在应用数据目录的 `file-tags.sqlite3` 中按路径存储标签与备注。批量增删标签和可选的备注修改在同一事务中完成。省略备注字段时保留原值，空字符串表示清除。存储层不探测文件是否存在。标签限定在分页或排序前生效，覆盖关键词计数、文件夹汇总和语义候选。路径集合为空时不返回结果。
+- `browse_zip` 核对本地索引记录并限量读取中央目录。界面在筛选和翻页时保留原始条目序号。提取前复查压缩包版本、路径段、类型与本地文件头。单个 Stored 或 Deflate 条目以流式方式写入所选目录的私有临时文件。仅使用文件名，大小、压缩比和 CRC 校验通过后才独占更名。目标目录按文件描述符逐级打开，拒绝符号链接。
+
+### 繁體中文
+
+- `file_tags` 在應用程式資料目錄的 `file-tags.sqlite3` 中依路徑儲存標籤與備註。批次增刪標籤與選用的備註變更在同一交易中完成。省略備註欄位會保留原值，空字串代表清除。儲存層不檢查檔案是否存在。標籤限制在分頁或排序前生效，涵蓋關鍵字計數、資料夾彙總與語意候選。路徑集合為空時不會傳回結果。
+- `browse_zip` 核對本機索引記錄並限量讀取中央目錄。介面在篩選與翻頁時保留原始項目序號。解壓縮前重新檢查壓縮檔版本、路徑區段、類型與本機檔案標頭。單一 Stored 或 Deflate 項目以串流方式寫入所選資料夾的私有暫存檔。僅使用檔名，大小、壓縮比及 CRC 驗證通過後才以不覆寫的方式重新命名。目的資料夾使用檔案描述元逐層開啟，拒絕符號連結。
+
+### Targeted checks · 定向验证 · 定向驗證
+
+On a Mac with the app build dependencies · 具备应用构建依赖的 Mac · 已備妥應用程式建置相依套件的 Mac
+
+```sh
+cargo test -j1 -p lumen-core --lib tagged_paths_apply_before -- --test-threads=1
+cargo test -j1 --manifest-path app/src-tauri/Cargo.toml -- file_tags::tests:: zip_browser::tests:: --test-threads=1
+node --single-threaded scripts/check-file-tags.mjs
+node --single-threaded scripts/check-zip-browser.mjs
+node --single-threaded scripts/check-i18n.mjs
+```
+
 ## File integrity and directory snapshots · 文件校验与目录快照 · 檔案校驗與資料夾快照
 
 ### English
