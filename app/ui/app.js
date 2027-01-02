@@ -26,6 +26,7 @@ import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
+import { showArchives } from './archive-dialog.js'
 import { showZip } from './zip-dialog.js'
 import { showTagRules } from './tag-rules-dialog.js'
 import { showFileTags } from './file-tags-dialog.js'
@@ -43,6 +44,7 @@ import { duplicateCandidates, duplicateGroups, duplicateSummary, keeperPath } fr
 import { resultTypes, selectResultType } from './result-types.js'
 import { timelineMarkup, timelinePanel, summarizeDays, inModifiedRange, refreshPeriod } from './result-timeline.js'
 import { folderMarkup, folderPanel, summarizeFolders } from './folder-summary.js'
+import { showSubscriptions, subscriptionsChanged } from './subscriptions-dialog.js'
 import { showDirectorySnapshots } from './directory-snapshot-dialog.js'
 import { groupResults, resultGroupId, resultGroupKey } from './result-groups.js'
 import {
@@ -2832,6 +2834,7 @@ function viewSearch(v) {
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
+    <button class="btn small" id="batch-archive" aria-haspopup="dialog">${esc(T.archives.title)}</button>
     <button class="btn small" id="browse-zip" aria-haspopup="dialog" hidden>${esc(T.zip_browser.title)}</button>
     <button class="btn small" id="file-tags" aria-haspopup="dialog" disabled>${esc(T.file_tags.title)}</button>
     <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
@@ -2845,6 +2848,7 @@ function viewSearch(v) {
     <select class="tagin" id="tag-filter" aria-label="${esc(T.file_tags.filter)}" aria-controls="results"></select>
     <button type="button" class="btn small" id="timeline-toggle" aria-controls="timeline-panel" aria-expanded="false">${esc(T.result_timeline.title)}</button>
     <button type="button" class="btn small" id="folders-toggle" aria-controls="folders-panel" aria-expanded="false">${esc(T.folder_summary.title)}</button>
+    <button type="button" class="btn small" id="index-subscriptions" aria-haspopup="dialog">${esc(T.subscriptions.title)}</button>
     <button type="button" class="btn small" id="directory-snapshots" aria-haspopup="dialog">${esc(T.directory_snapshots.title)}</button>
     <button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
@@ -2924,9 +2928,11 @@ function viewSearch(v) {
   }
   refreshTagFilter()
   $('#batch-rename').onclick = () => renameDialog()
+  $('#batch-archive').onclick = archiveDialog
   $('#batch-transfer').onclick = () => transferDialog()
   $('#file-integrity').onclick = integrityDialog
   $('#transfer-log').onclick = () => transferDialog(true)
+  $('#index-subscriptions').onclick = () => showSubscriptions(() => $('#index-subscriptions')?.focus())
   $('#directory-snapshots').onclick = directorySnapshotDialog
   $('#undo-rename').onclick = () => { if (lastRename) renameDialog(lastRename) }
   $('#result-layout').onclick = toggleResultLayout
@@ -3493,6 +3499,12 @@ function directorySnapshotDialog() {
 function integrityDialog() {
   const files = selectedHits(state.hits, state.selectedPaths)
   return showIntegrityDialog(files, downloadFile, () => $('#file-integrity')?.focus(), () => transferDialog(true))
+}
+
+function archiveDialog() {
+  return showArchives(selectedHits(state.hits, state.selectedPaths),
+    () => $('#batch-archive')?.focus(),
+    () => { if (state.view === 'search' && !isApp) runSearch(true) })
 }
 
 function transferDialog(logOnly = false) {
@@ -5672,6 +5684,7 @@ async function boot() {
   })
   await api.on('index://changed', async b => {
     if (b.upserted || b.removed) {
+      subscriptionsChanged()
       fileListDialog?.indexChanged()
       savedFiles.indexChanged()
       healthPanel?.refresh()

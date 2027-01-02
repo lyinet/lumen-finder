@@ -9,6 +9,7 @@
 mod batch_rename;
 mod collection_actions;
 mod directory_snapshots;
+mod subscriptions;
 mod file_ops;
 mod file_tags;
 mod integrity;
@@ -68,6 +69,7 @@ struct AppState {
     integrity_store: Mutex<()>,
     directory_snapshots: Mutex<()>,
     zip_browser: Mutex<()>,
+    archives: Mutex<zip_browser::workbench::Workbench>,
     repair_review: Mutex<RepairReview>,
     large_review: Mutex<LargeReview>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
@@ -492,6 +494,33 @@ fn transfer_log(state: State<AppState>) -> Vec<serde_json::Value> {
 }
 
 #[tauri::command]
+async fn archive_batch(
+    app: AppHandle, request: zip_browser::workbench::Request,
+) -> Result<serde_json::Value, zip_browser::Error> {
+    use zip_browser::Error;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if state.rebuilding.load(Ordering::SeqCst) { return Err(Error::Busy); }
+        let mut changed = Vec::new();
+        let mut workbench = state.archives.try_lock().map_err(|_| Error::Busy)?;
+        let committing = matches!(request, zip_browser::workbench::Request::Commit { .. });
+        let batch = workbench.run(
+            request, |id, path| !volume_offline(Path::new(path))
+                && state.index.current_local_file(id, path).unwrap_or(false), &mut changed,
+        )?;
+        let mut reply = serde_json::json!({ "batch":batch });
+        if committing {
+            let mut transfers = state.transfers.lock().unwrap();
+            let logged = batch.record(&mut transfers);
+            refresh_transfer(&app, &state, logged, &changed);
+            reply["delayed"] = serde_json::json!(logged.delayed);
+            reply["record"] = transfer_view(logged);
+        }
+        Ok(reply)
+    }).await.map_err(|_| Error::Write)?
+}
+
+#[tauri::command]
 async fn browse_zip(app: AppHandle, request: zip_browser::Request) -> Result<zip_browser::Reply, zip_browser::Error> {
     use zip_browser::Error;
     tauri::async_runtime::spawn_blocking(move || {
@@ -503,6 +532,30 @@ async fn browse_zip(app: AppHandle, request: zip_browser::Request) -> Result<zip
         }
         zip_browser::run(request)
     }).await.map_err(|_| Error::Invalid)?
+}
+
+#[tauri::command]
+async fn index_subscriptions(
+    app: AppHandle, request: subscriptions::Request,
+) -> Result<subscriptions::Reply, subscriptions::Error> {
+    use subscriptions::Error;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if state.rebuilding.load(Ordering::SeqCst) { return Err(Error::Busy); }
+        if let subscriptions::Request::Add { root } = &request {
+            let cfg = state.config.lock().unwrap().clone();
+            let path = Path::new(root);
+            let roots = cfg.effective_roots();
+            let filter = cfg.filter();
+            if cfg.scope_needs_review || !lumen_core::Config::valid_scope_path(path)
+                || path.components().collect::<std::path::PathBuf>().as_os_str() != path.as_os_str()
+                || !path.is_dir() || !filter.allow_path_chain(path, &roots)
+                || (!roots.iter().any(|r| r == path) && !filter.allow_dir(path)) {
+                return Err(Error::Scope);
+            }
+        }
+        subscriptions::run(state.index.path(), request)
+    }).await.map_err(|_| Error::Storage)?
 }
 
 #[tauri::command]
@@ -2796,6 +2849,7 @@ fn main() {
                 integrity_store: Mutex::new(()),
                 directory_snapshots: Mutex::new(()),
                 zip_browser: Mutex::new(()),
+                archives: Mutex::default(),
                 repair_review: Mutex::new(RepairReview::default()),
                 large_review: Mutex::new(LargeReview::default()),
                 rebuilding: AtomicBool::new(false),
@@ -2907,7 +2961,9 @@ fn main() {
             file_tags,
             tag_rules,
             directory_snapshot,
+            index_subscriptions,
             browse_zip,
+            archive_batch,
             cancel_duplicates,
             index_health,
             index_queue,

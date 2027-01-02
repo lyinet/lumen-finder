@@ -1,6 +1,7 @@
 //! All writes are anchored to a directory descriptor. A rename or symlink
 //! swap during decompression cannot redirect a path lookup through another tree.
 use super::{Error, Result};
+use crate::file_ops::{file_identity, Identity};
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
@@ -92,8 +93,63 @@ pub(super) fn publish(
     leaf: &str,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+    publish_in(&directory(path)?, leaf, write).map(|_| ())
+}
+
+pub(super) fn open(path: &Path) -> Result<(File, (u64, u64))> {
     let dir = directory(path)?;
+    let meta = dir.metadata().map_err(|_| Error::Write)?;
+    Ok((dir, (meta.dev(), meta.ino())))
+}
+
+pub(super) fn occupied(dir: &File, leaf: &str) -> Result<bool> {
+    let name = component(leaf.as_bytes())?;
+    let mut info = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: only existence matters. Never follow links (including dangling ones).
+    let rc = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            info.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == 0 {
+        Ok(true)
+    } else if io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+        Ok(false)
+    } else {
+        Err(Error::Write)
+    }
+}
+
+/// Undo is confined to one created regular file with its original identity.
+pub(super) fn remove_created(dir: &File, leaf: &str, expected: Identity) -> Result<()> {
+    let name = component(leaf.as_bytes())?;
+    let file = match open_at(dir, &name, libc::O_RDONLY | libc::O_NONBLOCK) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(Error::Changed),
+    };
+    if file_identity(&file.metadata().map_err(|_| Error::Write)?) != Some(expected)
+        || !same_file(dir, &name, &file)
+    {
+        return Err(Error::Changed);
+    }
+    // SAFETY: name is a validated single leaf under the held directory.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(Error::Write)
+    }
+}
+
+pub(super) fn publish_in(
+    dir: &File,
+    leaf: &str,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<Identity> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let target = component(leaf.as_bytes())?;
     for _ in 0..32 {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -101,7 +157,7 @@ pub(super) fn publish(
         if temp == target {
             continue;
         }
-        let mut output = match open_at(&dir, &temp, libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY) {
+        let mut output = match open_at(dir, &temp, libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => return Err(Error::Write),
@@ -109,12 +165,13 @@ pub(super) fn publish(
         let result = (|| {
             write(&mut output)?;
             output.sync_all().map_err(|_| Error::Write)?;
-            if !same_file(&dir, &temp, &output) {
+            if !same_file(dir, &temp, &output) {
                 return Err(Error::Changed);
             }
-            commit(&dir, &temp, &target)
+            commit(dir, &temp, &target)?;
+            file_identity(&output.metadata().map_err(|_| Error::Write)?).ok_or(Error::Write)
         })();
-        if result.is_err() && same_file(&dir, &temp, &output) {
+        if result.is_err() && same_file(dir, &temp, &output) {
             // SAFETY: only unlink our staging leaf in the held directory.
             unsafe {
                 libc::unlinkat(dir.as_raw_fd(), temp.as_ptr(), 0);

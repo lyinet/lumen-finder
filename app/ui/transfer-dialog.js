@@ -4,6 +4,7 @@ import { h, trapFocus } from './dialog.js'
 import { LANG, T } from './i18n.js'
 import { integrityRows, integritySummary } from './integrity-dialog.js'
 
+const isArchive = batch => ['pack', 'extract'].includes(batch.operation)
 const isTrash = batch => batch.operation === 'trash' || batch.operation === 'duplicates'
 
 export function showTransferDialog(files, logOnly, onClose, onCommit, initialBatch, onArm) {
@@ -114,7 +115,8 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     undo.textContent = t.undo
     list.innerHTML = rows.map(row => {
       const problem = !['ready', 'done', 'restored'].includes(row.status)
-      const label = repair && row.status === 'restored' ? t.repairRestored
+      const label = isArchive(batch) && Object.hasOwn(T.archives, row.status) ? T.archives[row.status]
+        : repair && row.status === 'restored' ? t.repairRestored
         : row.status === 'done' ? (repair ? t.repaired : trash ? t.trashed : moving ? t.moved : t.copied)
         : Object.hasOwn(t, row.status) ? t[row.status] : t.failed
       return `<div class="rename-row${problem ? ' rename-issue' : ''}">
@@ -124,6 +126,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     status.textContent = preview ? t.preview(ready, rows.length - ready)
       : batch.undoAttempted ? t.undone(count('restored'), remaining)
         : t.result(done, rows.length - done)
+    if (isArchive(batch)) status.textContent = T.archives[batch.operation] + ' · ' + status.textContent
     if ((repair || batch.operation === 'duplicates') && !batch.undoAttempted) {
       status.textContent = (repair ? t.repair : t.duplicates) + ' · ' + status.textContent
     }
@@ -160,7 +163,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       entries = data
       if (!entries.length) { status.textContent = t.emptyLog; return }
       history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
-        [date.format(batch.at * 1000), source(batch), t[batch.operation] ?? T.integrity[batch.operation],
+        [date.format(batch.at * 1000), source(batch), t[batch.operation] ?? T.integrity[batch.operation] ?? T.archives[batch.operation],
           batch.target].filter(Boolean).join(' · ')
       )}</option>`).join('')
       history.hidden = false
@@ -180,7 +183,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       confirming = true
       el('cancel').hidden = false
       undo.textContent = t.confirm
-      status.textContent = current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
+      status.textContent = isArchive(current) ? T.archives.undoHint : current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
       return
     }
     busy = true

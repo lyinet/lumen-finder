@@ -302,6 +302,20 @@ In **Search → Folder snapshots → New snapshot…**, choose a folder, enter a
 
 Both folder tools scan regular files recursively, skipping symlinks and Lumen app data. Snapshots compare metadata only. A move appears as a deletion and an addition. Use SHA-256 checks when a change could leave both size and time unchanged. [繁體中文操作說明](README.zh-CN.md#snapshot-checks-tw)
 
+### Follow changes in an indexed folder
+
+Open **Search → Change subscriptions → Subscribe to folder…** and choose an indexed folder. Lumen saves a local baseline for that folder and its subfolders. After the index queue catches up, choose **Refresh** to see net additions, modifications and deletions. A rename appears as a deletion and an addition. Narrow the list by change, file type and containing folder. The summary works offline using the last indexed state.
+
+Reopening or refreshing preserves the baseline. **Mark all as seen** advances it for the entire selected subscription, including hidden rows. If the index changed during review, refresh and check the new summary first. **Unsubscribe** removes the saved baseline after confirmation and leaves the files in place.
+
+### Create and extract ZIP files
+
+Select downloaded search results and open **ZIP workbench**. Choose **Create ZIP**, enter a filename ending in `.zip`, choose a destination and click **Preview**. Check the names and estimated output size before **Confirm and run**. The archive uses the original filenames. Duplicate names and an existing output ZIP block creation.
+
+Select one or more ZIPs for **Batch extract**. All files go directly into the chosen folder. Use **Skip conflicts** or **Rename automatically** for existing names and collisions within the batch. Review the proposed names. Unsafe paths and links block the entire batch. Limits are 10,000 entries, 64 MiB per file, 2 GiB of output and a 200× extraction ratio.
+
+Use **Review and undo…** or open **Transfer log** and confirm undo. The log holds the last 20 batches in this session. Only unchanged outputs go to the Trash. Source and skipped files stay in place. [简体中文](README.zh-CN.md#subscriptions-zip-zh) · [繁體中文](README.zh-CN.md#subscriptions-zip-tw)
+
 ### Duplicate workbench · Preview only
 
 In **Search**, load at least two results and choose **Find duplicates**. The workbench compares all loaded results by size and full-content BLAKE3 hash. The checkboxes select paths for copying or exporting to Markdown and CSV. Empty, offline, online-only and unverifiable files are skipped. If no groups appear, load more results and try again. If a path has conflicting versions or group assignments, Lumen skips it and prompts you to refresh the search.

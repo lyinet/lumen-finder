@@ -282,12 +282,23 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     return view(batch)
   }
 
+  function recordArchive(operation, target, outputs) {
+    const rows = outputs.map(({ from, to, file, status }) => {
+      if (file) nextId = Math.max(nextId, file.id)
+      return { from, to, status, file, undoable: !!file, version: file && version(file) }
+    })
+    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows }
+    history.unshift(batch)
+    if (history.length > 20) history.pop()
+    return view(batch)
+  }
+
   function recordIntegrity(operation, target, results) {
     const rows = results.map(([from, status]) => ({ from, status, to: '', undoable: false }))
     history.unshift({ revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows })
     if (history.length > 20) history.pop()
   }
 
-  return { previewTransfer, commitTransfer, transferLog: async () => history.map(view), recordIntegrity,
+  return { previewTransfer, commitTransfer, transferLog: async () => history.map(view), recordIntegrity, recordArchive,
     scanDuplicates, trashDuplicates, scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries }
 }

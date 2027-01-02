@@ -258,3 +258,5 @@ fn deflate_padding_cannot_hide_excessive_ratio() {
 fn deflate_padding_is_invalid_even_within_ratio_limit() {
     check_deflate_padding(b"synthetic sample", Error::Invalid);
 }
+
+mod workbench;

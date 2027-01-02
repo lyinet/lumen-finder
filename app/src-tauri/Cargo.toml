@@ -32,8 +32,6 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 libc = "0.2"
 anyhow = "1"
 log = "0.4"
-
-[dev-dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]

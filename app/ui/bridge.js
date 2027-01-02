@@ -15,10 +15,12 @@ import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches, MATCH_LIMIT, sameAction, validAction } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
 import { mockTransfers } from './file-transfer.js'
+import { mockArchiveBatches } from './archive-preview.js'
 import { mockZip } from './zip-preview.js'
 import { mockTagRules } from './tag-rules-preview.js'
 import { mockFileTags, taggedPaths } from './file-tags-preview.js'
 import { mockIntegrity } from './integrity-preview.js'
+import { previewSubscriptions } from './subscriptions-preview.js'
 import { mockDirectorySnapshots } from './directory-snapshot-preview.js'
 import { absoluteFolders } from './saved-search-health.js'
 import { inModifiedRange, summarizeDays } from './result-timeline.js'
@@ -49,6 +51,7 @@ function realBridge() {
   return {
     snapshot: (view, knownSettings) => invoke('snapshot', { view, knownSettings }),
     scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
+    archiveBatch: request => invoke('archive_batch', { request }),
     browseZip: request => invoke('browse_zip', { request }),
     fileTags: request => invoke('file_tags', { request }),
     tagRules: request => invoke('tag_rules', { request }),
@@ -75,6 +78,7 @@ function realBridge() {
     commitTransfer: (revision, undo) => invoke('commit_transfer', { revision, undo }),
     transferLog: () => invoke('transfer_log'),
     fileIntegrity: request => invoke('file_integrity', { request }),
+    indexSubscriptions: request => invoke('index_subscriptions', { request }),
     directorySnapshot: request => invoke('directory_snapshot', { request }),
     scanLargeFiles: minimumMib => invoke('scan_large_files', { minimumMib }),
     previewLargeCleanup: (revision, keys) => invoke('preview_large_cleanup', { revision, keys }),
@@ -1119,6 +1123,7 @@ function mockBridge() {
   }
 
   return {
+    archiveBatch: mockArchiveBatches(files, fixtureBytes, visible, () => { if (scanned) indexed = files.length }, transfers.recordArchive),
     browseZip: mockZip(files, fixtureBytes, pickerFolder, () => { if (scanned) indexed = files.length }),
     fileTags: mockFileTags,
     tagRules: request => mockTagRules(request, visible),
@@ -1145,6 +1150,10 @@ function mockBridge() {
     commitTransfer: (revision, undo) => workspace.edit(favoritesKey, () => transfers.commitTransfer(revision, undo)),
     transferLog: transfers.transferLog,
     fileIntegrity: mockIntegrity(files, fixtureBytes, transfers.recordIntegrity, pickerFolder),
+    indexSubscriptions: previewSubscriptions(storageKey('subscriptions'), visible, root =>
+      opts.roots.some(dir => root === dir || root.startsWith(dir === '/' ? dir : dir + '/')) &&
+      !opts.excluded_paths.some(dir => root === dir || root.startsWith(dir + '/')) &&
+      !root.split('/').some(part => opts.excluded_names.includes(part))),
     directorySnapshot: mockDirectorySnapshots(files, pickerFolder),
     scanIndexRepair: transfers.scanIndexRepair,
     cleanIndexEntries: transfers.cleanIndexEntries,

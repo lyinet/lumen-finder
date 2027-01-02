@@ -57,6 +57,10 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 - [ ] **T1 · Tags & notes** Give two synthetic files different notes. Add a shared tag, restart, filter by it and confirm both notes survived. Remove it from one file. Simulate an offline volume, reconnect and verify its annotations. Check that a blank bulk replacement clears notes only when replacement is enabled.
 - [ ] **T2 · Activity timeline** Use over 80 synthetic hits with known sizes across midnight, Monday and a month boundary, including a daylight saving change. Compare each period and day with the expected count and byte sum. Drill down with type and tag filters, test an empty intersection, then clear just the date.
 - [ ] **T3 · Tag rules** Combine extensions, exact byte limits, path and name. Include a pre-tagged file with a note. Disable and re-enable the rule. Replace one match after preview and verify confirmation stops. Preview again, apply and compare every path. Delete the rule, restart with the volume offline and undo. Verify original tags and notes survive.
+- [ ] **F3 · Change subscriptions** Start offline with a fresh English profile. Subscribe to an indexed synthetic folder containing `sub/a.txt` and `b.pdf`. Edit the text, delete the PDF and add `sub/c.png`. Make another change in a sibling folder. Wait for indexing, refresh and reopen.
+  - **Pass** Exactly those three paths appear as modified, deleted and added. Filter to images in `sub`. Mark all as seen and restart. The whole subscription is clear. Edit `a.txt` again and verify that only this edit appears. Repeat in both Chinese locales.
+- [ ] **Z2 · ZIP workbench** Preview two synthetic files with distinct names. Confirm and compare ZIP size, member names and extracted bytes with the preview and sources. Try duplicate basenames, an occupied ZIP name and an archive with a safe entry followed by `../outside.txt`.
+  - **Pass** Preview writes nothing. All three conflicts or unsafe inputs leave the destination and its parent unchanged. Extract two ZIPs with `x/a.txt` and `y/a.txt` into a folder containing `a.txt`. Skip leaves the original alone. Automatic renaming creates `a (2).txt` and `a (3).txt`. Undo extraction and packing from the shared log. Compare the original tree and bytes. In a separate run, edit an output before undo and verify the edit survives.
 - [ ] **Z1 · Browse ZIP** Open a synthetic ZIP with over 50 entries. Verify names, sizes and ratios. Filter to a later entry, cancel the picker, then extract into an empty folder. Verify its bytes and filename. Repeat and check that the first file stays intact. Confirm traversal, absolute paths, links and oversized entries cannot be extracted.
 - [ ] **H2 · SHA-256 checks** Save a folder with three synthetic files. Export outside the folder. Change one byte, delete a second file, leave the third intact and add a nested file. Verify again after restarting the app and after importing the JSON.
   - **Pass** when each of the four categories contains exactly one expected path. Check the session log and verify that a selected-file manifest ignores new siblings.
@@ -146,6 +150,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 - [ ] **T1 · 标签与备注** 给两个合成文件写不同备注。批量添加同一标签，重启后按标签筛选，确认原备注均保留。移除一个文件的标签。模拟卷离线再连接，确认记录仍在。验证多选时仅勾选替换并留空保存才会清空备注。
 - [ ] **T2 · 修改时间线** 准备超过 80 条大小已知的合成命中，覆盖午夜、周一、月界和夏令时切换。逐时段、逐日核对文件数与字节总数。叠加类型和标签筛选后下钻，验证空交集，再仅清除日期。
 - [ ] **T3 · 标签规则** 组合扩展名、字节上下限端点、路径和名称。给其中一项预置标签及备注。停用再启用规则。预览后替换一个命中项，确认应用被阻止。重新预览并应用，逐路径核对。删除规则，模拟卷离线并重启，撤销后核对原有标签与备注。
+- [ ] **F3 · 变更订阅** 用全新配置离线启动，确认默认英文。订阅含 `sub/a.txt`、`b.pdf` 的合成索引目录。修改文本、删除 PDF、新增 `sub/c.png`，另在相邻目录改动一次。等索引更新后刷新并重新打开。
+  - **通过** 只列出上述三条路径，分别为修改、删除、新增。筛选 `sub` 中的图片，全部标记已看后重启，整个订阅应清空。再改一次 `a.txt`，应只显示本次修改。切换简体和繁体分别复核。
+- [ ] **Z2 · ZIP 工作台** 预览两个不同名的合成文件，确认执行后将 ZIP 大小、条目名称及解压字节与预览和源文件核对。分别尝试同名源文件、已占用的 ZIP 文件名，以及安全项后跟 `../outside.txt` 的压缩包。
+  - **通过** 预览不写入，三种拒绝场景均保持目标和上级目录不变。把分别含 `x/a.txt`、`y/a.txt` 的两个 ZIP 解压到已有 `a.txt` 的目录。跳过时只保留原件，自动改名生成 `a (2).txt` 和 `a (3).txt`。从共享日志依次撤销解压与打包，核对原目录树和字节。另测撤销前编辑一个输出文件，确认该编辑保留。
 - [ ] **Z1 · 浏览 ZIP** 打开超过 50 项的合成 ZIP，核对名称、大小与压缩比。筛选到后续页的条目，取消选择目录，再提取到空目录。核对文件名和内容，重复提取确认不覆盖。检查穿越、绝对路径、链接和超限项均不可提取。
 - [ ] **H2 · SHA-256 校验** 为含三个合成文件的目录保存清单并导出到目录外。改一个字节，删除第二个文件，保留第三个文件，再在子目录新增文件。重启应用和导入 JSON 后分别复验。
   - **通过条件**为四类结果各有一条正确路径，操作日志可回看。仅针对选中文件的清单忽略同级新增文件。
@@ -235,6 +243,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 - [ ] **T1 · 標籤與備註** 為兩個合成檔案寫入不同備註。批次新增同一標籤，重新啟動後依標籤篩選，確認原備註均保留。移除其中一個檔案的標籤。模擬卷宗離線再連接，確認記錄仍在。驗證多選時僅勾選取代並留空儲存才會清空備註。
 - [ ] **T2 · 修改時間軸** 準備超過 80 筆大小已知的合成結果，涵蓋午夜、週一、月界與日光節約時間切換。逐時段、逐日核對檔案數與位元組總數。搭配類型和標籤篩選後點選群組，驗證空交集，再只清除日期。
 - [ ] **T3 · 標籤規則** 組合副檔名、位元組上下限端點、路徑和名稱。為其中一項預設標籤與備註。停用再啟用規則。預覽後替換一筆符合的項目，確認無法套用。重新預覽並套用，逐一路徑核對。刪除規則，模擬磁碟區離線並重新啟動，復原後核對原有標籤與備註。
+- [ ] **F3 · 變更訂閱** 使用全新設定離線啟動，確認預設英文。訂閱含 `sub/a.txt`、`b.pdf` 的合成索引目錄。修改文字、刪除 PDF、新增 `sub/c.png`，另在相鄰目錄變更一次。等索引更新後重新整理並重新開啟。
+  - **通過** 只列出上述三條路徑，分別為修改、刪除、新增。篩選 `sub` 中的圖片，全部標記已讀後重新啟動，整個訂閱應清空。再改一次 `a.txt`，應只顯示本次修改。切換簡體和繁體分別複核。
+- [ ] **Z2 · ZIP 工作台** 預覽兩個不同名的合成檔案，確認執行後將 ZIP 大小、項目名稱及解壓縮位元組與預覽和來源檔案核對。分別嘗試同名來源檔案、已占用的 ZIP 檔名，以及安全項目後接 `../outside.txt` 的壓縮檔。
+  - **通過** 預覽不寫入，三種拒絕情境均保持目標和上層目錄不變。把分別含 `x/a.txt`、`y/a.txt` 的兩個 ZIP 解壓縮到已有 `a.txt` 的目錄。略過時只保留原件，自動重新命名產生 `a (2).txt` 和 `a (3).txt`。從共用記錄依序復原解壓縮與打包，核對原目錄樹和位元組。另測復原前編輯一個輸出檔案，確認該編輯保留。
 - [ ] **Z1 · 瀏覽 ZIP** 開啟超過 50 項的合成 ZIP，核對名稱、大小與壓縮比。篩選到後續頁面的項目，取消選擇資料夾，再解壓縮至空資料夾。核對檔名與內容，重複操作確認不覆寫。檢查路徑穿越、絕對路徑、連結與超限項目均無法解壓縮。
 - [ ] **H2 · SHA-256 校驗** 為含三個合成檔案的資料夾儲存清單，匯出到資料夾外。改一個位元組，刪除第二個檔案，保留第三個檔案，再於子資料夾新增檔案。重新啟動應用程式及匯入 JSON 後分別複驗。
   - **通過條件**為四類結果各有一筆正確路徑，操作記錄可供查閱。只針對所選檔案的清單忽略同層新增檔案。

@@ -1077,3 +1077,17 @@ body:has(.matches-card) .toasts { z-index: 61; }
 .search-scope select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line-2); border-radius: 7px; padding: 3px 6px; }
 .search-scope input { accent-color: var(--accent); }
 .search-scope span { color: var(--text-3); font-size: 11px; }
+
+#sub-root, #sub-list { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+#sub-list { overflow: auto; min-height: 85px; border-top: 1px solid var(--line); }
+#sub-events [aria-pressed="true"] { color: var(--accent-2); border-color: currentColor; }
+#sub-error { font-weight: 600; }
+#sub-events[hidden], #sub-filters[hidden], #sub-error:empty, #sub-root:empty { display: none; }
+
+#ab-name { height: 32px; min-width: 0; color: var(--text); background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; padding-inline: 9px; font: inherit; }
+#ab-list { min-height: 98px; overflow: auto; border-block: 1px solid var(--line); }
+#ab-list, #ab-path { user-select: text; overflow-wrap: anywhere; }
+#ab-path, #ab-list bdi { white-space: pre-wrap; }
+#ab-status { font-variant-numeric: tabular-nums; }
+#ab-error { font-weight: 600; color: var(--k-pdf); }
+#ab-error:empty, #ab-path:empty, #ab-name-label[hidden], #ab-policy-label[hidden] { display: none; }

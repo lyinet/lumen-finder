@@ -403,6 +403,32 @@ impl<R> Transfers<R> {
         (self.record(operation, PathBuf::new(), rows), changed)
     }
 
+    /// As with Copy, only verified new outputs are undoable. Archive members
+    /// shown under "from" are labels and must never become move destinations.
+    pub fn record_archive(
+        &mut self,
+        packing: bool,
+        target: PathBuf,
+        destination: Folder,
+        outputs: Vec<(String, PathBuf, Issue, Option<Identity>)>,
+    ) -> &mut Batch<R> {
+        let rows = outputs
+            .into_iter()
+            .map(|(label, to, status, written)| Row {
+                from: label.into(),
+                to,
+                status,
+                undoable: written.is_some(),
+                id: 0,
+                source: None,
+                parent: None,
+                destination: Some(destination),
+                written,
+            })
+            .collect();
+        self.record(if packing { "pack" } else { "extract" }, target, rows)
+    }
+
     // Read-only reports share the session log, never a pending move or undo.
     pub fn record_integrity(
         &mut self,
@@ -530,7 +556,7 @@ impl<R> Transfers<R> {
                 if row.to.parent().and_then(folder) != Some(destination) {
                     return Err("folderChanged");
                 }
-                let moving = batch.operation != "copy";
+                let moving = !matches!(batch.operation, "copy" | "pack" | "extract");
                 if (moving || !undo) && folder(row.from.parent().unwrap()) != row.parent {
                     return Err("folderChanged");
                 }

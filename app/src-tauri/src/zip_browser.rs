@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 mod destination;
 #[cfg(test)]
 mod tests;
+pub mod workbench;
 
 const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_DIRECTORY: usize = 8 * 1024 * 1024;

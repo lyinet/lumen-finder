@@ -407,6 +407,33 @@ node --single-threaded scripts/check-zip-browser.mjs
 node --single-threaded scripts/check-i18n.mjs
 ```
 
+## Change subscriptions and ZIP workbench · 变更订阅与 ZIP 工作台 · 變更訂閱與 ZIP 工作台
+
+### English
+
+- `index_subscriptions` checks the configured roots and exclusions on subscribe. In the index database, `subscriptions` holds each scope and version, and `subscription_files` holds its checkpoint. `subscriptions.rs` compares paths and metadata, including the file stamp, against committed `files` rows from scans and the watcher. Pending events appear after indexing. The dialog filters the returned changes locally. Marking seen rechecks the revision inside a write transaction before replacing that scope’s entire checkpoint. A stale review or failed write leaves the old baseline intact.
+- `archive_batch` checks indexed local inputs. `zip_browser/workbench/plan.rs` measures Deflate, falls back to Stored when needed and includes ZIP headers in the estimate. Extraction reuses the browser’s directory parser and member checks. The native preview reserves flat destination names. Commit accepts only its revision, rechecks identities, verifies extraction size and CRC, then publishes each file exclusively in the opened destination directory. On failure it attempts to roll back verified outputs. `Transfers::record_archive` records one row per destination in the shared session log. Undo checks the folder and file identities before moving outputs to the Trash.
+
+### 简体中文
+
+- `index_subscriptions` 在订阅时核对索引根目录和排除规则。索引库中的 `subscriptions` 保存范围和版本，`subscription_files` 保存各自的基线。`subscriptions.rs` 按路径和包含文件版本标记的元数据，对比扫描与监听器已提交的 `files` 行。排队中的事件在索引更新后可见。界面在本地筛选。标记已看时，在写事务内复核版本，再替换该范围的完整基线。摘要过期或写入失败会保留原基线。
+- `archive_batch` 核对本地索引文件。`zip_browser/workbench/plan.rs` 实测 Deflate 大小，必要时改用 Stored，预计大小包含 ZIP 头。解压复用浏览器的目录解析和条目检查。原生预览预留平铺后的目标名称。执行只接受预览版本，复核文件身份，解压时校验大小和 CRC，在已打开的目标目录中逐项独占写入。失败时尝试回滚身份可核实的产物。`Transfers::record_archive` 在共享会话日志中按目标逐项记录，撤销前核对目录和文件身份，再移到废纸篓。
+
+### 繁體中文
+
+- `index_subscriptions` 在訂閱時核對索引根目錄和排除規則。索引資料庫中的 `subscriptions` 儲存範圍和版本，`subscription_files` 儲存各自的基準。`subscriptions.rs` 依路徑和含檔案版本標記的中繼資料，比對掃描與監聽器已提交的 `files` 記錄。佇列中的事件在索引更新後可見。介面在本機篩選。標記已讀時，在寫入交易內複核版本，再替換該範圍的完整基準。摘要過期或寫入失敗會保留原基準。
+- `archive_batch` 核對本機索引檔案。`zip_browser/workbench/plan.rs` 實測 Deflate 大小，必要時改用 Stored，預計大小包含 ZIP 標頭。解壓縮沿用瀏覽器的目錄解析和項目檢查。原生預覽保留同一資料夾內的目標名稱。執行只接受預覽版本，複核檔案身分，解壓縮時驗證大小和 CRC，在已開啟的目標目錄中逐項獨佔寫入。失敗時嘗試回復身分可核實的輸出。`Transfers::record_archive` 在共用工作階段記錄中按目標逐項記錄，復原前核對目錄和檔案身分，再移到垃圾桶。
+
+### Targeted checks · 定向验证 · 定向驗證
+
+```sh
+node --single-threaded scripts/check-subscriptions.mjs
+node --single-threaded scripts/check-archive-workbench.mjs
+node --single-threaded scripts/check-i18n.mjs
+# macOS with Tauri dependencies · 需 macOS 与 Tauri 依赖 · 需 macOS 與 Tauri 相依套件
+cargo test --manifest-path app/src-tauri/Cargo.toml -j1 -- subscriptions::tests:: zip_browser::tests::workbench:: --test-threads=1
+```
+
 ## File integrity and directory snapshots · 文件校验与目录快照 · 檔案校驗與資料夾快照
 
 ### English
