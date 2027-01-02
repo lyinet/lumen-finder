@@ -1,3 +1,4 @@
+import { resultGroupId } from '../app/ui/result-groups.js'
 // Node 24. Exercise the main window's actual handlers with virtual rows, a
 // synthetic bridge, and in-memory clipboard and download targets only.
 import assert from 'node:assert/strict'
@@ -44,7 +45,7 @@ class Element {
   removeEventListener(type) { delete this.handlers[type] }
   querySelector(selector) {
     if (selector === '#matches-close') return this.closeButton
-    return new Element()
+    return Object.assign(new Element(), { parentElement: this })
   }
   querySelectorAll(selector) {
     if (selector === '[data-match-file]') return this.fileBoxes
@@ -62,7 +63,7 @@ class Element {
         top += (group ? 12 : 0) + 37
         group = row.dataset.group
       }
-      if (group && el('result-group-body-' + group).hidden) continue
+      if (group && el('result-group-body-' + resultGroupId(group)).hidden) continue
       if (row === this) return top
       top += 56
     }
@@ -189,7 +190,7 @@ function key(key, options = {}) {
 }
 function check(...indices) {
   assert.equal(el('selected-count').textContent, indices.length ? T.selection_count(indices.length) : T.selection_none)
-  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection']) {
+  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection', 'batch-rename']) {
     assert.equal(el(id).disabled, !indices.length, id)
   }
   assert.deepEqual(rows.map(r => r.getAttribute('aria-selected')), rows.map(r => String(indices.includes(Number(r.dataset.i)))))
@@ -405,9 +406,9 @@ await stale
 assert.equal(document.body.children.length, 0)
 assert.equal(el('find-duplicates').disabled, true)
 
-// Global result IDs differ from DOM order. Page two inserts a new group
+// Global result IDs differ from DOM order. Page two inserts another image
 // above the focused audio row, replacing its node and changing its offset.
-const mixed = ['image', 'audio', 'image', 'pdf', 'audio'].map((kind, i) => ({ ...files[i], kind }))
+const mixed = ['image', 'audio', 'image', 'image', 'audio'].map((kind, i) => ({ ...files[i], kind, parent: '/Fixture/' + (kind === 'image' ? 'images' : kind) }))
 ui.state.semantic = false
 ui.state.kinds.clear()
 ui.state.query = 'mixed'
@@ -423,7 +424,7 @@ function checkFocus(index) {
   assert.equal(el('sel').style.transform, 'translateY(' + position + ')')
 }
 function toggleGroup(group) {
-  const target = el('result-group-heading-' + group)
+  const target = el('result-group-heading-' + resultGroupId('/Fixture/' + group))
   target.focus()
   el('results').handlers.click({ target })
 }
@@ -449,7 +450,7 @@ checkFocus(1)
 toggleGroup('audio')
 assert.equal(Number(el('sel').style.opacity), 0)
 assert.equal(el('q').getAttribute('aria-activedescendant'), undefined)
-assert.equal(document.activeElement, el('result-group-heading-audio'))
+assert.equal(document.activeElement, el('result-group-heading-' + resultGroupId('/Fixture/audio')))
 toggleGroup('audio')
 checkFocus(1)
 toggleGroup('images')

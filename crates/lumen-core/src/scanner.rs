@@ -1430,6 +1430,15 @@ fn flush_live(
     Ok(())
 }
 
+/// Reconcile explicit file operations through the same filters as the watcher.
+pub fn refresh_paths(index: &Index, cfg: &Config, paths: &[PathBuf]) -> Result<(usize, usize)> {
+    let roots = cfg.effective_roots();
+    let mut conn = index.writer()?;
+    let counts = apply_paths(&mut conn, paths, &cfg.filter_for(&roots), &roots)?;
+    index.forget_memos();
+    Ok(counts)
+}
+
 /// Apply a set of changed paths reported by the file system.
 pub(crate) fn apply_paths(
     conn: &mut rusqlite::Connection,

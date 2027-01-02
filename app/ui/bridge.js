@@ -8,6 +8,8 @@ import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from
 import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { appendSavedSearches } from './saved-search-transfer.js'
+import { workspaceStore } from './workspace-store.js'
+import { mockRename } from './batch-rename.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference, T } from './i18n.js'
 import { textSnippet } from './common.js'
@@ -38,6 +40,8 @@ function realBridge() {
     largest: limit => invoke('largest', { limit }),
     forgotten: limit => invoke('forgotten', { limit }),
     duplicates: () => invoke('duplicates'),
+    previewRename: items => invoke('preview_rename', { items }),
+    commitRename: (revision, undo) => invoke('commit_rename', { revision, undo }),
     resultDuplicates: paths => invoke('result_duplicates', { paths }),
     cancelDuplicates: () => invoke('cancel_duplicates'),
     startScan: () => invoke('start_scan'),
@@ -105,6 +109,9 @@ function realBridge() {
     replaceRecentFilesIfUnchanged: (expected, next) => invoke('replace_recent_files_if_unchanged', { expected, next }),
     clearRecentFiles: expected => expected
       ? invoke('replace_recent_files_if_unchanged', { expected, next: [] }) : invoke('clear_recent_files'),
+    workspaceSnapshot: () => invoke('workspace_snapshot'),
+    importWorkspace: (expected, next) => invoke('import_workspace', { expected, next }),
+    downloadWorkspace: json => invoke('download_workspace', { json }),
     searchHistory: () => invoke('search_history'),
     saveSearchHistory: entry => invoke('save_search_history', { entry }),
     updateSearchHistory: (entry, change) => invoke('update_search_history', { entry, ...change }),
@@ -308,8 +315,34 @@ function mockBridge() {
     emit('app://file-collections')
   }
   const favoritesKey = storageKey('favorites')
+  const workspaceKey = storageKey('workspace')
+  const workspace = workspaceStore(workspaceKey, [presetKey('user_collections'), presetKey('saved_searches'), historyKey, favoritesKey])
+  function workspaceSnapshot() {
+    // Fail on an unreadable store, even though ordinary startup can fall back
+    // to an empty view. A recovery write must never discard unseen entries.
+    const read = key => JSON.parse(workspace.getItem(key) ?? '[]')
+    const collections = read(presetKey('user_collections')), searches = read(presetKey('saved_searches'))
+    const history = read(historyKey), saved = read(favoritesKey)
+    const favorites = Array.isArray(saved) ? saved : saved?.paths, groups = saved?.groups ?? []
+    if (![collections, searches, history, favorites, groups].every(Array.isArray) ||
+        !collections.every(isVisiblePreset) || !searches.every(isVisiblePreset)) throw new Error('workspace_invalid')
+    return { collections, searches, history, favorites, groups }
+  }
+  function workspaceChanged() {
+    // Publication has finished. Deliver each notification independently so a
+    // detached view cannot reject a successful import or starve other views.
+    const notify = (event, payload) => {
+      for (const listener of listeners[event] || []) {
+        Promise.resolve().then(() => listener(payload)).catch(() => {})
+      }
+    }
+    notify('app://presets', { kind: 'saved_searches' })
+    notify('app://presets', { kind: 'user_collections' })
+    notify('app://search-history', {})
+    notify('app://favorites')
+  }
   function readFavorites() {
-    const raw = localStorage.getItem(favoritesKey)
+    const raw = workspace.getItem(favoritesKey)
     const saved = raw == null ? [] : JSON.parse(raw)
     const paths = normalizeFavorites(Array.isArray(saved) ? saved : saved?.paths)
     return { paths, groups: normalizeFavoriteGroups(saved?.groups, paths) }
@@ -333,16 +366,16 @@ function mockBridge() {
       if (groupEdit && !sameFavoriteGroups(updated, groupEdit.next)) throw new Error('invalid_favorite')
       if (!sameFavorites(paths, next) || !sameFavoriteGroups(groups, updated)) {
         const json = JSON.stringify(updated.length ? { paths: next, groups: updated } : next)
-        localStorage.setItem(favoritesKey, json)
+        workspace.setItem(favoritesKey, json)
         // Without Web Locks, detect an immediate overwrite before publishing.
         // Rolling back here would overwrite the other tab's newer favorites.
-        if (verify && localStorage.getItem(favoritesKey) !== json) throw new Error('favorites_changed')
+        if (verify && workspace.getItem(favoritesKey) !== json) throw new Error('favorites_changed')
         emit('app://favorites')
       }
       return result
     }
     if (globalThis.navigator?.locks?.request) {
-      return navigator.locks.request(favoritesKey, async () => run(false))
+      return workspace.edit(favoritesKey, async () => run(false))
     }
     return run(true)
   }
@@ -358,6 +391,32 @@ function mockBridge() {
   function writeRecentFiles(files) {
     localStorage.setItem(recentFilesKey, JSON.stringify(files))
     emit('app://recent-files')
+  }
+  // Read before mutating the virtual catalog. A normal recentFiles() read
+  // would already have discarded the old path's pin after a successful move.
+  const rename = mockRename(files, fixtureBytes, renameFileLists)
+  function renameFileLists() {
+    const recent = readRecentFiles(), { paths, groups } = readFavorites()
+    const tracked = [new Set(recent.map(row => row.path)), new Set(paths)]
+    return {
+      conflicts: (from, to) => tracked.some(set => set.has(from) && set.has(to)),
+      follow(moves) {
+        const moved = path => moves.get(path) ?? path
+        let failed = false
+        if (recent.some(row => moves.has(row.path))) {
+          try { writeRecentFiles(recent.map(row => ({ ...row, path: moved(row.path) }))) }
+          catch { failed = true }
+        }
+        if (paths.some(path => moves.has(path))) {
+          try {
+            const next = { paths: paths.map(moved), groups: groups.map(g => ({ ...g, paths: g.paths.map(moved) })) }
+            workspace.setItem(favoritesKey, JSON.stringify(next))
+            emit('app://favorites')
+          } catch { failed = true }
+        }
+        return failed
+      },
+    }
   }
   function replaceRecentFilesIfUnchanged(expected, next) {
     const raw = localStorage.getItem(recentFilesKey)
@@ -413,11 +472,11 @@ function mockBridge() {
     return kind === 'saved_searches' ? normalizeSavedSearches(valid) : valid
   }
   const readPresets = kind => {
-    try { return visiblePresets(kind, JSON.parse(localStorage.getItem(presetKey(kind)) ?? '[]')) }
+    try { return visiblePresets(kind, JSON.parse(workspace.getItem(presetKey(kind)) ?? '[]')) }
     catch { return [] }
   }
   function readSearchHistory() {
-    try { return normalizeSearchHistory(JSON.parse(localStorage.getItem(historyKey) || '[]')) }
+    try { return normalizeSearchHistory(JSON.parse(workspace.getItem(historyKey) || '[]')) }
     catch { return [] }
   }
   // Publish only after persistence succeeds, just like the native config write.
@@ -426,23 +485,23 @@ function mockBridge() {
     // Without Web Locks compare the original bytes after serialization.
     // A mismatch before setItem is safe to retry. A lost write after it isn't.
     const verify = expected !== undefined
-    if (verify && localStorage.getItem(key) !== expected) return null
-    localStorage.setItem(key, json)
-    if (verify && localStorage.getItem(key) !== json) throw new Error('preset_write_conflict')
+    if (verify && workspace.getItem(key) !== expected) return null
+    workspace.setItem(key, json)
+    if (verify && workspace.getItem(key) !== json) throw new Error('preset_write_conflict')
     emit('app://presets', { kind, local: true })
     return structuredClone(values)
   }
   function writeSearchHistory(edit) {
     const run = async () => {
-      const before = localStorage.getItem(historyKey)
+      const before = workspace.getItem(historyKey)
       const rows = normalizeSearchHistory(JSON.parse(before ?? '[]'))
       const next = edit(rows)
-      if (before !== localStorage.getItem(historyKey)) throw new Error('search_history_changed')
-      localStorage.setItem(historyKey, JSON.stringify(next))
+      if (before !== workspace.getItem(historyKey)) throw new Error('search_history_changed')
+      workspace.setItem(historyKey, JSON.stringify(next))
       emit('app://search-history', { local: true })
       return next
     }
-    return globalThis.navigator?.locks?.request ? navigator.locks.request(historyKey, run) : run()
+    return globalThis.navigator?.locks?.request ? workspace.edit(historyKey, run) : run()
   }
   const upsertPreset = (values, next) => {
     const i = values.findIndex(item => item.id === next.id)
@@ -454,7 +513,7 @@ function mockBridge() {
     const kind = 'user_collections', key = presetKey(kind)
     const before = structuredClone(expected)
     const run = () => {
-      const raw = localStorage.getItem(key)
+      const raw = workspace.getItem(key)
       const stored = JSON.parse(raw ?? '[]')
       const rows = visiblePresets(kind, stored)
       if (before && !sameSmartCollections(rows, before)) throw new Error('user_collections_changed')
@@ -464,7 +523,7 @@ function mockBridge() {
       return written
     }
     // Always return a promise to the lock manager, including on storage errors.
-    return globalThis.navigator?.locks?.request ? navigator.locks.request(key, async () => run()) : run()
+    return globalThis.navigator?.locks?.request ? workspace.edit(key, async () => run()) : run()
   }
   function saveUserCollection(value, expected, insertAt) {
     const next = presetInput({ ...value, semantic: false }, 'collection')
@@ -492,7 +551,7 @@ function mockBridge() {
     const key = presetKey(kind)
     const run = verify => {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const before = localStorage.getItem(key)
+        const before = workspace.getItem(key)
         const stored = JSON.parse(before ?? '[]')
         const current = visiblePresets(kind, stored)
         const next = edit(current, stored)
@@ -504,7 +563,7 @@ function mockBridge() {
       throw new Error('preset_write_conflict')
     }
     if (globalThis.navigator?.locks?.request) {
-      return navigator.locks.request(key, async () => run(false))
+      return workspace.edit(key, async () => run(false))
     }
     return run(true)
   }
@@ -538,6 +597,7 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === workspaceKey) workspaceChanged()
     if (e.key === fileCollectionsKey) emit('app://file-collections')
     if (e.key === favoritesKey) emit('app://favorites')
     if (e.key === recentFilesKey) emit('app://recent-files')
@@ -781,6 +841,8 @@ function mockBridge() {
       indexRebuilt: location.hash.includes('rebuilt'),
       indexRecovery: location.hash.includes('rebuilt') ? { reason: 'corrupt', backupCreated: true } : null,
     }),
+    previewRename: rename.previewRename,
+    commitRename: (revision, undo) => workspace.edit(favoritesKey, () => rename.commitRename(revision, undo)),
     search: async req => query(req),
     collectionSummaries: async requests => collectionSummaries(requests),
     overview: async () => previewOverview(visible()),
@@ -1042,6 +1104,11 @@ function mockBridge() {
     },
     replaceRecentFilesIfUnchanged: async (expected, next) => replaceRecentFilesIfUnchanged(expected, next),
     clearRecentFiles: async expected => replaceRecentFilesIfUnchanged(expected ?? readRecentFiles(), []),
+    workspaceSnapshot: async () => workspaceSnapshot(),
+    importWorkspace: async (expected, next) => {
+      await workspace.commit(expected, next, workspaceSnapshot)
+      workspaceChanged()
+    },
     searchHistory: async () => readSearchHistory(),
     saveSearchHistory: entry => writeSearchHistory(rows => rememberSearchHistory(rows, entry)),
     updateSearchHistory: (entry, change) => writeSearchHistory(rows => editSearchHistory(rows, entry, change)),

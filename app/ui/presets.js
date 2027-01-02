@@ -1,6 +1,7 @@
 // Search-backed user data. Keeping the shape in one place makes the native
 // bridge and browser preview agree on what survives a restart or window handoff.
 
+import { groupIssue } from './collection-conditions.js'
 import { copyName } from './named-transfer.js'
 
 // Keep in sync with SAVED_SEARCH_LIMIT in the native settings writer.
@@ -10,30 +11,31 @@ export const KINDS = new Set(['document', 'pdf', 'spreadsheet', 'presentation', 
 
 // Old snapshots and storage events bypass the write validator. Read just the
 // rule fields without generating an ID or modifying the stored preset.
-export function presetFields({ query, kinds, sort, semantic }, type = 'search') {
+export function presetFields({ query, kinds, sort, semantic, group }, type = 'search') {
   return {
     query: typeof query === 'string' ? query.trim() : '',
     kinds: [...new Set((Array.isArray(kinds) ? kinds : []).filter(kind => KINDS.has(kind)))],
     sort: SORTS.has(sort) ? sort : 'relevance',
+    ...(type === 'collection' && group !== undefined ? { group: structuredClone(group) } : {}),
     semantic: type !== 'collection' && semantic === true,
   }
 }
 
 // Check after normalization so removing the last obsolete filter never
 // turns a keyword rule into a search over the entire index.
-export function hasPresetConditions({ query, kinds, semantic }) {
-  return !!query || (!semantic && kinds.length > 0)
+export function hasPresetConditions({ query, kinds, semantic, group }) {
+  return !!query || (!semantic && (kinds.length > 0 || !!group?.conditions?.length))
 }
 
 function newPresetId(prefix) {
   return `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
 }
 
-export function presetInput({ id = '', name = '', query, kinds, sort, semantic } = {}, prefix = 'preset') {
+export function presetInput({ id = '', name = '', query, kinds, sort, semantic, group } = {}, prefix = 'preset') {
   const cleanName = String(name ?? '').trim()
-  const fields = presetFields({ query: String(query ?? ''), kinds, sort, semantic })
+  const fields = presetFields({ query: String(query ?? ''), kinds, sort, semantic, group }, prefix)
   if (!cleanName || [...cleanName].length > 120 || [...fields.query].length > 2000 ||
-      !hasPresetConditions(fields)) throw new Error('invalid_preset')
+      groupIssue(fields.group) || !hasPresetConditions(fields)) throw new Error('invalid_preset')
   return {
     id: String(id || newPresetId(prefix)),
     name: cleanName,
@@ -60,8 +62,8 @@ export function freshPresetId(stored, prefix) {
 }
 
 export function presetRequest(preset, limit = 300, offset = 0) {
-  const { query, kinds, sort } = presetFields(preset)
-  return { query, kinds, sort, limit, offset }
+  const { query, kinds, sort, group } = presetFields(preset, 'collection')
+  return { query, kinds, sort, limit, offset, ...(group !== undefined ? { group } : {}) }
 }
 
 // An unknown kind in an old preset would make the native decoder reject the
@@ -71,8 +73,8 @@ export async function collectionCards(api, presets) {
   const slots = presets.map(preset => {
     if (Array.isArray(preset.kinds) && preset.kinds.some(kind => !KINDS.has(kind))) return -1
     const fields = presetFields(preset, 'collection')
-    if (!hasPresetConditions(fields)) return -1
-    return requests.push({ query: fields.query, kinds: fields.kinds }) - 1
+    if (!hasPresetConditions(fields) || groupIssue(fields.group)) return -1
+    return requests.push({ query: fields.query, kinds: fields.kinds, ...(fields.group ? { group: fields.group } : {}) }) - 1
   })
   const summaries = requests.length ? await api.collectionSummaries(requests) : []
   return slots.map(i => summaries[i] ?? null)
@@ -195,7 +197,7 @@ export function sameSearch(a, b) {
 
 export function sameSearchRule(a, b) {
   return a.id === b.id && a.name === b.name && a.query === b.query &&
-    a.sort === b.sort && a.semantic === b.semantic &&
+    a.sort === b.sort && a.semantic === b.semantic && JSON.stringify(a.group) === JSON.stringify(b.group) &&
     (a.kinds === b.kinds || (Array.isArray(a.kinds) && Array.isArray(b.kinds) &&
       a.kinds.length === b.kinds.length && a.kinds.every((kind, i) => kind === b.kinds[i])))
 }

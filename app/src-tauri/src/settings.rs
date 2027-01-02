@@ -1,5 +1,7 @@
 //! The main window starts with a full snapshot. Later replies send only
 //! the settings or preset list requested by the window.
+mod workspace;
+pub(crate) use workspace::Workspace;
 use lumen_core::{
     config::{
         normalize_favorite_groups, normalize_file_collections, valid_file_path, volume_offline,
@@ -299,6 +301,7 @@ impl ImportedSearch {
             self.kinds,
             self.sort,
             self.semantic,
+            false,
         )
         .ok()?;
         Some(SavedSearch {
@@ -995,6 +998,57 @@ impl RunningConfig {
         }
         self.edit_recent_files(path, |files| *files = next)?;
         Ok(true)
+    }
+
+    // A stale record at the destination must not be merged into another
+    // entry. Keep both records and let the user resolve the conflict.
+    pub(crate) fn rename_conflicts(&self) -> impl Fn(&Path, &Path) -> bool {
+        use std::collections::HashSet;
+        let recent: HashSet<PathBuf> = self.recent_files.iter().map(|f| PathBuf::from(&f.path)).collect();
+        let favorites: HashSet<PathBuf> = self.favorites.iter().map(PathBuf::from).collect();
+        move |from, to| {
+            (recent.contains(from) && recent.contains(to))
+                || (favorites.contains(from) && favorites.contains(to))
+        }
+    }
+
+    // The successful moves are alternating source and destination paths.
+    // Replace in place, preserving recency, counts, pin ranks and membership.
+    pub(crate) fn follow_renames(
+        &mut self,
+        path: &Path,
+        changed: &[PathBuf],
+    ) -> Result<(bool, bool), String> {
+        let moves: std::collections::HashMap<_, _> = changed.chunks_exact(2)
+            .map(|pair| (pair[0].as_path(), pair[1].as_path())).collect();
+        let recent = self.recent_files.iter().any(|r| moves.contains_key(Path::new(&r.path)));
+        let favorites = self.favorites.iter().any(|p| moves.contains_key(Path::new(p)));
+        if !recent && !favorites {
+            return Ok((false, false));
+        }
+        let follow = |p: &mut String| {
+            if let Some(next) = moves.get(Path::new(p)) {
+                *p = next.to_string_lossy().into_owned();
+            }
+        };
+        let original = Arc::clone(&self.config);
+        let cfg = Arc::make_mut(&mut self.config);
+        for row in &mut cfg.recent_files {
+            follow(&mut row.path);
+        }
+        for p in &mut cfg.favorites {
+            follow(p);
+        }
+        for group in &mut cfg.favorite_groups {
+            for p in &mut group.paths {
+                follow(p);
+            }
+        }
+        if let Err(error) = self.persist(path, true) {
+            self.config = original;
+            return Err(error);
+        }
+        Ok((recent, favorites))
     }
 
     // File opens, pin changes and removals share the config lock, but

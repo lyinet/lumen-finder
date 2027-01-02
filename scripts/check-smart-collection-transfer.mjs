@@ -45,7 +45,7 @@ assert.deepEqual(parsed.collections.map(item => item.name), ['New'])
 assert.equal(parsed.duplicate, 2, 'existing and repeated names are skipped')
 assert.equal(parsed.invalid, 3, 'empty conditions, unknown kinds and empty names are rejected')
 assert.equal(parseSmartCollectionImport('{').error, 'invalid_json')
-assert.equal(parseSmartCollectionImport(JSON.stringify({ format: SMART_COLLECTION_FORMAT, version: 2, collections: [] })).error, 'invalid_format')
+assert.equal(parseSmartCollectionImport(JSON.stringify({ format: SMART_COLLECTION_FORMAT, version: SMART_COLLECTION_VERSION + 1, collections: [] })).error, 'invalid_format')
 assert.equal(parseSmartCollectionImport(JSON.stringify({ format: 'other', version: 1, collections: [] })).error, 'invalid_format')
 
 const composed = parseSmartCollectionImport(JSON.stringify({

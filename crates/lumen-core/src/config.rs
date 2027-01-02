@@ -157,6 +157,24 @@ pub struct UserCollection {
     pub kinds: Vec<String>,
     pub sort: String,
     pub semantic: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<ConditionGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionGroup {
+    pub mode: String,
+    pub conditions: Vec<CollectionCondition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "field", rename_all = "lowercase")]
+pub enum CollectionCondition {
+    Extension { value: String },
+    Size { min: String, max: String },
+    Modified { min: String, max: String },
+    Path { value: String },
+    Name { value: String },
 }
 
 /// History stays in most-recent-first order, including pinned entries.
@@ -1421,6 +1439,7 @@ mod tests {
                 query: "tax".into(),
                 kinds: vec!["pdf".into(), "document".into()],
                 sort: "name".into(),
+                group: None,
                 semantic: false,
             }],
             ..Config::default()

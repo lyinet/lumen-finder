@@ -6,12 +6,13 @@ use std::path::Path;
 pub(crate) enum Format {
     Csv,
     Json,
+    Workspace,
     Markdown,
     Text,
     Tsv,
 }
 
-// The webview supplies only the visible list. Keep the destination and
+// The webview supplies the content. Keep the destination and
 // extension under native control and reserve each name in the same operation.
 pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Result<String> {
     if content.is_empty() {
@@ -19,7 +20,7 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
     }
     let extension = match format {
         Format::Csv => "csv",
-        Format::Json => "json",
+        Format::Json | Format::Workspace => "json",
         Format::Markdown => "md",
         Format::Text => "txt",
         Format::Tsv => "tsv",
@@ -31,12 +32,17 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    let stem = if matches!(format, Format::Workspace) {
+        "lumen-workspace"
+    } else {
+        "lumen-recent-files"
+    };
     let mut n = 0;
     loop {
         let name = if n == 0 {
-            format!("lumen-recent-files.{extension}")
+            format!("{stem}.{extension}")
         } else {
-            format!("lumen-recent-files-{n}.{extension}")
+            format!("{stem}-{n}.{extension}")
         };
         let path = downloads.join(&name);
         match options.open(&path) {
@@ -111,8 +117,22 @@ mod tests {
         check_download(Format::Tsv, "tsv", tsv)
     }
 
+    #[test]
+    fn workspace_package_uses_a_separate_filename() -> io::Result<()> {
+        check_download(
+            Format::Workspace,
+            "json",
+            r#"{"format":"lumen-finder.workspace"}"#,
+        )
+    }
+
     fn check_download(format: Format, ext: &str, content: &str) -> io::Result<()> {
-        let dir = std::env::temp_dir().join(format!("lumen-{ext}-test-{}", std::process::id()));
+        let stem = if matches!(format, Format::Workspace) {
+            "lumen-workspace"
+        } else {
+            "lumen-recent-files"
+        };
+        let dir = std::env::temp_dir().join(format!("{stem}-{ext}-test-{}", std::process::id()));
         fs::create_dir(&dir)?;
         assert_eq!(
             save(&dir, "", format).unwrap_err().kind(),
@@ -120,12 +140,12 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&dir)?.count(), 0);
         let first = save(&dir, content, format)?;
-        assert_eq!(first, format!("lumen-recent-files.{ext}"));
+        assert_eq!(first, format!("{stem}.{ext}"));
         let original = dir.join(first);
         let next = content.replace("報告", "新報告");
         for suffix in [1, 2] {
             let name = save(&dir, &next, format)?;
-            assert_eq!(name, format!("lumen-recent-files-{suffix}.{ext}"));
+            assert_eq!(name, format!("{stem}-{suffix}.{ext}"));
             assert_eq!(fs::read(dir.join(name))?, next.as_bytes());
         }
         assert_eq!(fs::read(&original)?, content.as_bytes());
@@ -135,12 +155,9 @@ mod tests {
         {
             use std::os::unix::fs::{symlink, PermissionsExt};
             assert_eq!(fs::metadata(&original)?.permissions().mode() & 0o077, 0);
-            let link = dir.join(format!("lumen-recent-files-3.{ext}"));
+            let link = dir.join(format!("{stem}-3.{ext}"));
             symlink(&original, &link)?;
-            assert_eq!(
-                save(&dir, &next, format)?,
-                format!("lumen-recent-files-4.{ext}")
-            );
+            assert_eq!(save(&dir, &next, format)?, format!("{stem}-4.{ext}"));
             assert!(link.is_symlink());
             assert_eq!(fs::read(&original)?, content.as_bytes());
         }

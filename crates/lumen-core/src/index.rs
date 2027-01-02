@@ -1219,6 +1219,17 @@ impl Index {
             .optional()?)
     }
 
+    /// Only a current, downloaded search hit can enter a rename review.
+    pub fn current_local_file(&self, id: i64, path: &str) -> Result<bool> {
+        let version = self.conn().query_row(
+            "SELECT id, path, size, mtime, cloud, stamp FROM files
+             WHERE id = ?1 AND path = ?2 AND cloud = 0 AND stamp IS NOT NULL",
+            params![id, path],
+            crate::version::Version::from_row,
+        ).optional()?;
+        Ok(version.is_some_and(|v| v.on_disk() == Some(true)))
+    }
+
     /// Forget a file Lumen found missing when the user tried to open it.
     pub fn remove_path(&self, path: &str) -> Result<usize> {
         let mut conn = self.conn();

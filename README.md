@@ -73,6 +73,12 @@ Free text can be combined with filters. The `?` button in the search bar lists t
 
 `type:` and `is:` alias `kind:`, `since:` aliases `after:` and `until:` aliases `before:`. Simplified and Traditional Chinese filter keys are supported.
 
+### Batch rename search results
+
+Select files in the main search window and choose **Batch rename**. Enter a prefix, suffix or a case-sensitive **Find** and **Replace with** pair. An empty replacement removes the match. Replacement runs first and preserves the final extension. Review each path and proposed name. Red rows indicate invalid names, duplicate targets, occupied names or unavailable files. Choose **Apply rename** or **Skip conflicts and rename** with the eligible count. Unchanged files stay in place.
+
+**Undo rename** restores the successful moves in the latest batch during this session. It remains available in the search toolbar after you close the dialog. Neither action overwrites files. If an original name is taken, free it and retry undo. Recent files, favorites and group memberships follow successful renames and undo without changing pin order, open counts or timestamps. If both paths already appear in the same list, the move is flagged as a conflict.
+
 ## Keep useful searches and collections
 
 ### Recent searches
@@ -97,6 +103,8 @@ Save a query, file-type selection, sort order and optional **Search by Meaning**
 A keyword or file-type rule can be saved as a named smart collection. Open it from **Collections** to see current matches, copy the visible file list as Markdown, edit or delete it, or use **Open in Search** to restore the rule in the search bar. Named smart collections can be exported to or imported from versioned JSON.
 
 Open a collection under **My collections** and choose **Duplicate** to create an independent rule. The copy opens with a unique name ending in “copy”, “copy 2” and so on. **Rename** changes only the name. Blank names and names already in use are rejected. To remove a collection, click **Delete collection** and confirm. Choose **Undo delete** in the collection list to restore the last deleted rule to its original position before making another change. Files stay untouched.
+
+In **Collections**, choose **New collection**, or open one under **My collections** and choose **Edit conditions**. Under **Combined conditions**, choose **Add condition** to combine extensions, file sizes in bytes, UTC modification dates, folder path text and file name text. **Match all (AND)** requires every row. **Match any (OR)** requires at least one. The query and file types still apply to the entire group. Ranges include both ends and accept one open end. A single legacy `ext:pdf` rule becomes an editable extension when opened for editing. Other legacy queries keep their original syntax. JSON exports use version 2 and version 1 imports still work.
 
 **Rule preview** shows the total number of matches and the first three files in the selected order, with full paths. It updates after you pause typing or change a file type or sort option. In Search, choose **Smart Collections · My collections** under **Save to** to preview a rule. The editor points out invalid filters before saving. To search for literal text, use double quotes as in `"draft:2027"`. You can save a rule with no matches for future files. Previewing or cancelling leaves saved collections unchanged.
 
@@ -189,6 +197,14 @@ New installations start with an English interface. Settings can switch to Englis
 The index, settings and logs stay on this Mac. Lumen has no telemetry or analytics code and does not upload file names, file contents, OCR results or the index. The expected network paths are an optional update check that reads `latest.json` from GitHub Releases and an optional Apple language-model request for Search by Meaning. See the full [privacy statement](docs/PRIVACY.md).
 
 The app bundle includes the `lumen` CLI. Raycast and Alfred use the same parser and relevance order, and the app accepts `lumen://search`, `lumen://ask` and `lumen://quick` links.
+
+### Move a workspace between Macs
+
+Open **Settings → Workspace package**. **Export workspace** writes `lumen-workspace.json` in Downloads with a numbered suffix if needed. The package contains smart collections and their condition groups, saved searches with pins, named and pinned search history, and favorites with groups. It contains full paths and queries. Keep it private. File contents, the index, recent files, usage counters and app preferences stay on the original Mac.
+
+Choose **Import workspace…** and select a full workspace JSON file. Individual collection or saved-search exports use their own import buttons. Review the counts and conflicting names. Choose **Skip conflicts** or **Rename imported copies** to preview numbered copies, then click **Import package**. Matching history keeps local names and gains missing names and pins. Favorites merge by exact path and keep local group assignments.
+
+The package is applied in one write. Invalid data, an exceeded limit (1,000 searches, 20 history entries or 100 favorites), changes since preview or a write failure leave the workspace unchanged. Review a fresh preview after a conflicting edit.
 
 ## Screenshots
 

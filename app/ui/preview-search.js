@@ -1,5 +1,6 @@
 // Browser-only fixture search. Native windows always use lumen-core.
 import { fold } from './common.js'
+import { conditionFilter } from './collection-conditions.js'
 import { tokensFor } from './query-syntax.js'
 
 const plain = text => Array.from(text.normalize('NFC'), fold).join('')
@@ -28,11 +29,11 @@ const syllables = new Map(`
 `.trim().split(/\s+/).map(pair => [pair[0], pair.slice(1)]))
 const keys = new WeakMap()
 function fields(f) {
-  if (!keys.has(f)) {
+  if (keys.get(f)?.sourceName !== f.name) {
     const name = plain(f.name), stem = name.replace(/\.[^.]+$/, '')
     const py = Array.from(stem.replace(/[^\p{L}\p{N}]/gu, ''), c => syllables.get(c) || c)
     const pinyin = /\p{Script=Han}/u.test(stem) ? py.join('') + ' ' + py.map(p => p[0]).join('') : ''
-    keys.set(f, { name, stem, pinyin, parent: f.parent.normalize('NFC').toLowerCase() })
+    keys.set(f, { sourceName: f.name, name, stem, pinyin, parent: f.parent.normalize('NFC').toLowerCase() })
   }
   return keys.get(f)
 }
@@ -63,6 +64,7 @@ function dateBound(value, end) {
 
 export function previewSearch(req) {
   const terms = [], names = [], filters = [], exts = new Set(), kinds = new Set(req.kinds)
+  if (req.group !== undefined) filters.push(conditionFilter(req.group))
   for (const { value, literal } of tokensFor(req.query)) {
     const word = value.toLowerCase()
     if (!word) continue

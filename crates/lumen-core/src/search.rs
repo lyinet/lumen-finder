@@ -53,6 +53,8 @@ pub struct SearchRequest {
     pub offset: usize,
     /// Match file names and folders only, not the words inside documents.
     pub names_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<crate::config::ConditionGroup>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +88,7 @@ pub(crate) struct Parsed {
     pub max_size: Option<i64>,
     pub after: Option<i64>,
     pub before: Option<i64>,
+    pub group: Option<crate::config::ConditionGroup>,
 }
 
 pub(crate) fn parse(q: &str) -> Parsed {
@@ -580,6 +583,102 @@ fn build_words(conn: &rusqlite::Connection, p: &Parsed, content: bool) -> Result
     Ok(w)
 }
 
+pub fn valid_condition_group(group: &crate::config::ConditionGroup) -> bool {
+    condition_sql(group).is_some()
+}
+
+// Every range is a single, parenthesized OR operand. Bind user text as
+// literal substrings, including SQL wildcard characters.
+fn condition_sql(group: &crate::config::ConditionGroup) -> Option<(String, Vec<Value>)> {
+    use crate::config::CollectionCondition::*;
+    let join = match group.mode.as_str() {
+        "and" => " AND ",
+        "or" => " OR ",
+        _ => return None,
+    };
+    if !(1..=32).contains(&group.conditions.len()) {
+        return None;
+    }
+    let mut clauses = Vec::new();
+    let mut args = Vec::new();
+    for condition in &group.conditions {
+        match condition {
+            Extension { value } => {
+                let ext = value.strip_prefix('.').unwrap_or(value);
+                if ext.is_empty()
+                    || value.len() > 255
+                    || !ext
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b))
+                {
+                    return None;
+                }
+                clauses.push("f.ext = ?".to_string());
+                args.push(Value::Text(ext.to_ascii_lowercase()));
+            }
+            Name { value } | Path { value } => {
+                if value.trim().is_empty()
+                    || value.chars().count() > 255
+                    || value.chars().any(char::is_control)
+                {
+                    return None;
+                }
+                let field = if matches!(condition, Name { .. }) {
+                    "name"
+                } else {
+                    "parent"
+                };
+                clauses.push(format!("instr(lower(f.{field}), ?) > 0"));
+                args.push(Value::Text(crate::nfc(value).to_ascii_lowercase()));
+            }
+            Size { min, max } | Modified { min, max } => {
+                let date = matches!(condition, Modified { .. });
+                let parse = |s: &str| {
+                    if date {
+                        if s.len() != 10
+                            || s.as_bytes()[4] != b'-'
+                            || s.as_bytes()[7] != b'-'
+                            || !s
+                                .bytes()
+                                .enumerate()
+                                .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+                        {
+                            return None;
+                        }
+                        parse_date(s, false)
+                    } else if s.len() <= 16 && s.bytes().all(|b| b.is_ascii_digit()) {
+                        s.parse::<i64>()
+                            .ok()
+                            .filter(|n| *n <= 9_007_199_254_740_991)
+                    } else {
+                        None
+                    }
+                };
+                if min.is_empty() && max.is_empty() {
+                    return None;
+                }
+                let lo = if min.is_empty() {
+                    i64::MIN
+                } else {
+                    parse(min)?
+                };
+                let hi = if max.is_empty() {
+                    i64::MAX
+                } else {
+                    parse(max)? + if date { 86_399 } else { 0 }
+                };
+                if lo > hi {
+                    return None;
+                }
+                let field = if date { "mtime" } else { "size" };
+                clauses.push(format!("(f.{field} BETWEEN ? AND ?)"));
+                args.extend([Value::Integer(lo), Value::Integer(hi)]);
+            }
+        }
+    }
+    Some((format!("({})", clauses.join(join)), args))
+}
+
 fn add_filters(w: &mut Where, p: &Parsed, extra_kinds: &[Kind], with_kinds: bool) {
     if with_kinds {
         let mut kinds: Vec<Kind> = p.kinds.clone();
@@ -590,6 +689,14 @@ fn add_filters(w: &mut Where, p: &Parsed, extra_kinds: &[Kind], with_kinds: bool
             let marks = vec!["?"; kinds.len()].join(",");
             w.sql.push(format!("f.kind IN ({marks})"));
             w.args.extend(kinds.iter().map(|k| Value::Integer(k.as_i64())));
+        }
+    }
+    if let Some(group) = &p.group {
+        if let Some((clause, args)) = condition_sql(group) {
+            w.sql.push(clause);
+            w.args.extend(args);
+        } else {
+            w.sql.push("0".into());
         }
     }
     if !p.exts.is_empty() {
@@ -622,6 +729,7 @@ fn add_filters(w: &mut Where, p: &Parsed, extra_kinds: &[Kind], with_kinds: bool
 
 fn request_filters(req: &SearchRequest) -> Parsed {
     let mut parsed = parse(&req.query);
+    parsed.group = req.group.clone();
     parsed.kinds.extend_from_slice(&req.kinds);
     parsed.kinds.sort_by_key(|k| k.as_i64());
     parsed.kinds.dedup();
@@ -1942,6 +2050,35 @@ fn add_snippets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_conditions_bind_literal_names_and_inclusive_ranges() {
+        use crate::config::{CollectionCondition::*, ConditionGroup};
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE files (name, parent, ext, size, mtime);
+            INSERT INTO files VALUES ('A%_1', '/Docs', 'txt', 6, 1709251199),
+             ('ABC1', '/Docs', 'txt', 7, 1709251200), ('ABC', '/Other', 'pdf', 4, 0);").unwrap();
+        let mut group = ConditionGroup {
+            mode: "and".into(),
+            conditions: vec![
+                Extension { value: ".TXT".into() },
+                Name { value: "a%_".into() },
+                Path { value: "docs".into() },
+                Size { min: "6".into(), max: "6".into() },
+                Modified { min: "2024-02-29".into(), max: "2024-02-29".into() },
+            ],
+        };
+        let count = |g: &ConditionGroup| {
+            let (sql, args) = condition_sql(g).unwrap();
+            db.query_row(&format!("SELECT count(*) FROM files f WHERE {sql}"),
+                rusqlite::params_from_iter(args), |r| r.get::<_, i64>(0)).unwrap()
+        };
+        assert_eq!(count(&group), 1);
+        group.mode = "or".into();
+        assert_eq!(count(&group), 2);
+        group.conditions.push(Size { min: "7".into(), max: "6".into() });
+        assert!(!valid_condition_group(&group));
+    }
 
     #[test]
     fn tied_ids_preserve_unsigned_boundaries_and_full_rank_order() {

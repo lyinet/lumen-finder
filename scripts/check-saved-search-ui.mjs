@@ -870,7 +870,7 @@ const pdf = dialog.kinds.find(k => k.value === 'pdf')
 assert.ok(pdf.checked)
 pdf.checked = false
 await save()
-assert.equal(dialog.querySelector('.preset-error').textContent, T.preset_conditions)
+assert.equal(dialog.querySelector('.preset-error').textContent, T.conditions.empty)
 assert.deepEqual(await api.userCollections(), [])
 pdf.checked = true
 failWrite = true

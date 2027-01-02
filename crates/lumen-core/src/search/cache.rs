@@ -77,7 +77,7 @@ pub(super) fn page_offline(mut check: impl FnMut(&Path) -> bool) -> impl FnMut(&
 
 pub(super) fn eligible(req: &SearchRequest) -> bool {
     // Bound the retained parser allocations as well as the result rows.
-    req.query.len() <= 1024 && req.kinds.len() <= 32
+    req.query.len() <= 1024 && req.kinds.len() <= 32 && req.group.is_none()
 }
 
 #[derive(PartialEq)]
@@ -112,6 +112,7 @@ impl Key {
             && p.terms == q.terms
             && p.name_terms == q.name_terms
             && p.folders == q.folders
+            && p.group == q.group
             && p.exts == q.exts
             && p.clouds == q.clouds
             && p.min_size

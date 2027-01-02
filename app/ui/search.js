@@ -1,6 +1,6 @@
 // Both windows send the original filter syntax to the same native parser.
-export function keywordRequest(query, limit, { kinds = [], sort = 'relevance', offset = 0 } = {}) {
-  return { query: query.trim(), kinds: [...kinds], sort, limit, offset }
+export function keywordRequest(query, limit, { kinds = [], sort = 'relevance', offset = 0, group } = {}) {
+  return { query: query.trim(), kinds: [...kinds], sort, limit, offset, ...(group ? { group } : {}) }
 }
 
 // Opening an external query starts a new search. In particular, "See all"

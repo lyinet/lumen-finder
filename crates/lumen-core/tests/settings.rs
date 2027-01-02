@@ -25,6 +25,7 @@ fn settings(count: usize) -> Config {
             query: format!("project-{i}"),
             kinds: vec!["document".into(), "pdf".into()],
             sort: "name".into(),
+            group: None,
             semantic: false,
         });
     }

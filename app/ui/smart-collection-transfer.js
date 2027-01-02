@@ -2,7 +2,7 @@ import { presetInput } from './presets.js'
 import { parsePresetImport } from './preset-transfer.js'
 
 export const SMART_COLLECTION_FORMAT = 'lumen-finder.smart-collections'
-export const SMART_COLLECTION_VERSION = 1
+export const SMART_COLLECTION_VERSION = 2
 
 function exportFields(collection) {
   return {
@@ -10,6 +10,7 @@ function exportFields(collection) {
     query: collection.query,
     kinds: [...collection.kinds],
     sort: collection.sort,
+    ...(collection.group ? { group: collection.group } : {}),
   }
 }
 
@@ -22,9 +23,11 @@ export function smartCollectionExport(collections) {
 }
 
 export function parseSmartCollectionImport(text, existing = []) {
-  return parsePresetImport(text, existing, {
+  const parsed = parsePresetImport(text, existing, {
     format: SMART_COLLECTION_FORMAT, version: SMART_COLLECTION_VERSION, key: 'collections',
   })
+  if (parsed.error !== 'invalid_format') return parsed
+  return parsePresetImport(text, existing, { format: SMART_COLLECTION_FORMAT, version: 1, key: 'collections' })
 }
 
 export function smartCollectionInput(fields) {

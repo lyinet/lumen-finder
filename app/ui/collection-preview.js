@@ -1,3 +1,4 @@
+import { groupIssue } from './collection-conditions.js'
 import { esc } from './common.js'
 import { T, LANG } from './i18n.js'
 import { hasPresetConditions, presetRequest } from './presets.js'
@@ -9,7 +10,9 @@ const DEBOUNCE_MS = 250
 // Search accepts malformed filters as plain text. For a persistent rule, show
 // the exact filter and let the user quote it if they intended a literal.
 export function collectionRuleError(rule, describeIssue) {
-  if (!hasPresetConditions(rule)) return T.preset_conditions
+  const problem = groupIssue(rule.group)
+  if (problem) return T.conditions.error(problem.index + 1, T.conditions[problem.code])
+  if (!hasPresetConditions(rule)) return T.conditions.empty
   const issue = analyzeQuery(rule.query)
   if (issue) {
     if (issue.type === 'unknown_key') return T.collection_preview_unknown(issue.token)
@@ -59,7 +62,7 @@ export function collectionPreview(panel, search) {
     cancel()
     previous = key
     if (error) {
-      show(error, rule.query ? 'invalid' : 'empty')
+      show(error, rule.query || rule.group ? 'invalid' : 'empty')
       return
     }
     const id = revision

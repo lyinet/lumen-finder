@@ -68,7 +68,7 @@ async function check(locale) {
   const initialWrites = writes.length
   const before = requests.length
   const draft = open('collection')
-  assert.equal(draft.status.textContent, T.preset_conditions)
+  assert.equal(draft.status.textContent, T.conditions.empty)
   draft.change('name', 'Demo ' + locale)
   draft.change('query', '報', true)
   await tick(500)

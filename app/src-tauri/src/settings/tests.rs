@@ -38,6 +38,7 @@ fn sample(count: usize) -> Config {
             query: format!("发票 {i}"),
             kinds: vec!["image".into()],
             sort: "name".into(),
+            group: None,
             semantic: false,
         });
     }
@@ -225,6 +226,10 @@ fn smart_collections_validate_names_and_restore_original_order_atomically() {
     let mut running = RunningConfig::new(sample(3));
     let initial = running.user_collections.clone();
     let mut copy = initial[1].clone();
+    copy.group = Some(lumen_core::config::ConditionGroup {
+        mode: "or".into(),
+        conditions: vec![lumen_core::config::CollectionCondition::Extension { value: "pdf".into() }],
+    });
     copy.id = "collection-copy".into();
     copy.name = " Café ".into();
     running
@@ -2475,4 +2480,98 @@ fn settings_sync_latency() {
             );
         }
     }
+}
+
+#[test]
+fn workspace_package_is_one_durable_edit_or_no_change() {
+    use std::fs;
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut live = RunningConfig::new(sample(1));
+    live.persist(&path, true).unwrap();
+    let before = live.workspace();
+    let original = fs::read(&path).unwrap();
+    let mut next = RunningConfig::new(sample(2)).workspace();
+    next.collections[1].query.clear();
+    next.collections[1].kinds.clear();
+    next.collections[1].group = Some(lumen_core::config::ConditionGroup {
+        mode: "or".into(),
+        conditions: vec![lumen_core::config::CollectionCondition::Name { value: "annual".into() }],
+    });
+    next.searches[1].pinned = true;
+    next.searches[1].pin_order = Some(0);
+    next.history.push(SearchHistory {
+        name: "年度".into(), pinned: true, sort: "name".into(), query: "report".into(),
+        ..SearchHistory::default()
+    });
+    next.favorites.push("/virtual/demo.txt".into());
+    next.groups.push(FavoriteGroup { name: "Reports".into(), paths: next.favorites.clone() });
+    for kind in 0..5 {
+        let mut rejected = next.clone();
+        match kind {
+            0 => rejected.searches[1].name = before.searches[0].name.clone(),
+            1 => rejected.collections[1].name = before.collections[0].name.clone(),
+            2 => rejected.favorites[0] = "/virtual/../other".into(),
+            3 => rejected.groups[0].paths.push("/absent".into()),
+            _ => rejected.collections[1].group.as_mut().unwrap().mode = "bad".into(),
+        }
+        assert_eq!(live.import_workspace(&path, before.clone(), rejected).unwrap_err(), "workspace_invalid");
+        assert_eq!(live.workspace(), before);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    // Writing the temp file succeeds, but renaming it over a directory fails.
+    let blocked = dir.join("directory");
+    fs::create_dir(&blocked).unwrap();
+    assert_eq!(live.import_workspace(&blocked, before.clone(), next.clone()).unwrap_err(), "workspace_write");
+    assert_eq!(live.workspace(), before);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    live.import_workspace(&path, before.clone(), next.clone()).unwrap();
+    assert_eq!(live.workspace(), next);
+    let loaded = RunningConfig::new(Config::load(&path));
+    assert_eq!(loaded.workspace(), next);
+    assert_eq!(loaded.theme, "dark");
+    assert_eq!(loaded.language, UiLanguage::Traditional);
+    assert_eq!(live.import_workspace(&path, before, next.clone()).unwrap_err(), "workspace_changed");
+    assert_eq!(live.workspace(), next);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rename_file_lists_follow_only_successes_and_preserve_pin_order() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut cfg = sample(1);
+    let a = "/virtual/a.txt".to_string();
+    let b = "/virtual/b.txt".to_string();
+    let renamed = "/virtual/after-a.txt".to_string();
+    cfg.favorites = vec![b.clone(), a.clone()];
+    cfg.favorite_groups = vec![FavoriteGroup { name: "Review".into(), paths: vec![a.clone(), b.clone()] }];
+    cfg.recent_files = vec![
+        RecentFile { path: b.clone(), open_count: 1, last_opened: 20, pinned: true, pin_order: Some(1) },
+        RecentFile { path: a.clone(), open_count: 2, last_opened: 10, pinned: true, pin_order: Some(0) },
+    ];
+    let original = cfg.recent_files.clone();
+    let mut live = RunningConfig::new(cfg);
+    live.persist(&path, true).unwrap();
+    let before = live.workspace();
+    let moves = [PathBuf::from(&a), PathBuf::from(&renamed)];
+    let conflicts = live.rename_conflicts();
+    assert!(conflicts(&moves[0], Path::new(&b)));
+    assert!(!conflicts(&moves[0], &moves[1]));
+    assert!(live.follow_renames(&path.join("blocked"), &moves).is_err());
+    assert_eq!(live.workspace(), before);
+    assert_eq!(live.recent_files, original);
+    assert_eq!(live.follow_renames(&path, &moves).unwrap(), (true, true));
+    let mut expected = original.clone();
+    expected[1].path = renamed.clone();
+    let mut restarted = RunningConfig::new(Config::load(&path));
+    assert_eq!(restarted.recent_files, expected);
+    assert_eq!(restarted.favorites, [b.clone(), renamed.clone()]);
+    assert_eq!(restarted.favorite_groups[0].paths, [renamed, b]);
+    assert_eq!(restarted.follow_renames(&path, &[moves[1].clone(), moves[0].clone()]).unwrap(), (true, true));
+    let restored = RunningConfig::new(Config::load(&path));
+    assert_eq!(restored.workspace(), before);
+    assert_eq!(restored.recent_files, original);
+    std::fs::remove_dir_all(dir).unwrap();
 }

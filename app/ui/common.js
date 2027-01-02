@@ -11,9 +11,9 @@ export function savedSearchKeycap(number) {
 }
 
 export function presetSummary(preset, type) {
-  const { query, kinds, sort, semantic } = presetFields(preset, type)
+  const { query, kinds, sort, semantic, group } = presetFields(preset, type)
   const types = kinds.map(k => T.kind[k]).filter(Boolean).join(', ')
-  return [query, types, semantic ? T.sem_btn : T.sort[sort]].filter(Boolean).join(' · ')
+  return [query, types, group && T.conditions.summary(T.conditions[group.mode], group.conditions.length), semantic ? T.sem_btn : T.sort[sort]].filter(Boolean).join(' · ')
 }
 
 const needsEscape = /[&<>"']/

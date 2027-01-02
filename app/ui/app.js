@@ -1,6 +1,9 @@
+import { exportWorkspace, parseWorkspace, workspacePlan, workspaceSize } from './workspace.js'
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
+import { conditionEditor } from './condition-editor.js'
+import { editCollectionFields } from './collection-conditions.js'
 import { collectionPreview, collectionRuleError } from './collection-preview.js'
 import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, sameSavedRow, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
@@ -15,6 +18,7 @@ import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber } from './keyboard.js'
+import { renameItems } from './batch-rename.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults, resultGroupId } from './result-groups.js'
@@ -417,10 +421,10 @@ const presets = presetLists(api, state, (key, openId, previous) => {
   }
 })
 function canSaveSearch() {
-  return !!state.query.trim() || (!state.semantic && state.kinds.size > 0)
+  return !!state.group || !!state.query.trim() || (!state.semantic && state.kinds.size > 0)
 }
 function currentPreset() {
-  return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic }
+  return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic, group: state.group }
 }
 function usePreset(preset, type, redraw = render) {
   const fields = presetFields(preset, type)
@@ -428,6 +432,7 @@ function usePreset(preset, type, redraw = render) {
   if (!hasPresetConditions(fields)) { toast(semantic ? T.search_save_empty : T.preset_conditions); return }
   if (semantic && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
   historyResults.begin()
+  state.group = fields.group
   state.query = query; state.kinds = new Set(kinds); state.sort = sort; state.semantic = semantic
   state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); redraw()
   return true
@@ -440,10 +445,11 @@ async function runSavedSearch(preset) {
   catch { toast(T.saved_search_usage_error) }
 }
 function presetDialog(type, existing = null, renameOnly = false) {
-  const collection = type === 'collection'
+  const collection = type === 'collection' || (!existing && !!state.group)
   const expected = state.userCollections
   // A new keyword collection must not inherit a previous meaning query.
-  const initial = existing ? presetFields(existing, type) : (collection && state.semantic ? {} : currentPreset())
+  const fields = existing ? presetFields(existing, type) : (collection && state.semantic ? {} : currentPreset())
+  const initial = existing && collection && !renameOnly ? editCollectionFields(fields) : fields
   const meaning = !collection && initial.semantic
   const chooseDestination = !existing && !collection && !meaning
   const title = renameOnly ? T.file_rule_rename : collection ? (existing ? T.collection_edit_title : T.collection_new_title)
@@ -461,7 +467,7 @@ function presetDialog(type, existing = null, renameOnly = false) {
     ${meaning ? '' : `<label class="field"><span>${T.aria_sort}</span><select id="preset-sort" class="tagin">${Object.entries(T.sort).map(([k, label]) =>
       `<option value="${k}" ${initial.sort === k ? 'selected' : ''}>${label}</option>`
     ).join('')}</select></label>`}
-    ${collection || chooseDestination ? `<section class="collection-preview" aria-labelledby="preview-title" hidden>
+    ${collection || chooseDestination ? `<fieldset class="condition-editor" hidden></fieldset><section class="collection-preview" aria-labelledby="preview-title" hidden>
       <strong id="preview-title">${T.collection_preview_title}</strong>
       <span class="preview-status" id="preview-status" role="status" aria-live="polite" aria-atomic="true"></span>
       <ol class="preview-samples"></ol>
@@ -479,7 +485,10 @@ function presetDialog(type, existing = null, renameOnly = false) {
   const queryInput = $('#preset-query', modal)
   const destination = $('#preset-destination', modal)
   const isCollection = () => collection || destination?.value === 'collection'
+  const editorRoot = !renameOnly && (collection || chooseDestination) ? $('.condition-editor', modal) : null
+  const editor = editorRoot && conditionEditor(editorRoot, initial.group, updatePreview)
   const readRule = () => ({
+    ...(editor && isCollection() ? editor.read() : {}),
     query: queryInput.value.trim(),
     kinds: [...form.querySelectorAll('input[name="kind"]:checked')].map(input => input.value),
     sort: $('#preset-sort', modal)?.value || initial.sort,
@@ -490,9 +499,10 @@ function presetDialog(type, existing = null, renameOnly = false) {
   function updatePreview(event) {
     error.textContent = ''
     if (!preview) return
+    editorRoot.hidden = !isCollection()
     const rule = isCollection() && !event?.isComposing ? readRule() : null
     const issue = rule ? collectionRuleError(rule, syntaxIssueText) : ''
-    queryInput.ariaInvalid = issue && rule.query ? 'true' : 'false'
+    queryInput.ariaInvalid = issue && rule?.query ? 'true' : 'false'
     if (rule) queryInput.setAttribute?.('aria-describedby', 'preview-status')
     else queryInput.removeAttribute?.('aria-describedby')
     preview.update(rule, issue)
@@ -538,7 +548,8 @@ function presetDialog(type, existing = null, renameOnly = false) {
       : hasPresetConditions(rule) ? '' : meaning ? T.search_save_empty : T.preset_conditions
     if (issue) {
       error.textContent = issue
-      return queryInput.focus()
+      if (!asCollection || !editor?.focusIssue()) queryInput.focus()
+      return
     }
     submit.disabled = true
     if (remove) remove.disabled = true
@@ -2740,9 +2751,14 @@ function viewSearch(v) {
   v.append(h(`<div class="searchbar ${state.query ? 'has-q' : ''}" role="search" aria-label="${esc(T.aria_search)}">${state.semantic ? SPARK : ICON.search}
       <input id="q" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="true" aria-label="${esc(T.aria_search)}" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
       <span class="meta" id="meta" aria-live="polite"></span><button class="clear" id="clear" tabindex="${state.query ? 0 : -1}" aria-label="${esc(T.aria_clear)}">${ICON.x}</button>
-      <button class="save-search btn small" id="save-search" aria-haspopup="dialog" ${canSaveSearch() ? '' : 'disabled'}>${ICON.plus}${T.search_save}</button>
+      <button class="save-search btn small" id="save-search" aria-haspopup="dialog" ${canSaveSearch() ? '' : 'disabled'}>${ICON.plus}${state.group ? T.collection_save : T.search_save}</button>
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
+  if (state.group) {
+    const active = h(`<button class="btn small" id="clear-conditions">${T.conditions.active(T.conditions[state.group.mode], state.group.conditions.length)} ×</button>`)
+    active.onclick = () => { state.group = undefined; render() }
+    v.append(active)
+  }
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
   v.append(h('<div class="search-history-suggestions" id="search-suggestions" role="region" aria-live="polite" hidden></div>'))
   v.append(savedSearchesView())
@@ -2751,6 +2767,8 @@ function viewSearch(v) {
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
+    <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
+    <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions"><button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
@@ -2781,6 +2799,8 @@ function viewSearch(v) {
   $('#clear').onclick = () => { historyResults.cancel(); q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   $('#find-duplicates').onclick = showResultDuplicates
+  $('#batch-rename').onclick = () => renameDialog()
+  $('#undo-rename').onclick = () => { if (lastRename) renameDialog(lastRename) }
   $('#result-layout').onclick = toggleResultLayout
   bindSelectionActions('', state, () => {
     clearResultSelection()
@@ -2797,6 +2817,7 @@ function viewSearch(v) {
 }
 function toggleSemantic(on = !state.semantic) {
   if (on && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
+  state.group = undefined
   state.semantic = on; state.kinds.clear(); render()
 }
 function moveSeg() {
@@ -2868,6 +2889,7 @@ async function runSearch(reset) {
   }
 }
 async function rememberSuccessfulSearch(seq) {
+  if (state.group) return
   const entry = normalizeSearchHistoryEntry({ query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic })
   if (!entry || seq !== state.seq || searchHistoryKey(state.searchHistory[0]) === searchHistoryKey(entry)) return
   try {
@@ -3154,6 +3176,8 @@ function renderSelectionCount(prefix, count) {
 
 function renderSelectionToolbar() {
   renderSelectionCount('', state.selectedPaths.size)
+  const rename = $('#batch-rename')
+  if (rename) rename.disabled = !state.selectedPaths.size
   document.querySelectorAll('#rows .row').forEach(row => {
     const path = state.hits[Number(row.dataset.i)]?.path
     row.setAttribute('aria-selected', String(state.selectedPaths.has(path)))
@@ -3178,6 +3202,117 @@ function selectResult(path, { range = false, all = false } = {}) {
     state.selectedPaths = all ? new Set(state.hits.map(hit => hit.path)) : togglePath(state.selectedPaths, path)
   }
   renderSelectionToolbar()
+}
+
+let lastRename = null
+function renameDialog(previous = null) {
+  const files = selectedHits(state.hits, state.selectedPaths)
+  if (!previous && !files.length) { toast(T.selection_empty); return }
+  const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+    <div class="modal-card matches-card rename-card">
+      <div class="matches-head"><h3 id="rename-title">${T.rename.title}</h3>
+        <button class="btn small" id="rename-close">${T.share_close}</button></div>
+      <div id="rename-fields"><p>${T.rename.help}</p>
+        <div class="rename-grid">${['prefix', 'suffix', 'find', 'replacement'].map(key =>
+          `<label class="field"><span>${T.rename[key]}</span><input class="tagin" id="rename-${key}" maxlength="255" /></label>`).join('')}</div>
+      </div>
+      <div id="rename-status" role="status"></div>
+      <div id="rename-list" tabindex="0"></div>
+      <div class="modal-acts"><button class="btn" id="rename-retry" hidden>${T.retry}</button>
+        <button class="btn" id="rename-undo" hidden>${T.rename.undo}</button>
+        <button class="btn primary" id="rename-apply" disabled>${T.rename.apply}</button></div>
+    </div></div>`)
+  document.body.append(modal)
+  const el = id => $('#rename-' + id, modal)
+  const fields = el('fields'), apply = el('apply'), undo = el('undo'), retry = el('retry')
+  const list = el('list'), status = el('status')
+  let timer, generation = 0, busy = false, current = previous
+  const close = () => {
+    if (busy) return
+    generation++
+    clearTimeout(timer)
+    release()
+    modal.remove()
+    const opener = $(previous ? '#undo-rename' : '#batch-rename')
+    if (opener && !opener.disabled && !opener.hidden) opener.focus()
+    else $('#q')?.focus()
+  }
+  const release = trapFocus(modal, close, previous ? '#rename-undo' : '#rename-prefix')
+  el('close').onclick = close
+  function render() {
+    const { items, report, phase } = current
+    const preview = phase === 'preview'
+    fields.hidden = apply.hidden = !preview
+    undo.hidden = !report.undoable
+    const count = code => report.statuses.filter(s => s === code).length
+    const ready = count('ready')
+    const skipped = items.length - ready - count('same')
+    apply.disabled = !ready
+    apply.textContent = skipped ? T.rename.skip(ready) : T.rename.apply
+    list.innerHTML = items.map(({ path, name }, i) => {
+      const code = report.statuses[i]
+      const issue = ['invalid', 'conflict', 'missing', 'failed'].includes(code)
+      return `<div class="rename-row${issue ? ' rename-issue' : ''}"><span><bdi>${esc(path)}</bdi> → <strong><bdi>${esc(name)}</bdi></strong></span><span>${T.rename[code]}</span></div>`
+    }).join('')
+    status.textContent = (preview ? (ready || skipped ? T.rename.summary(ready, skipped) : T.rename.empty)
+      : phase === 'undo' ? T.rename.undone(count('restored'), report.undoable)
+        : T.rename.result(count('done'), items.length - count('done')))
+      + (report.delayed ? ' ' + T.rename.delayed : '')
+      + (report.listsFailed ? ' ' + T.rename.listsFailed : '')
+  }
+  function update() {
+    if (busy || fields.hidden) return
+    const seq = ++generation
+    clearTimeout(timer)
+    current = null
+    apply.disabled = true
+    retry.hidden = true
+    status.textContent = T.rename.check
+    list.innerHTML = ''
+    const values = Object.fromEntries(['prefix', 'suffix', 'find', 'replacement'].map(key => [key, el(key).value]))
+    if (values.replacement && !values.find) { status.textContent = T.rename.needFind; return }
+    const items = renameItems(files, values)
+    timer = setTimeout(async () => {
+      try {
+        const report = await api.previewRename(items)
+        if (seq !== generation) return
+        current = { items, report, phase: 'preview' }
+        render()
+      } catch {
+        if (seq !== generation) return
+        status.textContent = T.rename.error
+        retry.hidden = false
+      }
+    }, 180)
+  }
+  async function commit(restoring) {
+    if (!current || busy || (restoring ? !current.report.undoable : apply.disabled || fields.hidden)) return
+    busy = apply.disabled = undo.disabled = el('close').disabled = true
+    status.textContent = T.quick_batch_busy
+    try {
+      const report = await api.commitRename(current.report.revision, restoring)
+      current = { items: current.items, report, phase: restoring ? 'undo' : 'apply' }
+      if (report.undoable) lastRename = current
+      else if (restoring) lastRename = null
+      render()
+      if (state.view === 'search') {
+        const back = $('#undo-rename')
+        if (back) back.hidden = !lastRename
+        if (!isApp) runSearch(true)
+      }
+    } catch {
+      status.textContent = T.rename.error
+      retry.hidden = restoring
+    } finally {
+      busy = undo.disabled = el('close').disabled = false
+      ;(undo.hidden ? el('close') : undo).focus()
+    }
+  }
+  fields.oninput = retry.onclick = update
+  apply.onclick = () => commit(false)
+  undo.onclick = () => commit(true)
+  if (previous) render()
+  else update()
 }
 
 async function copySelected(selection = state) {
@@ -4017,12 +4152,123 @@ function armed(btn, confirmText, run, icon = ICON.trash, onArm, restore) {
 }
 
 // ---- settings
+function workspaceField() {
+  const t = T.workspace
+  const root = h(`<section class="field workspace" aria-labelledby="workspace-title">
+    <h3 id="workspace-title">${t.title}</h3><p>${t.help}</p>
+    <div class="workspace-actions">
+      <button type="button" class="btn" id="workspace-export">${t.export}</button>
+      <button type="button" class="btn" id="workspace-choose" aria-controls="workspace-preview">${t.choose}</button>
+      <input id="workspace-file" type="file" accept=".json,application/json" hidden>
+    </div>
+    <div id="workspace-preview" hidden>
+      <strong>${t.preview}</strong><p id="workspace-counts"></p>
+      <label>${t.strategy}
+        <select class="tagin" id="workspace-strategy"><option value="skip">${t.skip}</option><option value="rename">${t.rename}</option></select>
+      </label>
+      <p id="workspace-conflicts"></p><ul id="workspace-list"></ul><p>${t.merge}</p>
+      <div class="workspace-actions">
+        <button class="btn" id="workspace-cancel">${T.cancel}</button>
+        <button class="btn primary" id="workspace-apply" disabled>${t.apply}</button>
+      </div>
+    </div>
+    <div id="workspace-status" role="status" aria-live="polite" aria-atomic="true"></div>
+  </section>`)
+  const el = id => $('#workspace-' + id, root)
+  const save = el('export'), choose = el('choose'), picker = el('file'), cancel = el('cancel')
+  const preview = el('preview'), strategy = el('strategy'), apply = el('apply'), status = el('status')
+  let data, expected, plan, busy = false
+  function clear() {
+    data = expected = plan = null
+    preview.hidden = true
+    apply.disabled = true
+    el('list').innerHTML = ''
+    status.textContent = ''
+  }
+  function lock(value) {
+    busy = value
+    save.disabled = choose.disabled = cancel.disabled = strategy.disabled = value
+    apply.disabled = value || !plan || !!plan.limit || !(plan.added || plan.updated)
+    if (value) status.textContent = t.busy
+  }
+  function draw() {
+    plan = workspacePlan(expected, data, strategy.value)
+    preview.hidden = false
+    el('counts').textContent = t.counts(data.collections.length, data.searches.length, data.history.length, data.favorites.length, data.groups.length)
+    el('conflicts').textContent = t.conflicts(plan.conflicts.length)
+    el('list').innerHTML = plan.conflicts.map(({ kind, name, renamed }) =>
+      `<li>${t[kind]} · <bdi>${esc(name)}</bdi> → <bdi>${esc(renamed || t.skipped)}</bdi></li>`).join('')
+    status.textContent = plan.limit ? t[plan.limit] : plan.added || plan.updated ? t.plan(plan.added, plan.updated) : t.unchanged
+    lock(false)
+  }
+  clear()
+  cancel.onclick = () => { if (!busy) { clear(); choose.focus() } }
+  strategy.onchange = () => { if (!busy && data) draw() }
+  choose.onclick = () => { if (!busy) picker.click() }
+  picker.onchange = async () => {
+    const file = picker.files?.[0]
+    picker.value = ''
+    if (busy || !file) return
+    clear()
+    lock(true)
+    try {
+      data = parseWorkspace(await readTransferFile(file))
+      if (!workspaceSize(data)) { clear(); status.textContent = t.emptyFile; return }
+      expected = await api.workspaceSnapshot()
+      strategy.value = 'skip'
+      draw()
+      strategy.focus()
+    } catch {
+      clear()
+      status.textContent = t.invalid
+    } finally { lock(false) }
+  }
+  apply.onclick = async () => {
+    if (busy || !plan || apply.disabled) return
+    lock(true)
+    try {
+      await api.importWorkspace(plan.expected, plan.next)
+      const message = t.done(plan.added, plan.updated)
+      clear()
+      status.textContent = message
+      if (root.isConnected === false) toast(message)
+    } catch (error) {
+      const code = error?.message ?? error
+      if (code === 'workspace_changed' || code === 'workspace_invalid') {
+        clear()
+        status.textContent = code === 'workspace_changed' ? t.changed : t.invalid
+      } else status.textContent = t.failed
+    } finally {
+      lock(false)
+      if (!plan) choose.focus()
+    }
+  }
+  save.onclick = async () => {
+    if (busy) return
+    clear()
+    lock(true)
+    try {
+      const snapshot = await api.workspaceSnapshot()
+      if (!workspaceSize(snapshot)) { status.textContent = t.empty; return }
+      const json = exportWorkspace(snapshot)
+      if (isApp) status.textContent = t.exported(await api.downloadWorkspace(json))
+      else {
+        downloadFile(json, 'application/json;charset=utf-8', 'lumen-workspace.json')
+        status.textContent = t.started
+      }
+    } catch { status.textContent = t.exportFailed }
+    finally { lock(false) }
+  }
+  return root
+}
+
 async function viewSettings(v) {
   const r = v.dataset.r, snap = await refreshSnapshot()
   if (v.dataset.r !== r) return // 等快照时已切到别的页面：不要把设置画进去
   v.append(h(`<div class="head"><div><h1>${T.settings_title}</h1><p>${T.settings_sub}</p></div></div>`))
   const sc = h('<div class="scroll"><div class="form"></div></div>'); v.append(sc)
   const form = $('.form', sc)
+  form.append(workspaceField())
   const reviewingScope = !!snap.config.scope_needs_review
   const pathList = (title, p, items, addLabel, save, configKey, required = false) => {
     const f = h(`<div class="field"><h3>${title}</h3><p>${p}</p><div class="paths"></div><button class="btn">${ICON.plus}${addLabel}</button></div>`)
@@ -5008,6 +5254,7 @@ async function boot() {
   const openLink = link => {
     if (!link) return
     if (link.mode === 'ask' && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
+    state.group = undefined
     Object.assign(state, externalSearch(link))
     historyResults.begin()
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)

@@ -1,5 +1,6 @@
 // Run from the repository root with Node.js 22.7+ (no dependencies).
 import { readFileSync } from 'node:fs'
+import { conditionFields } from '../app/ui/collection-conditions.js'
 import { LANG, T, languagePreference, resolveLanguage, translations } from '../app/ui/i18n.js'
 
 const locales = ['zh', 'en', 'zh-TW']
@@ -45,7 +46,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -54,6 +55,32 @@ for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collect
       key = key ? key + '.' + part : part
       if (!paths.has(key)) issues.push(`${file} references unknown T.${key}`)
     }
+  }
+}
+
+// Local aliases and computed property names are invisible to the T.xxx scan.
+const app = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
+const editor = readFileSync(new URL('../app/ui/condition-editor.js', import.meta.url), 'utf8')
+const workspace = app.slice(app.indexOf('function workspaceField()'), app.indexOf('async function viewSettings('))
+const aliases = code => [...code.matchAll(/\bt\.(\w+)/g)].map(match => match[1])
+for (const [section, keys] of Object.entries({
+  rename: ['prefix', 'suffix', 'find', 'replacement', 'ready', 'same', 'invalid', 'missing', 'conflict', 'failed', 'done', 'restored'],
+  conditions: [...aliases(editor), ...conditionFields, 'and', 'or', 'min', 'max', 'badDate', 'badSize', 'badExtension', 'invalid', 'reversed'],
+  workspace: [...aliases(workspace), 'collection', 'search', 'searches', 'history', 'favorites'],
+})) {
+  for (const locale of locales) for (const key of keys) {
+    if (!Object.hasOwn(translations[locale][section], key)) issues.push(`Missing ${locale}.${section}.${key}`)
+  }
+}
+
+// The two guides should name the actual entry points and import strategies.
+for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
+  const doc = readFileSync(new URL('../' + file, import.meta.url), 'utf8')
+  const t = translations[locale]
+  for (const label of [t.rename.title, t.rename.apply, t.rename.undo, t.collection_new, t.collection_empty_edit,
+    t.conditions.title, t.conditions.add, t.conditions.and, t.conditions.or, t.workspace.title, t.workspace.export,
+    t.workspace.choose, t.workspace.skip, t.workspace.rename, t.workspace.apply]) {
+    if (!doc.includes(label)) issues.push(`${file} lacks the UI label “${label}”`)
   }
 }
 

@@ -6,6 +6,7 @@
 // menu bar icon and the configurable summon hotkey.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod batch_rename;
 mod recent_download;
 mod settings;
 mod tasks;
@@ -51,6 +52,7 @@ struct AppState {
     /// same-size files in full the first time could not be stopped.
     dup_cancel: Mutex<Option<Arc<AtomicBool>>>,
     dup_review: Arc<Mutex<DuplicateReview>>,
+    rename_review: Mutex<batch_rename::Review>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
     /// a watcher or a reading pass on the old rows until it has.
     rebuilding: AtomicBool,
@@ -246,6 +248,42 @@ fn begin_duplicate_scan(state: &AppState) -> Arc<AtomicBool> {
         old.store(true, Ordering::Relaxed);
     }
     cancel
+}
+
+#[tauri::command(async)]
+fn preview_rename(state: State<AppState>, items: Vec<batch_rename::Proposal>) -> Res<batch_rename::Report> {
+    let mut review = state.rename_review.lock().unwrap();
+    let conflicts = state.config.lock().unwrap().rename_conflicts();
+    Ok(review.preview(
+        items,
+        |id, path| state.index.current_local_file(id, path).unwrap_or(false),
+        conflicts,
+    ))
+}
+
+#[tauri::command(async)]
+fn commit_rename(app: AppHandle, state: State<AppState>, revision: u64, undo: bool) -> Res<batch_rename::Report> {
+    let mut review = state.rename_review.lock().unwrap();
+    if state.rebuilding.load(Ordering::SeqCst) {
+        return Err("cancelled".into());
+    }
+    // Exclude missing-pin cleanup between the disk move and path updates.
+    let mut config = state.config.lock().unwrap();
+    let (mut report, changed) = review.commit(revision, undo, config.rename_conflicts())?;
+    if !changed.is_empty() {
+        let lists = config.follow_renames(&state.config_path, &changed);
+        let cfg = config.clone();
+        drop(config);
+        report.lists_failed = lists.is_err();
+        let (recent, favorites) = lists.unwrap_or_default();
+        if recent { let _ = app.emit("app://recent-files", ()); }
+        if favorites { let _ = app.emit("app://favorites", ()); }
+        let result = lumen_core::scanner::refresh_paths(&state.index, &cfg, &changed);
+        report.delayed = result.is_err();
+        let (upserted, removed) = result.unwrap_or_default();
+        let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -630,7 +668,7 @@ fn collection(state: State<AppState>, id: String, limit: Option<usize>, offset: 
 }
 
 fn normalize_preset(
-    id: String, name: String, query: String, kinds: Vec<String>, sort: String, semantic: bool,
+    id: String, name: String, query: String, kinds: Vec<String>, sort: String, semantic: bool, has_group: bool,
 ) -> Res<(String, String, String, Vec<String>, String)> {
     let id = id.trim().to_string();
     if id.len() > 160 || (!id.is_empty() && !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
@@ -648,7 +686,7 @@ fn normalize_preset(
     kinds.sort();
     kinds.dedup();
     // Validate after dropping unknown kinds so an empty rule cannot match everything.
-    if query.is_empty() && (kinds.is_empty() || semantic) {
+    if query.is_empty() && ((kinds.is_empty() && !has_group) || semantic) {
         return Err("invalid_preset".into());
     }
     if !matches!(sort.as_str(), "relevance" | "recent" | "oldest" | "largest" | "name") {
@@ -662,7 +700,7 @@ fn preset_requires_text_or_a_valid_keyword_filter() {
     let rule = |query: &str, filters: &[&str], semantic| {
         normalize_preset(
             "search-1".into(), " Example ".into(), query.into(),
-            filters.iter().map(|s| s.to_string()).collect(), "recent".into(), semantic,
+            filters.iter().map(|s| s.to_string()).collect(), "recent".into(), semantic, false,
         )
     };
     let (_, name, query, kinds, sort) = rule("  ", &["pdf", "PDF", "image"], false).unwrap();
@@ -718,6 +756,34 @@ fn normalize_search_history(mut entry: SearchHistory) -> Res<SearchHistory> {
         return Err("invalid_search_history".into());
     }
     Ok(entry)
+}
+
+#[tauri::command(async)]
+fn workspace_snapshot(state: State<AppState>) -> settings::Workspace {
+    state.config.lock().unwrap().workspace()
+}
+
+#[tauri::command(async)]
+fn import_workspace(
+    app: AppHandle,
+    state: State<AppState>,
+    expected: settings::Workspace,
+    next: settings::Workspace,
+) -> Res<()> {
+    state.config.lock().unwrap().import_workspace(&state.config_path, expected, next)?;
+    // Every window, including the importing one, refreshes after publication.
+    for kind in ["saved_searches", "user_collections"] {
+        let _ = app.emit("app://presets", serde_json::json!({ "kind": kind }));
+    }
+    let _ = app.emit("app://search-history", serde_json::json!({}));
+    let _ = app.emit("app://favorites", ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn download_workspace(app: AppHandle, json: String) -> Res<String> {
+    let downloads = app.path().download_dir().map_err(err)?;
+    recent_download::save(&downloads, &json, RecentFormat::Workspace).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -821,7 +887,7 @@ fn save_saved_search(
     state: State<AppState>,
     mut search: SavedSearch,
 ) -> Res<settings::SavedSearchWrite> {
-    let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort, search.semantic)?;
+    let (id, name, query, kinds, sort) = normalize_preset(search.id, search.name, search.query, search.kinds, search.sort, search.semantic, false)?;
     search.id = if id.is_empty() { next_preset_id("search") } else { id };
     search.name = name;
     search.query = query;
@@ -1002,7 +1068,10 @@ fn save_user_collection(
     expected: Option<Vec<UserCollection>>,
     insert_at: Option<usize>,
 ) -> Res<PresetList<UserCollection>> {
-    let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort, false)?;
+    if collection.group.as_ref().is_some_and(|g| !lumen_core::search::valid_condition_group(g)) {
+        return Err("invalid_preset".into());
+    }
+    let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort, false, collection.group.is_some())?;
     collection.id = if id.is_empty() { next_preset_id("collection") } else { id };
     collection.name = name;
     collection.query = query;
@@ -2250,6 +2319,7 @@ fn main() {
                 watcher: Mutex::new(None),
                 dup_cancel: Mutex::new(None),
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
+                rename_review: Mutex::new(batch_rename::Review::default()),
                 rebuilding: AtomicBool::new(false),
                 rebuilt: AtomicBool::new(recovery.is_some()),
                 recovery: Mutex::new(recovery),
@@ -2343,6 +2413,8 @@ fn main() {
             forgotten,
             duplicates,
             result_duplicates,
+            preview_rename,
+            commit_rename,
             cancel_duplicates,
             start_scan,
             retry_indexing,
@@ -2398,6 +2470,9 @@ fn main() {
             take_link,
             favorites,
             favorite_snapshot,
+            workspace_snapshot,
+            import_workspace,
+            download_workspace,
             file_collections,
             replace_file_collections_if_unchanged,
             file_list_metadata,
