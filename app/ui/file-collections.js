@@ -1,7 +1,7 @@
 import { favoriteGroupFor } from './favorites.js'
 import { fileExtension, fileType, fileTypes } from './file-types.js'
 import {
-  recentFileFolder, recentOpenCountMatches, recentOpenCountPeriods, recentOpenedMatches, recentOpenedPeriods,
+  recentFileFolder, recentNameLengthBand, recentOpenCountMatches, recentOpenCountPeriods, recentOpenedMatches, recentOpenedPeriods,
 } from './recent-files.js'
 
 export { fileTypes }
@@ -82,6 +82,16 @@ export function filterFileList(files, rule, groups, scope = 'all') {
   })
 }
 
+// Only these options can still gain rows when sizes and dates arrive.
+function countNameOption(counts, candidates, option, matchesRule) {
+  candidates.add('all')
+  candidates.add(option)
+  if (matchesRule) {
+    counts.all++
+    counts[option]++
+  }
+}
+
 // Count each option with the other facets applied. The filters after `now`
 // belong to the open recent-files dialog, never to a saved collection rule.
 export function collectFiles(
@@ -93,7 +103,8 @@ export function collectFiles(
   const openCounts = Object.fromEntries(['all', ...recentOpenCountPeriods].map(key => [key, 0]))
   const availabilityCounts = Object.fromEntries(['all', ...availabilityStates].map(key => [key, 0]))
   const nameCounts = { all: 0, repeated: 0, unique: 0 }
-  const nameCandidates = new Set()
+  const lengthCounts = { all: 0, short: 0, medium: 0, long: 0 }
+  const nameCandidates = new Set(), lengthCandidates = new Set()
   const extensions = new Map(), folderCounts = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -128,18 +139,17 @@ export function collectFiles(
     const state = pathStates?.get(path)
     const availabilityMatch = availability === 'all' || availability === state
     if (nameFilter) {
+      const { lengthBand = 'all' } = nameFilter
       const frequency = nameFilter.repeated.has(path) ? 'repeated' : 'unique'
+      const band = recentNameLengthBand(path)
+      const frequencyMatch = nameFilter.value === 'all' || nameFilter.value === frequency
+      const lengthMatch = lengthBand === 'all' || lengthBand === band
+      // Each filename facet ignores only its own selection when counting.
       if (matchesWithoutMetadata && folderMatch && availabilityMatch) {
-        // Only these options can still gain rows when sizes and dates arrive.
-        nameCandidates.add('all')
-        nameCandidates.add(frequency)
-        if (dateMatch && sizeMatch) {
-          nameCounts.all++
-          nameCounts[frequency]++
-        }
+        if (lengthMatch) countNameOption(nameCounts, nameCandidates, frequency, matchesRule)
+        if (frequencyMatch) countNameOption(lengthCounts, lengthCandidates, band, matchesRule)
       }
-      // Every other count and the visible rows include the chosen name filter.
-      if (nameFilter.value !== 'all' && nameFilter.value !== frequency) return false
+      if (!frequencyMatch || !lengthMatch) return false
     }
     // Count each state across the selected folder, then constrain every other
     // facet (including folder counts) to the selected state.
@@ -199,5 +209,8 @@ export function collectFiles(
     }
     return matchesRule
   })
-  return { counts, extensions, recentCounts, openCounts, folderCounts, availabilityCounts, nameCounts, nameCandidates, matches, unavailable }
+  return {
+    counts, extensions, recentCounts, openCounts, folderCounts, availabilityCounts,
+    nameCounts, nameCandidates, lengthCounts, lengthCandidates, matches, unavailable,
+  }
 }

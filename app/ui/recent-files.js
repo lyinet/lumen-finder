@@ -14,6 +14,13 @@ export function recentFileFolder(path) {
   return path.slice(0, path.lastIndexOf('/')) || '/'
 }
 
+export function recentNameLengthBand(path) {
+  // Iterate the original basename by Unicode code point, including the extension.
+  // Case folding and normalization for duplicate detection can change its length.
+  const length = [...path.slice(path.lastIndexOf('/') + 1)].length
+  return length <= 8 ? 'short' : length <= 20 ? 'medium' : 'long'
+}
+
 function recentNameKey(path) {
   // Lowercase first so ẞ and ß agree, then uppercase to unify ß/SS and ς/σ.
   // Keep dotless ı distinct from i. Decompose before casing and recompose the key.
