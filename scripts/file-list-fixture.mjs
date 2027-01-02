@@ -36,11 +36,15 @@ export function captureFileDownloads() {
 export function element(html = '') {
   const nodes = new Map(), classes = new Set()
   const item = {
-    html, dataset: {}, style: {}, handlers: {}, innerHTML: '', value: '', disabled: false, parentElement: null,
-    classList: { add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k) },
+    html, dataset: {}, style: {}, handlers: {}, children: [], innerHTML: '', value: '', disabled: false, parentElement: null,
+    classList: {
+      add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k),
+      toggle: (k, force) => { const on = force === undefined ? !classes.has(k) : force; if (on) classes.add(k); else classes.delete(k); return on },
+    },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 160, height: 180 }),
     getAttribute(k) { return this[k] },
     setAttribute(k, v) { this[k] = v },
+    removeAttribute(k) { delete this[k] },
     querySelector(k) {
       if (!nodes.has(k)) nodes.set(k, element())
       const node = nodes.get(k)
@@ -127,8 +131,11 @@ export function element(html = '') {
     closest: () => null,
     addEventListener(k, listener) { this.handlers[k] = listener },
     removeEventListener(k) { delete this.handlers[k] },
+    append(...items) { this.children.push(...items) },
+    replaceChildren(...items) { this.children = items },
     remove() { modal = null },
     focus() { document.activeElement = this },
+    setSelectionRange() {},
   }
   if (html.includes('id="file-rule-editor" hidden')) {
     item.querySelector('#file-rule-editor').contains = node =>
@@ -141,7 +148,7 @@ export function element(html = '') {
 }
 globalThis.document = {
   body: { classList: { add() {} }, append(node) { modal = node } }, documentElement: {},
-  querySelector: () => null, getElementById: () => null,
+  querySelector: () => null, querySelectorAll: () => [], getElementById: () => null,
   createElement: () => ({ set innerHTML(html) { this.content = { firstElementChild: element(html) } } }),
 }
 const app = new URL('../app/ui/app.js', import.meta.url)

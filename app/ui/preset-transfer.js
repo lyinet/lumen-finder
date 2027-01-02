@@ -1,3 +1,4 @@
+import { collectionOptions } from './collection-scope.js'
 import { groupIssue, portableGroup } from './collection-conditions.js'
 import { hasPresetConditions, KINDS, SORTS } from './presets.js'
 import { parseNamedImport } from './named-transfer.js'
@@ -19,6 +20,11 @@ export function importedPreset(value, isSearch) {
       !Array.isArray(kinds) || !kinds.every(kind => typeof kind === 'string' && KINDS.has(kind)) ||
       typeof sort !== 'string' || !SORTS.has(sort)) return
   const fields = { name: name.trim(), query: query.trim(), kinds: [...new Set(kinds)], sort, semantic }
+  if (!isSearch) {
+    if (value.pinned !== undefined && typeof value.pinned !== 'boolean') return
+    try { Object.assign(fields, collectionOptions(value)) }
+    catch { return }
+  }
   if (!isSearch && value.group !== undefined) {
     if (groupIssue(value.group)) return
     fields.group = portableGroup(value.group)

@@ -2,7 +2,8 @@ import { groupIssue, portableGroup } from './collection-conditions.js'
 import { KINDS, SORTS } from './presets.js'
 import { transferNameKey } from './named-transfer.js'
 import { resultTypes } from './result-types.js'
-import { periods, refreshPeriod } from './result-timeline.js'
+import { validTime } from './collection-scope.js'
+import { refreshPeriod } from './result-timeline.js'
 import { folderMetrics } from './folder-summary.js'
 
 // Window state is local to this installation. Keep it separate from the
@@ -12,16 +13,6 @@ const lastKey = 'lumen.last-session.v1'
 const text = value => typeof value === 'string' && !/[\0\uD800-\uDFFF]/u.test(value)
 const paths = values => Array.isArray(values) && values.every(path => text(path) && path)
 const validName = name => text(name) && name.trim() && !/\p{Cc}/u.test(name) && [...name].length <= 120
-const bound = value => Number.isSafeInteger(value) && Math.abs(value) <= 8640000000000
-
-function validTime(time) {
-  if (time === null) return true
-  const range = time?.range
-  if (!range) return false
-  if (time.key !== undefined) return periods.includes(time.key) &&
-    [range.after, range.before].every(n => n === null || bound(n))
-  return bound(range.after) && bound(range.before) && range.after < range.before
-}
 
 function checked(s) {
   if (!s || !text(s.query) || !Array.isArray(s.kinds) || !s.kinds.every(k => KINDS.has(k)) ||

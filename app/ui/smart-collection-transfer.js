@@ -1,3 +1,4 @@
+import { collectionOptions } from './collection-scope.js'
 import { presetInput } from './presets.js'
 import { parsePresetImport } from './preset-transfer.js'
 
@@ -6,6 +7,7 @@ export const SMART_COLLECTION_VERSION = 2
 
 function exportFields(collection) {
   return {
+    ...collectionOptions(collection),
     name: collection.name,
     query: collection.query,
     kinds: [...collection.kinds],

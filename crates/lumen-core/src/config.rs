@@ -186,6 +186,9 @@ pub struct UserCollection {
     pub kinds: Vec<String>,
     pub sort: String,
     pub semantic: bool,
+    /// A display preference. The stored list keeps its original order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<ConditionGroup>,
 }
@@ -1539,6 +1542,7 @@ mod tests {
                 sort: "name".into(),
                 group: None,
                 semantic: false,
+                pinned: true,
             }],
             ..Config::default()
         };

@@ -10,7 +10,7 @@ export function setSources({ savedSearches, userCollections }) {
     const counts = new Map()
     for (const row of rows) counts.set(row?.id, (counts.get(row?.id) || 0) + 1)
     for (const row of rows) {
-      if (typeof row?.id !== 'string' || !row.id || counts.get(row.id) !== 1 || row.semantic ||
+      if (typeof row?.id !== 'string' || !row.id || counts.get(row.id) !== 1 || row.semantic || row.scope ||
           (type === 'saved' && row.group !== undefined)) continue
       const { name, query, kinds, group } = row
       const operand = { field: 'rule', name, query, kinds, ...(group ? { group } : {}) }

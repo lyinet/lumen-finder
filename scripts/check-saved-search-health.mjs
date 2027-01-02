@@ -53,7 +53,7 @@ await api.deleteSavedSearch(source.id, reply.searches[0])
 assert.equal((await api.repairSavedSearch(reply.searches[0], issue.change)).status, 'stale')
 assert.deepEqual(await api.savedSearches(), [])
 
-// The preview picker offers a directory with no indexed children.
+// The preview picker offers an indexed directory whose current keyword has no matches.
 // Replacing a missing folder must not immediately flag it again.
 const [brokenFolder] = (await api.saveSavedSearch(base)).searches
 const beforePick = await inspect(brokenFolder)
@@ -64,12 +64,12 @@ assert.equal(repaired.status, 'saved')
 const [updated] = repaired.searches
 assert.deepEqual(absoluteFolders(updated.query), [picked])
 assert.equal((await api.search(presetRequest(updated))).total, 0)
-assert.equal((await inspect(updated)).reason, 'unmatched', 'a selected empty folder still exists')
+assert.equal((await inspect(updated)).reason, 'restrictive', 'the selected folder exists but the keyword is too restrictive')
 const { api: reopened } = await import('../app/ui/bridge.js?empty-folder-reopen')
 const [restored] = await reopened.savedSearches()
 assert.equal((await reopened.savedSearchFolders(restored))[picked], 'present')
 const trailing = (await reopened.saveSavedSearch({ ...restored, query: `in:"${picked}/"` })).searches[0]
-assert.equal((await inspect(trailing)).reason, 'unmatched')
+assert.equal((await inspect(trailing)).reason, 'types', 'the folder exists but the selected kind has no match')
 const neighbor = picked + '-missing'
 const nearby = (await reopened.saveSavedSearch({ ...restored, query: `in:"${neighbor}"` })).searches[0]
 assert.equal((await inspect(nearby)).reason, 'missing', 'similar names must still be checked')

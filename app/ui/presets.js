@@ -2,6 +2,8 @@
 // bridge and browser preview agree on what survives a restart or window handoff.
 
 import { groupIssue, KINDS } from './collection-conditions.js'
+import { collectionOptions, hasResultFilters, searchCollection } from './collection-scope.js'
+import { keywordRequest } from './search.js'
 import { copyName } from './named-transfer.js'
 
 // Keep in sync with SAVED_SEARCH_LIMIT in the native settings writer.
@@ -11,29 +13,32 @@ export { KINDS }
 
 // Old snapshots and storage events bypass the write validator. Read just the
 // rule fields without generating an ID or modifying the stored preset.
-export function presetFields({ query, kinds, sort, semantic, group }, type = 'search') {
+export function presetFields(row, type = 'search') {
+  const { query, kinds, sort, semantic, group } = row
   return {
     query: typeof query === 'string' ? query.trim() : '',
     kinds: [...new Set((Array.isArray(kinds) ? kinds : []).filter(kind => KINDS.has(kind)))],
     sort: SORTS.has(sort) ? sort : 'relevance',
     ...(type === 'collection' && group !== undefined ? { group: structuredClone(group) } : {}),
+    ...(type === 'collection' && collectionOptions(row)),
     semantic: type !== 'collection' && semantic === true,
   }
 }
 
 // Check after normalization so removing the last obsolete filter never
 // turns a keyword rule into a search over the entire index.
-export function hasPresetConditions({ query, kinds, semantic, group }) {
-  return !!query || (!semantic && (kinds.length > 0 || !!group?.conditions?.length))
+export function hasPresetConditions({ query, kinds, semantic, group, scope }) {
+  return !!query || (!semantic && (kinds.length > 0 || !!group?.conditions?.length || hasResultFilters(scope)))
 }
 
 function newPresetId(prefix) {
   return `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
 }
 
-export function presetInput({ id = '', name = '', query, kinds, sort, semantic, group } = {}, prefix = 'preset') {
+export function presetInput(row = {}, prefix = 'preset') {
+  const { id = '', name = '', query } = row
   const cleanName = String(name ?? '').trim()
-  const fields = presetFields({ query: String(query ?? ''), kinds, sort, semantic, group }, prefix)
+  const fields = presetFields({ ...row, query: String(query ?? '') }, prefix)
   if (!cleanName || [...cleanName].length > 120 || [...fields.query].length > 2000 ||
       groupIssue(fields.group) || !hasPresetConditions(fields)) throw new Error('invalid_preset')
   return {
@@ -62,22 +67,43 @@ export function freshPresetId(stored, prefix) {
 }
 
 export function presetRequest(preset, limit = 300, offset = 0) {
-  const { query, kinds, sort, group } = presetFields(preset, 'collection')
-  return { query, kinds, sort, limit, offset, ...(group !== undefined ? { group } : {}) }
+  const { query, kinds, sort, group, scope } = presetFields(preset, 'collection')
+  return keywordRequest(query, limit, { ...scope, kinds, sort, group, offset })
 }
 
-// An unknown kind in an old preset would make the native decoder reject the
-// entire batch. Leave that slot empty and keep the other cards in order.
+// Never drop an unknown filter and silently search a broader set of files.
+export function validCollectionRule(row) {
+  try {
+    if (row.semantic || (row.kinds != null && (!Array.isArray(row.kinds) ||
+        row.kinds.some(kind => !KINDS.has(kind))))) return false
+    const fields = presetFields(row, 'collection')
+    return hasPresetConditions(fields) && !groupIssue(fields.group)
+  } catch { return false }
+}
+
 export async function collectionCards(api, presets) {
-  const requests = []
-  const slots = presets.map(preset => {
-    if (Array.isArray(preset.kinds) && preset.kinds.some(kind => !KINDS.has(kind))) return -1
-    const fields = presetFields(preset, 'collection')
-    if (!hasPresetConditions(fields) || groupIssue(fields.group)) return -1
-    return requests.push({ query: fields.query, kinds: fields.kinds, ...(fields.group ? { group: fields.group } : {}) }) - 1
+  const results = presets.map(() => null), batch = [], slots = [], scoped = []
+  presets.forEach((row, i) => {
+    if (!validCollectionRule(row)) return
+    if (hasResultFilters(row.scope)) return scoped.push(i)
+    const { sort, limit, offset, ...request } = presetRequest(row)
+    slots.push(i)
+    batch.push(request)
   })
-  const summaries = requests.length ? await api.collectionSummaries(requests) : []
-  return slots.map(i => summaries[i] ?? null)
+  // Ordinary rules share a single index snapshot. Result filters are extra
+  // search arguments, so ask the search engine for one row and its full total.
+  if (batch.length) {
+    const summaries = await api.collectionSummaries(batch).catch(() => [])
+    slots.forEach((slot, i) => { results[slot] = summaries[i] ?? null })
+  }
+  for (const i of scoped) {
+    const row = presets[i]
+    try {
+      const page = await searchCollection(api, presetRequest({ ...row, sort: 'recent' }, 1), row.scope)
+      results[i] = { total: page.total, latest: page.hits[0]?.mtime ?? 0 }
+    } catch { /* Keep unavailable counts distinct from zero. */ }
+  }
+  return results
 }
 
 // Normalize legacy pinned rows without changing the unpinned storage order.
@@ -197,7 +223,8 @@ export function sameSearch(a, b) {
 
 export function sameSearchRule(a, b) {
   return a.id === b.id && a.name === b.name && a.query === b.query &&
-    a.sort === b.sort && a.semantic === b.semantic && JSON.stringify(a.group) === JSON.stringify(b.group) &&
+    a.sort === b.sort && a.semantic === b.semantic && JSON.stringify(a.scope) === JSON.stringify(b.scope) &&
+    JSON.stringify(a.group) === JSON.stringify(b.group) &&
     (a.kinds === b.kinds || (Array.isArray(a.kinds) && Array.isArray(b.kinds) &&
       a.kinds.length === b.kinds.length && a.kinds.every((kind, i) => kind === b.kinds[i])))
 }

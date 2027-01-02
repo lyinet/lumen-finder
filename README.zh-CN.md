@@ -294,6 +294,8 @@ Lumen 是一款以键盘操作为主的 macOS 文件搜索工具，面向你创�
 
 可以把关键词或文件类型规则保存为命名智能合集。在「合集」中打开它即可查看当前匹配文件，复制当前显示的 Markdown 文件清单，编辑或删除规则，或者用「在搜索中打开」把条件恢复到搜索栏。命名智能合集支持导出和导入带版本的 JSON。
 
+「我的合集」卡片会显示当前命中数，也可以置顶到列表前端。置顶只改变显示顺序，不改变规则的存储顺序。点击卡片，或聚焦后按「Enter」或「Space」，即可把规则恢复到搜索页。重命名、删除和「撤销删除」都使用带条件的工作区写入，并发修改会提示冲突，不会静默覆盖。
+
 在「合集 → 集合运算」中选择两个不同的来源。每个来源都可以是已保存的关键词搜索、自建智能合集或内置合集。「交集」保留两边都匹配的文件。「并集」合并两边结果并去重。「差集」只保留匹配 A 且不匹配 B 的文件。点击「交换 A 和 B」可反向求差。预览显示全部匹配文件的总数，并按修改时间从新到旧列出前 3 个文件。
 
 输入不重复的合集名称，点击「另存为新合集」，零匹配也能保存。新合集复制两边的规则，随索引更新。之后编辑或删除来源不会影响新合集。可以修改运算方式、追加筛选条件，最多嵌套 3 层。使用「按意思」的搜索只返回有限的排名结果，因此不参与集合运算。若保存前来源发生变化，请重新打开弹窗核对预览。
@@ -769,13 +771,16 @@ APPLE_SIGNING_IDENTITY=- cargo tauri build --config '{"bundle":{"createUpdaterAr
 
 [构建工作流](.github/workflows/build.yml) 用 `lipo` 合并 arm64 和 Intel 辅助程序与 CLI。拉取请求、推送到 `main` 和手动运行会在 **Lumen-macos-universal** 下生成预览产物。预览构建使用 ad-hoc 应用签名，跳过 Apple 公证和更新包签名。
 
-使用 Node.js 24、Python 3.11+ 和 Rust 运行仓库检查。
+使用 Node.js 24、Python 3.11+ 和 Rust 运行仓库检查。engine job 的「Check translations, UI and release tooling」步骤可用相同的 Node 检查、Shell 语法检查和 Python CI 测试复现。macOS job 依赖 engine job，首个步骤失败时可能被跳过，因此应先定位 engine 的第一个失败项，再判断工作流状态。
 
 ```bash
 for check in scripts/check-*.mjs; do node "$check" || exit 1; done
+bash -n scripts/ci/*.sh
 python3 -B -m unittest discover -s scripts/ci -v
 cargo test --locked --workspace -- --test-threads=1
 ```
+
+CI 是否全绿以推送后的最新 GitHub Actions run 为准。本地等价检查只能提供失败信号，不能证明 Actions 已全绿。
 
 应用构建和 OCR 辅助程序需要 macOS。首次构建需要访问 Cargo 锁定的依赖。
 

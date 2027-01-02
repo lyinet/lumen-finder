@@ -10,11 +10,12 @@ import { conditionEditor } from './condition-editor.js'
 import { editCollectionFields, isSetGroup } from './collection-conditions.js'
 import { openSearchSets } from './search-set-dialog.js'
 import { collectionPreview, collectionRuleError } from './collection-preview.js'
+import { collectionScope } from './collection-scope.js'
 import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, sameSavedRow, sameSearchRule, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
-import { duplicateSmartCollection, sameSmartCollections, smartCollectionName } from './smart-collections.js'
+import { duplicateSmartCollection, orderedCollections, sameSmartCollections, smartCollectionName, toggleCollectionPin } from './smart-collections.js'
 import { favoriteGroupExport, mergeFavoriteGroups, parseFavoriteGroupImport } from './favorite-group-transfer.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
@@ -481,7 +482,7 @@ function canSaveSearch() {
   return !!state.group || !!state.query.trim() || (!state.semantic && state.kinds.size > 0)
 }
 function currentPreset() {
-  return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic, group: state.group }
+  return { query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic, group: state.group, scope: collectionScope(state) }
 }
 let openedSavedSearch = null
 function forgetSavedSearch() {
@@ -492,15 +493,18 @@ function forgetSavedSearch() {
 function usePreset(preset, type, redraw = render) {
   const fields = presetFields(preset, type)
   const { query, kinds, sort, semantic } = fields
+  const scope = type === 'collection' ? fields.scope : null
   if (!hasPresetConditions(fields)) { toast(semantic ? T.search_save_empty : T.preset_conditions); return }
   if (semantic && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
   historyResults.begin()
   openedSavedSearch = type === 'saved' ? preset : null
-  state.resultTag = ''
-  state.resultTime = null
-  state.resultParent = null
-  state.resultType = 'all'
-  state.matchMode = 'all'
+  state.resultTag = scope?.resultTag ?? ''
+  state.resultTime = scope?.resultTime ?? null
+  state.resultParent = scope?.resultParent ?? null
+  state.resultType = scope?.resultType ?? 'all'
+  state.matchMode = scope?.matchMode ?? 'all'
+  state.matchCase = scope?.matchCase ?? false
+  state.wholeWord = scope?.wholeWord ?? false
   state.group = fields.group
   state.query = query; state.kinds = new Set(kinds); state.sort = sort; state.semantic = semantic
   state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); redraw()
@@ -582,6 +586,7 @@ function presetDialog(type, existing = null, renameOnly = false) {
   const editor = editorRoot && conditionEditor(editorRoot, initial.group, updatePreview)
   const readRule = () => ({
     ...(editor && isCollection() ? editor.read() : {}),
+    ...(isCollection() && initial.scope ? { scope: structuredClone(initial.scope) } : {}),
     query: queryInput.value.trim(),
     kinds: [...form.querySelectorAll('input[name="kind"]:checked')].map(input => input.value),
     sort: $('#preset-sort', modal)?.value || initial.sort,
@@ -4156,6 +4161,21 @@ function openUserCollection(id) {
   if (state.view === 'collections') render()
   else go('collections')
 }
+async function toggleSmartCollectionPin(collection, button) {
+  if (button.disabled) return
+  const expected = state.userCollections
+  const changed = toggleCollectionPin(expected, collection)
+  const next = { ...collection, ...(changed.pinned ? { pinned: true } : { pinned: false }) }
+  button.disabled = true
+  try {
+    await presets.collections(api.saveUserCollection(next, expected))
+    toast(next.pinned ? T.collection_pinned : T.collection_unpinned)
+  } catch (reason) {
+    toast(await collectionError(reason))
+  } finally {
+    button.disabled = false
+  }
+}
 async function viewCollections(v) {
   if (state.customCollection) return viewUserCollection(v, state.customCollection)
   if (state.collection) return viewCollection(v, state.collection)
@@ -4251,7 +4271,7 @@ async function viewCollections(v) {
   if (collectionUndo) showCollectionUndo(sc, collectionUndo)
   const stats = await api.collections(), by = Object.fromEntries(stats.map(s => [s.id, s]))
   if (!sc.isConnected) return
-  const custom = state.userCollections
+  const custom = orderedCollections(state.userCollections)
   let mine
   sc.append(h(`<div class="section-title">${T.collection_custom}</div>`))
   if (custom.length) {
@@ -4274,8 +4294,16 @@ async function viewCollections(v) {
     if (!sc.isConnected) return
     custom.forEach((c, i) => {
       const { total: count, latest } = summaries[i] || { total: 0, latest: 0 }
-      const card = h(`<button class="card col-card custom-col ${count ? '' : 'empty'}" style="--c:var(--accent-2);animation-delay:${i * 50}ms"><div class="glow"></div><div class="col-icon">${ICON.folder}</div><div class="col-name">${esc(c.name)}</div><div class="col-desc">${esc(presetSummary(c, 'collection'))}</div><div class="col-foot"><span class="n">${fmt(count)}</span><span>${count ? ago(latest) : T.col_none}</span></div></button>`)
-      card.onclick = () => openUserCollection(c.id)
+      const card = h(`<div class="card col-card custom-col ${count ? '' : 'empty'}" style="--c:var(--accent-2);animation-delay:${i * 50}ms" role="button" tabindex="0" aria-label="${esc(c.name)}"><div class="glow"></div><div class="col-icon">${ICON.folder}</div><div class="col-name">${esc(c.name)}</div><div class="col-desc">${esc(presetSummary(c, 'collection'))}</div><div class="col-foot"><span class="n" aria-live="polite">${fmt(count)}</span><span>${count ? ago(latest) : T.col_none}</span></div><div class="collection-card-actions"><button type="button" class="btn small" data-a="pin" aria-pressed="${c.pinned === true}">${c.pinned === true ? T.collection_unpin : T.collection_pin}</button><button type="button" class="btn small" data-a="manage">${T.collection_manage}</button></div></div>`)
+      const restore = () => usePreset(c, 'collection')
+      card.onclick = event => {
+        if (event?.target?.closest?.('[data-a]')) return
+        restore()
+      }
+      card.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); restore() } }
+      const pin = card.querySelector('[data-a="pin"]')
+      pin.onclick = event => { event.stopPropagation(); return toggleSmartCollectionPin(c, pin) }
+      card.querySelector('[data-a="manage"]').onclick = event => { event.stopPropagation(); openUserCollection(c.id) }
       mine.append(card)
     })
   }
@@ -5987,6 +6015,7 @@ async function boot() {
     }
     await syncStatus()
     if ($('#stage').hidden && state.view === 'search') runSearch(true)
+    else if ($('#stage').hidden && state.view === 'collections' && !state.collection && !state.customCollection) render()
     refreshActivity?.(true)
     if (b.upserted || b.removed) refreshSummary()
   })

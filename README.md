@@ -213,6 +213,8 @@ In **Operation log**, find the collection name, operation and policy. Choose **U
 
 A keyword or file-type rule can be saved as a named smart collection. Open it from **Collections** to see current matches, copy the visible file list as Markdown, edit or delete it, or use **Open in Search** to restore the rule in the search bar. Named smart collections can be exported to or imported from versioned JSON.
 
+Cards under **My collections** show the current hit count and can be pinned to the front of the list. Pinning preserves the stored rule order. Click a card, or focus it and press **Enter** or **Space**, to restore its rule in Search. Rename, delete and **Undo delete** use conditional workspace writes so a concurrent edit is surfaced instead of overwritten.
+
 In **Collections → Combine searches**, select two different sources. Each can be a saved keyword search, a custom smart collection or a built-in collection. **Intersection** keeps files in both sources. **Union** includes each matching file once. **Difference** keeps files in A that are absent from B. Choose **Swap A and B** to reverse the difference. The preview shows the full match count and up to 3 files, most recently modified first.
 
 Enter a unique name and choose **Save as new collection**, even if the result is empty. The collection copies both rules and updates with the index. Editing or deleting a source later leaves the copy intact. You can change the operation and add filters. Sets can be nested up to 3 levels. Searches using **By meaning** return a limited ranking and are excluded. If a source changes before you save, reopen the dialog and check the preview again.
@@ -561,13 +563,16 @@ APPLE_SIGNING_IDENTITY=- cargo tauri build --config '{"bundle":{"createUpdaterAr
 
 The [build workflow](.github/workflows/build.yml) combines arm64 and Intel helpers and the CLI with `lipo`. Pull requests, pushes to `main` and manual runs produce preview artifacts under **Lumen-macos-universal**. These previews use an ad-hoc app signature and skip Apple notarization and updater signing.
 
-Run repository checks with Node.js 24, Python 3.11+ and Rust.
+Run repository checks with Node.js 24, Python 3.11+ and Rust. The engine job reproduces its translation, UI and release-tooling step with the same Node checks, shell syntax checks and Python CI tests. A macOS job that needs the engine job may be skipped when that step fails, so diagnose the first engine failure before treating the workflow as healthy.
 
 ```bash
 for check in scripts/check-*.mjs; do node "$check" || exit 1; done
+bash -n scripts/ci/*.sh
 python3 -B -m unittest discover -s scripts/ci -v
 cargo test --locked --workspace -- --test-threads=1
 ```
+
+The current CI state is defined by the latest GitHub Actions run after a push. Local checks provide the equivalent failure signal and do not establish that Actions is green.
 
 The app build and OCR helper require macOS. The first build needs access to the locked Cargo dependencies.
 

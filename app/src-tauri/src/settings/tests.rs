@@ -40,6 +40,7 @@ fn sample(count: usize) -> Config {
             sort: "name".into(),
             group: None,
             semantic: false,
+            pinned: false,
         });
     }
     c

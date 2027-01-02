@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { setImmediate as settle } from 'node:timers/promises'
 import { mock } from 'node:test'
 import { LANG, T, setLanguage, translations } from '../app/ui/i18n.js'
-import { duplicateSmartCollection, smartCollectionName } from '../app/ui/smart-collections.js'
+import { duplicateSmartCollection, orderedCollections, smartCollectionName, toggleCollectionPin } from '../app/ui/smart-collections.js'
 
 assert.equal(LANG, 'en')
 const storageKey = 'lumen.preview.user_collections'
@@ -32,12 +32,20 @@ api.collectionSummaries = async () => []
 // Keep the real render() path. Replacing the view disconnects its controls.
 function container(html = '') {
   const node = element(html)
+  node.setSelectionRange = () => {}
+  node.classList.toggle = (name, force) => {
+    const on = force === undefined ? !node.classList.contains(name) : force
+    if (on) node.classList.add(name)
+    else node.classList.remove(name)
+    return on
+  }
   node.children = []
   node.append = (...items) => node.children.push(...items)
   node.isConnected = true
   return node
 }
 const view = container()
+const nav = element()
 Object.defineProperty(view, 'innerHTML', { set() {
   for (const node of view.children) {
     node.isConnected = false
@@ -49,11 +57,18 @@ document.createElement = () => ({ set innerHTML(html) {
   this.content = { firstElementChild: container(html) }
 } })
 const scroll = () => view.children.at(-1)
+const descendants = roots => roots.flatMap(node => [node, ...descendants(node.children || [])])
 const get = id => {
-  const node = [...view.children, ...(scroll()?.children || [])].find(n => n.html.includes(`id="${id}"`))
+  const node = descendants([...view.children, ...(scroll()?.children || [])])
+    .find(n => n.html?.includes(`id="${id}"`))
   return node?.querySelector('#' + id)
 }
-document.querySelector = key => key === '#view' ? view : get(key.slice(1)) ?? null
+document.querySelector = key => key === '#view' ? view : key === '#nav' ? nav : get(key.slice(1)) ?? null
+const documentElements = new Map()
+document.getElementById = id => {
+  if (!documentElements.has(id)) documentElements.set(id, element(`id="${id}"`))
+  return documentElements.get(id)
+}
 const click = async button => {
   assert.ok(button && !button.disabled && button.onclick)
   button.focus()
@@ -200,6 +215,62 @@ await assert.rejects(api.saveUserCollection(rule('new', 'New'), external, 99), /
 await assert.rejects(api.deleteUserCollection(source.id, original), /user_collections_changed/)
 assert.deepEqual(await api.userCollections(), external)
 mock.timers.reset()
+
+// Saving from the search toolbar must retain the current query as a collection,
+// and a card click must restore that rule instead of opening a stale detail.
+setLanguage('en')
+bytes = '[]'
+state.userCollections = []
+Object.assign(state, { view: 'search', ready: true, query: 'quarterly report', kinds: new Set(['pdf']), sort: 'recent', semantic: false, group: undefined,
+  resultType: 'documents', resultParent: '/virtual/docs', resultTag: 'invoice', resultTime: null })
+ui.presetDialog('search')
+const destination = fixture.modal.querySelector('#preset-destination')
+destination.value = 'collection'
+const form = fixture.modal.querySelector('form')
+field('query').value = state.query
+const kind = form.querySelector('input[name="kind"]')
+kind.value = 'pdf'
+kind.checked = true
+const querySelectorAll = form.querySelectorAll
+form.querySelectorAll = selector => selector === 'input[name="kind"]:checked' ? [kind] : querySelectorAll.call(form, selector)
+form.onchange({ target: destination })
+await save('Quarterly review')
+const savedFromSearch = state.userCollections.find(row => row.name === 'Quarterly review')
+assert.deepEqual(savedFromSearch, {
+  id: savedFromSearch.id, name: 'Quarterly review', query: 'quarterly report', kinds: ['pdf'], sort: 'recent',
+  scope: { matchMode: 'all', matchCase: false, wholeWord: false, resultType: 'documents', resultParent: '/virtual/docs', resultTag: 'invoice', resultTime: null },
+  semantic: false,
+}, 'saving the current search must create a named collection rule')
+assert.deepEqual(orderedCollections([{ ...savedFromSearch, pinned: false }, { ...savedFromSearch, id: 'pinned', name: 'Pinned', pinned: true }]).map(row => row.name), ['Pinned', 'Quarterly review'])
+assert.deepEqual(toggleCollectionPin([savedFromSearch], savedFromSearch), { ...savedFromSearch, pinned: true })
+
+state.view = 'collections'
+state.customCollection = null
+view.innerHTML = ''
+api.search = async (request, resultType, parent, tag) => {
+  assert.equal(request.query, 'quarterly report')
+  assert.equal(resultType, 'documents')
+  assert.equal(parent, '/virtual/docs')
+  assert.equal(tag, 'invoice')
+  return { hits: [{ mtime: 1700000000 }], total: 7 }
+}
+api.collectionSummaries = async requests => {
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].query, 'quarterly report')
+  return [{ total: 7, latest: 1700000000 }]
+}
+await ui.viewCollections(view)
+const cards = scroll().children.find(node => node.html.includes('custom-cols'))
+assert.equal(cards.children.length, 1)
+const card = cards.children[0]
+assert.ok(card.html.includes('aria-live="polite">7</span>'), 'collection card must show the current hit count')
+await card.querySelector('[data-a="pin"]').onclick({ stopPropagation() {} })
+assert.equal(state.userCollections[0].pinned, true)
+assert.equal(ui.notices.at(-1), T.collection_pinned)
+card.onclick({ target: { closest: () => null } })
+assert.equal(state.view, 'search')
+assert.equal(state.query, 'quarterly report')
+assert.deepEqual([...state.kinds], ['pdf'])
 
 // Native bridge carries both the comparison snapshot and original position.
 const calls = []
