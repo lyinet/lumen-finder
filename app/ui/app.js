@@ -24,7 +24,7 @@ import {
   RECENT_FILES_LIMIT, normalizeRecentFiles, recentFileFolder, recentFileHeadings, recentFileSize,
   recentOpenCountPeriods, recentOpenedPeriods, repeatedRecentPaths, sortRecentMatches,
 } from './recent-files.js'
-import { recentFileCsv, recentFileJson, recentFileTsv } from './recent-file-transfer.js'
+import { recentFileCsv, recentFileJson, recentFileText, recentFileTsv } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
 import {
   availabilityStates, collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection, sizeFacets,
@@ -1096,6 +1096,8 @@ function showFileList(opener, favorites = false, saved = null) {
         <button class="btn small" id="recent-files-copy-tsv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_tsv}</button>
         <button class="btn small" id="recent-files-copy-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_csv}</button>
         <button class="btn small" id="recent-files-download-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_download_csv}</button>
+        <button class="btn small" id="recent-files-copy-text" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_text}</button>
+        <button class="btn small" id="recent-files-download-text" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_download_text}</button>
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
@@ -1134,8 +1136,11 @@ function showFileList(opener, favorites = false, saved = null) {
   const copyTsv = favorites ? null : $('#recent-files-copy-tsv', modal)
   const copyCsv = favorites ? null : $('#recent-files-copy-csv', modal)
   const downloadCsv = favorites ? null : $('#recent-files-download-csv', modal)
+  const copyText = favorites ? null : $('#recent-files-copy-text', modal)
+  const downloadText = favorites ? null : $('#recent-files-download-text', modal)
   const exportText = favorites ? $('#favorites-export-text', modal) : null
-  const exportButtons = favorites ? [copyMarkdown, exportText] : [copyMarkdown, copyJson, copyTsv, copyCsv, downloadCsv]
+  const exportButtons = favorites ? [copyMarkdown, exportText]
+    : [copyMarkdown, copyJson, copyTsv, copyCsv, downloadCsv, copyText, downloadText]
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], recentRows = [], files = []
@@ -1677,7 +1682,11 @@ function showFileList(opener, favorites = false, saved = null) {
     const id = ++exportRequest, visible = files
     let message
     try {
-      if (format === 'markdown') {
+      if (format === 'copy-text' && !favorites) {
+        exportStatus.textContent = ''
+        await navigator.clipboard.writeText(recentFileText(visible))
+        message = T.recent_files_text_copied(visible.length)
+      } else if (format === 'markdown') {
         const markdown = favorites ? markdownLinks : markdownFileList
         await navigator.clipboard.writeText(markdown(visible))
         message = favorites ? T.favorites_copied(visible.length) : T.file_list_copied(visible.length)
@@ -1688,26 +1697,21 @@ function showFileList(opener, favorites = false, saved = null) {
         exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileTsv(visible))
         message = T.recent_files_tsv_copied(visible.length)
-      } else if ((format === 'csv' || format === 'download-csv') && !favorites) {
+      } else if (format === 'csv' && !favorites) {
         exportStatus.textContent = ''
-        const csv = recentFileCsv(visible)
-        if (format === 'csv') {
-          await navigator.clipboard.writeText(csv)
-          message = T.recent_files_csv_copied(visible.length)
-        } else if (isApp) {
-          const name = await api.downloadRecentCsv(csv)
-          message = T.recent_files_csv_downloaded(visible.length, name)
-        } else {
-          const name = `lumen-recent-files-${Date.now()}-${++recentCsvDownloadId}.csv`
-          downloadFile(csv, 'text/csv;charset=utf-8', name)
-          message = T.recent_files_csv_download_started(visible.length)
-        }
+        await navigator.clipboard.writeText(recentFileCsv(visible))
+        message = T.recent_files_csv_copied(visible.length)
+      } else if ((format === 'download-csv' || format === 'download-text') && !favorites) {
+        exportStatus.textContent = ''
+        message = await downloadRecentList(visible, format)
       } else {
         downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
         message = T.selection_exported('TXT')
       }
     } catch {
       if (format === 'text') message = T.favorites_export_failed
+      else if (format === 'copy-text') message = T.recent_files_text_copy_failed
+      else if (format === 'download-text') message = T.recent_files_text_download_failed
       else if (format === 'json') message = T.recent_files_json_copy_failed
       else if (format === 'tsv') message = T.recent_files_tsv_copy_failed
       else if (format === 'csv') message = T.recent_files_csv_copy_failed
@@ -1716,6 +1720,8 @@ function showFileList(opener, favorites = false, saved = null) {
     }
     if (id === exportRequest) exportStatus.textContent = message
   }
+  if (copyText) copyText.onclick = () => exportVisible('copy-text')
+  if (downloadText) downloadText.onclick = () => exportVisible('download-text')
   copyMarkdown.onclick = () => exportVisible('markdown')
   if (copyJson) copyJson.onclick = () => exportVisible('json')
   if (copyTsv) copyTsv.onclick = () => exportVisible('tsv')
@@ -2806,7 +2812,19 @@ async function copySelected(selection = state) {
 }
 
 // Browser previews can start several downloads in the same millisecond.
-let recentCsvDownloadId = 0
+let recentDownloadId = 0
+async function downloadRecentList(files, format) {
+  const csv = format === 'download-csv'
+  const content = csv ? recentFileCsv(files) : recentFileText(files)
+  if (isApp) {
+    const name = await (csv ? api.downloadRecentCsv(content) : api.downloadRecentText(content))
+    return csv ? T.recent_files_csv_downloaded(files.length, name) : T.recent_files_text_downloaded(files.length, name)
+  }
+  const name = `lumen-recent-files-${Date.now()}-${++recentDownloadId}.${csv ? 'csv' : 'txt'}`
+  downloadFile(content, csv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8', name)
+  return csv ? T.recent_files_csv_download_started(files.length) : T.recent_files_text_download_started(files.length)
+}
+
 function downloadFile(content, type, filename) {
   let url, link
   try {

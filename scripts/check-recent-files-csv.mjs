@@ -70,20 +70,8 @@ Object.defineProperty(globalThis, 'navigator', { value: {
 const { api } = await import('../app/ui/bridge.js')
 const fixture = await import('./file-list-fixture.mjs')
 const { ui } = fixture
-const { createElement } = document, { append } = document.body
-const links = new Set(), urls = [], downloads = [], names = new Set()
-let rejectDownload = false
-document.createElement = tag => tag !== 'a' ? createElement(tag) : {
-  tag,
-  click() {
-    assert.ok(links.has(this))
-    urls.push(this.href)
-    if (rejectDownload) throw new Error('synthetic browser download failure')
-    downloads.push({ name: this.download, blob: resolveObjectURL(this.href) })
-  },
-  remove() { links.delete(this) },
-}
-document.body.append = node => node.tag === 'a' ? links.add(node) : append(node)
+const browser = fixture.captureFileDownloads()
+const { links, urls, downloads } = browser, names = new Set()
 const click = button => button.onclick({ stopPropagation() {} })
 const choose = (field, value) => { field.value = value; field.onchange() }
 const shown = list => fixture.visibleFilePaths(list)
@@ -171,9 +159,9 @@ async function exercise(locale, terms) {
   await compareDownload()
 
   const before = downloads.length, count = copies.length, accesses = clipboardAccesses
-  rejectDownload = true
+  browser.rejectDownload = true
   await click(download)
-  rejectDownload = false
+  browser.rejectDownload = false
   assert.equal(status.textContent, T.recent_files_csv_download_failed)
   assert.equal(links.size, 0)
   assert.equal(downloads.length, before)

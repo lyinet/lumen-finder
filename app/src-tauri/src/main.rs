@@ -6,9 +6,10 @@
 // menu bar icon and the configurable summon hotkey.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod recent_csv;
+mod recent_download;
 mod settings;
 mod tasks;
+use recent_download::Format as RecentFormat;
 use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotConfig, SnapshotView};
 use tasks::{Job, Progress, Report, Tasks};
 
@@ -1800,7 +1801,13 @@ fn clear_favorites(
 #[tauri::command(async)]
 fn download_recent_csv(app: AppHandle, csv: String) -> Res<String> {
     let downloads = app.path().download_dir().map_err(err)?;
-    recent_csv::save(&downloads, &csv).map_err(err)
+    recent_download::save(&downloads, &csv, RecentFormat::Csv).map_err(err)
+}
+
+#[tauri::command(async)]
+fn download_recent_text(app: AppHandle, text: String) -> Res<String> {
+    let downloads = app.path().download_dir().map_err(err)?;
+    recent_download::save(&downloads, &text, RecentFormat::Text).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -2312,6 +2319,7 @@ fn main() {
             import_favorites,
             clear_favorites,
             download_recent_csv,
+            download_recent_text,
             recent_files,
             set_recent_file_pinned,
             move_recent_file_pin,

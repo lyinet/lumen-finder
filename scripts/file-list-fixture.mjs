@@ -1,5 +1,6 @@
 // Import after installing the synthetic preview storage and window.
 import assert from 'node:assert/strict'
+import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 
@@ -12,6 +13,24 @@ export function visibleFilePaths(list) {
   const markup = list.innerHTML.replace(/\r\n?/g, '\n')
   return Array.from(markup.matchAll(/<code>([^<]*)<\/code>/g),
     ([, path]) => path.replace(/&(amp|lt|gt|quot|#39|#13);/g, (_, key) => entities[key]))
+}
+
+// Capture the application's real object URLs without touching the system downloads folder.
+export function captureFileDownloads() {
+  const { createElement } = document, { append } = document.body
+  const capture = { links: new Set(), urls: [], downloads: [], rejectDownload: false }
+  document.createElement = tag => tag !== 'a' ? createElement(tag) : {
+    tag,
+    click() {
+      assert.ok(capture.links.has(this))
+      capture.urls.push(this.href)
+      if (capture.rejectDownload) throw new Error('synthetic browser download failure')
+      capture.downloads.push({ name: this.download, blob: resolveObjectURL(this.href) })
+    },
+    remove() { capture.links.delete(this) },
+  }
+  document.body.append = node => node.tag === 'a' ? capture.links.add(node) : append(node)
+  return capture
 }
 
 export function element(html = '') {
@@ -77,6 +96,8 @@ export function element(html = '') {
         if (html.includes('id="recent-files-copy-tsv"')) controls.push(item.querySelector('#recent-files-copy-tsv'))
         if (html.includes('id="recent-files-copy-csv"')) controls.push(item.querySelector('#recent-files-copy-csv'))
         if (html.includes('id="recent-files-download-csv"')) controls.push(item.querySelector('#recent-files-download-csv'))
+        if (html.includes('id="recent-files-copy-text"')) controls.push(item.querySelector('#recent-files-copy-text'))
+        if (html.includes('id="recent-files-download-text"')) controls.push(item.querySelector('#recent-files-download-text'))
         if (html.includes('id="favorites-copy-markdown"')) {
           controls.push(item.querySelector('#favorites-cleanup'))
           controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))

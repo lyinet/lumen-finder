@@ -1,0 +1,111 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Format {
+    Csv,
+    Text,
+}
+
+// The webview supplies only the visible list. Keep the destination and
+// extension under native control and reserve each name in the same operation.
+pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Result<String> {
+    if content.is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let extension = match format {
+        Format::Csv => "csv",
+        Format::Text => "txt",
+    };
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut n = 0;
+    loop {
+        let name = if n == 0 {
+            format!("lumen-recent-files.{extension}")
+        } else {
+            format!("lumen-recent-files-{n}.{extension}")
+        };
+        let path = downloads.join(&name);
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file
+                    .write_all(content.as_bytes())
+                    .and_then(|_| file.sync_all())
+                {
+                    drop(file);
+                    let _ = fs::remove_file(path);
+                    return Err(error);
+                }
+                return Ok(name);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_preserves_bytes_and_existing_downloads() -> io::Result<()> {
+        let csv = concat!(
+            "\"name\",\"path\",\"openCount\",\"lastOpenedUtc\"\r\n",
+            "\"'=報告,\"\"A\"\"\n.csv\",\"/virtual/=報告,\"\"A\"\"\n.csv\",\"2\",\"2027-01-01T00:00:00.000Z\"\r\n"
+        );
+        check_download(Format::Csv, "csv", csv)
+    }
+
+    #[test]
+    fn text_preserves_bytes_and_existing_downloads() -> io::Result<()> {
+        let text = concat!(
+            "報告\\n.txt — /virtual/報告\\n.txt · 開啟 2 次 · 2027-01-01T00:00:00.000Z\n",
+            "B.txt — /virtual/B.txt · 開啟 1 次 · 2027-01-01T00:00:01.000Z"
+        );
+        check_download(Format::Text, "txt", text)
+    }
+
+    fn check_download(format: Format, ext: &str, content: &str) -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("lumen-{ext}-test-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        assert_eq!(
+            save(&dir, "", format).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read_dir(&dir)?.count(), 0);
+        let first = save(&dir, content, format)?;
+        assert_eq!(first, format!("lumen-recent-files.{ext}"));
+        let original = dir.join(first);
+        let next = content.replace("報告", "新報告");
+        for suffix in [1, 2] {
+            let name = save(&dir, &next, format)?;
+            assert_eq!(name, format!("lumen-recent-files-{suffix}.{ext}"));
+            assert_eq!(fs::read(dir.join(name))?, next.as_bytes());
+        }
+        assert_eq!(fs::read(&original)?, content.as_bytes());
+        assert_eq!(fs::read_dir(&dir)?.count(), 3);
+        assert!(save(&original, content, format).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            assert_eq!(fs::metadata(&original)?.permissions().mode() & 0o077, 0);
+            let link = dir.join(format!("lumen-recent-files-3.{ext}"));
+            symlink(&original, &link)?;
+            assert_eq!(
+                save(&dir, &next, format)?,
+                format!("lumen-recent-files-4.{ext}")
+            );
+            assert!(link.is_symlink());
+            assert_eq!(fs::read(&original)?, content.as_bytes());
+        }
+        fs::remove_dir_all(dir)
+    }
+}
