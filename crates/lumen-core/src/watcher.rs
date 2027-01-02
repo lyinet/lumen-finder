@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+pub mod queue;
+use queue::{Batch, ChangeQueue, QueueStatus, MAX_PENDING};
+
 // Keep the idle wake rate for sleep/loss checks. Only an active batch
 // needs a short quiet period, and a steady stream must not reset its age.
 const IDLE: Duration = Duration::from_millis(700);
@@ -27,8 +30,6 @@ const MAX_HOLD: Duration = Duration::from_millis(700);
 // coalesce away changes made during that gap, so ask the scanner to reconcile
 // the authoritative roots once the thread is running again.
 const SLEEP_GAP: Duration = Duration::from_secs(30);
-// A blocked document reader must not allow an unbounded event backlog.
-const MAX_PENDING: usize = 8_192;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ChangeBatch {
@@ -57,6 +58,11 @@ pub struct Watcher {
     done: crossbeam_channel::Receiver<()>,
     _inner: notify::RecommendedWatcher,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct QueueMonitor {
+    queue: ChangeQueue,
+    publish: Box<dyn Fn(QueueStatus) + Send>,
 }
 
 /// Which drives coming or going call for a rescan: any drive when external
@@ -180,6 +186,10 @@ fn collect_batch(
         let received = rx.recv_timeout(wait);
         let now = SystemTime::now();
         if stop.load(Ordering::Relaxed) {
+            // A real event may have won the race with the empty wake path.
+            if let Ok(path) = received {
+                pending.insert(path);
+            }
             return false;
         }
         let last_wake = std::mem::replace(last_tick, now);
@@ -207,7 +217,7 @@ impl Watcher {
         cfg: &Config,
         on_change: impl Fn(ChangeBatch) + Send + 'static,
     ) -> Result<Watcher> {
-        Self::start_inner(index, cfg, false, on_change)
+        Self::start_inner(index, cfg, false, None, on_change)
     }
 
     /// Deliver metadata promptly. The caller schedules pending extraction
@@ -217,13 +227,27 @@ impl Watcher {
         cfg: &Config,
         on_change: impl Fn(ChangeBatch) + Send + 'static,
     ) -> Result<Watcher> {
-        Self::start_inner(index, cfg, true, on_change)
+        Self::start_inner(index, cfg, true, None, on_change)
+    }
+
+    /// Keep the desktop's pending changes and pause control across restarts.
+    /// The active watcher's current filters are applied at dequeue time.
+    pub fn start_queued(
+        index: &Index,
+        cfg: &Config,
+        queue: ChangeQueue,
+        publish: impl Fn(QueueStatus) + Send + 'static,
+        on_change: impl Fn(ChangeBatch) + Send + 'static,
+    ) -> Result<Watcher> {
+        let monitor = QueueMonitor { queue, publish: Box::new(publish) };
+        Self::start_inner(index, cfg, true, Some(monitor), on_change)
     }
 
     fn start_inner(
         index: &Index,
         cfg: &Config,
         defer_content: bool,
+        monitor: Option<QueueMonitor>,
         on_change: impl Fn(ChangeBatch) + Send + 'static,
     ) -> Result<Watcher> {
         let (tx, rx) = crossbeam_channel::bounded::<PathBuf>(MAX_PENDING);
@@ -281,13 +305,27 @@ impl Watcher {
             let mut pending: HashSet<PathBuf> = HashSet::new();
             let mut last_wake = SystemTime::now();
             while collect_batch(&rx, &stop2, &lost, &mut last_wake, &mut pending) {
-                let needs_rescan = lost.swap(false, Ordering::AcqRel);
-                if pending.is_empty() && !needs_rescan {
-                    continue;
+                let lost_events = lost.swap(false, Ordering::AcqRel);
+                let batch = if let Some(monitor) = &monitor {
+                    let (status, batch) = monitor.queue.advance(pending.drain(), lost_events);
+                    if let Some(status) = status {
+                        (monitor.publish)(status);
+                    }
+                    let Some(batch) = batch else { continue };
+                    batch
+                } else {
+                    if pending.is_empty() && !lost_events {
+                        continue;
+                    }
+                    Batch { paths: pending.drain().collect(), needs_rescan: lost_events }
+                };
+                let needs_rescan = batch.needs_rescan;
+                let volumes_changed = batch.paths.iter().any(|p| drives.matters(p) || storage.matters(p));
+                let result = apply_paths(&mut conn, &batch.paths, &filter, &roots);
+                if let Some(monitor) = &monitor {
+                    (monitor.publish)(monitor.queue.finish(batch, result.as_ref().ok().copied(), volumes_changed));
                 }
-                let paths: Vec<PathBuf> = pending.drain().collect();
-                let volumes_changed = paths.iter().any(|p| drives.matters(p) || storage.matters(p));
-                match apply_paths(&mut conn, &paths, &filter, &roots) {
+                match result {
                     Ok((upserted, removed)) if upserted + removed > 0 || volumes_changed || needs_rescan => {
                         let (mut content_read, mut content_failed, mut content_left) = (0, 0, false);
                         let pending = content && enabled.load(Ordering::Acquire) && upserted > 0 && !needs_rescan && !volumes_changed;
@@ -322,6 +360,13 @@ impl Watcher {
                             content_left: false,
                         });
                     }
+                }
+            }
+            if let Some(monitor) = monitor {
+                // Limit the drain even if the native producer is still active.
+                let tail = pending.into_iter().chain(rx.try_iter().take(MAX_PENDING));
+                if let Some(status) = monitor.queue.preserve(tail, lost.load(Ordering::Acquire)) {
+                    (monitor.publish)(status);
                 }
             }
         });

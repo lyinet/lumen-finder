@@ -1,0 +1,319 @@
+use super::transfer::{Batch, Transfers};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+// Use only freshly allocated synthetic files, including a synthetic Trash.
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "lumen-xfer-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        for dir in ["a", "b", "out", "trash"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        for path in ["a/file.txt", "b/file.txt", "a/two", "b/other"] {
+            fs::write(root.join(path), path).unwrap();
+            // Finish fixture writes before taking the reviewed mtime/ctime.
+            fs::File::open(root.join(path)).unwrap().sync_all().unwrap();
+        }
+        Self(root)
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap()
+    }
+    fn items(&self, paths: &[&str]) -> Vec<(i64, String)> {
+        paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i as i64 + 1, self.path(p).to_str().unwrap().to_owned()))
+            .collect()
+    }
+    fn preview<'a>(
+        &self,
+        log: &'a mut Transfers,
+        paths: &[&str],
+        op: &str,
+        policy: &str,
+    ) -> &'a Batch {
+        log.preview(
+            self.items(paths),
+            self.path("out").to_str().unwrap().into(),
+            op,
+            policy,
+            |_, _| true,
+            |_, _| false,
+            key,
+        )
+        .unwrap()
+    }
+    fn commit<'a>(&self, log: &'a mut Transfers, rev: u64, undo: bool) -> &'a Batch {
+        log.commit(
+            rev,
+            undo,
+            |_, _| true,
+            |_, _| false,
+            |path| {
+                super::exclusive(path, &self.path("trash").join(path.file_name().unwrap()))
+                    .map_err(|_| "failed")
+            },
+        )
+        .unwrap()
+        .0
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+fn statuses(batch: &Batch) -> Vec<&'static str> {
+    batch.rows.iter().map(|r| r.status).collect()
+}
+
+#[test]
+fn undo_move_then_undo_earlier_copy_keeps_the_original_review_guard() {
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let copy = disk
+        .preview(
+            &mut log,
+            &["a/file.txt", "a/two", "b/other"],
+            "copy",
+            "skip",
+        )
+        .revision;
+    assert_eq!(statuses(disk.commit(&mut log, copy, false)), ["done"; 3]);
+
+    // An edit before the second review and an edit after restoration must
+    // both survive undo. Only the first copy makes an unchanged round trip.
+    fs::write(disk.path("out/two"), "edited before move").unwrap();
+    fs::File::open(disk.path("out/two"))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    let moved = log
+        .preview(
+            disk.items(&["out/file.txt", "out/two", "out/other"]),
+            disk.path("b").to_str().unwrap().into(),
+            "move",
+            "keepBoth",
+            |_, _| true,
+            |_, _| false,
+            key,
+        )
+        .unwrap()
+        .revision;
+    assert_eq!(statuses(disk.commit(&mut log, moved, false)), ["done"; 3]);
+    assert_eq!(
+        statuses(disk.commit(&mut log, moved, true)),
+        ["restored"; 3]
+    );
+    fs::write(disk.path("out/other"), "edited after restore").unwrap();
+    assert_eq!(
+        statuses(disk.commit(&mut log, copy, true)),
+        ["restored", "changed", "changed"],
+        "undo must recognize the unchanged copy restored by our own move"
+    );
+    assert_eq!(disk.read("a/file.txt"), "a/file.txt");
+    assert_eq!(disk.read("trash/file.txt"), "a/file.txt");
+    assert_eq!(disk.read("out/two"), "edited before move");
+    assert_eq!(disk.read("out/other"), "edited after restore");
+}
+
+#[test]
+fn dry_run_reserves_names_and_undo_protects_changed_copies() {
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    fs::write(disk.path("out/file.txt"), "existing").unwrap();
+    let names = ["a/file.txt", "b/file.txt", "a/two"];
+    assert_eq!(
+        statuses(disk.preview(&mut log, &names, "copy", "skip")),
+        ["conflict", "conflict", "ready"]
+    );
+    let preview = disk.preview(&mut log, &names, "copy", "keepBoth");
+    let rev = preview.revision;
+    assert_eq!(preview.rows[0].to, disk.path("out/file (2).txt"));
+    assert_eq!(preview.rows[1].to, disk.path("out/file (3).txt"));
+    assert_eq!(fs::read_dir(disk.path("out")).unwrap().count(), 1);
+    assert!(log.history.is_empty());
+    assert_eq!(
+        statuses(disk.commit(&mut log, rev, false)),
+        ["done", "done", "done"]
+    );
+    assert_eq!(disk.read("out/file (2).txt"), "a/file.txt");
+    assert_eq!(disk.read("out/file (3).txt"), "b/file.txt");
+    assert_eq!(disk.read("out/file.txt"), "existing");
+    fs::write(disk.path("out/file (2).txt"), "edited copy").unwrap();
+    assert_eq!(
+        statuses(disk.commit(&mut log, rev, true)),
+        ["changed", "restored", "restored"]
+    );
+    assert_eq!(disk.read("out/file (2).txt"), "edited copy");
+    assert_eq!(disk.read("trash/file (3).txt"), "b/file.txt");
+    assert_eq!(disk.read("a/file.txt"), "a/file.txt");
+    assert!(!disk.path("out/two").exists());
+}
+
+#[test]
+fn moves_are_exclusive_and_partial_undo_retries_only_remaining_rows() {
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let batch = disk.preview(
+        &mut log,
+        &["a/file.txt", "b/file.txt", "a/two", "b/other"],
+        "move",
+        "skip",
+    );
+    let rev = batch.revision;
+    assert_eq!(statuses(batch), ["ready", "conflict", "ready", "ready"]);
+    assert!(log.is_move(rev, false));
+    fs::write(disk.path("out/other"), "late occupant").unwrap();
+    let (report, changes) = log
+        .commit(rev, false, |_, _| true, |_, _| false, |_| panic!())
+        .unwrap();
+    assert_eq!(statuses(report), ["done", "conflict", "done", "conflict"]);
+    assert_eq!(
+        changes,
+        ["a/file.txt", "out/file.txt", "a/two", "out/two"].map(|name| disk.path(name))
+    );
+    assert_eq!(disk.read("out/other"), "late occupant");
+    assert!(!disk.path("a/file.txt").exists());
+    fs::write(disk.path("a/file.txt"), "new occupant").unwrap();
+    let other = disk
+        .preview(&mut log, &["b/other"], "copy", "keepBoth")
+        .revision;
+    disk.commit(&mut log, other, false);
+    assert_eq!(log.history.len(), 2);
+    assert_eq!(
+        statuses(disk.commit(&mut log, rev, true)),
+        ["conflict", "conflict", "restored", "conflict"]
+    );
+    assert!(log.history[1].rows[0].undoable);
+    assert_eq!(disk.read("a/file.txt"), "new occupant");
+    fs::remove_file(disk.path("a/file.txt")).unwrap();
+    fs::write(disk.path("out/two"), "unrelated").unwrap();
+    assert_eq!(
+        statuses(disk.commit(&mut log, rev, true)),
+        ["restored", "conflict", "restored", "conflict"]
+    );
+    assert_eq!(disk.read("a/file.txt"), "a/file.txt");
+    assert_eq!(disk.read("out/two"), "unrelated");
+    assert!(log
+        .commit(rev, true, |_, _| true, |_, _| false, |_| panic!())
+        .is_err());
+}
+
+#[test]
+fn stale_revisions_source_replacements_and_new_conflicts_never_write() {
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let old = disk.preview(&mut log, &["a/two"], "move", "skip").revision;
+    let rev = disk
+        .preview(
+            &mut log,
+            &["a/file.txt", "a/two", "b/other"],
+            "copy",
+            "keepBoth",
+        )
+        .revision;
+    assert!(log
+        .commit(old, false, |_, _| true, |_, _| false, |_| panic!())
+        .is_err());
+    fs::write(disk.path("a/file.txt"), "changed").unwrap();
+    fs::write(disk.path("out/two"), "occupied").unwrap();
+    let (result, changes) = log
+        .commit(rev, false, |id, _| id != 3, |_, _| false, |_| panic!())
+        .unwrap();
+    assert_eq!(statuses(result), ["changed", "conflict", "missing"]);
+    assert!(changes.is_empty());
+    assert_eq!(disk.read("out/two"), "occupied");
+    assert!(!disk.path("out/two (2)").exists());
+    assert!(log
+        .commit(rev, false, |_, _| true, |_, _| false, |_| panic!())
+        .is_err());
+}
+
+#[test]
+fn invalid_input_links_and_swapped_directories_fail_closed() {
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let out = disk.path("out").to_str().unwrap().to_owned();
+    for (paths, folder, op, policy) in [
+        (vec![], out.as_str(), "copy", "skip"),
+        (vec!["a/two"], "../out", "copy", "skip"),
+        (vec!["a/two"], out.as_str(), "copy", "replace"),
+        (vec!["a/two"], out.as_str(), "other", "skip"),
+    ] {
+        assert!(log
+            .preview(
+                disk.items(&paths),
+                folder.into(),
+                op,
+                policy,
+                |_, _| true,
+                |_, _| false,
+                key
+            )
+            .is_err());
+    }
+    symlink(disk.path("a/two"), disk.path("a/link")).unwrap();
+    symlink(disk.path("missing"), disk.path("out/file.txt")).unwrap();
+    let batch = disk.preview(
+        &mut log,
+        &[
+            "a/link",
+            "a/file.txt",
+            "a/missing",
+            "a/two",
+            "a/two",
+            "a/../b/other",
+        ],
+        "move",
+        "skip",
+    );
+    assert_eq!(
+        statuses(batch),
+        ["missing", "conflict", "missing", "ready", "invalid", "invalid"]
+    );
+    let rev = batch.revision;
+    fs::rename(disk.path("out"), disk.path("old")).unwrap();
+    fs::create_dir(disk.path("out")).unwrap();
+    assert_eq!(
+        disk.commit(&mut log, rev, false).rows[3].status,
+        "folderChanged"
+    );
+    assert_eq!(disk.read("a/two"), "a/two");
+}
+
+#[test]
+fn list_conflicts_and_failing_trash_preserve_the_undo_record() {
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let rev = disk.preview(&mut log, &["a/two"], "move", "skip").revision;
+    let (report, paths) = log
+        .commit(rev, false, |_, _| true, |_, _| true, |_| panic!())
+        .unwrap();
+    assert_eq!(statuses(report), ["conflict"]);
+    assert!(paths.is_empty());
+    let rev = disk.preview(&mut log, &["a/two"], "copy", "skip").revision;
+    disk.commit(&mut log, rev, false);
+    let (report, paths) = log
+        .commit(rev, true, |_, _| false, |_, _| false, |_| Err("failed"))
+        .unwrap();
+    assert_eq!(statuses(report), ["failed"]);
+    assert!(paths.is_empty() && report.rows[0].undoable);
+    assert_eq!(statuses(disk.commit(&mut log, rev, true)), ["restored"]);
+}

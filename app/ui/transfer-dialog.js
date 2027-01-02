@@ -1,0 +1,195 @@
+import { api } from './bridge.js'
+import { esc } from './common.js'
+import { h, trapFocus } from './dialog.js'
+import { LANG, T } from './i18n.js'
+
+export function showTransferDialog(files, logOnly, onClose, onCommit) {
+  const t = T.file_transfer
+  const date = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'medium' })
+  const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="xf-title">
+    <div class="modal-card matches-card transfer-card">
+      <div class="matches-head"><h3 id="xf-title">${esc(logOnly ? t.log : t.title)}</h3>
+        <button class="btn small" id="xf-close">${esc(T.share_close)}</button></div>
+      <div id="xf-options" ${logOnly ? 'hidden' : ''}>
+        <div class="xf-controls">
+          <label>${esc(t.operation)}<select id="xf-operation">
+            <option value="copy">${esc(t.copy)}</option><option value="move">${esc(t.move)}</option>
+          </select></label>
+          <label>${esc(t.conflicts)}<select id="xf-policy">
+            <option value="skip">${esc(t.skip)}</option><option value="keepBoth">${esc(t.keepBoth)}</option>
+          </select></label>
+          <button class="btn" id="xf-pick">${esc(t.choose)}</button>
+        </div>
+        <p>${esc(t.help)}</p>
+      </div>
+      <div id="xf-log" ${logOnly ? '' : 'hidden'}>
+        <p>${esc(t.logHint)}</p>
+        <select id="xf-history" aria-label="${esc(t.log)}" hidden></select>
+      </div>
+      <div class="xf-folder"><strong>${esc(t.target)}</strong> <bdi id="xf-target"></bdi></div>
+      <div id="xf-status" role="status"></div>
+      <div id="xf-error" role="alert"></div>
+      <div id="xf-list" tabindex="0"></div>
+      <div class="modal-acts">
+        <button class="btn" id="xf-refresh">${esc(T.retry)}</button>
+        <button class="btn" id="xf-cancel" hidden>${esc(t.cancel)}</button>
+        <span class="grow"></span>
+        <button class="btn" id="xf-undo" hidden>${esc(t.undo)}</button>
+        <button class="btn primary" id="xf-apply" disabled>${esc(t.applyCopy)}</button>
+      </div>
+    </div></div>`)
+  document.body.append(modal)
+  const el = id => modal.querySelector('#xf-' + id)
+  const operation = el('operation'), policy = el('policy'), history = el('history')
+  const apply = el('apply'), undo = el('undo'), refresh = el('refresh'), pick = el('pick')
+  const status = el('status'), error = el('error'), list = el('list')
+  let target = '', current, entries = [], ticket = 0, busy = false, closed = false, confirming = false
+  operation.value = 'copy'
+  policy.value = 'skip'
+  el('options').hidden = logOnly
+  el('log').hidden = !logOnly
+  const close = () => {
+    if (busy || closed) return
+    closed = true
+    ticket++
+    release()
+    modal.remove()
+    onClose()
+  }
+  const release = trapFocus(modal, close, logOnly ? '#xf-close' : '#xf-pick')
+  el('close').onclick = close
+
+  function reset() {
+    current = null
+    confirming = false
+    undo.hidden = el('cancel').hidden = refresh.hidden = true
+    apply.disabled = true
+    apply.hidden = logOnly
+    apply.textContent = operation.value === 'move' ? t.applyMove : t.applyCopy
+    list.innerHTML = error.textContent = status.textContent = ''
+    el('target').textContent = target || '—'
+  }
+
+  function paint(batch, preview = false) {
+    reset()
+    current = batch
+    const moving = batch.operation === 'move', rows = batch.rows
+    const count = value => rows.filter(row => row.status === value).length
+    const ready = count('ready'), done = count('done'), remaining = rows.filter(row => row.undoable).length
+    el('target').textContent = batch.target
+    el('options').hidden = !preview
+    apply.hidden = !preview
+    apply.disabled = !preview || !ready
+    undo.hidden = !remaining
+    undo.textContent = t.undo
+    list.innerHTML = rows.map(row => {
+      const problem = !['ready', 'done', 'restored'].includes(row.status)
+      const label = row.status === 'done' ? (moving ? t.moved : t.copied)
+        : Object.hasOwn(t, row.status) ? t[row.status] : t.failed
+      return `<div class="rename-row${problem ? ' rename-issue' : ''}">
+        <span><bdi>${esc(row.from)}</bdi><br>→ <strong><bdi>${esc(row.to)}</bdi></strong></span>
+        <span>${esc(label)}</span></div>`
+    }).join('')
+    status.textContent = preview ? t.preview(ready, rows.length - ready)
+      : batch.undoAttempted ? t.undone(count('restored'), remaining)
+        : t.result(done, rows.length - done)
+    error.textContent = [batch.delayed && T.rename.delayed, batch.listsFailed && t.listsFailed].filter(Boolean).join(' ')
+  }
+
+  async function review() {
+    if (busy || closed || logOnly || el('options').hidden) return
+    const id = ++ticket
+    reset()
+    if (!target) { status.textContent = t.chooseHint; return }
+    status.textContent = t.checking
+    try {
+      const batch = await api.previewTransfer(files, target, operation.value, policy.value)
+      if (id === ticket) paint(batch, true)
+    } catch (e) {
+      if (id !== ticket) return
+      status.textContent = ''
+      error.textContent = e === 'invalidFolder' ? t.invalidFolder : t.error
+      refresh.hidden = false
+    }
+  }
+
+  async function loadLog() {
+    if (busy || closed) return
+    const id = ++ticket
+    reset()
+    history.hidden = true
+    status.textContent = t.checking
+    try {
+      const data = await api.transferLog()
+      if (id !== ticket) return
+      entries = data
+      if (!entries.length) { status.textContent = t.emptyLog; return }
+      history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
+        [date.format(batch.at * 1000), batch.operation === 'move' ? t.move : t.copy, batch.target].join(' · ')
+      )}</option>`).join('')
+      history.hidden = false
+      history.value = '0'
+      paint(entries[0])
+    } catch {
+      if (id !== ticket) return
+      status.textContent = ''
+      error.textContent = t.error
+      refresh.hidden = false
+    }
+  }
+
+  async function commit(restoring) {
+    if (closed || busy || !current || (restoring ? undo.hidden : apply.disabled || apply.hidden)) return
+    if (restoring && !confirming) {
+      confirming = true
+      el('cancel').hidden = false
+      undo.textContent = t.confirm
+      status.textContent = current.operation === 'move' ? t.undoMove : t.undoCopy
+      return
+    }
+    busy = true
+    const controls = [el('close'), el('cancel'), undo, history, operation, policy, pick]
+    for (const button of controls) button.disabled = true
+    apply.disabled = true
+    status.textContent = T.quick_batch_busy
+    try {
+      const batch = await api.commitTransfer(current.revision, restoring)
+      if (logOnly) entries[Number(history.value)] = batch
+      paint(batch)
+      onCommit()
+    } catch (e) {
+      // A lost reply can follow a completed operation. Never submit it twice.
+      reset()
+      error.textContent = e === 'staleTransfer' ? t.stale : t.commitError
+      refresh.hidden = !logOnly && restoring
+      apply.hidden = restoring || logOnly
+    } finally {
+      busy = false
+      for (const button of controls) button.disabled = false
+      ;(undo.hidden ? el('close') : undo).focus()
+    }
+  }
+
+  pick.onclick = async () => {
+    if (busy || closed || pick.disabled) return
+    pick.disabled = operation.disabled = policy.disabled = true
+    const id = ++ticket
+    reset()
+    try {
+      const path = await api.pickFolder()
+      if (id !== ticket) return
+      if (path) target = path
+      await review()
+    } catch {
+      if (id === ticket) error.textContent = T.folder_error
+    } finally { pick.disabled = operation.disabled = policy.disabled = false }
+  }
+  operation.onchange = policy.onchange = review
+  history.onchange = () => { if (!busy && entries[history.value]) paint(entries[history.value]) }
+  refresh.onclick = logOnly ? loadLog : review
+  apply.onclick = () => commit(false)
+  undo.onclick = () => commit(true)
+  el('cancel').onclick = () => { if (!busy && current) paint(current) }
+  if (logOnly) loadLog()
+  else review()
+}

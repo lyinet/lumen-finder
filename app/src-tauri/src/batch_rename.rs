@@ -2,11 +2,10 @@
 //! revision crosses the bridge on apply/undo. Never overwrite a destination.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::ffi::CString;
+use crate::file_ops::{exclusive, identity, Identity};
+#[cfg(test)]
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -45,56 +44,12 @@ pub struct Report {
     pub lists_failed: bool,
 }
 
-type Identity = (u64, u64, u64, i64, i64, i64, i64);
-
-fn identity(path: &Path) -> Option<Identity> {
-    let m = path.symlink_metadata().ok()?;
-    m.is_file().then_some((
-        m.dev(),
-        m.ino(),
-        m.len(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    ))
-}
-
 fn valid(name: &str) -> bool {
     !matches!(name.trim(), "" | "." | "..")
         && name.len() <= 255
         && !name
             .chars()
             .any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c))
-}
-
-fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // Both paths remain live, NUL-terminated strings throughout the call.
-    #[cfg(target_os = "macos")]
-    let rc = unsafe {
-        extern "C" {
-            fn renamex_np(from: *const i8, to: *const i8, flags: u32) -> i32;
-        }
-        renamex_np(from.as_ptr(), to.as_ptr(), 0x4) // RENAME_EXCL
-    };
-    #[cfg(target_os = "linux")]
-    let rc = unsafe {
-        use std::ffi::c_char;
-        extern "C" {
-            fn renameat2(a: i32, old: *const c_char, b: i32, new: *const c_char, flags: u32)
-                -> i32;
-        }
-        renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) // AT_FDCWD, RENAME_NOREPLACE
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let rc = -1;
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 impl Review {
@@ -227,7 +182,7 @@ impl Review {
     }
 }
 
-fn target_key(path: &Path) -> String {
+pub(crate) fn target_key(path: &Path) -> String {
     lumen_core::nfc(&path.to_string_lossy()).to_lowercase()
 }
 

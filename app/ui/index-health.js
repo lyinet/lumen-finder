@@ -2,13 +2,14 @@ import { h } from './dialog.js'
 import { esc } from './common.js'
 import { LANG, T } from './i18n.js'
 import { active, ended, scanLabel } from './tasks.js'
+import { indexQueueControls, queueMarkup } from './index-queue.js'
 
 const validCount = n => Number.isSafeInteger(n) && n >= 0
 const validTime = n => validCount(n) && n <= 8640000000000
 
 // Keep the status read independent of the settings snapshot and of any
 // unsaved changes in the exclusion editor. A retry never rebuilds that form.
-export function indexHealthPanel(api, { scan, review, sync }) {
+export function indexHealthPanel(api, { scan, review, watchFailed, sync }) {
   const t = T.index_health
   const number = new Intl.NumberFormat(LANG)
   const date = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'medium' })
@@ -21,6 +22,7 @@ export function indexHealthPanel(api, { scan, review, sync }) {
       <div><dt>${esc(t.hits)}</dt><dd id="ih-hits">—</dd></div>
     </dl>
     <p>${esc(t.scope)}</p>
+    ${queueMarkup()}
     <h4 id="ih-errors-title">${esc(t.errors)}</h4>
     <div id="ih-errors" aria-labelledby="ih-errors-title"></div>
     <div class="ih-controls">
@@ -31,6 +33,7 @@ export function indexHealthPanel(api, { scan, review, sync }) {
     <div id="ih-error" role="alert"></div>
   </section>`)
   const el = id => root.querySelector('#ih-' + id)
+  const queue = indexQueueControls(api, root, { review, watchFailed })
   const rescan = root.querySelector('#set-rescan'), reload = el('refresh')
   let revision = 0, starting = false, loading = false, readFailed = false
   let requestError = '', empty = false
@@ -97,7 +100,7 @@ export function indexHealthPanel(api, { scan, review, sync }) {
     if (completed) return refresh()
   }
 
-  reload.onclick = refresh
+  reload.onclick = () => { queue.refresh(); return refresh() }
   rescan.onclick = async () => {
     if (rescan.disabled || root.isConnected === false) return
     const previous = scan?.id
@@ -118,5 +121,5 @@ export function indexHealthPanel(api, { scan, review, sync }) {
     }
   }
   status()
-  return { root, refresh, update }
+  return { root, refresh, update, queue }
 }

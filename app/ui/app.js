@@ -24,6 +24,7 @@ import { actionHistory } from './commands.js'
 import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
+import { showTransferDialog } from './transfer-dialog.js'
 import { indexHealthPanel } from './index-health.js'
 import { scopePresetField } from './scope-preset-field.js'
 import { exclusionField } from './index-exclusion-editor.js'
@@ -2802,6 +2803,8 @@ function viewSearch(v) {
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
     <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
+    <button class="btn small" id="batch-transfer" aria-haspopup="dialog" disabled>${T.file_transfer.title}</button>
+    <button class="btn small" id="transfer-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions"><button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
@@ -2847,6 +2850,8 @@ function viewSearch(v) {
   $('#save-search').onclick = () => presetDialog('search')
   $('#find-duplicates').onclick = showResultDuplicates
   $('#batch-rename').onclick = () => renameDialog()
+  $('#batch-transfer').onclick = () => transferDialog()
+  $('#transfer-log').onclick = () => transferDialog(true)
   $('#undo-rename').onclick = () => { if (lastRename) renameDialog(lastRename) }
   $('#result-layout').onclick = toggleResultLayout
   bindSelectionActions('', state, () => {
@@ -3281,6 +3286,8 @@ function renderSelectionToolbar() {
   renderSelectionCount('', state.selectedPaths.size)
   const rename = $('#batch-rename')
   if (rename) rename.disabled = !state.selectedPaths.size
+  const transfer = $('#batch-transfer')
+  if (transfer) transfer.disabled = !state.selectedPaths.size
   document.querySelectorAll('#rows .row').forEach(row => {
     const path = state.hits[Number(row.dataset.i)]?.path
     row.setAttribute('aria-selected', String(state.selectedPaths.has(path)))
@@ -3305,6 +3312,18 @@ function selectResult(path, { range = false, all = false } = {}) {
     state.selectedPaths = all ? new Set(state.hits.map(hit => hit.path)) : togglePath(state.selectedPaths, path)
   }
   renderSelectionToolbar()
+}
+
+function transferDialog(logOnly = false) {
+  const files = logOnly ? [] : selectedHits(state.hits, state.selectedPaths).map(({ id, path }) => ({ id, path }))
+  if (!logOnly && !files.length) { toast(T.selection_empty); return }
+  showTransferDialog(files, logOnly, () => {
+    const opener = $(logOnly ? '#transfer-log' : '#batch-transfer')
+    if (opener && !opener.disabled) opener.focus()
+    else $('#q')?.focus()
+  }, () => {
+    if (state.view === 'search' && !isApp) runSearch(true)
+  })
 }
 
 let lastRename = null
@@ -4395,8 +4414,10 @@ async function viewSettings(v) {
   const sc = h('<div class="scroll"><div class="form"></div></div>'); v.append(sc)
   const form = $('.form', sc)
   const reviewingScope = !!snap.config.scope_needs_review
-  healthPanel = indexHealthPanel(api, { scan: state.tasks?.scan, review: reviewingScope, sync: syncStatus })
+  healthPanel = indexHealthPanel(api, { scan: state.tasks?.scan, review: reviewingScope,
+    watchFailed: state.tasks?.watch_failed, sync: syncStatus })
   form.append(healthPanel.root)
+  healthPanel.queue.refresh()
   healthPanel.refresh()
   form.append(workspaceField())
   const pathList = (title, p, items, addLabel, save, configKey, required = false) => {
@@ -5115,6 +5136,7 @@ function refreshSummary() {
   }, 400)
 }
 
+const receiveQueue = status => healthPanel?.queue.receive(status)
 let partialRefresh
 function receiveTasks(tasks) {
   const before = state.tasks
@@ -5122,6 +5144,7 @@ function receiveTasks(tasks) {
   state.tasks = tasks
   const { scan, content, semantic } = tasks
   state.scanning = active(scan)
+  healthPanel?.queue.watcher(tasks.watch_failed)
   healthPanel?.update(scan)
   state.learning = active(semantic) ? semantic.progress : null
   if (!state.ready) return
@@ -5384,6 +5407,7 @@ async function boot() {
   $('#task-stop').onclick = stopWork
   $('#task-retry').onclick = () => retryIndexing(state.retryJob)
   await api.on('tasks://changed', receiveTasks)
+  await api.on('index://queue', receiveQueue)
   await api.on('index://damaged', () => toast(T.index_damaged, { label: T.rebuild, run: rebuild }))
   await api.on('pace://hold', hld => { holdRevision++; state.hold = hld || null; setLive(state.snapshot) })
   await api.on('app://content-search', enabled => {

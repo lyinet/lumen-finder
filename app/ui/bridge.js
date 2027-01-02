@@ -14,6 +14,7 @@ import { scopePreviewStore } from './scope-preview-store.js'
 import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
+import { mockTransfers } from './file-transfer.js'
 import { absoluteFolders } from './saved-search-health.js'
 import { selectResultType } from './result-types.js'
 import { previewSearch } from './preview-search.js'
@@ -49,9 +50,16 @@ function realBridge() {
     duplicates: () => invoke('duplicates'),
     previewRename: items => invoke('preview_rename', { items }),
     commitRename: (revision, undo) => invoke('commit_rename', { revision, undo }),
+    previewTransfer: (items, target, operation, policy) => invoke('preview_transfer', {
+      items: items.map(({ id, path }) => [id, path]), target, operation, policy,
+    }),
+    commitTransfer: (revision, undo) => invoke('commit_transfer', { revision, undo }),
+    transferLog: () => invoke('transfer_log'),
     resultDuplicates: paths => invoke('result_duplicates', { paths }),
     cancelDuplicates: () => invoke('cancel_duplicates'),
     indexHealth: () => invoke('index_health'),
+    indexQueue: () => invoke('index_queue'),
+    setQueuePaused: paused => invoke('set_queue_paused', { paused }),
     startScan: () => invoke('start_scan'),
     retryIndexing: stage => invoke('retry_indexing', { stage }),
     cancelScan: () => invoke('cancel_scan'),
@@ -158,6 +166,47 @@ function realBridge() {
 }
 
 // ---------------------------------------------------------------- mock ----
+// The preview has no filesystem notifications. Feed the same two path events
+// for each successful synthetic rename and undo, including while paused.
+function previewChangeQueue(emit, visible) {
+  const paths = new Set()
+  let revision = 0, paused = false, last = null, needsRescan = false
+  const snapshot = () => ({
+    revision, paused, processing: false, needs_rescan: needsRescan,
+    pending: paths.size, folders: new Set(Array.from(paths, path => path.slice(0, path.lastIndexOf('/')))).size,
+    last: last && { ...last },
+  })
+  function publish() {
+    if (!paused && paths.size) {
+      const upserted = visible().filter(file => paths.has(file.path)).length
+      last = { at: Math.floor(Date.now() / 1000), paths: paths.size, upserted, removed: paths.size - upserted,
+        outcome: needsRescan ? 'rescan' : 'applied' }
+      paths.clear()
+      needsRescan = false
+    }
+    revision++
+    emit('index://queue', snapshot())
+    return snapshot()
+  }
+  return {
+    snapshot,
+    setPaused(value) {
+      if (value === paused) return snapshot()
+      paused = value
+      return publish()
+    },
+    record(moves) {
+      for (const [from, to] of moves) {
+        for (const path of [from, to]) {
+          if (paths.size < 8192) paths.add(path)
+          else if (!paths.has(path)) needsRescan = true
+        }
+      }
+      publish()
+    },
+  }
+}
+
 function mockBridge() {
   const HOME = '/Users/lin'
   // The preview picker offers an existing folder with no indexed children.
@@ -456,6 +505,7 @@ function mockBridge() {
     return {
       conflicts: (from, to) => tracked.some(set => set.has(from) && set.has(to)),
       follow(moves) {
+        changeQueue.record(moves)
         const moved = path => moves.get(path) ?? path
         let failed = false
         if (recent.some(row => moves.has(row.path))) {
@@ -513,12 +563,17 @@ function mockBridge() {
     const next = [entry, ...entries.filter(e => e.id !== file.id)]
     writeActivity(next.filter((e, i) => i < 60 || e.count > 0))
   }
+  // Undoing an earlier copy can leave holes in the virtual catalog's ids.
+  function activityRows() {
+    const byId = new Map(files.map(file => [file.id, file]))
+    return readActivity().filter(e => byId.has(e.id)).map(e => ({ ...e, file: byId.get(e.id) }))
+  }
   function fileActivity() {
-    const entries = readActivity().filter(e => files[e.id - 1]?.id === e.id)
-    const recent = entries.slice(0, 60).map(e => ({ ...metadata(files[e.id - 1]), at: e.at, opened: e.opened }))
+    const entries = activityRows()
+    const recent = entries.slice(0, 60).map(e => ({ ...metadata(e.file), at: e.at, opened: e.opened }))
     const frequent = entries.filter(e => e.count >= 2)
       .sort((a, b) => b.count - a.count || b.last - a.last)
-      .slice(0, 6).map(e => ({ ...metadata(files[e.id - 1]), count: e.count }))
+      .slice(0, 6).map(e => ({ ...metadata(e.file), count: e.count }))
     return { recent, frequent }
   }
   const isVisiblePreset = v => v && typeof v.id === 'string' && typeof v.name === 'string'
@@ -736,6 +791,10 @@ function mockBridge() {
     if (scannedFilter) return rows.filter(scannedFilter)
     return scannedRules.length ? rows.filter(f => !indexExcluded(scannedRules, f.path)) : rows
   }
+  const changeQueue = previewChangeQueue(emit, visible)
+  const transfers = mockTransfers(files, fixtureBytes, renameFileLists, () => {
+    if (scanned) indexed = files.length
+  })
   const exclusions = previewExclusionStore(exclusionKey, visible, rules => {
     opts.index_exclusions = rules
     const patch = { index_exclusions: structuredClone(rules), settingsRevision: ++settingsRevision }
@@ -975,6 +1034,9 @@ function mockBridge() {
     }),
     previewRename: rename.previewRename,
     commitRename: (revision, undo) => workspace.edit(favoritesKey, () => rename.commitRename(revision, undo)),
+    previewTransfer: transfers.previewTransfer,
+    commitTransfer: (revision, undo) => workspace.edit(favoritesKey, () => transfers.commitTransfer(revision, undo)),
+    transferLog: transfers.transferLog,
     search: async (req, resultType) => query(req, resultType),
     collectionSearch: req => api.search(req),
     collectionHistory,
@@ -1018,6 +1080,8 @@ function mockBridge() {
       files: visible().length, last_scan_at: lastScanAt, exclusion_hits: exclusionHits,
       errors: structuredClone(scanIssues),
     }),
+    indexQueue: async () => changeQueue.snapshot(),
+    setQueuePaused: async paused => changeQueue.setPaused(paused),
     startScan: async () => startScan(),
     retryIndexing: async stage => retryIndexing(stage),
     cancelScan: async () => cancelScan(),
@@ -1328,8 +1392,8 @@ function mockBridge() {
     }),
     setPaused: async on => { if (typeof on !== 'boolean') throw 'invalid_option'; save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
-    recentlyOpened: async n => readActivity().filter(e => e.count && files[e.id - 1])
-      .sort((a, b) => b.last - a.last).slice(0, n || 20).map(e => metadata(files[e.id - 1])),
+    recentlyOpened: async n => activityRows().filter(e => e.count)
+      .sort((a, b) => b.last - a.last).slice(0, n || 20).map(e => metadata(e.file)),
     fileActivity: async () => fileActivity(),
     recordSearchResult: async path => {
       const file = files.find(f => f.path === path)

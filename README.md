@@ -79,6 +79,14 @@ Free text can be combined with filters. The `?` button in the search bar lists t
 
 `type:` and `is:` alias `kind:`, `since:` aliases `after:` and `until:` aliases `before:`. Simplified and Traditional Chinese filter keys are supported.
 
+### Copy or move selected files
+
+Select files in the main search window and choose **Copy or move**. Select **Copy** or **Move**, then **Choose destination**. The dry run shows each source, proposed destination and status. Changing the action or conflict policy refreshes the preview. Files stay unchanged until you choose **Copy files** or **Move files**.
+
+Under **Name conflicts**, **Skip conflicts** leaves occupied names alone. If several files need the same free name, the first eligible file in result order gets it. **Keep both** adds a number before the final extension, for example `notes (2).txt`. Existing files are never overwritten. If a name becomes occupied after the preview, that item fails. Check the per-file results for skipped and failed items. Moves require the same volume. Choose Copy for another volume.
+
+Open **Transfer log** in the search toolbar, even with no selection, to review the last 20 batches in this app session. Choose a batch, then **Undo batch** and **Confirm undo**. Undo sends unchanged copies to the Trash or returns moved files to their original paths. Changed files and occupied restore paths are left alone. Free an occupied path and retry undo for the remaining items. Closing the app clears the log.
+
 ### Batch rename search results
 
 Select files in the main search window and choose **Batch rename**. Enter a prefix, suffix or a case-sensitive **Find** and **Replace with** pair. An empty replacement removes the match. Replacement runs first and preserves the final extension. Review each path and proposed name. Red rows indicate invalid names, duplicate targets, occupied names or unavailable files. Choose **Apply rename** or **Skip conflicts and rename** with the eligible count. Unchanged files stay in place.
@@ -217,6 +225,10 @@ Closing the preview or refreshing the search clears the marks. **The workbench n
 The default scan starts at your home folder and skips system locations, most of `~/Library`, applications, packages, common development caches and hidden files. Settings can add roots, choose a first-scan folder, exclude folders or exclude file patterns such as `*.log`. iCloud Drive, cloud-sync folders and external drives can be included. Online-only files remain listed with a cloud or offline marker and are not opened for text, OCR or duplicate hashing.
 
 Open **Settings → Index health** to see **Indexed files**, **Last completed scan** in local time and **Exclusion rule hits**. Each file or folder skipped by index exclusion rules counts once even when rules overlap. A skipped folder counts as one without reading its contents. Partial and canceled scans preserve the time and hit count of the last completed scan of all roots. **No completed scan** means the initial scan has yet to finish. Older indexes show **Not recorded** for hits until the next completed scan.
+
+Under **Settings → Index health**, the **Index change queue** shows **Pending changes** as counts of distinct paths and parent folders. **Last batch** shows the local time and result. Choose **Pause queue** to finish the current batch and keep collecting changes. Repeated events for the same path count once while waiting. **Resume queue** checks the latest disk state, including changed directory trees. Manual scans and background reading have separate controls.
+
+The queue stays in memory for this app session. If the watcher misses events or exceeds 8,192 pending paths, processing requests a scan of all configured roots. A failed write pauses the queue for retry and requests a rescan. The usual startup scan reconciles changes after a restart.
 
 **Recent scan errors** lists up to ten entries, newest first, with a time, category and count. The index retains grouped errors for unavailable roots, folder traversal and file metadata. Scan worker failures come from the current app session. The panel shows no file names or paths. Use **Refresh diagnostics** to read the latest figures or **Rescan Now** to scan the configured roots. Confirm the scan scope first if prompted.
 

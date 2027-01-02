@@ -66,6 +66,39 @@ fn config(root: PathBuf) -> Config {
     }
 }
 
+#[test]
+fn queued_watcher_resumes_without_another_disk_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("docs");
+    fs::create_dir(&root).unwrap();
+    let cfg = config(root.clone());
+    let index = Index::open(dir.path().join("queue.db")).unwrap();
+    let queue = ChangeQueue::default();
+    queue.set_paused(true);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let watcher = Watcher::start_queued(&index, &cfg, queue.clone(), move |s| {
+        if s.pending > 0 {
+            let _ = tx.send(s);
+        }
+    }, |_| {}).unwrap();
+    fs::write(root.join("queued-note.txt"), b"synthetic").unwrap();
+    let status = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(status.paused && !status.processing);
+    assert_eq!(index.file_count().unwrap(), 0);
+    drop(watcher);
+
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let _replacement = Watcher::start_queued(&index, &cfg, queue.clone(), |_| {}, move |batch| {
+        let _ = tx.send(batch);
+    }).unwrap();
+    queue.set_paused(false);
+    let batch = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(batch.upserted > 0);
+    assert_eq!(index.file_count().unwrap(), 1);
+    assert_eq!(queue.status().pending, 0);
+    assert_eq!(queue.status().last.unwrap().outcome, queue::Outcome::Applied);
+}
+
 fn report(label: &str, times: &mut [Duration]) {
     times.sort_unstable();
     let us = |d: Duration| d.as_secs_f64() * 1e6;

@@ -213,7 +213,8 @@ function key(key, options = {}) {
 }
 function check(...indices) {
   assert.equal(el('selected-count').textContent, indices.length ? T.selection_count(indices.length) : T.selection_none)
-  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection', 'batch-rename']) {
+  assert.ok(!el('transfer-log').disabled, 'log remains available without a selection')
+  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection', 'batch-rename', 'batch-transfer']) {
     assert.equal(el(id).disabled, !indices.length, id)
   }
   assert.deepEqual(rows.map(r => r.getAttribute('aria-selected')), rows.map(r => String(indices.includes(Number(r.dataset.i)))))

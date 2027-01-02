@@ -376,6 +376,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .index-health li { display: flex; gap: 6px 12px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
 .index-health time, .index-health li b { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .index-health li span { flex: 1 1 140px; }
+.index-queue { margin: 14px 0; padding: 12px 0; border-block: 1px solid var(--line); }
+.iq-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.index-queue dl { grid-template-columns: minmax(105px, 1fr) minmax(0, 2fr); }
+.index-queue dd { line-height: 1.45; font-size: 13px; }
+#iq-state, #iq-error { font-size: 12px; line-height: 1.5; }
+#iq-state { color: var(--text-2); }
+#iq-error:not(:empty), #iq-retry { margin-top: 6px; font-weight: 600; }
+@media (max-width: 620px) { .index-queue dl { grid-template-columns: 1fr; } }
 .ih-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 #ih-status:not(:empty), #ih-error:not(:empty) { margin-top: 8px; font-size: 12px; color: var(--text-2); }
 #ih-error:not(:empty) { color: var(--text); font-weight: 600; }
@@ -848,6 +856,17 @@ body:has(.matches-card) .toasts { z-index: 61; }
 }
 
 .rename-card { font-size: 12px; overflow: auto; }
+.transfer-card { font-size: 12px; }
+.transfer-card p { margin: 8px 0; color: var(--text-2); line-height: 1.55; }
+.xf-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.xf-controls label { flex: 1 1 145px; display: grid; gap: 5px; color: var(--text-2); }
+.transfer-card select { width: 100%; min-width: 0; height: 32px; padding: 0 9px; color: var(--text); font: inherit; background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; }
+.xf-folder { overflow-wrap: anywhere; line-height: 1.5; }
+#xf-target { white-space: pre-wrap; }
+#xf-list { min-height: 48px; overflow: auto; }
+#xf-list:empty, #xf-error:empty, #xf-status:empty { display: none; }
+#xf-error { font-weight: 600; }
+.transfer-card .rename-row { line-height: 1.5; }
 .rename-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
 .rename-grid .tagin { width: 100%; }
 #rename-list { min-height: 64px; overflow: auto; }

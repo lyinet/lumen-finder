@@ -47,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -76,6 +76,9 @@ for (const [section, keys] of Object.entries({
     'semantic', 'failed', 'stale', 'invalid', 'writeFailed', 'saved', 'remove', 'closeQuote', 'clearTypes', 'replace'],
   scope_presets: aliases(readFileSync(new URL('../app/ui/scope-preset-field.js', import.meta.url), 'utf8')),
   index_health: aliases(health),
+  index_queue: aliases(readFileSync(new URL('../app/ui/index-queue.js', import.meta.url), 'utf8')),
+  file_transfer: [...aliases(readFileSync(new URL('../app/ui/transfer-dialog.js', import.meta.url), 'utf8')),
+    'ready', 'same', 'invalid', 'missing', 'conflict', 'changed', 'permission', 'failed', 'folderChanged', 'crossDevice', 'restored'],
 })) {
   for (const locale of locales) for (const key of keys) {
     if (!Object.hasOwn(translations[locale][section], key)) issues.push(`Missing ${locale}.${section}.${key}`)
@@ -103,6 +106,11 @@ for (const locale of locales) {
     matches_conflicts: ['PATHS_29'], dupes_copies: ['COPIES_23'], selection_count: ['SELECTED_15'],
     command_skipped: ['SKIPPED_32'], collection_preview_count: ['HITS_47'],
     'scope_presets.impact': ['TOTAL_83', 'OUTSIDE_29'],
+    'index_queue.count': ['PATHS_24', 'FOLDERS_12'],
+    'index_queue.applied': ['PATHS_24', 'ADDED_85', 'REMOVED_36'],
+    'file_transfer.preview': ['READY_23', 'SKIPPED_16'],
+    'file_transfer.result': ['DONE_52', 'FAILED_34'],
+    'file_transfer.undone': ['UNDONE_71', 'REMAINING_18'],
   })) {
     const format = name.split('.').reduce((section, key) => section?.[key], t)
     const value = typeof format === 'function' && format(...args)
@@ -150,6 +158,12 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
     [t.settings_title + ' → ' + t.index_health.title, [t.index_health.files, t.index_health.last,
       t.index_health.hits, t.index_health.never, t.index_health.unknown]],
     [t.index_health.errors, [t.index_health.refresh, t.set_rescan]],
+    [label(t.index_queue.title), [t.settings_title + ' → ' + t.index_health.title, t.index_queue.pending,
+      t.index_queue.last, t.index_queue.pause, t.index_queue.resume].map(label)],
+    [label(t.file_transfer.title), [t.file_transfer.copy, t.file_transfer.move, t.file_transfer.choose,
+      t.file_transfer.applyCopy, t.file_transfer.applyMove].map(label)],
+    [label(t.file_transfer.conflicts), [t.file_transfer.skip, t.file_transfer.keepBoth].map(label)],
+    [label(t.file_transfer.log), [label(t.file_transfer.undo), label(t.file_transfer.confirm), '20']],
   ]) {
     const paragraph = paragraphs.find(text => text.includes(anchor))
     if (!paragraph) issues.push(`${file} lacks the UI entry “${anchor}”`)

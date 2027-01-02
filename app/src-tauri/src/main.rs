@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod batch_rename;
+mod file_ops;
 mod recent_download;
 mod settings;
 mod tasks;
@@ -21,6 +22,7 @@ use lumen_core::config::{
 };
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
+use lumen_core::watcher::queue::{ChangeQueue, Outcome, QueueStatus};
 use lumen_core::{
     index_content, index_semantic, semantic_search, set_embed_helper, CollectionStat, Config,
     DuplicateGroup, FileRecord, Index, IndexDiagnostics, IndexRecovery, IndexStatus, Kind,
@@ -48,11 +50,13 @@ struct AppState {
     config_path: PathBuf,
     tasks: Mutex<Tasks>,
     watcher: Mutex<Option<Watcher>>,
+    change_queue: ChangeQueue,
     /// Stops the duplicates view's hashing (v0.9): hashing many huge
     /// same-size files in full the first time could not be stopped.
     dup_cancel: Mutex<Option<Arc<AtomicBool>>>,
     dup_review: Arc<Mutex<DuplicateReview>>,
     rename_review: Mutex<batch_rename::Review>,
+    transfers: Mutex<file_ops::transfer::Transfers>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
     /// a watcher or a reading pass on the old rows until it has.
     rebuilding: AtomicBool,
@@ -293,6 +297,66 @@ fn commit_rename(app: AppHandle, state: State<AppState>, revision: u64, undo: bo
     Ok(report)
 }
 
+fn transfer_view(batch: &file_ops::transfer::Batch) -> serde_json::Value {
+    let rows: Vec<_> = batch.rows.iter().map(|row| serde_json::json!({
+        "from": row.from, "to": row.to, "status": row.status, "undoable": row.undoable,
+    })).collect();
+    serde_json::json!({
+        "revision": batch.revision, "at": batch.at, "target": batch.target,
+        "operation": if batch.moving { "move" } else { "copy" }, "rows": rows,
+        "delayed": batch.delayed, "listsFailed": batch.lists_failed, "undoAttempted": batch.undo_attempted,
+    })
+}
+
+#[tauri::command(async)]
+fn preview_transfer(
+    state: State<AppState>, items: Vec<(i64, String)>, target: String, operation: String, policy: String,
+) -> Res<serde_json::Value> {
+    let mut transfers = state.transfers.lock().unwrap();
+    let conflicts = state.config.lock().unwrap().rename_conflicts();
+    let batch = transfers.preview(items, target, &operation, &policy,
+        |id, path| state.index.current_local_file(id, path).unwrap_or(false),
+        conflicts, batch_rename::target_key)?;
+    Ok(transfer_view(batch))
+}
+
+#[tauri::command(async)]
+fn transfer_log(state: State<AppState>) -> Vec<serde_json::Value> {
+    state.transfers.lock().unwrap().history.iter().map(transfer_view).collect()
+}
+
+#[tauri::command(async)]
+fn commit_transfer(app: AppHandle, state: State<AppState>, revision: u64, undo: bool) -> Res<serde_json::Value> {
+    let mut transfers = state.transfers.lock().unwrap();
+    if state.rebuilding.load(Ordering::SeqCst) {
+        return Err("cancelled".into());
+    }
+    // Serialize path changes with pin edits. Copies may stream large files
+    // and never change the original lists, so leave settings available.
+    let mut config = transfers.is_move(revision, undo).then(|| state.config.lock().unwrap());
+    let conflicts = config.as_ref().map(|cfg| cfg.rename_conflicts());
+    let (batch, changed) = transfers.commit(revision, undo,
+        |id, path| state.index.current_local_file(id, path).unwrap_or(false),
+        |from, to| conflicts.as_ref().is_some_and(|check| check(from, to)),
+        |path| trash::delete(path).map_err(|_| "failed"))?;
+    if !changed.is_empty() {
+        let (recent, favorites) = if let Some(cfg) = config.as_mut() {
+            let result = cfg.follow_renames(&state.config_path, &changed);
+            batch.lists_failed |= result.is_err();
+            result.unwrap_or_default()
+        } else { (false, false) };
+        drop(config);
+        if recent { let _ = app.emit("app://recent-files", ()); }
+        if favorites { let _ = app.emit("app://favorites", ()); }
+        let cfg = state.config.lock().unwrap().clone();
+        let result = lumen_core::scanner::refresh_paths(&state.index, &cfg, &changed);
+        batch.delayed = result.is_err();
+        let (upserted, removed) = result.unwrap_or_default();
+        let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
+    }
+    Ok(transfer_view(batch))
+}
+
 #[tauri::command]
 async fn result_duplicates(state: State<'_, AppState>, paths: Vec<String>) -> Res<Vec<DuplicateGroup>> {
     let index = state.index.clone();
@@ -344,6 +408,38 @@ fn index_health(state: State<AppState>) -> Res<lumen_core::index_health::IndexHe
     let recent = state.recent_errors.lock().unwrap();
     health.include_failures(recent.iter().rev().map(|e| (e.occurred_at, e.operation.as_str(), e.kind)));
     Ok(health)
+}
+
+fn queue_view(status: QueueStatus) -> serde_json::Value {
+    let last = status.last.map(|result| {
+        let outcome = match result.outcome {
+            Outcome::Applied => "applied",
+            Outcome::Rescan => "rescan",
+            Outcome::Failed => "failed",
+        };
+        serde_json::json!({
+            "at": result.at, "paths": result.paths, "outcome": outcome,
+            "upserted": result.upserted, "removed": result.removed,
+        })
+    });
+    serde_json::json!({
+        "revision": status.revision, "paused": status.paused,
+        "pending": status.pending, "folders": status.folders,
+        "processing": status.processing, "needs_rescan": status.needs_rescan,
+        "last": last,
+    })
+}
+
+#[tauri::command]
+fn index_queue(state: State<AppState>) -> serde_json::Value {
+    queue_view(state.change_queue.status())
+}
+
+#[tauri::command]
+fn set_queue_paused(app: AppHandle, paused: bool) -> serde_json::Value {
+    let view = queue_view(app.state::<AppState>().change_queue.set_paused(paused));
+    let _ = app.emit("index://queue", &view);
+    view
 }
 
 #[tauri::command]
@@ -494,7 +590,11 @@ fn restart_watcher(app: &AppHandle) {
     *slot = None;
     // Subscribe before enumeration. The desktop owns all text/OCR work so
     // even a file arriving via FSEvents respects Pause and Stop.
-    match Watcher::start_deferred(&state.index, &cfg, move |batch| {
+    let queue_emitter = app.clone();
+    let publish = move |status| {
+        let _ = queue_emitter.emit("index://queue", queue_view(status));
+    };
+    match Watcher::start_queued(&state.index, &cfg, state.change_queue.clone(), publish, move |batch| {
         let rescan = batch.volumes_changed || batch.needs_rescan;
         let changed = batch.upserted > 0;
         let left = batch.content_left;
@@ -2440,9 +2540,11 @@ fn main() {
                 config_path,
                 tasks: Mutex::new(Tasks::default()),
                 watcher: Mutex::new(None),
+                change_queue: ChangeQueue::default(),
                 dup_cancel: Mutex::new(None),
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 rename_review: Mutex::new(batch_rename::Review::default()),
+                transfers: Mutex::new(file_ops::transfer::Transfers::default()),
                 rebuilding: AtomicBool::new(false),
                 rebuilt: AtomicBool::new(recovery.is_some()),
                 recovery: Mutex::new(recovery),
@@ -2538,8 +2640,13 @@ fn main() {
             result_duplicates,
             preview_rename,
             commit_rename,
+            preview_transfer,
+            commit_transfer,
+            transfer_log,
             cancel_duplicates,
             index_health,
+            index_queue,
+            set_queue_paused,
             start_scan,
             retry_indexing,
             cancel_scan,
