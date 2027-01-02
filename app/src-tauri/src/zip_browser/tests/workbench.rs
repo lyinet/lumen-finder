@@ -109,6 +109,7 @@ fn preview_matches_actual_members_sizes_and_bytes_then_log_undo() {
     assert!(preview["batch"]["rows"][0]["packed"].as_u64().unwrap() < text.len() as u64);
     let record = &w.transfers.history[0];
     assert_eq!(record.operation, "pack");
+    assert_eq!(record.file_count, data.len());
     assert_eq!(record.rows.len(), 1);
     assert!(record.rows[0].undoable);
     assert_eq!(undo(&mut w, 1), vec![("restored", false)]);

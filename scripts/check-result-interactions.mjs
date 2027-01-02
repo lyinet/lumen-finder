@@ -44,6 +44,7 @@ class Element {
   }
   removeEventListener(type) { delete this.handlers[type] }
   querySelector(selector) {
+    if (selector.startsWith('#xf-') || selector.startsWith('#sa-')) return el(selector.slice(1))
     if (this.id === 'saved-health') return el(selector.slice(1))
     if (selector === '#matches-close') return this.closeButton
     return Object.assign(new Element(), { parentElement: this })
@@ -127,7 +128,7 @@ class Element {
 // Only the IDs, chip keys and root classes are needed from each template.
 function template(html) {
   let root
-  for (const [tag] of html.matchAll(/<(?:div|span|b|bdi|button|input|section|select)\b[^>]*>/g)) {
+  for (const [tag] of html.matchAll(/<(?:div|span|p|strong|h3|b|bdi|button|input|section|select)\b[^>]*>/g)) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
@@ -225,6 +226,19 @@ function check(...indices) {
 
 assert.equal(rows.length, 3)
 check()
+// The operation log must be reachable before the first file is selected.
+assert.equal(T.file_transfer.log, 'Operation log')
+assert.ok(!el('transfer-log').hidden)
+let logReads = 0
+ui.api.transferLog = async () => { logReads++; return [] }
+el('transfer-log').onclick()
+await wait(5)
+assert.equal(logReads, 1)
+assert.equal(el('xf-status').textContent, T.file_transfer.emptyLog)
+assert.equal(el('xf-undo').hidden, true)
+el('xf-close').onclick()
+assert.equal(document.activeElement, el('transfer-log'))
+assert.equal(document.body.children.length, 0)
 click(0)
 assert.equal(key('a', { ctrlKey: true }), true)
 check(0, 1, 2)
@@ -796,4 +810,24 @@ el('q').value = 'different query'
 el('q').handlers.input()
 assert.equal(ui.state.resultParent, null)
 await wait(80)
+// Exercise the real no-selection Search entry and let the user leave
+// before a pending read completes. A late report cannot replace Search.
+assert.equal(T.storage_analysis.title, 'Storage analysis')
+assert.ok(!el('storage-analysis').disabled && !el('storage-analysis').hidden)
+let completeAnalysis
+ui.api.storageAnalysis = (root, minimum) => new Promise(resolve => {
+  assert.deepEqual([root, minimum], [null, 50])
+  completeAnalysis = resolve
+})
+el('storage-analysis').onclick()
+assert.equal(ui.state.view, 'storage')
+const analysisStatus = el('sa-status')
+assert.equal(analysisStatus.textContent, T.storage_analysis.loading)
+ui.state.view = 'search'
+await ui.render()
+await settle()
+completeAnalysis({ roots: [], files: 0 })
+await settle()
+assert.equal(ui.state.view, 'search')
+assert.equal(analysisStatus.textContent, T.storage_analysis.loading)
 console.log('Main result handlers OK — folder drill-down, selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

@@ -1,5 +1,7 @@
 // Browser preview only. The desktop owns paths, identities and undo records
 // in Rust. Never return mutable references to the virtual disk or its log.
+import { previewJournal } from './operation-log.js'
+
 const key = path => path.normalize('NFC').toLowerCase()
 const valid = path => typeof path === 'string' && path.startsWith('/') && !path.includes('\0') &&
   path.slice(1).split('/').every(part => part && part !== '.' && part !== '..')
@@ -11,13 +13,15 @@ const numbered = (name, n) => {
 const view = batch => ({
   ...(batch.recovery ? { recovery: batch.recovery } : {}),
   ...(batch.collection ? { collection: { ...batch.collection } } : {}),
+  ...(batch.operation === 'rename' ? { renameRevision: batch.renameRevision, unrestored: batch.unrestored } : {}),
+  fileCount: batch.fileCount ?? batch.rows.length,
   revision: batch.revision, at: batch.at, operation: batch.operation, target: batch.target,
   undoAttempted: batch.undoAttempted, listsFailed: batch.listsFailed, delayed: false,
   rows: batch.rows.map(({ from, to, status, undoable }) => ({ from, to, status, undoable })),
 })
 
-export function mockTransfers(files, bytes, fileLists, changed, indexed = () => files) {
-  const history = []
+export function mockTransfers(files, bytes, fileLists, changed, indexed = () => files, logKey) {
+  const { history, publish, transferLog } = previewJournal(logKey, view)
   let pending, revision = 0, nextId = files.reduce((max, file) => Math.max(max, file.id), 0)
   const version = file => JSON.stringify([file.id, file.path, file.size, file.mtime, bytes.get(file.path)])
   const available = file => file && !file.offline && !file.cloud && !file.missing
@@ -126,10 +130,8 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     for (const row of rows) files.splice(files.indexOf(row.file), 1)
     const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation: 'repair',
       target: '', listsFailed: false, undoAttempted: false, rows }
-    history.unshift(batch)
-    if (history.length > 20) history.pop()
     changed()
-    return view(batch)
+    return publish(batch)
   }
 
   let scan, selection
@@ -231,10 +233,8 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
       row.status = 'done'
       row.undoable = true
     }
-    history.unshift(batch)
-    if (history.length > 20) history.pop()
     changed()
-    return view(batch)
+    return publish(batch)
   }
 
   async function previewTransfer(items, target, operation, policy, collection, check) {
@@ -277,7 +277,7 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
 
   async function commitTransfer(ticket, undo) {
     const batch = undo ? history.find(entry => entry.revision === ticket) : pending
-    if (!batch || batch.revision !== ticket ||
+    if (!batch || batch.operation === 'rename' || batch.revision !== ticket ||
         !batch.rows.some(row => undo ? row.undoable : row.status === 'ready')) throw 'staleTransfer'
     if (!undo) batch.check?.()
     const moving = ['move', 'organize'].includes(batch.operation)
@@ -285,8 +285,6 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     pending = null
     if (!undo) {
       batch.at = Math.floor(Date.now() / 1000)
-      history.unshift(batch)
-      if (history.length > 20) history.pop()
     }
     batch.undoAttempted = undo
     const moves = new Map()
@@ -345,27 +343,44 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     }
     if (moves.size && lists.follow(moves)) batch.listsFailed = true
     changed()
-    return view(batch)
+    return publish(batch)
   }
 
-  function recordArchive(operation, target, outputs, recovery) {
+  function recordArchive(operation, target, outputs, recovery, fileCount) {
     const rows = outputs.map(({ from, to, file, status, saved }) => {
       if (file) nextId = Math.max(nextId, file.id)
       return { from, to, status, file, saved, undoable: !!file, version: file && version(file) }
     })
-    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows, recovery }
-    history.unshift(batch)
-    if (history.length > 20) history.pop()
-    return view(batch)
+    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows, recovery, fileCount }
+    return publish(batch)
   }
 
   function recordIntegrity(operation, target, results) {
     const rows = results.map(([from, status]) => ({ from, status, to: '', undoable: false }))
-    history.unshift({ revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows })
-    if (history.length > 20) history.pop()
+    publish({ revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows })
   }
 
-  return { previewTransfer, commitTransfer, transferLog: async () => history.map(view), recordIntegrity, recordArchive,
+  function recordRename(report, undo, outcomes) {
+    const rows = outcomes.map(({ path, to, status }, i) => ({
+      from: path, to, status: report.statuses[i], undoable: status === 'done',
+    }))
+    // Freeze the count before a subsequent rename revokes retry permission.
+    const unrestored = rows.filter(row => row.undoable).length
+    if (undo) {
+      const previous = history.find(b => b.renameRevision === report.revision)
+      if (previous) publish(Object.assign(previous, { rows, unrestored, undoAttempted: true, listsFailed: report.listsFailed }))
+      return
+    }
+    if (report.undoable) {
+      for (const batch of history) {
+        if (batch.operation === 'rename') for (const row of batch.rows) row.undoable = false
+      }
+    }
+    publish({ revision: ++revision, renameRevision: report.revision, at: Math.floor(Date.now() / 1000),
+      operation: 'rename', target: '', rows, unrestored, listsFailed: report.listsFailed, undoAttempted: false })
+  }
+
+  return { previewTransfer, commitTransfer, transferLog, recordRename, recordIntegrity, recordArchive,
     scanDuplicates, trashDuplicates, scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries,
     previewIndexMaintenance, applyIndexMaintenance, exportIndexSummary }
 }

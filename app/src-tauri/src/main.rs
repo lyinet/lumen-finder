@@ -45,6 +45,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use file_ops::transfer::journal::{transfer_view, Journal};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, Theme, WindowEvent};
@@ -66,6 +67,7 @@ struct AppState {
     dup_review: Arc<Mutex<DuplicateReview>>,
     rename_review: Mutex<batch_rename::Review>,
     transfers: Mutex<file_ops::transfer::Transfers<RepairUndo>>,
+    operation_log: Mutex<Journal>,
     cold_archive: Mutex<file_ops::transfer::cold_archive::Planner>,
     organize: Mutex<file_ops::transfer::organize::Planner>,
     folder_sync: Mutex<file_ops::transfer::folder_sync::Planner>,
@@ -75,6 +77,7 @@ struct AppState {
     archives: Mutex<zip_browser::workbench::Workbench>,
     repair_review: Mutex<RepairReview>,
     large_review: Mutex<LargeReview>,
+    storage_review: Mutex<()>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
     /// a watcher or a reading pass on the old rows until it has.
     rebuilding: AtomicBool,
@@ -309,6 +312,27 @@ fn largest(state: State<AppState>, limit: Option<usize>) -> Res<Vec<FileRecord>>
     state.index.largest(limit.unwrap_or(40)).map_err(err)
 }
 
+#[tauri::command]
+async fn storage_analysis(app: AppHandle, root: Option<String>, minimum_mib: u32) -> Res<lumen_core::storage::Report> {
+    tauri::async_runtime::spawn_blocking(move || -> Res<_> {
+        let state = app.state::<AppState>();
+        let _guard = state.storage_review.try_lock().map_err(|_| "busy")?;
+        if state.rebuilding.load(Ordering::SeqCst) { return Err("busy".into()); }
+        let cfg = state.config.lock().map_err(err)?.clone();
+        let report = lumen_core::storage::analyze(state.index.path(), &cfg, root.as_deref(), minimum_mib)?;
+        let current = state.config.lock().map_err(err)?;
+        if state.rebuilding.load(Ordering::SeqCst) || current.scope_needs_review
+            || current.roots != cfg.roots || current.excluded_paths != cfg.excluded_paths
+            || current.excluded_names != cfg.excluded_names || current.index_exclusions != cfg.index_exclusions
+            || current.include_hidden != cfg.include_hidden || current.min_size != cfg.min_size
+            || current.include_external != cfg.include_external || current.include_icloud != cfg.include_icloud
+            || current.include_cloud_storage != cfg.include_cloud_storage {
+            return Err("scope".into());
+        }
+        Ok(report)
+    }).await.map_err(err)?
+}
+
 #[tauri::command(async)]
 fn forgotten(state: State<AppState>, limit: Option<usize>) -> Res<Vec<FileRecord>> {
     state.index.forgotten(limit.unwrap_or(40)).map_err(err)
@@ -343,6 +367,7 @@ fn preview_rename(state: State<AppState>, items: Vec<batch_rename::Proposal>) ->
 
 #[tauri::command(async)]
 fn commit_rename(app: AppHandle, state: State<AppState>, revision: u64, undo: bool) -> Res<batch_rename::Report> {
+    let mut transfers = state.transfers.lock().map_err(err)?;
     let mut review = state.rename_review.lock().unwrap();
     if state.rebuilding.load(Ordering::SeqCst) {
         return Err("cancelled".into());
@@ -363,22 +388,19 @@ fn commit_rename(app: AppHandle, state: State<AppState>, revision: u64, undo: bo
         let (upserted, removed) = result.unwrap_or_default();
         let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
     }
+    let rows = std::mem::take(&mut report.log_rows);
+    if let Some(batch) = transfers.record_rename(revision, undo, rows) {
+        batch.lists_failed = report.lists_failed;
+        batch.delayed = report.delayed;
+        publish_batch(&state, batch);
+    }
     Ok(report)
 }
 
-fn transfer_view(batch: &file_ops::transfer::Batch<RepairUndo>) -> serde_json::Value {
-    let rows: Vec<_> = batch.rows.iter().map(|row| serde_json::json!({
-        "from": row.from, "to": row.to, "status": row.status, "undoable": row.undoable,
-    })).collect();
-    serde_json::json!({
-        "revision": batch.revision, "at": batch.at, "target": batch.target,
-        "operation": batch.operation, "rows": rows, "recovery": batch.recovery_path(),
-        "collection": batch.collection.as_ref().map(|c| serde_json::json!({
-            "id": c.id, "name": c.name, "policy": c.policy, "automatic": c.automatic,
-            "targetStamp": c.target_stamp,
-        })),
-        "delayed": batch.delayed, "listsFailed": batch.lists_failed, "undoAttempted": batch.undo_attempted,
-    })
+// Call only after execution while the transfers lock is held. Previews
+// use transfer_view directly and never enter the persistent history.
+fn publish_batch(state: &AppState, batch: &file_ops::transfer::Batch<RepairUndo>) -> serde_json::Value {
+    state.operation_log.lock().unwrap().publish(batch)
 }
 
 fn repair_roots(state: &AppState) -> Res<Vec<PathBuf>> {
@@ -440,7 +462,7 @@ fn clean_index_entries(app: AppHandle, state: State<AppState>, revision: u64, ke
     let paths = snapshot.paths().map(PathBuf::from).collect();
     let batch = transfers.record_repair(paths, snapshot);
     let _ = app.emit("index://changed", serde_json::json!({ "upserted": 0, "removed": batch.rows.len() }));
-    Ok(transfer_view(batch))
+    Ok(publish_batch(&state, batch))
 }
 
 fn undo_index_repair(app: &AppHandle, state: &AppState, batch: &mut file_ops::transfer::Batch<RepairUndo>) -> Res<serde_json::Value> {
@@ -463,7 +485,7 @@ fn undo_index_repair(app: &AppHandle, state: &AppState, batch: &mut file_ops::tr
     if restored > 0 {
         let _ = app.emit("index://changed", serde_json::json!({ "upserted": restored, "removed": 0 }));
     }
-    Ok(transfer_view(batch))
+    Ok(publish_batch(state, batch))
 }
 
 #[tauri::command(async)]
@@ -496,7 +518,7 @@ fn trash_large_files(app: AppHandle, state: State<AppState>, ticket: u64) -> Res
     });
     let (batch, changed) = transfers.trash(items, file_ops::move_to_trash);
     refresh_transfer(&app, &state, batch, &changed);
-    Ok(transfer_view(batch))
+    Ok(publish_batch(&state, batch))
 }
 
 fn refresh_transfer(app: &AppHandle, state: &AppState, batch: &mut file_ops::transfer::Batch<RepairUndo>, changed: &[PathBuf]) {
@@ -523,8 +545,9 @@ fn preview_transfer(
 }
 
 #[tauri::command(async)]
-fn transfer_log(state: State<AppState>) -> Vec<serde_json::Value> {
-    state.transfers.lock().unwrap().history.iter().map(transfer_view).collect()
+fn transfer_log(state: State<AppState>) -> Res<Vec<serde_json::Value>> {
+    let transfers = state.transfers.lock().map_err(err)?;
+    state.operation_log.lock().map_err(err)?.entries(&transfers).map_err(err)
 }
 
 #[tauri::command]
@@ -567,6 +590,11 @@ async fn cold_archive(
             }
             let (upserted, removed) = result.unwrap_or_default();
             let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
+        }
+        if let (Ok(report), Some(batch)) = (&reply, transfers.as_deref_mut().and_then(|t| t.history.front_mut())) {
+            batch.lists_failed = report["listsFailed"].as_bool().unwrap_or(false);
+            batch.delayed = report["delayed"].as_bool().unwrap_or(false);
+            publish_batch(&state, batch);
         }
         reply
     }).await.map_err(|_| "failed")?
@@ -613,7 +641,7 @@ async fn organize(
                 let config = state.config.lock().map_err(|_| "busy")?;
                 let (batch, changed) = planner.commit(revision, &mut transfers, config.rename_conflicts())?;
                 finish_transfer(&app, &state, batch, &changed, Some(config));
-                Ok(transfer_view(batch))
+                Ok(publish_batch(&state, batch))
             }
         }
     }).await.map_err(|_| "failed")?
@@ -637,7 +665,7 @@ async fn folder_sync(
                 let mut transfers = state.transfers.lock().map_err(|_| "busy")?;
                 let (batch, changed) = planner.commit(revision, &mut transfers)?;
                 refresh_transfer(&app, &state, batch, &changed);
-                Ok(transfer_view(batch))
+                Ok(publish_batch(&state, batch))
             }
         }
     }).await.map_err(|_| "failed")?
@@ -664,7 +692,7 @@ async fn archive_batch(
             let logged = batch.record(&mut transfers);
             refresh_transfer(&app, &state, logged, &changed);
             reply["delayed"] = serde_json::json!(logged.delayed);
-            reply["record"] = transfer_view(logged);
+            reply["record"] = publish_batch(&state, logged);
         }
         Ok(reply)
     }).await.map_err(|_| Error::Write)?
@@ -734,7 +762,9 @@ async fn file_integrity(app: AppHandle, request: integrity::Request) -> Res<serd
             || app.path().download_dir().map_err(|_| "storage"),
         )?;
         if let Some(event) = activity {
-            state.transfers.lock().map_err(err)?.record_integrity(event.operation, event.name, event.rows);
+            let mut transfers = state.transfers.lock().map_err(err)?;
+            let batch = transfers.record_integrity(event.operation, event.name, event.rows);
+            publish_batch(&state, batch);
         }
         Ok(reply)
     }).await.map_err(err)?
@@ -766,7 +796,7 @@ fn commit_transfer(app: AppHandle, state: State<AppState>, revision: u64, undo: 
         |from, to| conflicts.as_ref().is_some_and(|check| check(from, to)),
         |path| trash::delete(path).map_err(|_| "failed"))?;
     finish_transfer(&app, &state, batch, &changed, config);
-    Ok(transfer_view(batch))
+    Ok(publish_batch(&state, batch))
 }
 
 #[tauri::command]
@@ -2250,7 +2280,7 @@ async fn trash_duplicates(app: AppHandle, revision: u64, choices: Vec<DuplicateC
         drop(review);
         let batch = transfers.record_duplicates(moves).map(|(batch, changed)| {
             refresh_transfer(&app, &state, batch, &changed);
-            transfer_view(batch)
+            publish_batch(&state, batch)
         });
         Ok(serde_json::json!({ "results": results, "batch": batch }))
     })
@@ -2986,6 +3016,8 @@ fn main() {
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 rename_review: Mutex::new(batch_rename::Review::default()),
                 transfers: Mutex::new(file_ops::transfer::Transfers::default()),
+                operation_log: Mutex::new(Journal::new(&data)),
+                storage_review: Mutex::new(()),
                 cold_archive: Mutex::default(),
                 organize: Mutex::default(),
                 folder_sync: Mutex::default(),
@@ -3088,6 +3120,7 @@ fn main() {
             recent,
             largest,
             forgotten,
+            storage_analysis,
             duplicates,
             result_duplicates,
             preview_rename,

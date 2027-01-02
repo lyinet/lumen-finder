@@ -22,6 +22,7 @@ pub mod pace;
 pub mod scanner;
 pub mod search;
 pub mod semantic;
+pub mod storage;
 pub mod timeline;
 mod version;
 pub mod watcher;

@@ -38,6 +38,8 @@ struct Row {
 
 #[derive(Serialize)]
 pub struct Report {
+    #[serde(skip)]
+    pub log_rows: Vec<(PathBuf, PathBuf, &'static str, bool)>,
     revision: u64,
     statuses: Vec<&'static str>,
     undoable: bool,
@@ -115,6 +117,7 @@ impl Review {
         let statuses = rows.iter().map(|r| r.status).collect();
         self.pending = Some(Batch { revision, rows });
         Report {
+            log_rows: Vec::new(),
             revision,
             statuses,
             undoable: false,
@@ -205,6 +208,21 @@ impl Review {
             }
         }
         let undoable = batch.rows.iter().any(|r| r.status == "done");
+        // The reported status can be a retryable conflict. The verifier's
+        // retained status determines whether another undo is permitted.
+        let log_rows = batch
+            .rows
+            .iter()
+            .zip(&statuses)
+            .map(|(row, &status)| {
+                (
+                    row.from.clone(),
+                    row.to.clone(),
+                    status,
+                    row.status == "done",
+                )
+            })
+            .collect();
         if undoable {
             // A previously blocked undo may share its inode with a row
             // restored later in this pass. Keep the final verified ctime.
@@ -219,6 +237,7 @@ impl Review {
         }
         Ok((
             Report {
+                log_rows,
                 revision,
                 statuses,
                 undoable,
@@ -287,6 +306,17 @@ mod tests {
             .commit(preview.revision, false, |_, _| false)
             .unwrap();
         assert_eq!(changes.len(), 4);
+        let mut log = crate::file_ops::transfer::Transfers::<()>::default();
+        let batch = log
+            .record_rename(preview.revision, false, result.log_rows)
+            .unwrap();
+        assert_eq!(batch.rows[0].from, path("a"));
+        assert_eq!(batch.rows[0].to, path("out"));
+        assert_eq!(batch.rows.iter().filter(|r| r.undoable).count(), 2);
+        let ticket = batch.revision;
+        assert!(log
+            .commit(ticket, true, |_, _| true, |_, _| false, |_| panic!())
+            .is_err());
         assert_eq!(
             result.statuses,
             [
@@ -302,12 +332,24 @@ mod tests {
         fs::write(path("a"), "occupied").unwrap();
         let (partial, _) = review.commit(preview.revision, true, |_, _| false).unwrap();
         assert!(partial.undoable);
+        let batch = log
+            .record_rename(preview.revision, true, partial.log_rows)
+            .unwrap();
+        assert_eq!(batch.revision, ticket);
+        assert_eq!(batch.rows[0].status, "conflict");
+        assert!(batch.rows[0].undoable);
+        assert!(!batch.rows[7].undoable);
         assert_eq!(partial.statuses[0], "conflict");
         assert_eq!(fs::read_to_string(path("a")).unwrap(), "occupied");
         assert_eq!(fs::read_to_string(path("h")).unwrap(), "h");
         fs::remove_file(path("a")).unwrap();
         let (restored, changes) = review.commit(preview.revision, true, |_, _| false).unwrap();
         assert!(!restored.undoable);
+        let batch = log
+            .record_rename(preview.revision, true, restored.log_rows)
+            .unwrap();
+        assert!(batch.rows.iter().all(|r| !r.undoable));
+        assert_eq!(log.history.len(), 1);
         assert_eq!(changes.len(), 2);
         assert_eq!(fs::read_to_string(path("a")).unwrap(), "a");
         assert!(review.commit(preview.revision, true, |_, _| false).is_err());

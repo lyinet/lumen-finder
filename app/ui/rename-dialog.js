@@ -4,6 +4,19 @@ import { esc } from './common.js'
 import { api } from './bridge.js'
 import { invalidCharacters, nameIssue, renameItems, ruleError } from './rename-rules.js'
 
+// Both the toolbar and the operation log use the same native rename slot.
+export let lastRename = null
+export function rememberRename(report, current = lastRename, restoring = true) {
+  if (!current || current.report.revision !== report.revision) return
+  const items = current.items.map((item, i) => report.parked?.[i] ? { ...item, parked: report.parked[i] } : item)
+  const record = { items, report, at: current.at ?? Date.now(), phase: restoring ? 'undo' : 'apply' }
+  if (report.undoable) lastRename = record
+  else if (restoring) lastRename = null
+  const back = document.querySelector('#undo-rename')
+  if (back) back.hidden = !lastRename
+  return record
+}
+
 const textKeys = ['find', 'replacement', 'prefix', 'suffix']
 const choices = {
   caseMode: ['keep', 'upper', 'lower', 'titleCase'],
@@ -122,8 +135,7 @@ export function showRenameDialog(files, previous, onClose, onCommit) {
     status.textContent = T.quick_batch_busy
     try {
       const report = await api.commitRename(current.report.revision, restoring)
-      const items = current.items.map((item, i) => report.parked?.[i] ? { ...item, parked: report.parked[i] } : item)
-      current = { items, report, at: current.at ?? Date.now(), phase: restoring ? 'undo' : 'apply' }
+      current = rememberRename(report, current, restoring)
       render()
       onCommit(current, restoring)
     } catch {

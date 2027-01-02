@@ -575,3 +575,163 @@ fn collection_action_automatic_move_requires_the_same_destination_and_supports_u
     assert_eq!(log.history.len(), 1);
     assert!(!tree.path("out/two").exists());
 }
+
+#[test]
+fn operation_log_reopens_without_replaying_tickets_and_rolls_by_batch() {
+    use super::transfer::journal::Journal;
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let mut journal = Journal::new(&disk.0);
+    let copy = disk
+        .preview(&mut log, &["a/file.txt", "a/two"], "copy", "skip")
+        .revision;
+    assert!(journal.entries(&log).unwrap().is_empty());
+    let view = journal.publish(disk.commit(&mut log, copy, false));
+    assert_eq!(view["fileCount"], 2);
+    assert_eq!(view["rows"][0]["undoable"], true);
+    let mv = disk
+        .preview(&mut log, &["b/other"], "move", "skip")
+        .revision;
+    journal.publish(disk.commit(&mut log, mv, false));
+    journal.publish(disk.commit(&mut log, copy, true));
+    assert_eq!(journal.entries(&log).unwrap().len(), 2);
+    drop(journal);
+
+    let mut journal = Journal::new(&disk.0);
+    let mut log: Transfers = Transfers::default();
+    let entries = journal.entries(&log).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["operation"], "move");
+    assert_eq!(
+        entries[0]["rows"][0]["from"],
+        disk.path("b/other").to_str().unwrap()
+    );
+    assert_eq!(
+        entries[0]["rows"][0]["to"],
+        disk.path("out/other").to_str().unwrap()
+    );
+    assert_eq!(entries[1]["rows"][1]["status"], "restored");
+    assert_eq!(entries[1]["undoAttempted"], true);
+    for entry in entries {
+        assert_eq!(entry["historical"], true);
+        assert!(entry.get("revision").is_none());
+        assert!(entry["rows"][0].get("undoable").is_none());
+    }
+    for i in 0..21 {
+        journal.publish(log.record_integrity("integrityVerify", i.to_string(), vec![]));
+    }
+    drop(journal);
+    let mut journal = Journal::new(&disk.0);
+    let entries = journal.entries(&Transfers::<()>::default()).unwrap();
+    assert_eq!(entries.len(), 20);
+    assert_eq!(entries[0]["target"], "20");
+    assert_eq!(entries[19]["target"], "1");
+    let db = rusqlite::Connection::open(disk.path("operations.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM operations", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        20
+    );
+}
+
+#[test]
+fn operation_log_storage_failure_preserves_live_undo() {
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let mut journal = super::transfer::journal::Journal::new(&disk.path("a/file.txt"));
+    let mv = disk
+        .preview(&mut log, &["b/other"], "move", "skip")
+        .revision;
+    let view = journal.publish(disk.commit(&mut log, mv, false));
+    assert_eq!(view["storageFailed"], true);
+    assert_eq!(
+        journal.entries(&log).unwrap()[0]["rows"][0]["undoable"],
+        true
+    );
+    assert_eq!(disk.commit(&mut log, mv, true).rows[0].status, "restored");
+}
+
+#[test]
+fn operation_log_partial_undo_preserves_counts_but_never_restores_permissions() {
+    use super::transfer::journal::Journal;
+    let disk = Tree::new();
+    let mut log = Transfers::default();
+    let mut journal = Journal::new(&disk.0);
+    let rev = disk
+        .preview(&mut log, &["a/file.txt", "a/two"], "move", "skip")
+        .revision;
+    journal.publish(disk.commit(&mut log, rev, false));
+    fs::write(disk.path("a/two"), b"occupied").unwrap();
+    journal.publish(disk.commit(&mut log, rev, true));
+    drop(journal);
+
+    let mut journal = Journal::new(&disk.0);
+    let entries = journal.entries(&Transfers::<()>::default()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["unrestored"], 1);
+    assert_eq!(entries[0]["rows"][0]["status"], "restored");
+    assert_eq!(entries[0]["rows"][1]["status"], "conflict");
+    assert!(entries[0]["rows"][1].get("undoable").is_none());
+    assert_eq!(disk.read("a/two"), "occupied");
+}
+
+#[test]
+fn operation_log_superseded_rename_keeps_partial_undo_result() {
+    use super::transfer::journal::Journal;
+    let disk = Tree::new();
+    let mut log = Transfers::<()>::default();
+    let mut journal = Journal::new(&disk.0);
+    let row = |name: &str, status, retry| {
+        (
+            disk.path(name),
+            disk.path(&format!("{name}.new")),
+            status,
+            retry,
+        )
+    };
+    let first = log
+        .record_rename(
+            7,
+            false,
+            vec![
+                row("a/file.txt", "done", true),
+                row("a/two", "done", true),
+                row("b/file.txt", "conflict", false),
+            ],
+        )
+        .unwrap();
+    journal.publish(first);
+    // The original conflict never moved. Only one of the two successful
+    // renames failed to restore, even though both rows now say "conflict".
+    let partial = log
+        .record_rename(
+            7,
+            true,
+            vec![
+                row("a/file.txt", "restored", false),
+                row("a/two", "conflict", true),
+                row("b/file.txt", "conflict", false),
+            ],
+        )
+        .unwrap();
+    assert_eq!(journal.publish(partial)["unrestored"], 1);
+    let newer = log
+        .record_rename(8, false, vec![row("b/other", "done", true)])
+        .unwrap();
+    journal.publish(newer);
+    let live = journal.entries(&log).unwrap();
+    assert_eq!(live[0]["rows"][0]["undoable"], true);
+    assert!(live[1]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["undoable"] == false));
+    assert_eq!(live[1]["unrestored"], 1);
+    drop(journal);
+    let older = Journal::new(&disk.0)
+        .entries(&Transfers::<()>::default())
+        .unwrap();
+    assert_eq!(older[1]["unrestored"], live[1]["unrestored"]);
+    assert!(older[1].get("renameRevision").is_none());
+}

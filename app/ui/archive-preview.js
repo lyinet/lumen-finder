@@ -94,7 +94,7 @@ export function mockArchiveBatches(files, content, visible, refresh, recordArchi
       ? [{ from: batch.sources.map(s => s.path).join('\n'), to: target + '/' + batch.name,
           status: 'done', file: created.get(outputs[0]) }]
       : rows.map(r => ({ from: inputs[r.source].file.path + ' › ' + r.name, to: target + '/' + r.target,
-          status: r.status, file: created.get(r) })))
+          status: r.status, file: created.get(r) })), undefined, pack ? batch.sources.length : rows.length)
   }
   return async request => {
     const { revision, action } = request

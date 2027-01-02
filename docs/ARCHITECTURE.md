@@ -175,13 +175,30 @@ adjacent pairs for names and folders. Chip counts and totals stay exact. The
 existing trigram, pinyin and document indexes continue to serve longer terms,
 Latin text and document text.
 
+## Operation log and storage analysis · 操作日志与存储空间分析 · 操作記錄與儲存空間分析
+
+### English
+
+- **Operation log** uses `publish_batch` after execution. `file_ops/transfer/journal.rs` stores paths, times, counts and row outcomes in the app data file `operations.sqlite3`. A transaction updates the same session and revision on undo and retains the 20 newest batches by insertion order. Previews write nothing. `transfer_log` combines live entries with read-only snapshots from earlier launches. Only live native state can authorize undo. Renames use `commit_rename` and the latest successful rename slot. Other eligible operations use `commit_transfer`. A packed ZIP counts its source files and has one undoable output. The UI filters by action and inclusive local calendar dates.
+- **Storage analysis** runs `storage_analysis` on a blocking worker with a dedicated read-only SQLite connection. `crates/lumen-core/src/storage.rs` checks effective roots and exclusions, groups indexed local sizes by direct parent and kind, then releases the reader before checking access metadata. Each ranking returns at most 100 files. The oldest-access ranking includes all qualifying sizes, starting at 50 MiB by default. It uses the latest valid system access time or `opens.last`, excludes unknown dates and breaks ties by descending size then path. `app/ui/storage-analysis.js` discards late responses after navigation. Its candidate map is page-local and has no deletion action.
+
+### 简体中文
+
+- 「操作日志」在执行后通过 `publish_batch` 记录。应用数据目录的 `operations.sqlite3` 保存路径、时间、数量和逐项结果。撤销按会话及批次编号更新原记录，同一事务按写入顺序只保留最近 20 批。预览不写入。再次启动后旧记录只读。重命名使用 `commit_rename`，只允许撤销最近一批成功操作。其他可撤销操作使用 `commit_transfer`，依据当前会话的原生状态核验。打包 ZIP 统计源文件数，撤销针对一个输出文件。界面按操作和当地日期筛选，包含首尾两天。
+- 「存储空间分析」由 `storage_analysis` 在后台使用独立只读 SQLite 连接。按有效索引根目录与排除规则筛选，将本地文件逻辑大小按直属目录和类型汇总，释放连接后再检查访问元数据。两榜各最多 100 个文件。未访问排行独立覆盖达到阈值的全部文件，默认至少 50 MiB。系统访问时间与 `opens.last` 取最新有效值，跳过未知日期。同一时间按大小降序、路径升序排列。离开页面后忽略迟到的响应，候选只在页面内预览，不提供删除操作。
+
+### 繁體中文
+
+- 「操作記錄」在執行後透過 `publish_batch` 記錄。應用程式資料目錄的 `operations.sqlite3` 儲存路徑、時間、數量與逐項結果。復原依工作階段及批次編號更新原記錄，同一交易依寫入順序只保留最近 20 批。預覽不寫入。重新啟動後舊記錄唯讀。重新命名使用 `commit_rename`，僅可復原最近一批成功操作。其他可復原操作使用 `commit_transfer`，依目前工作階段的原生狀態核驗。建立 ZIP 時計算來源檔案數，復原針對一個輸出檔案。介面依操作和當地日期篩選，包含首尾兩天。
+- 「儲存空間分析」由 `storage_analysis` 在背景使用獨立唯讀 SQLite 連線。依有效索引根目錄與排除規則篩選，將本機檔案邏輯大小依直屬資料夾和類型彙總，釋放連線後再檢查存取中繼資料。兩份排行各最多 100 個檔案。未存取排行獨立涵蓋達到門檻的所有檔案，預設至少 50 MiB。系統存取時間與 `opens.last` 取最新有效值，略過未知日期。相同時間依大小遞減、路徑遞增排序。離開頁面後忽略延遲回應，候選僅在頁面內預覽，不提供刪除操作。
+
 ## Cleanup and search filters · 清理与搜索筛选 · 清理與搜尋篩選
 
 ### English
 
 **Collection actions** use a separate local setting keyed by collection ID and built-in status. Saving checks the rule and previous settings. `preview_collection_action` reads the current index again and rejects incomplete results or more than 2,048 matches. `Transfers::preview_scoped` skips the destination subtree and reserves nonconflicting names without writing files. The detail page displays 300 rows. That display limit does not truncate the preview.
 
-After explicit opt-in, `bindCollectionAction` remembers the current paths for this session. Opening or refreshing the detail checks new paths against the current matches and the original destination directory identity. Attempted paths stay remembered after undo. `commit_transfer` validates the saved action before execution. The session log identifies the collection, policy and manual or automatic run. Undo remains available after action removal. Local actions do not travel in rule exports.
+After explicit opt-in, `bindCollectionAction` remembers the current paths for this session. Opening or refreshing the detail checks new paths against the current matches and the original destination directory identity. Attempted paths stay remembered after undo. `commit_transfer` validates the saved action before execution. The operation log identifies the collection, policy and manual or automatic run. Undo remains available after action removal. Local actions do not travel in rule exports.
 
 **Duplicate cleanup** in the sidebar reuses the reviewed scan. The wizard keeps native group and file positions when applying a rule or changing one keeper. Preview lists full paths locally. Confirmation sends only the revision and keeper positions to `trash_duplicates`. `DuplicateReview::cleanup` rechecks the keeper and extra copies before each move. `TrashMoves` records the system destinations as one `duplicates` batch, including completed moves when a later file fails. Undo uses `commit_transfer` and never overwrites another file. A move without a verified destination requires manual recovery in Finder.
 
@@ -189,7 +206,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 **Review selection** sends a revision and distinct row keys to `preview_large_cleanup`. An empty, repeated or unknown selection fails. **Confirm move to Trash** sends only the single-use ticket to `trash_large_files`. A new scan invalidates earlier confirmations. The shell checks each original again and records the destination returned by Foundation in `app/src-tauri/src/file_ops/trash.m`. If verification fails after a move, use Finder to restore it manually.
 
-**Transfer log** in **Large Files**, **Search** or **Settings → Index health** reads `transfer_log`. Large file cleanup, index cleanup, copies and moves share 20 in-memory batches. **Undo batch → Confirm undo** calls `commit_transfer` with `undo=true`. For files in the Trash, restore checks file and directory identity, never overwrites an occupied path and can retry conflicts. `refresh_transfer` reconciles the original paths with the index.
+**Operation log** in **Large Files**, **Search** or **Settings → Index health** reads `transfer_log`. Large file cleanup, index cleanup, copies and moves share the last 20 local log entries. **Undo batch → Confirm undo** calls `commit_transfer` with `undo=true`. For files in the Trash, restore checks file and directory identity, never overwrites an occupied path and can retry conflicts. `refresh_transfer` reconciles the original paths with the index.
 
 **Search → ? → Search filters** inserts examples. Both search fields accept `film type:video ext:.MP4 size:>100MB date:7d`. In `crates/lumen-core/src/search/query.rs`, `parse` accumulates inclusive byte bounds and an exclusive upper timestamp. `size:100MB` matches exactly 100 MiB. `date:2024-02..2024-03` includes all of February and March. `date:7d` includes today and the previous six UTC dates. **Save search** and **Collections → New collection** preserve the query string, so the dates are resolved on each run. The existing `kind:pdf >10mb after:2024` form still works.
 
@@ -199,7 +216,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 **合集动作**按合集 ID 和是否内置单独保存在本机。保存时核对规则和旧配置。`preview_collection_action` 重新读取索引，拒绝不完整或超过 2048 项的清单。`Transfers::preview_scoped` 跳过目标目录树并预留无冲突的文件名，不写入文件。详情页只显示前 300 项，预览不受这一显示上限影响。
 
-用户明确启用后，`bindCollectionAction` 在本次会话记住当前路径。打开或刷新详情时，程序核对新路径是否仍然命中，以及目标目录身份是否保持不变。已尝试的路径在撤销后仍保留在记录中。`commit_transfer` 在执行前复核已保存的动作。会话日志标明合集、策略和手动或自动执行方式。移除动作后仍可撤销。导出规则不含本机动作。
+用户明确启用后，`bindCollectionAction` 在本次会话记住当前路径。打开或刷新详情时，程序核对新路径是否仍然命中，以及目标目录身份是否保持不变。已尝试的路径在撤销后仍保留在记录中。`commit_transfer` 在执行前复核已保存的动作。操作日志标明合集、策略和手动或自动执行方式。移除动作后仍可撤销。导出规则不含本机动作。
 
 侧栏的「重复文件清理」复用原生扫描快照。应用规则或手动改选时保留原始组号和文件序号。预览在本地列出完整路径，确认后只将扫描版本和保留位置传给 `trash_duplicates`。`DuplicateReview::cleanup` 在每次移动前复核保留项和多余副本。`TrashMoves` 将系统返回的位置记入同一批 `duplicates` 日志，后续失败仍可撤销已完成的移动。`commit_transfer` 撤销时不会覆盖其他文件。无法核实废纸篓位置时需在访达中手动恢复。
 
@@ -207,7 +224,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 「核对所选文件」将扫描版本和所选行的键传给 `preview_large_cleanup`，拒绝空集、重复键和未知键。「确认移入废纸篓」只向 `trash_large_files` 发送一次性票据。重新扫描会使旧票据失效。命令层逐项复核原文件，通过 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 返回的实际路径。移入后若无法验证目标，请在访达中手动恢复。
 
-「大文件」「搜索」和「设置 → 索引健康」的「操作日志」调用 `transfer_log`，大文件清理、索引清理、复制和移动共用本次会话最近 20 批记录。「撤销本批 → 确认撤销」调用 `commit_transfer`，传入 `undo=true`。从废纸篓恢复时核对文件和目录身份，避免覆盖被占用的路径，解决冲突后可重试。`refresh_transfer` 将原路径的变更同步到索引。
+「大文件」「搜索」和「设置 → 索引健康」的「操作日志」调用 `transfer_log`，大文件清理、索引清理、复制和移动共用最近 20 批记录。「撤销本批 → 确认撤销」调用 `commit_transfer`，传入 `undo=true`。从废纸篓恢复时核对文件和目录身份，避免覆盖被占用的路径，解决冲突后可重试。`refresh_transfer` 将原路径的变更同步到索引。
 
 「搜索 → ? → 筛选写法」可以插入示例。两个搜索框都支持 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合并大小上下限，按字节包含边界，修改日期的上限时间戳不包含在内。`size:100MB` 精确匹配 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 个 UTC 日历日。「保存搜索」与「合集 → 新建合集」保留查询原文，每次执行时重新计算日期。旧写法 `kind:pdf >10mb after:2024` 仍然有效。
 
@@ -225,7 +242,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 按「對新路徑啟用自動執行」不會處理目前清單。啟用後，`bindCollectionAction` 在本次工作階段記住目前路徑。每次開啟或重新整理合集時，程式會核對新路徑是否仍符合規則及目標資料夾身分，自動處理首次出現的相符路徑，不再詢問。復原後同一路徑不會再次觸發。「停止自動執行」可切回手動模式。重新啟動後須再次啟用。按「移除動作」可清除本機設定。
 
-在「操作記錄」中選擇「重複檔案清理」或依合集名稱、策略及執行方式找到批次，按「復原本批」和「確認復原」。最近 20 批共用本次工作階段的記錄。復原會將未變更的副本移至垃圾桶，或將未變更的檔案移回原路徑，不會覆寫其他檔案。清空垃圾桶前可排除衝突後重試。
+在「操作記錄」中選擇「重複檔案清理」或依合集名稱、策略及執行方式找到批次，按「復原本批」和「確認復原」。本機記錄保留最近 20 批。復原會將未變更的副本移至垃圾桶，或將未變更的檔案移回原路徑，不會覆寫其他檔案。清空垃圾桶前可排除衝突後重試。
 
 合集動作依合集 ID 和是否內建分別儲存在本機，不隨規則匯出。儲存時核對規則和舊設定。`preview_collection_action` 重新讀取索引，拒絕不完整或超過 2048 項的清單。詳情頁只顯示前 300 項，預覽不受此限制。`Transfers::preview_scoped` 略過目標資料夾及子資料夾，預留不衝突的檔名，不寫入檔案。`commit_transfer` 在執行前複查動作設定。移除動作後仍可復原。
 
@@ -235,7 +252,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 「核對所選檔案」將掃描版本與所選項目的鍵傳給 `preview_large_cleanup`，拒絕空集合、重複鍵和未知鍵。「確認移至垃圾桶」只向 `trash_large_files` 傳送一次性票據。重新掃描會使舊票據失效。命令層逐項核對原始檔案，透過 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 傳回的實際路徑。移動後若無法驗證目的地，請在 Finder 中手動復原。
 
-「大檔案」「搜尋」和「設定 → 索引健康」的「操作記錄」呼叫 `transfer_log`，大檔案清理、索引清理、複製和移動共用本次工作階段最近 20 批記錄。「復原本批 → 確認復原」呼叫 `commit_transfer`，傳入 `undo=true`。從垃圾桶復原時核對檔案和資料夾身分，避免覆寫已佔用的路徑，解決衝突後可重試。`refresh_transfer` 將原始路徑的變更同步到索引。
+「大檔案」「搜尋」和「設定 → 索引健康」的「操作記錄」呼叫 `transfer_log`，大檔案清理、索引清理、複製和移動共用最近 20 批記錄。「復原本批 → 確認復原」呼叫 `commit_transfer`，傳入 `undo=true`。從垃圾桶復原時核對檔案和資料夾身分，避免覆寫已佔用的路徑，解決衝突後可重試。`refresh_transfer` 將原始路徑的變更同步到索引。
 
 「搜尋 → ? → 篩選寫法」可以插入範例。兩個搜尋欄都支援 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合併大小上下限，以位元組計算並包含邊界，修改日期的上限時間戳記不包含在內。`size:100MB` 精確比對 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 個 UTC 日曆日。「儲存搜尋」與「合集 → 新增合集」保留查詢原文，每次執行時重新計算日期。舊寫法 `kind:pdf >10mb after:2024` 仍然有效。
 
@@ -274,7 +291,7 @@ node --single-threaded scripts/check-i18n.mjs
 
 `preview_index_maintenance` calls `RepairReview::preview` in `index_repair/reconcile.rs`. Cleanup plans removal of verified missing rows and refresh of eligible outdated files. A folder rebuild walks the included subtree, adds eligible files and removes redundant spellings only when the plan writes their owner. Plans hold up to 50,000 actions. `apply_index_maintenance` takes a single-use ticket, checks scope, index snapshots and disk versions, then uses `FileBatch` and row removals in one SQLite transaction. A mismatch rolls back the batch. The UI requests a fresh scan after success and reports recheck failures separately. Only the manual selection below captures undo data.
 
-**Review entries** freezes the selection in `app/ui/index-repair.js`. **Confirm index cleanup** sends the revision and distinct missing-row keys to `clean_index_entries`. An empty selection or unknown key fails. A changed row, changed path status or undo estimate above 16 MiB rolls back the batch. The command deletes only selected SQLite rows and their dependent data, then emits `index://changed`. **Transfer log → Index cleanup → Undo batch → Confirm undo** routes `commit_transfer` to `undo_index_repair`. The native snapshot restores file records, metadata and search indexes. Occupied IDs and returned files are retryable conflicts. A reset, clearing file activity or an OCR preference change invalidates the snapshot via `repair_epoch`.
+**Review entries** freezes the selection in `app/ui/index-repair.js`. **Confirm index cleanup** sends the revision and distinct missing-row keys to `clean_index_entries`. An empty selection or unknown key fails. A changed row, changed path status or undo estimate above 16 MiB rolls back the batch. The command deletes only selected SQLite rows and their dependent data, then emits `index://changed`. **Operation log → Index cleanup → Undo batch → Confirm undo** routes `commit_transfer` to `undo_index_repair`. The native snapshot restores file records, metadata and search indexes. Occupied IDs and returned files are retryable conflicts. A reset, clearing file activity or an OCR preference change invalidates the snapshot via `repair_epoch`.
 
 `probe` stops at the configured root, including the root itself. When a non-hidden file is missing, it checks the sibling `.name.icloud` with `symlink_metadata`. The parent chain must be accessible up to the first absent directory. A sibling placeholder blocks a missing-file decision. An unverified path is skipped during scanning, aborts cleanup with `staleRepair` at confirmation, and leaves a retryable conflict for that entry during undo. Regression cases in `index_repair/tests.rs` cover all three paths.
 
@@ -426,17 +443,17 @@ node --single-threaded scripts/check-i18n.mjs
 ### English
 
 - `index_subscriptions` checks the configured roots and exclusions on subscribe. In the index database, `subscriptions` holds each scope and version, and `subscription_files` holds its checkpoint. `subscriptions.rs` compares paths and metadata, including the file stamp, against committed `files` rows from scans and the watcher. Pending events appear after indexing. The dialog filters the returned changes locally. Marking seen rechecks the revision inside a write transaction before replacing that scope’s entire checkpoint. A stale review or failed write leaves the old baseline intact.
-- `archive_batch` checks indexed local inputs. `zip_browser/workbench/plan.rs` measures Deflate, falls back to Stored when needed and includes ZIP headers in the estimate. Extraction reuses the browser’s directory parser and member checks. The native preview reserves flat destination names. Commit accepts only its revision, rechecks identities, verifies extraction size and CRC, then publishes each file exclusively in the opened destination directory. On failure it attempts to roll back verified outputs. `Transfers::record_archive` records one row per destination in the shared session log. Undo checks the folder and file identities before moving outputs to the Trash.
+- `archive_batch` checks indexed local inputs. `zip_browser/workbench/plan.rs` measures Deflate, falls back to Stored when needed and includes ZIP headers in the estimate. Extraction reuses the browser’s directory parser and member checks. The native preview reserves flat destination names. Commit accepts only its revision, rechecks identities, verifies extraction size and CRC, then publishes each file exclusively in the opened destination directory. On failure it attempts to roll back verified outputs. `Transfers::record_archive` records one row per destination in the shared operation log. Undo checks the folder and file identities before moving outputs to the Trash.
 
 ### 简体中文
 
 - `index_subscriptions` 在订阅时核对索引根目录和排除规则。索引库中的 `subscriptions` 保存范围和版本，`subscription_files` 保存各自的基线。`subscriptions.rs` 按路径和包含文件版本标记的元数据，对比扫描与监听器已提交的 `files` 行。排队中的事件在索引更新后可见。界面在本地筛选。标记已看时，在写事务内复核版本，再替换该范围的完整基线。摘要过期或写入失败会保留原基线。
-- `archive_batch` 核对本地索引文件。`zip_browser/workbench/plan.rs` 实测 Deflate 大小，必要时改用 Stored，预计大小包含 ZIP 头。解压复用浏览器的目录解析和条目检查。原生预览预留平铺后的目标名称。执行只接受预览版本，复核文件身份，解压时校验大小和 CRC，在已打开的目标目录中逐项独占写入。失败时尝试回滚身份可核实的产物。`Transfers::record_archive` 在共享会话日志中按目标逐项记录，撤销前核对目录和文件身份，再移到废纸篓。
+- `archive_batch` 核对本地索引文件。`zip_browser/workbench/plan.rs` 实测 Deflate 大小，必要时改用 Stored，预计大小包含 ZIP 头。解压复用浏览器的目录解析和条目检查。原生预览预留平铺后的目标名称。执行只接受预览版本，复核文件身份，解压时校验大小和 CRC，在已打开的目标目录中逐项独占写入。失败时尝试回滚身份可核实的产物。`Transfers::record_archive` 在共享操作日志中按目标逐项记录，撤销前核对目录和文件身份，再移到废纸篓。
 
 ### 繁體中文
 
 - `index_subscriptions` 在訂閱時核對索引根目錄和排除規則。索引資料庫中的 `subscriptions` 儲存範圍和版本，`subscription_files` 儲存各自的基準。`subscriptions.rs` 依路徑和含檔案版本標記的中繼資料，比對掃描與監聽器已提交的 `files` 記錄。佇列中的事件在索引更新後可見。介面在本機篩選。標記已讀時，在寫入交易內複核版本，再替換該範圍的完整基準。摘要過期或寫入失敗會保留原基準。
-- `archive_batch` 核對本機索引檔案。`zip_browser/workbench/plan.rs` 實測 Deflate 大小，必要時改用 Stored，預計大小包含 ZIP 標頭。解壓縮沿用瀏覽器的目錄解析和項目檢查。原生預覽保留同一資料夾內的目標名稱。執行只接受預覽版本，複核檔案身分，解壓縮時驗證大小和 CRC，在已開啟的目標目錄中逐項獨佔寫入。失敗時嘗試回復身分可核實的輸出。`Transfers::record_archive` 在共用工作階段記錄中按目標逐項記錄，復原前核對目錄和檔案身分，再移到垃圾桶。
+- `archive_batch` 核對本機索引檔案。`zip_browser/workbench/plan.rs` 實測 Deflate 大小，必要時改用 Stored，預計大小包含 ZIP 標頭。解壓縮沿用瀏覽器的目錄解析和項目檢查。原生預覽保留同一資料夾內的目標名稱。執行只接受預覽版本，複核檔案身分，解壓縮時驗證大小和 CRC，在已開啟的目標目錄中逐項獨佔寫入。失敗時嘗試回復身分可核實的輸出。`Transfers::record_archive` 在共用操作記錄中按目標逐項記錄，復原前核對目錄和檔案身分，再移到垃圾桶。
 
 ### Targeted checks · 定向验证 · 定向驗證
 
@@ -474,19 +491,19 @@ cargo test --manifest-path app/src-tauri/Cargo.toml -j1 -- subscriptions::tests:
 
 - `folder_sync` compares the union of relative paths from two non-overlapping disk trees, up to 50,000 entries per tree. The native planner holds the directory identities and file versions. Size and nanosecond modification time determine equality. Commit consumes a preview revision, verifies parents and files again, stages copies with the source timestamp and uses exclusive renames. The hidden sibling `.lumen-sync-*` holds originals and undone copies. `Transfers` routes undo through `Recovery::undo` and refreshes changed paths.
 - `cold_archive/indexed.rs` reads a bounded path range in SQLite `files`, applying age, inclusive byte limits and type. `current_local_file` verifies downloaded candidates at preview and commit. The same-volume batch saves `plan.json` before moving files and writes the outcomes to `manifest.json` and an installation-local receipt. Failure to verify the saved manifest triggers rollback. Check `plan.json` if a file cannot move back.
-- `coldArchive` and `coldRestore` log entries open the manifest. Restore compares the saved bytes, checks the path mapping, parent identities and archived file versions, then moves only to unoccupied paths. Successful pairs update recent files, favorites and the index. The immutable manifest outlives the 20-batch session log.
+- `coldArchive` and `coldRestore` log entries open the manifest. Restore compares the saved bytes, checks the path mapping, parent identities and archived file versions, then moves only to unoccupied paths. Successful pairs update recent files, favorites and the index. The immutable manifest outlives the 20-batch operation log.
 
 ### 简体中文
 
 - `folder_sync` 对互不包含的两棵磁盘目录树取相对路径并集，每树最多 50,000 项。原生计划保存目录身份和文件版本。大小和纳秒级修改时间均相同就归为相同。执行消耗一次预览版本号，再核验父目录和文件，暂存副本时保留源修改时间，以排他重命名写入。目标旁的隐藏目录 `.lumen-sync-*` 保留原件与撤销移出的副本。共享日志 `Transfers` 调用 `Recovery::undo` 撤销，随后刷新变更路径。
 - `cold_archive/indexed.rs` 在 SQLite 的 `files` 表按路径范围、未修改时长、字节上下限（含端点）和类型查询。`current_local_file` 在预览和执行时核验已下载候选项。同卷移动前先保存 `plan.json`，移动结果写入 `manifest.json` 和本机核对副本。清单写入后校验失败会触发回滚，无法移回时按 `plan.json` 核对。
-- `coldArchive` 和 `coldRestore` 日志项可打开清单。还原时逐字节核对清单，检查路径映射、父目录身份和归档文件版本，原路径空闲才移回。成功移动的路径对用于更新最近文件、收藏和索引。清单保持原样，可在本次会话最近 20 批日志过期后继续使用。
+- `coldArchive` 和 `coldRestore` 日志项可打开清单。还原时逐字节核对清单，检查路径映射、父目录身份和归档文件版本，原路径空闲才移回。成功移动的路径对用于更新最近文件、收藏和索引。清单保持原样，可在最近 20 批日志过期后继续使用。
 
 ### 繁體中文
 
 - `folder_sync` 對互不包含的兩棵磁碟目錄樹取相對路徑聯集，每樹最多 50,000 項。原生計畫保留資料夾身分和檔案版本。大小和奈秒級修改時間均相同就歸為相同。執行耗用一次預覽版本號，再核對上層資料夾和檔案，暫存副本時保留來源修改時間，以排他重新命名寫入。目標旁的隱藏資料夾 `.lumen-sync-*` 保留原件與復原移出的副本。共用記錄 `Transfers` 呼叫 `Recovery::undo` 復原，隨後重新整理變更路徑。
 - `cold_archive/indexed.rs` 在 SQLite 的 `files` 表依路徑範圍、未修改時間、位元組上下限（含端點）和類型查詢。`current_local_file` 在預覽及執行時核對已下載候選項。同卷移動前先儲存 `plan.json`，移動結果寫入 `manifest.json` 和本機核對副本。清單寫入後驗證失敗會觸發回復，無法移回時依 `plan.json` 核對。
-- `coldArchive` 和 `coldRestore` 記錄項目可開啟清單。還原時逐位元組核對清單，檢查路徑對應、上層資料夾身分和封存檔案版本，原路徑未被佔用才移回。成功移動的路徑配對用於更新最近檔案、喜好項目和索引。清單保持原樣，可在本次工作階段最近 20 批記錄過期後繼續使用。
+- `coldArchive` 和 `coldRestore` 記錄項目可開啟清單。還原時逐位元組核對清單，檢查路徑對應、上層資料夾身分和封存檔案版本，原路徑未被佔用才移回。成功移動的路徑配對用於更新最近檔案、喜好項目和索引。清單保持原樣，可在最近 20 批記錄過期後繼續使用。
 
 ### Targeted checks · 定向验证 · 定向驗證
 
@@ -504,21 +521,21 @@ cargo test --manifest-path app/src-tauri/Cargo.toml -j1 -- folder_sync::tests:: 
 
 Both tools start in the Search toolbar. The Tauri commands run on blocking workers, each with its own cross-window lock. Folder scans use the chosen directory directly, independent of the search query and index. They skip symlinks and the app data directory. Choose a quiet folder for repeatable results. A recursive walk observes files at different instants.
 
-- `file_integrity` routes requests to `integrity.rs`. Selected paths must match current local index records. The native reader streams SHA-256 and checks file identity around the read. It atomically replaces `integrity.json` in app data on save, import or deletion. Version 1 JSON contains `algorithm`, `version`, `name`, optional `folder` and `files` with absolute paths and SHA-256 digests. Import validates structure and scope without reading targets. Verification uses a saved ID. The session log records outcomes without undo. Treat exported manifests as sensitive path lists and verify their source separately.
+- `file_integrity` routes requests to `integrity.rs`. Selected paths must match current local index records. The native reader streams SHA-256 and checks file identity around the read. It atomically replaces `integrity.json` in app data on save, import or deletion. Version 1 JSON contains `algorithm`, `version`, `name`, optional `folder` and `files` with absolute paths and SHA-256 digests. Import validates structure and scope without reading targets. Verification uses a saved ID. The operation log records outcomes without undo. Treat exported manifests as sensitive path lists and verify their source separately.
 - `directory_snapshot` routes to `directory_snapshots.rs`. A SQLite transaction stores one header and relative paths with size, seconds and nanoseconds in `directory-snapshots.sqlite3`. Compare matches paths against a fresh walk and returns changed rows with old and new metadata. Unavailable roots abort comparison. Deleted paths target the closest remaining ancestor for Finder. Renaming updates only the header. Deleting a header cascades to its entries. Neither store is part of the search index.
 
 ### 简体中文
 
 搜索工具栏的两个命令分别使用跨窗口互斥锁，在后台执行阻塞任务。目录扫描直接遍历所选目录，独立于查询和索引，跳过符号链接和应用数据目录。遍历期间各文件的观测时刻不同，建议在目录稳定时保存。
 
-- `file_integrity` 调用 `integrity.rs`，核对选中文件的本地索引记录，流式计算 SHA-256 并检查读取前后的文件身份。保存、导入、删除时原子替换应用数据目录的 `integrity.json`。版本 1 包含算法、版本、名称、可选目录、绝对路径和摘要。导入只检查格式和范围，复验使用已保存的 ID。会话日志只记录结果，不能撤销。导出包含完整路径，请另行核实清单来源。
+- `file_integrity` 调用 `integrity.rs`，核对选中文件的本地索引记录，流式计算 SHA-256 并检查读取前后的文件身份。保存、导入、删除时原子替换应用数据目录的 `integrity.json`。版本 1 包含算法、版本、名称、可选目录、绝对路径和摘要。导入只检查格式和范围，复验使用已保存的 ID。操作日志只记录结果，不能撤销。导出包含完整路径，请另行核实清单来源。
 - `directory_snapshot` 调用 `directory_snapshots.rs`，在 `directory-snapshots.sqlite3` 的同一事务内保存快照头、相对路径、大小和秒、纳秒时间。重新遍历后按路径匹配并返回变化前后的元数据。根目录不可用会中止对比，删除项定位到仍存在的最近上级目录。重命名只更新快照头，删除会级联清理明细。两类存储均独立于搜索索引。
 
 ### 繁體中文
 
 搜尋工具列的兩個指令分別使用跨視窗互斥鎖，在背景執行阻塞工作。掃描直接走訪所選資料夾，獨立於查詢和索引，略過符號連結及應用程式資料目錄。各檔案的觀測時間不同，建議在資料夾穩定時儲存。
 
-- `file_integrity` 呼叫 `integrity.rs`，核對所選檔案的本機索引記錄，以串流計算 SHA-256 並檢查讀取前後的檔案身分。儲存、匯入、刪除時以原子操作替換應用程式資料目錄中的 `integrity.json`。版本 1 包含演算法、版本、名稱、選用的資料夾、絕對路徑及雜湊值。匯入只檢查格式及範圍，複驗使用已儲存的 ID。工作階段記錄只供查閱，無法復原。匯出包含完整路徑，請另行確認清單來源。
+- `file_integrity` 呼叫 `integrity.rs`，核對所選檔案的本機索引記錄，以串流計算 SHA-256 並檢查讀取前後的檔案身分。儲存、匯入、刪除時以原子操作替換應用程式資料目錄中的 `integrity.json`。版本 1 包含演算法、版本、名稱、選用的資料夾、絕對路徑及雜湊值。匯入只檢查格式及範圍，複驗使用已儲存的 ID。操作記錄只供查閱，無法復原。匯出包含完整路徑，請另行確認清單來源。
 - `directory_snapshot` 呼叫 `directory_snapshots.rs`，在 `directory-snapshots.sqlite3` 的同一交易內儲存快照主記錄、相對路徑、大小以及秒、奈秒時間。重新走訪後依路徑比對並傳回變更前後的中繼資料。根目錄無法使用時會中止比對，刪除項目定位到仍存在的最近一層資料夾。重新命名只更新主記錄，刪除時連帶清除明細。兩種儲存均獨立於搜尋索引。
 
 ### Targeted checks · 定向验证 · 定向驗證

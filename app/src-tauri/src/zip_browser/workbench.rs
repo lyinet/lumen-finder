@@ -358,6 +358,10 @@ impl Batch {
                 })
                 .collect()
         };
-        transfers.record_archive(packing, self.target.clone(), self.folder, outputs)
+        let record = transfers.record_archive(packing, self.target.clone(), self.folder, outputs);
+        if packing {
+            record.file_count = self.sources.len();
+        }
+        record
     }
 }

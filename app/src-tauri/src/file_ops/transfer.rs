@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 
 pub mod cold_archive;
 pub mod folder_sync;
+pub mod journal;
 pub mod organize;
 mod tree;
 
@@ -36,7 +37,16 @@ pub struct CollectionOrigin {
     pub rule: String,
 }
 
+// The rename verifier has a single undo slot. A newer success retires the
+// permission to retry an older batch, not the outcome of its last attempt.
+struct RenameResult {
+    revision: u64,
+    unrestored: usize,
+}
+
 pub struct Batch<R = ()> {
+    rename: Option<RenameResult>,
+    pub file_count: usize,
     pub collection: Option<CollectionOrigin>,
     pub repair: Option<R>,
     pub revision: u64,
@@ -396,6 +406,8 @@ impl<R> Transfers<R> {
         }
         self.revision += 1;
         Ok(self.pending.insert(Batch {
+            rename: None,
+            file_count: rows.len(),
             collection,
             repair: None,
             revision: self.revision,
@@ -466,13 +478,59 @@ impl<R> Transfers<R> {
         self.record(if packing { "pack" } else { "extract" }, target, rows)
     }
 
-    // Read-only reports share the session log, never a pending move or undo.
+    pub fn record_rename(
+        &mut self,
+        revision: u64,
+        undo: bool,
+        outcomes: Vec<(PathBuf, PathBuf, Issue, bool)>,
+    ) -> Option<&mut Batch<R>> {
+        let rows: Vec<_> = outcomes
+            .into_iter()
+            .map(|(from, to, status, undoable)| Row {
+                from,
+                to,
+                status,
+                undoable,
+                id: 0,
+                source: None,
+                parent: None,
+                destination: None,
+                written: None,
+            })
+            .collect();
+        let result = RenameResult {
+            revision,
+            unrestored: rows.iter().filter(|row| row.undoable).count(),
+        };
+        if undo {
+            let batch = self
+                .history
+                .iter_mut()
+                .find(|b| b.rename.as_ref().is_some_and(|r| r.revision == revision))?;
+            batch.rename = Some(result);
+            batch.rows = rows;
+            batch.undo_attempted = true;
+            return Some(batch);
+        }
+        if result.unrestored > 0 {
+            for previous in self.history.iter_mut().filter(|b| b.rename.is_some()) {
+                for row in &mut previous.rows {
+                    row.undoable = false;
+                }
+            }
+        }
+        let batch = self.record("rename", PathBuf::new(), rows);
+        batch.rename = Some(result);
+        Some(batch)
+    }
+
+    // Read-only reports share the log, never a pending move or undo.
     pub fn record_integrity(
         &mut self,
         operation: &'static str,
         name: String,
         results: Vec<(String, Issue)>,
-    ) {
+    ) -> &Batch<R> {
         let rows = results
             .into_iter()
             .map(|(path, status)| Row {
@@ -487,7 +545,7 @@ impl<R> Transfers<R> {
                 written: None,
             })
             .collect();
-        self.record(operation, name.into(), rows);
+        self.record(operation, name.into(), rows)
     }
 
     fn record(
@@ -498,6 +556,8 @@ impl<R> Transfers<R> {
     ) -> &mut Batch<R> {
         self.revision += 1;
         self.history.push_front(Batch {
+            rename: None,
+            file_count: rows.len(),
             collection: None,
             repair: None,
             revision: self.revision,
@@ -520,6 +580,8 @@ impl<R> Transfers<R> {
         self.revision += 1;
         self.pending = None;
         self.history.push_front(Batch {
+            rename: None,
+            file_count: paths.len(),
             collection: None,
             repair: Some(snapshot),
             revision: self.revision,
@@ -573,7 +635,7 @@ impl<R> Transfers<R> {
         let mut earlier = self.history.iter_mut();
         let batch = earlier
             .find(|b| {
-                b.operation != "repair"
+                !matches!(b.operation, "repair" | "rename")
                     && b.revision == revision
                     && (!undo || b.rows.iter().any(|r| r.undoable))
             })

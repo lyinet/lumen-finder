@@ -5,7 +5,7 @@ const key = path => path.normalize('NFC').toLowerCase()
 
 // The preview bridge only moves synthetic records. Keep an independent
 // revision for undo so canceling another preview leaves it intact.
-export function mockRename(files, bytes, fileLists = () => ({})) {
+export function mockRename(files, bytes, fileLists = () => ({}), recordRename) {
   let revision = 0, pending, last
   return {
     async previewRename(items) {
@@ -65,7 +65,9 @@ export function mockRename(files, bytes, fileLists = () => ({})) {
       if (undoable) last = batch
       else if (undo) last = null
       const listsFailed = moves.size > 0 && !!follow?.(moves)
-      return { revision, statuses, undoable, listsFailed }
+      const report = { revision, statuses, undoable, listsFailed }
+      recordRename?.(report, undo, batch.rows)
+      return report
     },
   }
 }

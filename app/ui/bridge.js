@@ -18,6 +18,7 @@ import { mockColdArchive } from './cold-archive-preview.js'
 import { mockOrganize } from './organize-preview.js'
 import { mockFolderSync } from './folder-sync-preview.js'
 import { mockTransfers } from './file-transfer.js'
+import { previewStorage } from './storage-preview.js'
 import { mockArchiveBatches } from './archive-preview.js'
 import { mockZip } from './zip-preview.js'
 import { mockTagRules } from './tag-rules-preview.js'
@@ -76,6 +77,7 @@ function realBridge() {
     overview: () => invoke('overview'),
     recent: limit => invoke('recent', { limit }),
     largest: limit => invoke('largest', { limit }),
+    storageAnalysis: (root, minimumMib) => invoke('storage_analysis', { root, minimumMib }),
     forgotten: limit => invoke('forgotten', { limit }),
     duplicates: () => invoke('duplicates'),
     previewRename: items => invoke('preview_rename', { items }),
@@ -286,6 +288,7 @@ function mockBridge() {
     const ext = pick(EXT[kind])
     const parent = `${HOME}/${pick(FOLDERS)}`
     files.push({ id: i + 1, name: `${base}.${ext}`, parent, path: `${parent}/${base}.${ext}`, ext, kind,
+      atime: i % 11 === 0 ? null : now - ((i * 7919) % 1900) * 86400,
       size: Math.floor(SZ[kind] * (0.05 + rnd() * 2)), mtime: now - Math.floor(Math.pow(rnd(), 2.2) * 6 * 365 * 86400) })
   }
   // Some documents carry text, so content search can be previewed.
@@ -424,7 +427,7 @@ function mockBridge() {
     return out
   }
   const emit = (e, p) => (listeners[e] || []).forEach(cb => cb(p))
-  const metadata = ({ text, ocr, snippet, ...file }) => file
+  const metadata = ({ text, ocr, snippet, atime, ...file }) => file
   function restore(key, raw) {
     if (raw == null) return
     if (key === 'language') opts[key] = languagePreference(raw)
@@ -569,7 +572,6 @@ function mockBridge() {
   }
   // Read before mutating the virtual catalog. A normal recentFiles() read
   // would already have discarded the old path's pin after a successful move.
-  const rename = mockRename(files, fixtureBytes, renameFileLists)
   function renameFileLists() {
     const recent = readRecentFiles(), { paths, groups } = readFavorites()
     const tracked = [new Set(recent.map(row => row.path)), new Set(paths)]
@@ -911,7 +913,8 @@ function mockBridge() {
   const changeQueue = previewChangeQueue(emit, visible)
   const transfers = mockTransfers(files, fixtureBytes, renameFileLists, () => {
     if (scanned) indexed = files.length
-  }, visible)
+  }, visible, storageKey('operation_log'))
+  const rename = mockRename(files, fixtureBytes, renameFileLists, transfers.recordRename)
   const exclusions = previewExclusionStore(exclusionKey, visible, rules => {
     opts.index_exclusions = rules
     const patch = { index_exclusions: structuredClone(rules), settingsRevision: ++settingsRevision }
@@ -1191,6 +1194,13 @@ function mockBridge() {
     collectionHistory,
     collectionSummaries: async requests => collectionSummaries(requests),
     overview: async () => previewOverview(visible()),
+    storageAnalysis: async (root, minimumMib) => {
+      if (opts.scope_needs_review) throw 'scope'
+      const revision = settingsRevision
+      const report = await previewStorage(visible(), [...opts.roots], root, minimumMib, readActivity())
+      if (revision !== settingsRevision || opts.scope_needs_review) throw 'scope'
+      return report
+    },
     recent: async n => visible().sort((a, b) => b.mtime - a.mtime).slice(0, n || 40).map(metadata),
     largest: async n => visible().filter(f => !f.cloud).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
     forgotten: async n => {

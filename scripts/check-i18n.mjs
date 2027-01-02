@@ -47,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
+for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'storage-analysis.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -106,6 +106,8 @@ for (const [section, keys] of Object.entries({
   index_queue: aliases(readFileSync(new URL('../app/ui/index-queue.js', import.meta.url), 'utf8')),
   collection_action: [...aliases(readFileSync(new URL('../app/ui/collection-action.js', import.meta.url), 'utf8')), 'consent', 'enable', 'automatic'],
   duplicate_cleanup: [...aliases(readFileSync(new URL('../app/ui/duplicate-cleanup.js', import.meta.url), 'utf8')), 'group', 'all'],
+  storage_analysis: [...aliases(readFileSync(new URL('../app/ui/storage-analysis.js', import.meta.url), 'utf8')),
+    'largest', 'oldest', 'candidates'],
   large_cleanup: aliases(readFileSync(new URL('../app/ui/large-cleanup.js', import.meta.url), 'utf8')),
   integrity: [...aliases(readFileSync(new URL('../app/ui/integrity-dialog.js', import.meta.url), 'utf8')),
     'intact', 'damaged', 'missing', 'added', 'all', 'done', 'limit', 'unavailable', 'busy', 'invalid', 'storage', 'stale',
@@ -149,11 +151,14 @@ for (const locale of locales) {
     'index_queue.count': ['PATHS_24', 'FOLDERS_12'],
     'index_queue.applied': ['PATHS_24', 'ADDED_85', 'REMOVED_36'],
     'integrity.create': ['COUNT_34'], 'integrity.downloaded': ['NAME_72'],
+    'file_transfer.fileCount': ['FILES_12'],
     'file_transfer.preview': ['READY_23', 'SKIPPED_16'],
     'file_transfer.result': ['DONE_52', 'FAILED_34'],
     'file_transfer.undone': ['UNDONE_71', 'REMAINING_18'],
     syntax_locate: ['POSITION_24'], syntax_date_invalid: ['BAD_DATE_37'], syntax_size_invalid: ['BAD_SIZE_42'],
     'duplicate_cleanup.all': ['SIZE_42'], dupes_trash: ['COPIES_18'],
+    'storage_analysis.total': ['FILES_14', 'BYTES_7'], 'storage_analysis.showing': ['SHOWN_2', 'TOTAL_9'],
+    'storage_analysis.ranking': ['SHOWN_4', 'TOTAL_3', 'UNKNOWN_5'], 'storage_analysis.estimate': ['FILES_2', 'BYTES_8'],
     'large_cleanup.found': ['FOUND_26'],
     'large_cleanup.estimate': ['COUNT_17', 'SIZE_82'],
   })) {

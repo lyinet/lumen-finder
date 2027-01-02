@@ -24,7 +24,7 @@ import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber, command
 import { actionHistory } from './commands.js'
 import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
-import { showRenameDialog } from './rename-dialog.js'
+import { lastRename, showRenameDialog } from './rename-dialog.js'
 import { showColdArchive } from './cold-archive-dialog.js'
 import { showOrganize } from './organize-dialog.js'
 import { showFolderSync } from './folder-sync-dialog.js'
@@ -36,6 +36,7 @@ import { showFileTags } from './file-tags-dialog.js'
 import { showIntegrityDialog } from './integrity-dialog.js'
 import { showDuplicateCleanup } from './duplicate-cleanup.js'
 import { showLargeCleanup } from './large-cleanup.js'
+import { viewStorage } from './storage-analysis.js'
 import { showIndexRepair } from './index-repair.js'
 import { indexHealthPanel } from './index-health.js'
 import { scopePresetField } from './scope-preset-field.js'
@@ -199,11 +200,12 @@ function syncNavShortcuts(reserved) {
 function movePill() {
   const nav = $('#nav'), pill = $('.nav-pill', nav)
   if (state.view !== 'search') syncNavShortcuts(0)
+  const section = state.view === 'storage' ? 'large' : state.view
   nav.querySelectorAll('button').forEach(b => {
-    const on = b.dataset.view === state.view
+    const on = b.dataset.view === section
     b.classList.toggle('on', on); b.setAttribute('aria-current', on ? 'page' : 'false')
   })
-  const on = $(`button[data-view="${state.view}"]`, nav)
+  const on = $(`button[data-view="${section}"]`, nav)
   if (on && pill) pill.style.transform = `translateY(${on.offsetTop}px)`
 }
 function go(view) {
@@ -215,7 +217,7 @@ function go(view) {
 }
 
 // ------------------------------------------------------------ views ------
-const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
+const VIEWS = { storage: viewStorage, timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
 let searchTimeline = null
@@ -2836,6 +2838,8 @@ function viewSearch(v) {
   v.append(h('<div class="saved-health" id="saved-health" role="status" hidden></div>'))
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
+    <button class="btn small" id="transfer-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
+    <button class="btn small" id="storage-analysis">${esc(T.storage_analysis.title)}</button>
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
     <button class="btn small" id="batch-archive" aria-haspopup="dialog">${esc(T.archives.title)}</button>
     <button class="btn small" id="browse-zip" aria-haspopup="dialog" hidden>${esc(T.zip_browser.title)}</button>
@@ -2843,7 +2847,6 @@ function viewSearch(v) {
     <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
     <button class="btn small" id="batch-transfer" aria-haspopup="dialog" disabled>${T.file_transfer.title}</button>
     <button class="btn small" id="file-integrity" aria-haspopup="dialog">${T.integrity.title}</button>
-    <button class="btn small" id="transfer-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions">
@@ -2938,6 +2941,7 @@ function viewSearch(v) {
   $('#batch-transfer').onclick = () => transferDialog()
   $('#file-integrity').onclick = integrityDialog
   $('#transfer-log').onclick = () => transferDialog(true)
+  $('#storage-analysis').onclick = () => go('storage')
   $('#organize').onclick = organizeDialog
   $('#cold-archive').onclick = coldArchiveDialog
   $('#folder-sync').onclick = folderSyncDialog
@@ -3543,7 +3547,6 @@ function transferDialog(logOnly = false) {
   })
 }
 
-let lastRename = null
 function renameDialog(previous = null) {
   const files = selectedHits(state.hits, state.selectedPaths)
   if (!previous && !files.length) { toast(T.selection_empty); return }
@@ -3551,14 +3554,8 @@ function renameDialog(previous = null) {
     const opener = $(previous ? '#undo-rename' : '#batch-rename')
     if (opener && !opener.disabled && !opener.hidden) opener.focus()
     else $('#q')?.focus()
-  }, (current, restoring) => {
-    if (current.report.undoable) lastRename = current
-    else if (restoring) lastRename = null
-    if (state.view === 'search') {
-      const back = $('#undo-rename')
-      if (back) back.hidden = !lastRename
-      if (!isApp) runSearch(true)
-    }
+  }, () => {
+    if (state.view === 'search' && !isApp) runSearch(true)
   })
 }
 
@@ -3834,6 +3831,7 @@ async function viewList(kind) {
   const [title, sub, fn] = { large: [T.large_title, T.large_sub, api.largest], forgotten: [T.forgot_title, T.forgot_sub, api.forgotten] }[kind]
   const head = h(`<div class="head"><div><h1>${title}</h1><p>${sub}</p></div>
     ${kind === 'large' ? `<div class="xf-controls">
+      <button class="btn" id="large-storage">${esc(T.storage_analysis.title)}</button>
       <button class="btn" id="large-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
       <button class="btn primary" id="large-cleanup" aria-haspopup="dialog">${T.large_cleanup.title}</button>
     </div>` : ''}</div>`)
@@ -3847,6 +3845,7 @@ async function viewList(kind) {
     if (id === load) $('#list', sc).innerHTML = listHTML(items) || `<div class="empty" style="padding:40px">—</div>`
   }
   if (kind === 'large') {
+    $('#large-storage', head).onclick = () => go('storage')
     const cleanup = $('#large-cleanup', head), log = $('#large-log', head)
     const changed = () => refresh().catch(() => toast(T.action_error))
     log.onclick = () => showTransferDialog([], true, () => log.focus(), changed)

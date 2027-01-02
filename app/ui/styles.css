@@ -915,7 +915,11 @@ body:has(.matches-card) .toasts { z-index: 61; }
 .transfer-card p { margin: 8px 0; color: var(--text-2); line-height: 1.55; }
 .xf-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .xf-controls label { flex: 1 1 145px; display: grid; gap: 5px; color: var(--text-2); }
-.transfer-card select, #lc-min, #im-name { width: 100%; min-width: 0; height: 32px; padding: 0 9px; color: var(--text); font: inherit; background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; }
+#xf-log .xf-controls { margin-bottom: 10px; }
+#xf-log label { min-width: 0; }
+#xf-info { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-weight: 600; }
+#xf-log-warning { color: var(--text); font-weight: 600; }
+.transfer-card select, #xf-log input, #lc-min, #im-name { width: 100%; min-width: 0; height: 32px; padding: 0 9px; color: var(--text); font: inherit; background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; }
 .integrity-card .xf-controls label { min-width: 0; }
 #im-scope, #im-list, #im-status, #im-error { user-select: text; overflow-wrap: anywhere; }
 #im-scope, #im-list, #xf-list bdi { white-space: pre-wrap; }
@@ -1115,3 +1119,41 @@ body:has(.matches-card) .toasts { z-index: 61; }
 #org-fields input:not([type="checkbox"]) { min-width: 0; width: 100%; height: 32px; padding-inline: 8px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); font: inherit; }
 #org-fields label:has([type="checkbox"]) { display: flex; align-items: center; min-height: 32px; }
 .org-conflict { color: var(--k-pdf); font-weight: 600; }
+
+/* Indexed storage analysis */
+.storage-page { font-size: 12px; font-variant-numeric: tabular-nums; container-type: inline-size; }
+.storage-page [hidden], .storage-page p:empty { display: none; }
+.storage-page .head { align-items: center; gap: 16px; }
+.storage-page .head .btn { flex: none; }
+.sa-controls, .sa-breakdown { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; }
+.sa-controls label { display: grid; gap: 6px; min-width: 0; color: var(--text-2); }
+.sa-controls select { min-width: 0; width: 100%; background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; color: var(--text); height: 32px; padding: 0 8px; font: inherit; }
+#sa-status { margin: 16px 0 12px; font-size: 15px; font-weight: 650; }
+#sa-error { color: var(--focus); margin: 12px 0; }
+.sa-breakdown section, #sa-files:not(:empty) { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.sa-section, .sa-group > div:first-child { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.sa-breakdown .sa-section { height: 44px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+.sa-section h2 { font-size: 13px; }
+#sa-paging, .sa-actions [role="group"] { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#sa-paging { color: var(--text-2); font-size: 11px; }
+#sa-folders, #sa-kinds { max-height: 200px; overflow-y: auto; padding: 0 14px; }
+.sa-group { padding: 9px 0; }
+.sa-group span { flex: none; }
+.sa-path { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; min-width: 0; text-align: left; }
+.sa-path:hover { text-decoration: underline; }
+.sa-meter { border-radius: 4px; height: 5px; margin: 5px 0; background: var(--line); overflow: hidden; }
+.sa-meter i { display: block; height: 100%; border-radius: inherit; background: var(--accent-grad); }
+.storage-page small, #sa-hint, #sa-note { color: var(--text-2); font-size: 11.5px; line-height: 1.5; }
+.sa-actions { margin: 20px 0 10px; flex-wrap: wrap; }
+.storage-page button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); }
+#sa-note { margin-bottom: 6px; }
+#sa-files { margin-top: 10px; }
+.sa-file { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; padding: 12px 14px; }
+.sa-file + .sa-file { border-top: 1px solid var(--line); }
+.sa-file bdi { display: block; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; margin-bottom: 3px; }
+.storage-page :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@container (max-width: 620px) {
+  .sa-controls, .sa-breakdown { grid-template-columns: minmax(0, 1fr); }
+  .sa-file { grid-template-columns: minmax(0, 1fr) auto; }
+  .sa-file button { justify-self: start; }
+}

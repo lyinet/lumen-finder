@@ -100,7 +100,15 @@ Select files in the main search window and choose **Copy or move**. Select **Cop
 
 Under **Name conflicts**, **Skip conflicts** leaves occupied names alone. If several files need the same free name, the first eligible file in result order gets it. **Keep both** adds a number before the final extension, for example `notes (2).txt`. Existing files are never overwritten. If a name becomes occupied after the preview, that item fails. Check the per-file results for skipped and failed items. Moves require the same volume. Choose Copy for another volume.
 
-Open **Transfer log** in the search toolbar, even with no selection, to review the last 20 batches in this app session. Choose a batch, then **Undo batch** and **Confirm undo**. Undo sends unchanged copies to the Trash or returns moved files to their original paths. Changed files and occupied restore paths are left alone. Free an occupied path and retry undo for the remaining items. Closing the app clears the log.
+Open **Operation log** in the search toolbar with or without a selection. Lumen keeps the last 20 batches locally, including full paths. Filter by **Action**, **From date** and **Through date**. Both dates include the entire local day. Choose a batch to see the file count, source and destination paths and individual results. For eligible actions in this session, choose **Undo batch** and **Confirm undo**. Undo sends unchanged copies to the Trash or returns moved files to their original paths. Only the most recent successful rename can be undone. Resolve occupied paths and retry any remaining items. After restarting, previous sessions are read only. Cold archives can still be restored through their manifests.
+
+### Storage analysis
+
+Open **Storage analysis** from **Search** or **Large Files**. Leave **All indexed folders** selected or choose an indexed root. **Containing folders** counts each file in its immediate parent. **File types** groups the same files by category. The totals use indexed logical sizes, exclude cloud-only files and can differ from the space you could reclaim.
+
+**Largest files** shows up to 100 files by size. **Least recently accessed** independently ranks up to 100 files at or above the minimum size (50 MiB by default). The app uses the later of the system access time and the last open recorded by Lumen, including reveals in Finder. Unknown dates are left out of that ranking. Choose **Refresh analysis** to read the current index again. You can return to Search while analysis runs.
+
+Use **Show in Finder** to locate a file, or click a folder path to reveal it. **Add to candidates** builds a **Cleanup candidates** preview with a count and total size. Removing entries or clearing the list leaves files untouched. Refresh keeps unchanged candidates still present in either ranking. Leaving the page clears the preview.
 
 ### Clean up large files
 
@@ -110,7 +118,7 @@ The assistant scans the entire index, beyond the 60 files shown on the page. At 
 
 The estimate adds up selected file sizes. Moving files to the Trash keeps them on disk. After emptying it, the space reclaimed may be lower than the estimate.
 
-Check each result. Before emptying the Trash, choose **Undo batch** and **Confirm undo** on the result screen or reopen **Transfer log** from **Large Files**, **Duplicates** or **Search**. Large file cleanup, duplicate cleanup, index cleanup, copies and moves share the last 20 batches in this app session. Undo skips changed files and occupied paths. Resolve a name conflict and retry to restore the remaining files. If Lumen cannot verify the Trash destination, restore the file manually in Finder.
+Check each result. Before emptying the Trash, choose **Undo batch** and **Confirm undo** on the result screen or reopen **Operation log** from **Large Files**, **Duplicates** or **Search**. Large file cleanup, duplicate cleanup, index cleanup, copies and moves share the last 20 batches. Undo skips changed files and occupied paths. Resolve a name conflict and retry to restore the remaining files. If Lumen cannot verify the Trash destination, restore the file manually in Finder.
 
 ### Batch rename search results
 
@@ -155,7 +163,7 @@ The preview checks all matches, including those beyond the 300 displayed rows. I
 
 **Enable for new paths** leaves the current list untouched. During this session, opening or refreshing the collection automatically runs the saved action on newly seen paths without another prompt. Undoing a move does not trigger it again. Choose **Stop automation** to return to manual runs. The destination and conflict policy stay on this Mac across restarts. Automatic execution requires a new opt-in after restart. **Remove action** clears the settings. Rule exports omit actions.
 
-In **Transfer log**, find the collection name, operation and policy. Choose **Undo batch**, then **Confirm undo**. Undo sends unchanged copies to the Trash or moves unchanged files back without replacing existing files. The log retains the last 20 batches in this session. [繁體中文操作說明](docs/ARCHITECTURE.md#cleanup-actions-tw)
+In **Operation log**, find the collection name, operation and policy. Choose **Undo batch**, then **Confirm undo**. Undo sends unchanged copies to the Trash or moves unchanged files back without replacing existing files. The log retains the last 20 batches. [繁體中文操作說明](docs/ARCHITECTURE.md#cleanup-actions-tw)
 
 ### Smart collections for changing sets of files
 
@@ -294,7 +302,7 @@ The temporary folder choice stays out of saved searches. Editing the query or re
 
 In **Search → SHA-256 checks**, enter an optional name and choose **Save selection** for selected files or **Choose folder and save…** for a folder and its subfolders. Open the same panel later, even with no selection. Pick the manifest and click **Verify**. Filter by **Intact**, **Damaged**, **Missing** or **Added**. Only folder manifests track new files. A same-size edit changes the digest even if the modification time stays the same.
 
-**Export JSON** writes full paths and hashes to Downloads. Use **Import JSON…** to restore a manifest. Check its source and paths before verifying. A manifest uses the original absolute paths. The limit is 10,000 files and 4 MiB per manifest, with 16 MiB total. **Transfer log** shows the last 20 operation batches in the session, including verification results. Deleting a manifest leaves the files in place.
+**Export JSON** writes full paths and hashes to Downloads. Use **Import JSON…** to restore a manifest. Check its source and paths before verifying. A manifest uses the original absolute paths. The limit is 10,000 files and 4 MiB per manifest, with 16 MiB total. **Operation log** shows the last 20 operation batches, including verification results. Deleting a manifest leaves the files in place.
 
 ### Compare a folder with a saved snapshot
 
@@ -314,7 +322,7 @@ Select downloaded search results and open **ZIP workbench**. Choose **Create ZIP
 
 Select one or more ZIPs for **Batch extract**. All files go directly into the chosen folder. Use **Skip conflicts** or **Rename automatically** for existing names and collisions within the batch. Review the proposed names. Unsafe paths and links block the entire batch. Limits are 10,000 entries, 64 MiB per file, 2 GiB of output and a 200× extraction ratio.
 
-Use **Review and undo…** or open **Transfer log** and confirm undo. The log holds the last 20 batches in this session. Only unchanged outputs go to the Trash. Source and skipped files stay in place. [简体中文](README.zh-CN.md#subscriptions-zip-zh) · [繁體中文](README.zh-CN.md#subscriptions-zip-tw)
+Use **Review and undo…** or open **Operation log** and confirm undo. The log holds the last 20 batches. Only unchanged outputs go to the Trash. Source and skipped files stay in place. [简体中文](README.zh-CN.md#subscriptions-zip-zh) · [繁體中文](README.zh-CN.md#subscriptions-zip-tw)
 
 ### Organize files with rules
 
@@ -322,13 +330,13 @@ Open **Search → Smart organize** and choose a folder. Lumen checks up to 50,00
 
 Use **Add rule** to set up to 100 rules. For example, put a rule for PDFs whose names contain `receipt` above a general PDF rule. Use **Move up**, **Move down** and **Enabled** to control priority. The first enabled rule matching every filled condition wins. Leave a condition blank to ignore it. Extensions accept comma-separated values. File type, byte limits and local modification dates can be combined, with both endpoints included. **Name contains** checks the full filename, ignoring case. Enable **Use regular expression** for patterns such as `^receipt-[0-9]+[.]pdf$`. Choose **Save rules** to keep the order and settings for future sessions.
 
-Select **Preview plan** and check each file’s rule, destination and status. **Confirm moves** creates needed subfolders and moves eligible files on the same volume. Unmatched files, changed sources and conflicts stay in place. Existing files are never replaced. Use **Transfer log → Undo batch → Confirm undo** to return unchanged files to free original paths. Move any blockers aside and retry. Empty subfolders remain. The log holds the last 20 batches in this session. [简体中文](README.zh-CN.md#organize-zh) · [繁體中文](README.zh-CN.md#organize-tw)
+Select **Preview plan** and check each file’s rule, destination and status. **Confirm moves** creates needed subfolders and moves eligible files on the same volume. Unmatched files, changed sources and conflicts stay in place. Existing files are never replaced. Use **Operation log → Undo batch → Confirm undo** to return unchanged files to free original paths. Move any blockers aside and retry. Empty subfolders remain. The log holds the last 20 batches. [简体中文](README.zh-CN.md#organize-zh) · [繁體中文](README.zh-CN.md#organize-tw)
 
 ### Compare folders and sync in one direction
 
 Open **Search → Compare folders**, choose a source and a destination outside each other, then select **Compare and preview**. Check the relative paths and the arrow direction. **Confirm one-way sync** copies only **Source only** and **Source newer** files. A newer destination, equal modification times with different sizes, links and path conflicts are skipped. Destination-only files stay in place. **Same** means matching size and modification time. Contents are not compared.
 
-Open **Transfer log → Undo batch → Confirm undo** to put the previous versions back. Later edits are skipped. The log holds the last 20 batches of the session. Keep the hidden `.lumen-sync-*` folder beside the destination. It holds previous versions and undone copies, so the destination needs a writable parent on the same volume.
+Open **Operation log → Undo batch → Confirm undo** to put the previous versions back. Later edits are skipped. The log holds the last 20 batches. Keep the hidden `.lumen-sync-*` folder beside the destination. It holds previous versions and undone copies, so the destination needs a writable parent on the same volume.
 
 ### Archive cold files and restore them
 
@@ -348,7 +356,7 @@ Closing the preview or refreshing the search clears the marks. **The workbench n
 
 Open **Duplicates** in the sidebar. It compares indexed files of at least 1 MiB and shows up to 40 groups. Choose **Clean up group…** or clean up all remaining groups in this view. Keep the current selections, choose **Most recently modified** or **Largest file**, or use **Prefer a folder…** to favor paths inside a folder and its subfolders. Ties and groups with no folder match use the first full path. Identical copies always tie on size. Adjust individual selections and choose **Preview Trash list**.
 
-Read the full paths marked **Keep** and **Trash**. **Edit choices** returns to the rules. Canceling leaves the files untouched. Confirm to recheck each group and move the extra copies to the macOS Trash. If a group stops partway through, review the completed moves in **Transfer log** under **Duplicate cleanup**. Before emptying the Trash, choose **Undo batch** and **Confirm undo**. The log holds the last 20 batches in this session. Undo skips changed files and occupied paths. Resolve a conflict and retry, or use Finder if the system could not verify the Trash location. [繁體中文操作說明](docs/ARCHITECTURE.md#cleanup-actions-tw)
+Read the full paths marked **Keep** and **Trash**. **Edit choices** returns to the rules. Canceling leaves the files untouched. Confirm to recheck each group and move the extra copies to the macOS Trash. If a group stops partway through, review the completed moves in **Operation log** under **Duplicate cleanup**. Before emptying the Trash, choose **Undo batch** and **Confirm undo**. The log holds the last 20 batches. Undo skips changed files and occupied paths. Resolve a conflict and retry, or use Finder if the system could not verify the Trash location. [繁體中文操作說明](docs/ARCHITECTURE.md#cleanup-actions-tw)
 
 ## Configure scope, privacy and integrations
 
@@ -358,7 +366,7 @@ Open **Settings → Index health** to see **Indexed files**, **Last completed sc
 
 <a id="index-maintenance"></a>
 
-In **Settings → Index health**, open **Check and repair index** and choose **Check index**. Review counts for **Missing paths**, **Outdated entries**, **Permission denied**, **Duplicate records** and **Orphan entries**. For **undoable cleanup**, select individual **Missing paths**, choose **Review entries**, verify the paths and choose **Confirm index cleanup**. In **Transfer log**, select **Index cleanup**, then **Undo batch → Confirm undo** to restore entries. You can retry conflicts.
+In **Settings → Index health**, open **Check and repair index** and choose **Check index**. Review counts for **Missing paths**, **Outdated entries**, **Permission denied**, **Duplicate records** and **Orphan entries**. For **undoable cleanup**, select individual **Missing paths**, choose **Review entries**, verify the paths and choose **Confirm index cleanup**. In **Operation log**, select **Index cleanup**, then **Undo batch → Confirm undo** to restore entries. You can retry conflicts.
 
 Outdated means the size, modification time or file version differs. Duplicates are alternate spellings of a path. Check permissions separately. Offline paths, cloud placeholders and unverifiable files are skipped.
 
