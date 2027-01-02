@@ -7,6 +7,7 @@ pub(crate) enum Format {
     Csv,
     Json,
     Workspace,
+    Integrity,
     Markdown,
     Text,
     Tsv,
@@ -20,7 +21,7 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
     }
     let extension = match format {
         Format::Csv => "csv",
-        Format::Json | Format::Workspace => "json",
+        Format::Json | Format::Workspace | Format::Integrity => "json",
         Format::Markdown => "md",
         Format::Text => "txt",
         Format::Tsv => "tsv",
@@ -32,10 +33,10 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let stem = if matches!(format, Format::Workspace) {
-        "lumen-workspace"
-    } else {
-        "lumen-recent-files"
+    let stem = match format {
+        Format::Workspace => "lumen-workspace",
+        Format::Integrity => "lumen-sha256",
+        _ => "lumen-recent-files",
     };
     let mut n = 0;
     loop {

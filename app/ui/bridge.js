@@ -15,6 +15,8 @@ import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches, MATCH_LIMIT, sameAction, validAction } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
 import { mockTransfers } from './file-transfer.js'
+import { mockIntegrity } from './integrity-preview.js'
+import { mockDirectorySnapshots } from './directory-snapshot-preview.js'
 import { absoluteFolders } from './saved-search-health.js'
 import { summarizeFolders } from './folder-summary.js'
 import { resultGroupKey } from './result-groups.js'
@@ -60,6 +62,8 @@ function realBridge() {
     }),
     commitTransfer: (revision, undo) => invoke('commit_transfer', { revision, undo }),
     transferLog: () => invoke('transfer_log'),
+    fileIntegrity: request => invoke('file_integrity', { request }),
+    directorySnapshot: request => invoke('directory_snapshot', { request }),
     scanLargeFiles: minimumMib => invoke('scan_large_files', { minimumMib }),
     previewLargeCleanup: (revision, keys) => invoke('preview_large_cleanup', { revision, keys }),
     trashLargeFiles: ticket => invoke('trash_large_files', { ticket }),
@@ -1119,6 +1123,8 @@ function mockBridge() {
     previewTransfer: transfers.previewTransfer,
     commitTransfer: (revision, undo) => workspace.edit(favoritesKey, () => transfers.commitTransfer(revision, undo)),
     transferLog: transfers.transferLog,
+    fileIntegrity: mockIntegrity(files, fixtureBytes, transfers.recordIntegrity, pickerFolder),
+    directorySnapshot: mockDirectorySnapshots(files, pickerFolder),
     scanIndexRepair: transfers.scanIndexRepair,
     cleanIndexEntries: transfers.cleanIndexEntries,
     scanLargeFiles: transfers.scanLargeFiles,
@@ -1488,7 +1494,11 @@ function mockBridge() {
       try { writeRecentFiles(recordRecentFile(readRecentFiles(), path)); return true }
       catch { return false }
     },
-    reveal: async path => { recordActivity(availableFile(path), true) },
+    reveal: async path => {
+      // A removed snapshot entry can still reveal its surviving parent.
+      if (path === pickerFolder || files.some(f => f.path.startsWith(path + '/'))) return
+      recordActivity(availableFile(path), true)
+    },
     // #preview-fail lets the browser preview exercise the recoverable Quick
     // Look placeholder without depending on a real macOS generator failure.
     quickLook: async path => { const file = availableFile(path); if (location.hash.includes('preview-fail')) throw 'preview_unavailable'; return file },

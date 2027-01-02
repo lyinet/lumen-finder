@@ -245,6 +245,18 @@ In **Search**, open **Folder totals** above the results. The panel includes ever
 
 The temporary folder choice stays out of saved searches. Editing the query or reopening a saved search clears it. In semantic mode the panel summarizes the current suggestions, up to 60 results.
 
+### Verify files with SHA-256
+
+In **Search → SHA-256 checks**, enter an optional name and choose **Save selection** for selected files or **Choose folder and save…** for a folder and its subfolders. Open the same panel later, even with no selection. Pick the manifest and click **Verify**. Filter by **Intact**, **Damaged**, **Missing** or **Added**. Only folder manifests track new files. A same-size edit changes the digest even if the modification time stays the same.
+
+**Export JSON** writes full paths and hashes to Downloads. Use **Import JSON…** to restore a manifest. Check its source and paths before verifying. A manifest uses the original absolute paths. The limit is 10,000 files and 4 MiB per manifest, with 16 MiB total. **Transfer log** shows the last 20 operation batches in the session, including verification results. Deleting a manifest leaves the files in place.
+
+### Compare a folder with a saved snapshot
+
+In **Search → Folder snapshots → New snapshot…**, choose a folder, enter a name and click **Save**. Select a snapshot and click **Compare with now**. Filter **Added**, **Deleted** and **Modified** to see paths, byte counts and modification times. **Show in Finder** locates an existing file. **Show parent folder** locates the nearest surviving ancestor of a deleted file. You can rename or delete a snapshot without changing the folder.
+
+Both folder tools scan regular files recursively, skipping symlinks and Lumen app data. Snapshots compare metadata only. A move appears as a deletion and an addition. Use SHA-256 checks when a change could leave both size and time unchanged. [繁體中文操作說明](README.zh-CN.md#snapshot-checks-tw)
+
 ### Duplicate workbench · Preview only
 
 In **Search**, load at least two results and choose **Find duplicates**. The workbench compares all loaded results by size and full-content BLAKE3 hash. The checkboxes select paths for copying or exporting to Markdown and CSV. Empty, offline, online-only and unverifiable files are skipped. If no groups appear, load more results and try again. If a path has conflicting versions or group assignments, Lumen skips it and prompts you to refresh the search.

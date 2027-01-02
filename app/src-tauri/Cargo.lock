@@ -2493,10 +2493,13 @@ version = "0.9.2"
 dependencies = [
  "anyhow",
  "cc",
+ "libc",
  "log",
  "lumen-core",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -2506,6 +2509,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "trash",
+ "walkdir",
 ]
 
 [[package]]

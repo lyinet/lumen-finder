@@ -8,7 +8,9 @@
 
 mod batch_rename;
 mod collection_actions;
+mod directory_snapshots;
 mod file_ops;
+mod integrity;
 mod recent_download;
 mod settings;
 mod tasks;
@@ -61,6 +63,8 @@ struct AppState {
     dup_review: Arc<Mutex<DuplicateReview>>,
     rename_review: Mutex<batch_rename::Review>,
     transfers: Mutex<file_ops::transfer::Transfers<RepairUndo>>,
+    integrity_store: Mutex<()>,
+    directory_snapshots: Mutex<()>,
     repair_review: Mutex<RepairReview>,
     large_review: Mutex<LargeReview>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
@@ -442,6 +446,38 @@ fn preview_transfer(
 #[tauri::command(async)]
 fn transfer_log(state: State<AppState>) -> Vec<serde_json::Value> {
     state.transfers.lock().unwrap().history.iter().map(transfer_view).collect()
+}
+
+#[tauri::command]
+async fn directory_snapshot(
+    app: AppHandle, request: directory_snapshots::Request,
+) -> Result<directory_snapshots::Reply, directory_snapshots::Error> {
+    use directory_snapshots::Error;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _guard = state.directory_snapshots.try_lock().map_err(|_| Error::Busy)?;
+        let data = state.config_path.parent().ok_or(Error::Storage)?;
+        directory_snapshots::run(data, request, volume_offline)
+    }).await.map_err(|_| Error::Storage)?
+}
+
+#[tauri::command]
+async fn file_integrity(app: AppHandle, request: integrity::Request) -> Res<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || -> Res<serde_json::Value> {
+        let state = app.state::<AppState>();
+        let _guard = state.integrity_store.try_lock().map_err(|_| "busy")?;
+        let (reply, activity) = integrity::run(
+            state.config_path.parent().ok_or("storage")?, request,
+            |id, path| state.index.current_local_file(id, path).unwrap_or(false),
+            volume_offline,
+            |path, meta| !lumen_core::index::is_cloud(path, meta),
+            || app.path().download_dir().map_err(|_| "storage"),
+        )?;
+        if let Some(event) = activity {
+            state.transfers.lock().map_err(err)?.record_integrity(event.operation, event.name, event.rows);
+        }
+        Ok(reply)
+    }).await.map_err(err)?
 }
 
 #[tauri::command(async)]
@@ -2700,6 +2736,8 @@ fn main() {
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 rename_review: Mutex::new(batch_rename::Review::default()),
                 transfers: Mutex::new(file_ops::transfer::Transfers::default()),
+                integrity_store: Mutex::new(()),
+                directory_snapshots: Mutex::new(()),
                 repair_review: Mutex::new(RepairReview::default()),
                 large_review: Mutex::new(LargeReview::default()),
                 rebuilding: AtomicBool::new(false),
@@ -2806,6 +2844,8 @@ fn main() {
             trash_large_files,
             commit_transfer,
             transfer_log,
+            file_integrity,
+            directory_snapshot,
             cancel_duplicates,
             index_health,
             index_queue,

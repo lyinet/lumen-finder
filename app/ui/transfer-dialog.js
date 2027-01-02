@@ -2,6 +2,7 @@ import { api } from './bridge.js'
 import { esc } from './common.js'
 import { h, trapFocus } from './dialog.js'
 import { LANG, T } from './i18n.js'
+import { integrityRows, integritySummary } from './integrity-dialog.js'
 
 const isTrash = batch => batch.operation === 'trash' || batch.operation === 'duplicates'
 
@@ -86,6 +87,16 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
   function paint(batch, preview = false) {
     reset()
     current = batch
+    if (batch.operation.startsWith('integrity')) {
+      const rows = batch.rows.map(row => [row.from, row.status])
+      el('folder').hidden = true
+      el('source').hidden = false
+      el('source').textContent = batch.target
+      status.textContent = batch.operation === 'integrityVerify'
+        ? integritySummary(rows) : T.integrity[batch.operation]
+      list.innerHTML = integrityRows(rows)
+      return
+    }
     const moving = batch.operation === 'move', trash = isTrash(batch), rows = batch.rows
     const count = value => rows.filter(row => row.status === value).length
     const ready = count('ready'), done = count('done') + count('manualRestore'), remaining = rows.filter(row => row.undoable).length
@@ -149,7 +160,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       entries = data
       if (!entries.length) { status.textContent = t.emptyLog; return }
       history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
-        [date.format(batch.at * 1000), source(batch), t[batch.operation],
+        [date.format(batch.at * 1000), source(batch), t[batch.operation] ?? T.integrity[batch.operation],
           batch.target].filter(Boolean).join(' · ')
       )}</option>`).join('')
       history.hidden = false

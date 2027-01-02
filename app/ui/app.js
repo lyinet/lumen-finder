@@ -25,6 +25,7 @@ import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
+import { showIntegrityDialog } from './integrity-dialog.js'
 import { showDuplicateCleanup } from './duplicate-cleanup.js'
 import { showLargeCleanup } from './large-cleanup.js'
 import { showIndexRepair } from './index-repair.js'
@@ -37,6 +38,7 @@ import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, mar
 import { duplicateCandidates, duplicateGroups, duplicateSummary, keeperPath } from './result-duplicates.js'
 import { resultTypes, selectResultType } from './result-types.js'
 import { folderMarkup, folderPanel, summarizeFolders } from './folder-summary.js'
+import { showDirectorySnapshots } from './directory-snapshot-dialog.js'
 import { groupResults, resultGroupId, resultGroupKey } from './result-groups.js'
 import {
   FAVORITES_LIMIT, favoriteGroupFor, favoriteOrder, moveFavorite, normalizeFavoriteGroups, normalizeFavorites,
@@ -2800,11 +2802,13 @@ function viewSearch(v) {
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
     <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
     <button class="btn small" id="batch-transfer" aria-haspopup="dialog" disabled>${T.file_transfer.title}</button>
+    <button class="btn small" id="file-integrity" aria-haspopup="dialog">${T.integrity.title}</button>
     <button class="btn small" id="transfer-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions">
     <button type="button" class="btn small" id="folders-toggle" aria-controls="folders-panel" aria-expanded="false">${esc(T.folder_summary.title)}</button>
+    <button type="button" class="btn small" id="directory-snapshots" aria-haspopup="dialog">${esc(T.directory_snapshots.title)}</button>
     <button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
   const types = h(`<div class="result-types" id="result-types" role="group" aria-label="${esc(T.result_filter)}"></div>`)
@@ -2862,7 +2866,9 @@ function viewSearch(v) {
   $('#find-duplicates').onclick = showResultDuplicates
   $('#batch-rename').onclick = () => renameDialog()
   $('#batch-transfer').onclick = () => transferDialog()
+  $('#file-integrity').onclick = integrityDialog
   $('#transfer-log').onclick = () => transferDialog(true)
+  $('#directory-snapshots').onclick = directorySnapshotDialog
   $('#undo-rename').onclick = () => { if (lastRename) renameDialog(lastRename) }
   $('#result-layout').onclick = toggleResultLayout
   bindSelectionActions('', state, () => {
@@ -3331,6 +3337,15 @@ function selectResult(path, { range = false, all = false } = {}) {
     state.selectedPaths = all ? new Set(state.hits.map(hit => hit.path)) : togglePath(state.selectedPaths, path)
   }
   renderSelectionToolbar()
+}
+
+function directorySnapshotDialog() {
+  return showDirectorySnapshots(() => $('#directory-snapshots')?.focus())
+}
+
+function integrityDialog() {
+  const files = selectedHits(state.hits, state.selectedPaths)
+  return showIntegrityDialog(files, downloadFile, () => $('#file-integrity')?.focus(), () => transferDialog(true))
 }
 
 function transferDialog(logOnly = false) {

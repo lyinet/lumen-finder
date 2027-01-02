@@ -54,6 +54,11 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 
 - [ ] **I1 · Index repair** Use an isolated synthetic index with a missing file, a cloud row, a path outside the roots, an orphaned supporting row and two spellings of the same path. In **Settings → Index health → Check and repair index**, choose **Check index**. Check **Missing paths**, **Orphan entries** and **Duplicate records**. Only missing paths have checkboxes. Choose **Review entries**, cancel once, then **Confirm index cleanup**. Verify unchanged disk contents and a lower index count. In **Transfer log → Index cleanup**, use **Undo batch → Confirm undo**. Verify conflict retry and restored search hits. A missing nested root must be skipped. Simulate a sibling `.report.pdf.icloud` after review and verify the whole cleanup rolls back. Repeat after cleanup and verify undo restores the other entries. Remove the synthetic placeholder and retry the conflict.
 
+- [ ] **H2 · SHA-256 checks** Save a folder with three synthetic files. Export outside the folder. Change one byte, delete a second file, leave the third intact and add a nested file. Verify again after restarting the app and after importing the JSON.
+  - **Pass** when each of the four categories contains exactly one expected path. Check the session log and verify that a selected-file manifest ignores new siblings.
+- [ ] **F2 · Folder snapshots** Save a named snapshot in an isolated synthetic folder. Add, remove and resize separate files, then compare twice. Change only a fourth file’s modification time and compare again.
+  - **Pass** when repeated comparisons preserve the baseline, the time-only edit appears as modified and Finder reveals existing files or a surviving parent. Rename and delete the snapshot and confirm the folder stays unchanged.
+
 - [ ] **F1 · Folder totals** In **Search**, reopen a saved `report ext:pdf size:>=1KB` query with more than 80 synthetic hits across two folders of the same name and a subfolder. Open **Folder totals** before loading more. Verify **Matches**, **Total size**, **Last modified** and **Folder path** sorting. Counts must sum to all matches, including later pages. Check the bars against each folder’s fraction of the count. Select a path, page through its direct results, then choose **Back to all folders**. Verify the original query, type filters and saved rule. Repeat in semantic mode using only returned suggestions.
 
 - [ ] **L1 · Large Files** On a build with **Cleanup assistant**, index two synthetic files in an isolated test folder, `film.mp4` at exactly 1 MiB and `notes.pdf` at 2 MiB. Choose **Large Files → Cleanup assistant**, set the minimum to 1 MiB and choose **Scan index**. Select only those files, choose **Review selection**, check both paths and choose **Confirm move to Trash**. Keep the Trash intact. Put a new test file at the original video path. Open **Transfer log**, choose **Undo batch → Confirm undo**, rename the new file and retry undo.
@@ -130,6 +135,11 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 
 - [ ] **I1 · 索引修复** 使用隔离的合成索引，包含缺失文件、云端记录、根目录外路径、缺少主记录的关联行及同一路径的两种写法。在「设置 → 索引健康 → 检查与修复索引」点击「检查索引」。核对「失效路径」「孤儿条目」「重复记录」，只有失效路径可勾选。点击「核对选择」，先取消一次，再核对并点击「确认清理索引」。核实磁盘内容不变，索引计数减少。在「操作日志 → 索引清理」点击「撤销本批 → 确认撤销」，核对冲突重试和搜索命中恢复。缺失的嵌套根目录本身应被跳过。核对后在同目录模拟 `.report.pdf.icloud`，确认清理整批回滚。改在清理后模拟，确认撤销能恢复其他条目，移除合成占位文件后可重试冲突项。
 
+- [ ] **H2 · SHA-256 校验** 为含三个合成文件的目录保存清单并导出到目录外。改一个字节，删除第二个文件，保留第三个文件，再在子目录新增文件。重启应用和导入 JSON 后分别复验。
+  - **通过条件**为四类结果各有一条正确路径，操作日志可回看。仅针对选中文件的清单忽略同级新增文件。
+- [ ] **F2 · 目录快照** 为隔离合成目录命名并保存快照。分别新增、删除、改变文件大小，连续对比两次，再只修改第四个文件的修改时间并对比。
+  - **通过条件**为重复对比保留基线，仅时间变化也列为修改。访达能定位现存文件或仍存在的上级目录。重命名和删除快照后目录不变。
+
 - [ ] **F1 · 文件夹汇总** 在「搜索」重新打开已保存的 `report ext:pdf size:>=1KB`，准备两个同名目录和一个子目录，共超过 80 条合成命中。加载下一页前打开「文件夹汇总」，核对「命中数」「总大小」「最近修改」「目录路径」排序。计数之和应覆盖全部页，按命中数核对占比条。点击目录，翻页确认只显示该层命中，再点「返回全部文件夹」。核对原查询、类型筛选及已保存规则。语义模式按本次返回的建议复核。
 
 - [ ] **L1 · 大文件** 在带有「清理助手」的构建中，为隔离测试目录中的两个合成文件建立索引。让 `film.mp4` 恰好为 1 MiB，`notes.pdf` 为 2 MiB。打开「大文件 → 清理助手」，设为 1 MiB 后点击「扫描索引」。只勾选这两个文件，点击「核对所选文件」，检查两条路径后点击「确认移入废纸篓」。保留废纸篓内容。在视频原路径新建一个测试文件。打开「操作日志」，点击「撤销本批 → 确认撤销」，重命名新文件后重试撤销。
@@ -205,6 +215,11 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 - [ ] **C1 · 合集動作** 用 301 個合成相符項目和一個同名衝突，分別模擬兩種策略，確認未寫入檔案。分別執行複製和移動並復原。啟用新路徑自動執行後，新增一個相符檔案，重新開啟合集，復原後再開啟，確認未重複處理。重新啟動後確認動作保留且處於手動模式。
 
 - [ ] **I1 · 索引修復** 使用隔離的合成索引，包含遺失檔案、雲端記錄、根目錄外的路徑、缺少主記錄的關聯資料及同一路徑的兩種寫法。在「設定 → 索引健康 → 檢查與修復索引」按「檢查索引」。核對「失效路徑」「孤兒項目」「重複記錄」，只有失效路徑可勾選。按「核對選取項目」，先取消一次，再核對並按「確認清理索引」。確認磁碟內容不變，索引筆數減少。在「操作記錄 → 索引清理」按「復原本批 → 確認復原」，確認衝突可重試且搜尋結果已復原。遺失的巢狀根目錄本身應略過。核對後在同一資料夾模擬 `.report.pdf.icloud`，確認清理時整批回復。改在清理後模擬，確認復原可處理其他項目，移除合成佔位檔案後可重試衝突項目。
+
+- [ ] **H2 · SHA-256 校驗** 為含三個合成檔案的資料夾儲存清單，匯出到資料夾外。改一個位元組，刪除第二個檔案，保留第三個檔案，再於子資料夾新增檔案。重新啟動應用程式及匯入 JSON 後分別複驗。
+  - **通過條件**為四類結果各有一筆正確路徑，操作記錄可供查閱。只針對所選檔案的清單忽略同層新增檔案。
+- [ ] **F2 · 資料夾快照** 為隔離的合成資料夾命名並儲存快照。分別新增、刪除、改變檔案大小，連續比對兩次，再只變更第四個檔案的修改時間並比對。
+  - **通過條件**為重複比對保留基準，只變更時間也列為修改。Finder 能定位現有檔案或仍存在的上層資料夾。重新命名及刪除快照後資料夾不變。
 
 - [ ] **F1 · 資料夾彙總** 在「搜尋」重新開啟已儲存的 `report ext:pdf size:>=1KB`，準備兩個同名資料夾與一個子資料夾，共超過 80 筆合成結果。載入下一頁前開啟「資料夾彙總」，核對「符合筆數」「總大小」「最近修改」「資料夾路徑」排序。筆數總和應涵蓋所有頁面，依符合筆數核對占比條。點選資料夾，翻頁確認只顯示該層結果，再按「返回所有資料夾」。核對原查詢、類型篩選與已儲存規則。語意模式依本次傳回的建議複驗。
 

@@ -48,7 +48,7 @@ pub(crate) fn identity(path: &Path) -> Option<Identity> {
     file_identity(&path.symlink_metadata().ok()?)
 }
 
-fn file_identity(m: &Metadata) -> Option<Identity> {
+pub(crate) fn file_identity(m: &Metadata) -> Option<Identity> {
     m.is_file().then_some((
         m.dev(),
         m.ino(),

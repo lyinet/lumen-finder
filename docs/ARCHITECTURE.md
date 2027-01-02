@@ -317,6 +317,40 @@ node --single-threaded scripts/check-result-interactions.mjs
 node --single-threaded scripts/check-i18n.mjs
 ```
 
+## File integrity and directory snapshots · 文件校验与目录快照 · 檔案校驗與資料夾快照
+
+### English
+
+Both tools start in the Search toolbar. The Tauri commands run on blocking workers, each with its own cross-window lock. Folder scans use the chosen directory directly, independent of the search query and index. They skip symlinks and the app data directory. Choose a quiet folder for repeatable results. A recursive walk observes files at different instants.
+
+- `file_integrity` routes requests to `integrity.rs`. Selected paths must match current local index records. The native reader streams SHA-256 and checks file identity around the read. It atomically replaces `integrity.json` in app data on save, import or deletion. Version 1 JSON contains `algorithm`, `version`, `name`, optional `folder` and `files` with absolute paths and SHA-256 digests. Import validates structure and scope without reading targets. Verification uses a saved ID. The session log records outcomes without undo. Treat exported manifests as sensitive path lists and verify their source separately.
+- `directory_snapshot` routes to `directory_snapshots.rs`. A SQLite transaction stores one header and relative paths with size, seconds and nanoseconds in `directory-snapshots.sqlite3`. Compare matches paths against a fresh walk and returns changed rows with old and new metadata. Unavailable roots abort comparison. Deleted paths target the closest remaining ancestor for Finder. Renaming updates only the header. Deleting a header cascades to its entries. Neither store is part of the search index.
+
+### 简体中文
+
+搜索工具栏的两个命令分别使用跨窗口互斥锁，在后台执行阻塞任务。目录扫描直接遍历所选目录，独立于查询和索引，跳过符号链接和应用数据目录。遍历期间各文件的观测时刻不同，建议在目录稳定时保存。
+
+- `file_integrity` 调用 `integrity.rs`，核对选中文件的本地索引记录，流式计算 SHA-256 并检查读取前后的文件身份。保存、导入、删除时原子替换应用数据目录的 `integrity.json`。版本 1 包含算法、版本、名称、可选目录、绝对路径和摘要。导入只检查格式和范围，复验使用已保存的 ID。会话日志只记录结果，不能撤销。导出包含完整路径，请另行核实清单来源。
+- `directory_snapshot` 调用 `directory_snapshots.rs`，在 `directory-snapshots.sqlite3` 的同一事务内保存快照头、相对路径、大小和秒、纳秒时间。重新遍历后按路径匹配并返回变化前后的元数据。根目录不可用会中止对比，删除项定位到仍存在的最近上级目录。重命名只更新快照头，删除会级联清理明细。两类存储均独立于搜索索引。
+
+### 繁體中文
+
+搜尋工具列的兩個指令分別使用跨視窗互斥鎖，在背景執行阻塞工作。掃描直接走訪所選資料夾，獨立於查詢和索引，略過符號連結及應用程式資料目錄。各檔案的觀測時間不同，建議在資料夾穩定時儲存。
+
+- `file_integrity` 呼叫 `integrity.rs`，核對所選檔案的本機索引記錄，以串流計算 SHA-256 並檢查讀取前後的檔案身分。儲存、匯入、刪除時以原子操作替換應用程式資料目錄中的 `integrity.json`。版本 1 包含演算法、版本、名稱、選用的資料夾、絕對路徑及雜湊值。匯入只檢查格式及範圍，複驗使用已儲存的 ID。工作階段記錄只供查閱，無法復原。匯出包含完整路徑，請另行確認清單來源。
+- `directory_snapshot` 呼叫 `directory_snapshots.rs`，在 `directory-snapshots.sqlite3` 的同一交易內儲存快照主記錄、相對路徑、大小以及秒、奈秒時間。重新走訪後依路徑比對並傳回變更前後的中繼資料。根目錄無法使用時會中止比對，刪除項目定位到仍存在的最近一層資料夾。重新命名只更新主記錄，刪除時連帶清除明細。兩種儲存均獨立於搜尋索引。
+
+### Targeted checks · 定向验证 · 定向驗證
+
+On a Mac with the app build dependencies · 具备应用构建依赖的 Mac · 已備妥應用程式建置相依套件的 Mac
+
+```sh
+cargo test --manifest-path app/src-tauri/Cargo.toml -j1 -- integrity::tests:: directory_snapshots::tests:: --test-threads=1
+node --single-threaded scripts/check-integrity.mjs
+node --single-threaded scripts/check-directory-snapshots.mjs
+node --single-threaded scripts/check-i18n.mjs
+```
+
 ## Testing
 
 `cargo test --workspace` runs unit tests plus `tests/engine.rs`, which

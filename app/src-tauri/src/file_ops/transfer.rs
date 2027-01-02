@@ -400,13 +400,46 @@ impl<R> Transfers<R> {
         moves: TrashMoves,
     ) -> (&mut Batch<R>, Vec<PathBuf>) {
         let TrashMoves { rows, changed } = moves;
+        (self.record(operation, PathBuf::new(), rows), changed)
+    }
+
+    // Read-only reports share the session log, never a pending move or undo.
+    pub fn record_integrity(
+        &mut self,
+        operation: &'static str,
+        name: String,
+        results: Vec<(String, Issue)>,
+    ) {
+        let rows = results
+            .into_iter()
+            .map(|(path, status)| Row {
+                from: path.into(),
+                to: PathBuf::new(),
+                status,
+                undoable: false,
+                id: 0,
+                source: None,
+                parent: None,
+                destination: None,
+                written: None,
+            })
+            .collect();
+        self.record(operation, name.into(), rows);
+    }
+
+    fn record(
+        &mut self,
+        operation: &'static str,
+        target: PathBuf,
+        rows: Vec<Row>,
+    ) -> &mut Batch<R> {
         self.revision += 1;
         self.history.push_front(Batch {
             collection: None,
             repair: None,
             revision: self.revision,
             operation,
-            target: PathBuf::new(),
+            target,
             rows,
             at: UNIX_EPOCH.elapsed().unwrap_or_default().as_secs(),
             delayed: false,
@@ -414,7 +447,7 @@ impl<R> Transfers<R> {
             undo_attempted: false,
         });
         self.history.truncate(HISTORY);
-        (self.history.front_mut().unwrap(), changed)
+        self.history.front_mut().unwrap()
     }
 
     // Keep native repair data in the same bounded log. Evicting a batch

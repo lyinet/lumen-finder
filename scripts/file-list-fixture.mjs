@@ -152,7 +152,7 @@ const hooks = registerHooks({
     const end = source.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return { format: 'module', shortCircuit: true, source: source.slice(0, end) + `
-      export { searchHistoryView, viewCollections, presets, savedFiles, bindFileListEvents, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act, presetDialog, renameDialog, transferDialog, viewList, viewDupes, workspaceField, viewSettings, receiveTasks, receiveQueue }
+      export { searchHistoryView, viewCollections, presets, savedFiles, bindFileListEvents, fileListDialog, refreshFavorites, renderSyntaxWarning, bindRows, rowHTML, state, act, presetDialog, renameDialog, transferDialog, integrityDialog, directorySnapshotDialog, viewList, viewDupes, workspaceField, viewSettings, receiveTasks, receiveQueue }
       export const notices = []
       toast = text => notices.push(text)
     ` }

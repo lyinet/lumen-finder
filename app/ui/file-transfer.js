@@ -282,6 +282,12 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     return view(batch)
   }
 
-  return { previewTransfer, commitTransfer, transferLog: async () => history.map(view),
+  function recordIntegrity(operation, target, results) {
+    const rows = results.map(([from, status]) => ({ from, status, to: '', undoable: false }))
+    history.unshift({ revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows })
+    if (history.length > 20) history.pop()
+  }
+
+  return { previewTransfer, commitTransfer, transferLog: async () => history.map(view), recordIntegrity,
     scanDuplicates, trashDuplicates, scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries }
 }
