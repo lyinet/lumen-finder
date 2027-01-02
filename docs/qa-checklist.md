@@ -99,6 +99,10 @@ Automated checks passed for the F8 and F9 edit flows, selection changes, Unicode
   - **Pass** Only `note.txt` appears. The excerpt equals the full line and highlights only the final word. **Names and folders** finds `cat.txt` without a snippet. Use a parent folder whose name does not contain `cat`.
 - [ ] **R1 · Batch rename** Select synthetic `Memo_A.txt` and `Memo_B.txt` in that order. Replace `Memo` with `draft`, uppercase, start at 7 with three digits and use prefix `run-`. Try an invalid slash, then remove it. Create a separate file named `run-DRAFT_A-007.txt` before preview.
   - **Pass** The slash is flagged. The occupied file stays intact and the second row keeps `008`. Confirm the eligible row, close the dialog and undo from the toolbar. Compare both original names and bytes. On a case-insensitive volume also check a case-only change and undo for duplicate index rows.
+- [ ] **R2 · Batch rename** Select `Art/Img_12-A.JPG` and `Art/Img_34-B.JPG` in order, both modified locally on February 29, 2024. Enable **Regular expression**, find `^Img_([0-9]+)-([A-Z])$`, replace with `$2_$1`, choose lowercase, `YYYYMMDD` and start at 9 with two digits. Set **Name template (optional)** to `{parent}_{modified}_{seq}_{name}`. Verify the preview, choose **Apply rename**, close and reopen **Undo rename** to restore both.
+  - **Pass** The originals stay untouched until confirmation. Preview and disk agree on `Art_20240229_09_a_12.JPG` and `Art_20240229_10_b_34.JPG`. Undo restores both names and bytes. An invalid group such as `$3` blocks confirmation.
+- [ ] **G1 · Related files** Index synthetic `Orbit brief.docx`, `Orbit brief.pdf` and `Agenda.md` together, with `Orbit brief-export.png` elsewhere. Check only the DOCX. In **Related files**, try **Other formats**, **Derivatives and exports** and **Same folder**. Use **Show in Finder** and **Explore** on the PDF, then **Back**. Use **Open** on the PNG.
+  - **Pass** Three distinct paths appear with filter counts 1, 2 and 2. The PDF links back to the possible source. Back restores the filter. Finder selects the PDF and the PNG opens. Closing preserves the DOCX selection.
 - [ ] **O1 · Vision OCR** Enable Full-text search and turn off Read text in images. Add a small local `sample.png` and an image-only `sample.pdf`, each showing `ORCHID` in large type. Once `name:sample` finds both, search `ORCHID`. Enable OCR, wait for reading to finish and repeat.
   - **Pass** when neither matches by text at first, both match after OCR and `name:ORCHID` still returns zero.
 - [ ] **E1 · Search by Meaning (Beta)** Create the four [E1](#e1) files. Enable meaning search, allow any macOS model download, check `embed-info` and wait for indexing. Try `housing lease` and `租房合同` separately.
@@ -214,6 +218,10 @@ F8 和 F9 的编辑流程、选择变化、Unicode 排序与翻页边界焦点�
   - **通过条件** 仅返回 `note.txt`，片段等于整行且只高亮末词。切到「名称与文件夹」只返回 `cat.txt` 且无正文片段。
 - [ ] **R1 · 批量重命名** 预先创建占名文件 `run-DRAFT_A-007.txt`。依次勾选合成文件 `Memo_A.txt`、`Memo_B.txt`，将 `Memo` 替换为 `draft`，转大写，序号从 7 开始补足三位，前缀设为 `run-`。试加非法斜杠再删除。
   - **通过条件** 斜杠有明确提示。占名文件未动，第二行保留 `008`。确认可执行项，关闭对话框，从工具栏撤销。比对原名和字节。在不区分大小写的卷上另测仅改大小写及撤销，索引不应重复。
+- [ ] **R2 · 批量重命名** 依次勾选本地修改日期均为 2024 年 2 月 29 日的 `Art/Img_12-A.JPG` 和 `Art/Img_34-B.JPG`。开启「正则表达式」，查找 `^Img_([0-9]+)-([A-Z])$`，替换为 `$2_$1`，选择小写、`YYYYMMDD`，从 9 开始补足两位。「名称模板（可选）」填 `{parent}_{modified}_{seq}_{name}`。检查预览，点击「应用重命名」，关闭后重新打开「撤销重命名」恢复两项。
+  - **通过条件** 确认前原件未动。预览与磁盘名称均为 `Art_20240229_09_a_12.JPG` 和 `Art_20240229_10_b_34.JPG`。撤销后名称和字节均恢复。无效组号 `$3` 会阻止确认。
+- [ ] **G1 · 关联文件** 在同一目录索引合成文件 `Orbit brief.docx`、`Orbit brief.pdf` 和 `Agenda.md`，另一个目录放 `Orbit brief-export.png`。只勾选 DOCX，在「关联文件」切换「同名不同格式」「派生与导出」「同一目录」。对 PDF 点击「在访达中显示」「查看关联」，再点「返回」。对 PNG 点击「打开」。
+  - **通过条件** 共 3 条不同路径，三类计数为 1、2、2。从 PDF 能看到可能的来源，返回恢复筛选。访达选中 PDF，PNG 成功打开，关闭面板后仍选中 DOCX。
 - [ ] **O1 · Vision OCR** 开启正文搜索，关闭“识别图片里的文字”。放入小型本地图片 `sample.png` 和无文字层的 `sample.pdf`，画面都用大字写 `ORCHID`。等 `name:sample` 搜到两者后，搜索 `ORCHID`。开启 OCR，等读取结束后复查。
   - **通过条件**为起初两者都不命中正文，识别后都命中，`name:ORCHID` 仍为零条。
 - [ ] **E1 · 按意思搜索（测试版）** 创建 [E1](#e1) 的四个样本。开启按意思搜索，允许 macOS 按需下载模型，查看 `embed-info`，等索引完成后分别搜索 `housing lease` 和 `租房合同`。
@@ -329,6 +337,10 @@ F8 和 F9 的編輯流程、選取項目變更、Unicode 排序與換頁邊界�
   - **通過條件** 只列出 `note.txt`，片段等於整行且只有最後一個字醒目顯示。切到「名稱與資料夾」只列出 `cat.txt` 且無內文片段。
 - [ ] **R1 · 批次重新命名** 預先建立占用名稱的檔案 `run-DRAFT_A-007.txt`。依序勾選合成檔案 `Memo_A.txt`、`Memo_B.txt`，將 `Memo` 取代為 `draft`，轉大寫，序號從 7 開始補足三位，前綴設為 `run-`。試加無效斜線再刪除。
   - **通過條件** 斜線有明確提示。占用名稱的檔案未變更，第二列保留 `008`。確認可執行項目，關閉對話框，從工具列復原。比對原名與位元組。在不區分大小寫的卷宗另測只改大小寫及復原，索引不應重複。
+- [ ] **R2 · 批次重新命名** 依序勾選本機修改日期均為 2024 年 2 月 29 日的 `Art/Img_12-A.JPG` 和 `Art/Img_34-B.JPG`。開啟「正規表示式」，尋找 `^Img_([0-9]+)-([A-Z])$`，取代為 `$2_$1`，選擇小寫、`YYYYMMDD`，從 9 開始補足兩位。「名稱範本（選填）」填入 `{parent}_{modified}_{seq}_{name}`。檢查預覽，按一下「套用重新命名」，關閉後重新開啟「復原重新命名」還原兩項。
+  - **通過條件** 確認前原檔未變動。預覽與磁碟名稱均為 `Art_20240229_09_a_12.JPG` 和 `Art_20240229_10_b_34.JPG`。復原後名稱及位元組均還原。無效群組編號 `$3` 會阻止確認。
+- [ ] **G1 · 關聯檔案** 在同一資料夾索引合成檔案 `Orbit brief.docx`、`Orbit brief.pdf` 和 `Agenda.md`，另一資料夾放 `Orbit brief-export.png`。只勾選 DOCX，在「關聯檔案」切換「同名不同格式」「衍生與匯出」「同一資料夾」。對 PDF 按一下「在 Finder 中顯示」「檢視關聯」，再按「返回」。對 PNG 按一下「開啟」。
+  - **通過條件** 共 3 條不同路徑，三類計數為 1、2、2。從 PDF 能看到可能的來源，返回後還原篩選條件。Finder 選取 PDF，PNG 成功開啟，關閉面板後仍選取 DOCX。
 - [ ] **O1 · Vision OCR** 開啟正文搜尋，關閉「識別圖片裡的文字」。放入小型本機圖片 `sample.png` 和沒有文字層的 `sample.pdf`，畫面都用大字寫 `ORCHID`。等 `name:sample` 搜到兩者後，搜尋 `ORCHID`。開啟 OCR，等讀取結束後複查。
   - **通過條件**為起初兩者都不符合正文搜尋，辨識後都符合，`name:ORCHID` 仍為零筆。
 - [ ] **E1 · 按意思搜尋（測試版）** 建立 [E1](#e1) 的四個樣本。開啟按意思搜尋，允許 macOS 視需要下載模型，查看 `embed-info`，等索引完成後分別搜尋 `housing lease` 和 `租房合同`。

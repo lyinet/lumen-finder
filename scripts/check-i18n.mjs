@@ -53,7 +53,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'metadata-dialog.js', 'metadata-board.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'storage-analysis.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
+for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'metadata-dialog.js', 'metadata-board.js', 'file-relations.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'storage-analysis.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -75,6 +75,8 @@ for (const [section, keys] of Object.entries({
   rename: [...aliases(readFileSync(new URL('../app/ui/rename-dialog.js', import.meta.url), 'utf8')),
     'prefix', 'suffix', 'find', 'replacement', 'ready', 'same', 'invalid', 'missing', 'conflict', 'failed', 'done', 'restored',
     'caseMode', 'keep', 'upper', 'lower', 'titleCase', 'dateMode', 'none', 'today', 'modified', 'dateFormat', 'iso', 'compact',
+    'template', 'name', 'parent', 'seq', 'date', 'badTemplate', 'badRegex', 'badCapture', 'noParent', 'noDate',
+    'duplicateTarget', 'duplicateSource', 'occupied', 'listConflict',
     'start', 'width', 'needFind', 'badNumber', 'emptyName', 'characters', 'tooLong', 'temporary'],
   search_sets: [...aliases(readFileSync(new URL('../app/ui/search-set-dialog.js', import.meta.url), 'utf8')),
     'left', 'right', ...setModes],
@@ -95,6 +97,8 @@ for (const [section, keys] of Object.entries({
     'unavailable', 'changed', 'invalid', 'unsupported', 'unsafe', 'folder', 'limit', 'exists', 'write', 'busy'],
   tag_rules: [...aliases(readFileSync(new URL('../app/ui/tag-rules-dialog.js', import.meta.url), 'utf8')),
     'title', 'tags', 'extensions', 'name', 'path', 'min', 'max'],
+  relations: [...aliases(readFileSync(new URL('../app/ui/file-relations.js', import.meta.url), 'utf8')),
+    'all', 'format', 'derived', 'folder', 'source', 'output', 'version'],
   board: aliases(readFileSync(new URL('../app/ui/metadata-board.js', import.meta.url), 'utf8')),
   metadata: aliases(readFileSync(new URL('../app/ui/metadata-dialog.js', import.meta.url), 'utf8')),
   file_tags: aliases(readFileSync(new URL('../app/ui/file-tags-dialog.js', import.meta.url), 'utf8')),
@@ -267,7 +271,25 @@ for (const [locale, doc, wrap] of [
     t.board.title, t.board.groupBy, t.board.selectPage, t.board.reset, t.board.all, t.board.refresh]) {
     if (!doc.includes(wrap(name))) issues.push(`Missing ${locale} guide label ${name}`)
   }
+  const renameGuide = locale === 'zh' ? doc.split('<a id="rename-rules-tw">')[0]
+    : locale === 'zh-TW' ? doc.split('<a id="rename-rules-tw">')[1] : doc
+  const graphGuide = locale === 'zh' ? doc.split('<a id="related-files-tw">')[0]
+    : locale === 'zh-TW' ? doc.split('<a id="related-files-tw">')[1] : doc
+  for (const token of ['{name}', '{parent}', '{seq}', '{date}', '{modified}', '$0', '$1', '$2', '$$',
+    '^Img_([0-9]+)-([A-Z])$', '$2_$1', '{parent}_{modified}_{seq}_{name}', 'Art_20240229_09_a_12.JPG']) {
+    if (!renameGuide?.includes('`' + token + '`')) issues.push('Missing ' + locale + ' rename example ' + token)
+  }
+  for (const label of [t.rename.title, t.rename.regex, t.rename.template, t.rename.apply, t.rename.undo]) {
+    if (!renameGuide?.includes(wrap(label))) issues.push('Missing ' + locale + ' rename control ' + label)
+  }
+  const relationActions = [t.relations.format, t.relations.derived, t.relations.folder,
+    t.relations.explore, t.aria_back, t.menu_open, t.menu_reveal]
+  for (const label of [t.relations.title, t.relations.all, ...relationActions, t.board.refresh]) {
+    if (!graphGuide?.includes(wrap(label))) issues.push('Missing ' + locale + ' graph control ' + label)
+  }
   for (const [section, name, labels] of [
+    ['R2', t.rename.title, [t.rename.regex, t.rename.template, t.rename.apply, t.rename.undo]],
+    ['G1', t.relations.title, relationActions],
     ['F8', t.metadata.title, [t.nav_search, t.metadata.preview, t.metadata.apply, t.file_transfer.log, t.file_transfer.undo, t.file_transfer.confirm]],
     ['F9', t.board.title, [t.nav_search, t.nav_collections, t.board.groupBy, t.board.all, t.board.reset, t.metadata.title]],
   ]) {

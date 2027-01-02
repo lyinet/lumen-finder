@@ -2,7 +2,7 @@ import { h, trapFocus } from './dialog.js'
 import { LANG, T } from './i18n.js'
 import { esc } from './common.js'
 import { api } from './bridge.js'
-import { invalidCharacters, nameIssue, renameItems, ruleError } from './rename-rules.js'
+import { invalidCharacters, nameIssue, renameItems, renameStems, ruleError } from './rename-rules.js'
 
 // Both the toolbar and the operation log use the same native rename slot.
 export let lastRename = null
@@ -18,6 +18,7 @@ export function rememberRename(report, current = lastRename, restoring = true) {
 }
 
 const textKeys = ['find', 'replacement', 'prefix', 'suffix']
+const tokens = ['name', 'parent', 'seq', 'date', 'modified']
 const choices = {
   caseMode: ['keep', 'upper', 'lower', 'titleCase'],
   dateMode: ['none', 'today', 'modified'],
@@ -31,6 +32,16 @@ function ruleFields() {
     <legend>${esc(t.help)}</legend>
     <div class="rename-grid">${textKeys.map(key => label(key,
       `<input class="tagin" id="rename-${key}" maxlength="255" autocomplete="off" />`)).join('')}</div>
+    <div class="rename-pattern">
+      <label class="rename-sequence"><input type="checkbox" id="rename-regex" />${esc(t.regex)}</label>
+      <span>${esc(t.regexHelp)}</span>
+    </div>
+    <div class="rename-template">
+      ${label('template', '<input class="tagin" id="rename-template" placeholder="{parent}_{date}_{seq}_{name}" maxlength="255" autocomplete="off" aria-describedby="rename-hint" />')}
+      <div class="rename-tokens">${tokens.map(key =>
+        `<button type="button" class="btn small" id="rename-insert-${key}">${esc(t[key])} <code>{${key}}</code></button>`).join('')}</div>
+      <span id="rename-hint">${esc(t.templateHelp)}</span>
+    </div>
     <div class="rename-options">${Object.entries(choices).map(([key, options]) => label(key,
       `<select class="tagin" id="rename-${key}">${options.map(value =>
         `<option value="${value}">${esc(t[value])}</option>`).join('')}</select>`)).join('')}
@@ -88,8 +99,8 @@ export function showRenameDialog(files, previous, onClose, onCommit) {
     list.innerHTML = items.map(({ path, name, parked }, i) => {
       const code = report.statuses[i]
       const issue = ['invalid', 'conflict', 'missing', 'failed', 'temporary'].includes(code)
-      const reason = code === 'invalid' && nameIssue(name)
-      const label = T.rename[code] + (reason ? ' · ' + T.rename[reason] : '')
+      const reason = code === 'invalid' ? items[i].issue || nameIssue(name) : ''
+      const label = T.rename[report.reasons?.[i] || code] + (reason ? ' · ' + T.rename[reason] : '')
       const detail = reason === 'characters' ? ' <bdi>' + esc(invalidCharacters(name)) + '</bdi>' : ''
       const destination = parked || name
       return `<div class="rename-row${issue ? ' rename-issue' : ''}"><span><bdi>${esc(path)}</bdi> → <strong><bdi>${esc(destination)}</bdi></strong></span><span>${esc(label)}${detail}</span></div>`
@@ -109,21 +120,32 @@ export function showRenameDialog(files, previous, onClose, onCommit) {
     retry.hidden = true
     status.textContent = T.rename.check
     list.innerHTML = ''
-    const values = Object.fromEntries([...textKeys, ...Object.keys(choices), 'start', 'width'].map(key => [key, el(key).value]))
+    const values = Object.fromEntries([...textKeys, ...Object.keys(choices), 'template', 'start', 'width'].map(key => [key, el(key).value]))
     values.numbering = !!el('numbering').checked
-    el('start').disabled = el('width').disabled = !values.numbering
-    el('dateFormat').disabled = !values.dateMode || values.dateMode === 'none'
+    values.regex = !!el('regex').checked
+    const { template } = values
+    el('numbering').disabled = el('dateMode').disabled = !!template
+    el('start').disabled = el('width').disabled = template ? !template.includes('{seq}') : !values.numbering
+    el('dateFormat').disabled = template ? !/{(date|modified)}/.test(template) : !values.dateMode || values.dateMode === 'none'
     const error = ruleError(values, files.length)
     if (error) { status.textContent = T.rename[error]; return }
-    const items = renameItems(files, values, opened)
     timer = setTimeout(async () => {
       try {
+        const replaced = values.regex
+          ? await api.renameRegex(renameStems(files), values.find, values.replacement) : undefined
+        if (seq !== generation) return
+        const items = renameItems(files, values, opened, replaced)
         const report = await api.previewRename(items)
         if (seq !== generation) return
         current = { items, report, phase: 'preview' }
         render()
-      } catch {
+      } catch (e) {
         if (seq !== generation) return
+        const code = e instanceof Error ? e.message : e
+        if (code === 'badRegex' || code === 'badCapture') {
+          status.textContent = T.rename[code]
+          return
+        }
         status.textContent = T.rename.error
         retry.hidden = false
       }
@@ -144,6 +166,17 @@ export function showRenameDialog(files, previous, onClose, onCommit) {
     } finally {
       busy = fields.disabled = undo.disabled = el('close').disabled = false
       ;(undo.hidden ? el('close') : undo).focus()
+    }
+  }
+  for (const key of tokens) {
+    el('insert-' + key).onclick = () => {
+      const input = el('template')
+      if (busy || fields.hidden) return
+      const token = '{' + key + '}'
+      if (input.value.length + token.length - (input.selectionEnd - input.selectionStart) > input.maxLength) return
+      input.setRangeText(token, input.selectionStart, input.selectionEnd, 'end')
+      input.focus()
+      update()
     }
   }
   fields.oninput = retry.onclick = update

@@ -1,3 +1,4 @@
+import { mockRename } from '../app/ui/batch-rename.js'
 import { resultGroupId } from '../app/ui/result-groups.js'
 import { previewBoard } from '../app/ui/metadata-board-preview.js'
 // Node 24. Exercise the main window's actual handlers with virtual rows, a
@@ -45,7 +46,7 @@ class Element {
   }
   removeEventListener(type) { delete this.handlers[type] }
   querySelector(selector) {
-    if (/^#(xf|sa|ws|md|mb)-/.test(selector)) return el(selector.slice(1))
+    if (/^#(xf|sa|ws|md|mb|rename|fr)-/.test(selector)) return el(selector.slice(1))
     if (this.id === 'saved-health') return el(selector.slice(1))
     if (selector === '#matches-close') return this.closeButton
     return Object.assign(new Element(), { parentElement: this })
@@ -82,7 +83,7 @@ class Element {
   }
   scrollIntoView() {}
   set innerHTML(html) {
-    if (this.id.startsWith('mb-') || ['folders-list', 'md-review', 'xf-history', 'xf-list', 'tag-filter'].includes(this.id)) this.markup = html
+    if (this.id.startsWith('mb-') || ['fr-list', 'fr-root', 'rename-list', 'folders-list', 'md-review', 'xf-history', 'xf-list', 'tag-filter'].includes(this.id)) this.markup = html
     if (this.id === 'saved-health') {
       this.markup = html
       for (const id of ['apply', 'edit', 'replace', 'retry', 'error']) ids.delete('health-' + id)
@@ -129,7 +130,7 @@ class Element {
 // Only the IDs, chip keys and root classes are needed from each template.
 function template(html) {
   let root
-  for (const [tag] of html.matchAll(/<(?:div|span|p|strong|h3|b|bdi|button|input|textarea|section|select|label)\b[^>]*>/g)) {
+  for (const [tag] of html.matchAll(/<(?:div|span|p|strong|h3|b|bdi|button|input|textarea|section|select|label|fieldset)\b[^>]*>/g)) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
@@ -225,6 +226,7 @@ function check(...indices) {
   }
   assert.deepEqual(rows.map(r => r.getAttribute('aria-selected')), rows.map(r => String(indices.includes(Number(r.dataset.i)))))
   assert.equal(ui.state.selectedPaths.size, indices.length)
+  assert.equal(el('file-relations').disabled, indices.length !== 1)
 }
 
 assert.equal(rows.length, 3)
@@ -1116,4 +1118,116 @@ await el('metadata-board').onclick()
 assert.ok(!el('mb-files').markup.includes('purple') && !el('mb-tag').markup.includes('from board'))
 assert.deepEqual(await readTags(b), { tags: ['keep'], note: 'other note' })
 el('mb-close').onclick()
-console.log('Main result handlers OK — workspace sessions, tag and color board, reviewed batch metadata and undo, folder drill-down, selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')
+
+// Exercise the real toolbar, selection, refreshed search and session undo.
+const catalog = structuredClone(files)
+for (const file of catalog) file.mtime = new Date(2024, 1, 29, 23, 50).getTime() / 1000
+const bytes = new Map(catalog.map(file => [file.path, 'synthetic-' + file.id]))
+const beforeRename = structuredClone({ catalog, bytes })
+Object.assign(ui.api, mockRename(catalog, bytes))
+ui.api.search = async () => page(structuredClone(catalog))
+Object.assign(ui.state, { query: 'rename', resultTag: '', resultType: 'all', resultParent: null })
+await ui.runSearch(true)
+check()
+assert.equal(T.rename.title, 'Batch rename')
+assert.equal(T.rename.regex, 'Regular expression')
+assert.equal(T.rename.apply, 'Apply rename')
+assert.equal(T.rename.undo, 'Undo rename')
+click(0, { check: true })
+click(1, { check: true })
+check(0, 1)
+el('batch-rename').onclick()
+el('rename-regex').checked = true
+el('rename-find').value = '^([a-z]+)$'
+el('rename-replacement').value = 'work-$1'
+el('rename-caseMode').value = 'upper'
+el('rename-dateFormat').value = 'compact'
+el('rename-template').value = '{parent}_{modified}_{seq}_{name}'
+el('rename-start').value = '7'
+el('rename-fields').oninput()
+await wait(220)
+assert.equal(el('rename-status').textContent, '2 ready, 0 conflicting or unavailable.')
+const expectedNames = ['Fixture_20240229_007_WORK-ALPHA', 'Fixture_20240229_008_WORK-BETA']
+for (const part of ['/Fixture/alpha', '/Fixture/beta', ...expectedNames]) {
+  assert.ok(el('rename-list').markup.includes(part), part)
+}
+assert.deepEqual({ catalog, bytes }, beforeRename)
+assert.equal(el('rename-apply').disabled, false)
+await el('rename-apply').onclick()
+await settle()
+assert.equal(el('rename-status').textContent, T.rename.result(2, 0))
+assert.deepEqual(ui.state.hits.slice(0, 2).map(f => f.name), expectedNames)
+assert.equal(bytes.get('/Fixture/' + expectedNames[0]), 'synthetic-1')
+el('rename-close').onclick()
+assert.equal(el('undo-rename').hidden, false)
+el('undo-rename').onclick()
+assert.ok(el('rename-fields').hidden)
+await el('rename-undo').onclick()
+await settle()
+assert.equal(el('rename-status').textContent, T.rename.undone(2, false))
+assert.deepEqual({ catalog, bytes }, beforeRename)
+assert.deepEqual(ui.state.hits, beforeRename.catalog)
+assert.equal(el('undo-rename').hidden, true)
+el('rename-close').onclick()
+
+// A single hit can still link to several files outside the current search.
+ui.api.search = previewApi.search
+ui.api.fileRelations = previewApi.fileRelations
+ui.api.open = previewApi.open
+let revealed
+ui.api.reveal = async path => { revealed = path; await previewApi.reveal(path) }
+// The prior session restored a PDF-only search. Start this scenario unfiltered.
+Object.assign(ui.state, { query: 'Orbit brief.docx', kinds: new Set(), group: null, semantic: false,
+  resultTime: null, resultTag: '', resultType: 'all', resultParent: null })
+await ui.runSearch(true)
+assert.equal(ui.state.hits.length, 1)
+const orbit = ui.state.hits[0].path
+assert.ok(orbit.endsWith('/Documents/Orbit/Orbit brief.docx'))
+assert.equal(T.relations.title, 'Related files')
+check()
+click(0, { check: true })
+check(0)
+await el('file-relations').onclick()
+await wait(5)
+assert.equal(document.activeElement, el('fr-all'))
+assert.equal(el('fr-all').textContent, 'All (3)')
+assert.equal(el('fr-format').textContent, 'Other formats (1)')
+assert.equal(el('fr-derived').textContent, 'Derivatives and exports (2)')
+assert.equal(el('fr-folder').textContent, 'Same folder (2)')
+assert.ok(el('fr-root').markup.includes(orbit))
+assert.ok(el('fr-list').markup.includes('Possible derivative or export'))
+assert.ok(el('fr-list').markup.includes('Agenda.md'))
+const orbitPdf = orbit.replace('.docx', '.pdf')
+const orbitPng = orbit.replace('/Documents/Orbit/Orbit brief.docx', '/Pictures/Exports/Orbit brief-export.png')
+function follow(index, action) {
+  const tag = [...el('fr-list').markup.matchAll(/<button\b[^>]+>/g)]
+    .map(m => m[0]).find(t => t.includes('data-edge="' + index + '"') && t.includes('data-action="' + action + '"'))
+  assert.ok(tag && !tag.includes('disabled'), action)
+  const button = { dataset: { edge: index, action, generation: tag.match(/data-generation="(\d+)"/)[1] } }
+  return el('fr-list').onclick({ target: { closest: () => button } })
+}
+await el('fr-format').onclick()
+assert.ok(el('fr-list').markup.includes(orbitPdf))
+assert.ok(!el('fr-list').markup.includes(orbitPng))
+await follow(0, 'reveal')
+assert.equal(revealed, orbitPdf)
+await follow(0, 'explore')
+assert.ok(el('fr-root').markup.includes(orbitPdf))
+assert.ok(el('fr-list').markup.includes('Possible source') && el('fr-list').markup.includes(orbit))
+await el('fr-back').onclick()
+assert.equal(el('fr-format').getAttribute('aria-pressed'), 'true')
+assert.ok(el('fr-root').markup.includes(orbit))
+await el('fr-derived').onclick()
+assert.ok(el('fr-list').markup.includes(orbitPng))
+assert.ok(!el('fr-list').markup.includes('Agenda.md'))
+await follow(1, 'open')
+assert.equal((await previewApi.recentFiles())[0].path, orbitPng)
+await el('fr-folder').onclick()
+assert.ok(el('fr-list').markup.includes('Agenda.md'))
+assert.ok(!el('fr-list').markup.includes(orbitPng))
+el('fr-close').onclick()
+assert.equal(document.activeElement, el('file-relations'))
+assert.equal(ui.state.query, 'Orbit brief.docx')
+assert.deepEqual([...ui.state.selectedPaths], [orbit])
+check(0)
+console.log('Main result handlers OK — related files across the index with filters, traversal, reveal and open, regex/template batch rename and toolbar undo, workspace sessions, tag and color board, reviewed batch metadata and undo, folder drill-down, selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

@@ -1,5 +1,5 @@
 export { renameItems } from './rename-rules.js'
-import { nameIssue } from './rename-rules.js'
+import { nameIssue, previewRegex } from './rename-rules.js'
 
 const key = path => path.normalize('NFC').toLowerCase()
 
@@ -8,6 +8,9 @@ const key = path => path.normalize('NFC').toLowerCase()
 export function mockRename(files, bytes, fileLists = () => ({}), recordRename) {
   let revision = 0, pending, last
   return {
+    async renameRegex(stems, find, replacement) {
+      return previewRegex(stems, find, replacement)
+    },
     async previewRename(items) {
       const { conflicts } = fileLists()
       const used = new Map()
@@ -21,20 +24,25 @@ export function mockRename(files, bytes, fileLists = () => ({}), recordRename) {
         if (sources.has(path)) repeats.add(path)
         sources.add(path)
       }
-      const targets = new Map()
-      const rows = items.map(({ id, path, name }) => {
+      const targets = new Map(), reasons = {}
+      const rows = items.map(({ id, path, name }, index) => {
         const file = files.find(f => f.id === id && f.path === path)
         const to = path.slice(0, path.lastIndexOf('/') + 1) + name
-        const status = nameIssue(name) ? 'invalid' : repeats.has(path) ? 'conflict' : path === to ? 'same'
-          : !file || file.offline || file.cloud ? 'missing' : (occupied(file, to) || conflicts?.(path, to)) ? 'conflict' : 'ready'
+        const conflict = reason => { reasons[index] = reason; return 'conflict' }
+        const status = nameIssue(name) ? 'invalid' : repeats.has(path) ? conflict('duplicateSource') : path === to ? 'same'
+          : !file || file.offline || file.cloud ? 'missing' : occupied(file, to) ? conflict('occupied')
+            : conflicts?.(path, to) ? conflict('listConflict') : 'ready'
         if (status === 'ready') targets.set(key(to), (targets.get(key(to)) || 0) + 1)
         return { file, path, to, status }
       })
-      for (const row of rows) {
-        if (row.status === 'ready' && targets.get(key(row.to)) > 1) row.status = 'conflict'
+      for (const [index, row] of rows.entries()) {
+        if (row.status === 'ready' && targets.get(key(row.to)) > 1) {
+          row.status = 'conflict'
+          reasons[index] = 'duplicateTarget'
+        }
       }
       pending = { rows, revision: ++revision }
-      return { revision, statuses: rows.map(row => row.status), undoable: false }
+      return { revision, statuses: rows.map(row => row.status), undoable: false, reasons }
     },
     async commitRename(revision, undo) {
       const batch = undo ? last : pending

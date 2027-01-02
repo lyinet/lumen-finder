@@ -75,6 +75,20 @@ assert.equal(sizes.at(-1), 600)
 assert.ok(el('rename-apply').disabled)
 assert.ok(el('rename-list').html.includes(T.rename.conflict))
 assert.ok(!el('rename-list').html.includes('<draft>'))
+let request
+mock.renameRegex = args => {
+  request = args
+  return ['item-One', 'item-two']
+}
+el('rename-regex').checked = true
+el('rename-find').value = '^(.+)$'
+el('rename-replacement').value = 'item-$1'
+el('rename-template').value = '{seq}-{parent}-{name}'
+el('rename-fields').oninput()
+await wait(220)
+assert.deepEqual(request, { stems: files.slice(0, 2).map(f => f.name.slice(0, -4)), find: '^(.+)$', replacement: 'item-$1' })
+assert.deepEqual(preview.map(f => f.name), ['001-Fixture-item-One.pdf', '002-Fixture-item-two.pdf'])
+assert.equal(el('rename-apply').disabled, true)
 el('rename-close').onclick()
 assert.equal(document.activeElement, q)
 cmd('k')

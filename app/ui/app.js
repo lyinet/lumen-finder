@@ -35,6 +35,7 @@ import { showArchives } from './archive-dialog.js'
 import { showZip } from './zip-dialog.js'
 import { showTagRules } from './tag-rules-dialog.js'
 import { showFileTags } from './file-tags-dialog.js'
+import { showFileRelations } from './file-relations.js'
 import { showMetadataEditor } from './metadata-dialog.js'
 import { showMetadataBoard } from './metadata-board.js'
 import { metadataColors } from './metadata.js'
@@ -2912,6 +2913,7 @@ function viewSearch(v, session) {
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
     <button class="btn small" id="batch-archive" aria-haspopup="dialog">${esc(T.archives.title)}</button>
     <button class="btn small" id="browse-zip" aria-haspopup="dialog" hidden>${esc(T.zip_browser.title)}</button>
+    <button class="btn small" id="file-relations" aria-haspopup="dialog" title="${esc(T.relations.choose)}" disabled>${esc(T.relations.title)}</button>
     <button class="btn small" id="file-tags" aria-haspopup="dialog" disabled>${esc(T.file_tags.title)}</button>
     <button class="btn small" id="batch-metadata" aria-haspopup="dialog" disabled>${esc(T.metadata.title)}</button>
     <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
@@ -3004,6 +3006,11 @@ function viewSearch(v, session) {
   $('#workspace-sessions').onclick = sessionDialog
   $('#find-duplicates').onclick = showResultDuplicates
   $('#browse-zip').onclick = () => zipDialog()
+  $('#file-relations').onclick = () => {
+    if (state.selectedPaths.size !== 1) return
+    const [path] = state.selectedPaths
+    return showFileRelations(path, $('#file-relations'), act)
+  }
   $('#file-tags').onclick = () => fileTagsDialog()
   $('#batch-metadata').onclick = () => metadataDialog()
   $('#metadata-board').onclick = () => showMetadataBoard($('#metadata-board'), metadataSaved)
@@ -3574,6 +3581,8 @@ function renderSelectionToolbar() {
   if (zip) zip.hidden = !selectedZipPath()
   const tags = $('#file-tags')
   if (tags) tags.disabled = !state.selectedPaths.size
+  const relations = $('#file-relations')
+  if (relations) relations.disabled = state.selectedPaths.size !== 1
   const metadata = $('#batch-metadata')
   if (metadata) metadata.disabled = !state.selectedPaths.size
   const rename = $('#batch-rename')
@@ -5263,6 +5272,7 @@ function isOffline(path) {
   return state.hits.find(f => f.path === path)?.offline
 }
 async function act(what, path, offline = false) {
+  if (what === 'relations') return showFileRelations(path, menuReturnFocus || document.activeElement, act)
   if (what === 'zip') return zipDialog(path)
   if (what === 'tags') return fileTagsDialog(path)
   if (what === 'pin' || what === 'unpin') return changeFavorite(path, what === 'pin')
@@ -5290,6 +5300,7 @@ function menu(x, y, path, offline = false) {
     <button data-a="open">${T.menu_open}<kbd>↵</kbd></button><button data-a="reveal">${T.menu_reveal}<kbd>⌘↵</kbd></button>
     <button data-a="ql">${T.menu_ql}<kbd>${T.key_space}</kbd></button><button data-a="copy">${T.menu_copy}<kbd>⌘C</kbd></button>
     <button data-a="copyname">${T.menu_copy_name}</button>
+    ${state.view === 'search' ? `<button data-a="relations" aria-haspopup="dialog">${esc(T.relations.title)}</button>` : ''}
     ${state.view === 'search' && fileExtension(path) === '.zip' ? `<button data-a="zip" aria-haspopup="dialog">${esc(T.zip_browser.title)}</button>` : ''}
     <button data-a="tags" aria-haspopup="dialog">${esc(T.file_tags.title)}</button>
     <button data-a="${state.favorites.has(path) ? 'unpin' : 'pin'}">${favoriteLabel(path)}</button></div>`)

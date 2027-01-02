@@ -11,6 +11,7 @@ mod collection_actions;
 mod directory_snapshots;
 mod subscriptions;
 mod file_ops;
+mod file_relations;
 mod file_tags;
 mod integrity;
 mod recent_download;
@@ -231,6 +232,14 @@ fn file_tags(state: State<AppState>, request: file_tags::Request) -> Result<file
 }
 
 #[tauri::command(async)]
+fn file_relations(
+    state: State<AppState>,
+    request: file_relations::Request,
+) -> Res<file_relations::Reply> {
+    file_relations::query(state.index.path(), request, volume_offline)
+}
+
+#[tauri::command(async)]
 fn metadata_board(
     state: State<AppState>,
     request: file_tags::board::Request,
@@ -388,6 +397,11 @@ fn begin_duplicate_scan(state: &AppState) -> Arc<AtomicBool> {
         old.store(true, Ordering::Relaxed);
     }
     cancel
+}
+
+#[tauri::command(async)]
+fn rename_regex(stems: Vec<String>, find: String, replacement: String) -> Res<Vec<String>> {
+    batch_rename::replace_stems(stems, &find, &replacement).map_err(String::from)
 }
 
 #[tauri::command(async)]
@@ -3159,6 +3173,7 @@ fn main() {
             storage_analysis,
             duplicates,
             result_duplicates,
+            rename_regex,
             preview_rename,
             commit_rename,
             preview_transfer,
@@ -3177,6 +3192,7 @@ fn main() {
             transfer_log,
             file_integrity,
             file_tags,
+            file_relations,
             metadata_board,
             preview_metadata,
             discard_metadata,

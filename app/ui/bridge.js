@@ -22,6 +22,7 @@ import { previewStorage } from './storage-preview.js'
 import { mockArchiveBatches } from './archive-preview.js'
 import { mockZip } from './zip-preview.js'
 import { mockTagRules } from './tag-rules-preview.js'
+import { previewRelations } from './file-relations-preview.js'
 import { previewBoard } from './metadata-board-preview.js'
 import { mockFileTags, taggedPaths } from './file-tags-preview.js'
 import { mockIntegrity } from './integrity-preview.js'
@@ -64,6 +65,7 @@ function realBridge() {
     archiveBatch: request => invoke('archive_batch', { request }),
     browseZip: request => invoke('browse_zip', { request }),
     fileTags: request => invoke('file_tags', { request }),
+    fileRelations: request => invoke('file_relations', { request }),
     metadataBoard: request => invoke('metadata_board', { request }),
     previewMetadata: edit => invoke('preview_metadata', { edit }),
     discardMetadata: ticket => invoke('discard_metadata', { ticket }),
@@ -86,6 +88,7 @@ function realBridge() {
     storageAnalysis: (root, minimumMib) => invoke('storage_analysis', { root, minimumMib }),
     forgotten: limit => invoke('forgotten', { limit }),
     duplicates: () => invoke('duplicates'),
+    renameRegex: (stems, find, replacement) => invoke('rename_regex', { stems, find, replacement }),
     previewRename: items => invoke('preview_rename', { items }),
     commitRename: (revision, undo) => invoke('commit_rename', { revision, undo }),
     previewTransfer: (items, target, operation, policy) => invoke('preview_transfer', {
@@ -357,6 +360,17 @@ function mockBridge() {
         size: (8 + i) * 1024 ** 2, mtime: now - (30 - j) * 86400 })
       fixtureBytes.set(path, 'clip-' + i)
     }
+  }
+  // A small connected set for browsing related files across folders.
+  for (const [name, kind, folder] of [
+    ['Orbit brief.docx', 'document', 'Documents/Orbit'],
+    ['Orbit brief.pdf', 'pdf', 'Documents/Orbit'],
+    ['Orbit brief-export.png', 'image', 'Pictures/Exports'],
+    ['Agenda.md', 'document', 'Documents/Orbit'],
+  ]) {
+    const parent = HOME + '/' + folder
+    files.push({ id: files.length + 1, name, parent, path: parent + '/' + name, kind,
+      ext: name.split('.').pop(), size: 6400 + files.length, mtime: now - 86400 * 6 })
   }
   // The repair scenario has index-only observations with no virtual bytes.
   if (location.hash.includes('repair')) {
@@ -1154,6 +1168,7 @@ function mockBridge() {
     archiveBatch: mockArchiveBatches(files, fixtureBytes, visible, () => { if (scanned) indexed = files.length }, transfers.recordArchive),
     browseZip: mockZip(files, fixtureBytes, pickerFolder, () => { if (scanned) indexed = files.length }),
     fileTags: mockFileTags,
+    fileRelations: async request => previewRelations(visible(), request),
     metadataBoard: async request => previewBoard(visible(), request),
     previewMetadata: transfers.previewMetadata,
     discardMetadata: transfers.discardMetadata,
@@ -1177,6 +1192,7 @@ function mockBridge() {
       indexRebuilt: location.hash.includes('rebuilt'),
       indexRecovery: location.hash.includes('rebuilt') ? { reason: 'corrupt', backupCreated: true } : null,
     }),
+    renameRegex: rename.renameRegex,
     previewRename: rename.previewRename,
     commitRename: (revision, undo) => workspace.edit(favoritesKey, () => rename.commitRename(revision, undo)),
     previewTransfer: transfers.previewTransfer,

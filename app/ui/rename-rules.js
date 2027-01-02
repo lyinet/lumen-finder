@@ -19,33 +19,87 @@ function transform(stem, mode) {
   return stem
 }
 
-export function ruleError({ find, replacement, numbering, start = 1, width = 3 }, count) {
-  if (replacement && !find) return 'needFind'
-  if (numbering && (!digits(start) || Number(start) + count - 1 > 999999999 || !/^[1-9]$/.test(String(width)))) {
+const token = /\{(name|parent|seq|date|modified)\}/g
+
+export function ruleError({ find, replacement, regex, template = '', numbering, start = 1, width = 3 }, count) {
+  if ((regex || replacement) && !find) return 'needFind'
+  if (template && (!template.trim() || /[{}]/.test(template.replace(token, '')))) return 'badTemplate'
+  const numbered = template ? template.includes('{seq}') : numbering
+  if (numbered && (!digits(start) || Number(start) + count - 1 > 999999999 || !/^[1-9]$/.test(String(width)))) {
     return 'badNumber'
   }
   return ''
 }
 
-export function renameItems(files, rules, now = new Date()) {
+function parts(path) {
+  const slash = path.lastIndexOf('/')
+  const original = path.slice(slash + 1)
+  const dot = original.lastIndexOf('.')
+  const end = dot > 0 && dot < original.length - 1 ? dot : original.length
+  return { stem: original.slice(0, end), extension: original.slice(end),
+    parent: slash > 0 ? path.slice(path.lastIndexOf('/', slash - 1) + 1, slash) : '' }
+}
+
+export function renameStems(files) {
+  return files.map(file => parts(file.path).stem)
+}
+
+// The browser fixture uses JS regexes on synthetic names only. The desktop
+// dialog always supplies replacements from Rust's bounded regex compiler.
+export function previewRegex(stems, find, replacement) {
+  let pattern, groups
+  try {
+    if (!find || /\(\?(?:[=!]|<[=!])|\\[1-9]/.test(find)) throw new Error()
+    pattern = new RegExp(find, 'gu')
+    groups = new RegExp('(?:' + find + ')|', 'u').exec('').length
+  } catch { throw new RangeError('badRegex') }
+  const reference = /\$(\$|[0-9]+)?/g
+  for (const [, key] of replacement.matchAll(reference)) {
+    if (!key || (key !== '$' && Number(key) >= groups)) throw new RangeError('badCapture')
+  }
+  return stems.map(stem => {
+    let end = -1
+    return stem.replace(pattern, (...match) => {
+      const offset = match[groups]
+      // regex::captures_iter skips an empty match adjacent to the previous one.
+      if (!match[0] && offset === end) return ''
+      end = offset + match[0].length
+      return replacement.replace(reference, (_, key) => key === '$' ? '$' : match[Number(key)] ?? '')
+    })
+  })
+}
+
+export function renameItems(files, rules, now = new Date(), replaced) {
   const { prefix = '', suffix = '', find = '', replacement = '', caseMode, dateMode, dateFormat,
-    numbering, start = 1, width = 3 } = rules
+    template = '', numbering, start = 1, width = 3 } = rules
   const error = ruleError(rules, files.length)
   if (error) throw new RangeError(error)
+  if (rules.regex) {
+    replaced ??= previewRegex(renameStems(files), find, replacement)
+    if (replaced.length !== files.length) throw new RangeError('error')
+  }
   const compact = dateFormat === 'compact'
   const today = datePart(now, compact)
+  const useSequence = template ? template.includes('{seq}') : numbering
+  const useModified = template ? template.includes('{modified}') : dateMode === 'modified'
   return files.map(({ id, path, mtime }, index) => {
-    const original = path.slice(path.lastIndexOf('/') + 1)
-    const dot = original.lastIndexOf('.')
-    const end = dot > 0 && dot < original.length - 1 ? dot : original.length
-    const stem = original.slice(0, end)
-    const base = transform(find ? stem.split(find).join(replacement) : stem, caseMode)
-    const date = dateMode === 'today' ? today : dateMode === 'modified'
-      ? (Number.isFinite(mtime) ? datePart(new Date(mtime * 1000), compact) : null) : ''
-    const number = numbering ? String(Number(start) + index).padStart(Number(width), '0') : ''
-    const body = [base, date, number].filter(Boolean).join('-')
+    const { stem, extension, parent } = parts(path)
+    const name = transform(rules.regex ? replaced[index] : find ? stem.split(find).join(replacement) : stem, caseMode)
+    const seq = useSequence ? String(Number(start) + index).padStart(Number(width), '0') : ''
+    const modified = useModified && Number.isFinite(mtime) ? datePart(new Date(mtime * 1000), compact) : null
+    const date = dateMode === 'today' ? today : dateMode === 'modified' ? modified : ''
+    const values = { name, parent, seq, date: today, modified }
+    let issue = ''
+    // Expand once. Braces and dollar signs from a capture or folder are data.
+    const body = template ? template.replace(token, (_, key) => {
+      if (key === 'parent' && !parent) issue = 'noParent'
+      if (values[key] === null) issue = 'noDate'
+      return values[key] ?? ''
+    }) : [name, date, numbering && seq].filter(Boolean).join('-')
+    if (!template && date === null) issue = 'noDate'
+    if (issue) return { id, path, name: '', issue }
     const next = prefix + body + suffix
-    return { id, path, name: date !== null && next.trim() ? next + original.slice(end) : '' }
+    return { id, path, name: next.trim() ? next + extension : '' }
   })
 }
 

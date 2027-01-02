@@ -124,13 +124,29 @@ Check each result. Before emptying the Trash, choose **Undo batch** and **Confir
 
 Select results in the main window and choose **Batch rename**. The preview updates as you edit. Nothing moves until you confirm.
 
-1. **Find** replaces every case-sensitive match in the name before the final extension. Leave **Replace with** empty to remove matches. **Letter case** can then uppercase, lowercase or capitalize words.
+1. By default, **Find** replaces every case-sensitive literal match in the name before the final extension. Leave **Replace with** empty to remove matches. **Letter case** can then uppercase, lowercase or capitalize words.
+   Turn on **Regular expression** to use a pattern. Use `$0` for the full match, `$1` and `$2` for captured groups and `$$` for a dollar sign. Desktop patterns do not support lookaround or backreferences. An invalid pattern or group number blocks confirmation.
+
+   In **Name template (optional)**, click to insert `{parent}` (immediate folder), `{seq}` (sequence), `{name}` (stem after replacement and case changes), `{date}` (local date when the dialog opened) or `{modified}` (local modification date). A template controls where dates and numbers appear. Leave it blank to use the append controls below.
+
+   For a file `Art/Img_12-A.JPG` modified on February 29, 2024, find `^Img_([0-9]+)-([A-Z])$` and replace with `$2_$1`. Choose lowercase, `YYYYMMDD`, start at 9 with two digits and enter `{parent}_{modified}_{seq}_{name}`. The preview shows `Art_20240229_09_a_12.JPG`.
+
 2. **Append date** uses the local date when you opened the dialog or the file’s local modification date. Choose `YYYY-MM-DD` or `YYYYMMDD`. **Add sequence** numbers rows in preview order. Set **Start at** and a minimum width of 1–9 digits. Values can range from 0 to 999999999. Skipped rows keep their numbers.
 3. The prefix and suffix go around the result. For example, replace `Memo` with `draft` in `Memo_A.txt`, choose uppercase, use March 5, 2026 in compact format and start at 7 with three digits. With prefix `run-` and suffix `-final`, the preview shows `run-DRAFT_A-20260305-007-final.txt`.
 
 Check each path and proposed name. Red rows show forbidden characters, empty or reserved names, names over 255 UTF-8 bytes, unavailable files and duplicate or occupied targets. Fix the rules or choose **Skip conflicts and rename** to apply only the eligible rows. Otherwise choose **Apply rename**. Unchanged files stay in place.
 
 **Undo rename** restores the successful moves in the latest batch during this session. Reopen it from the main search toolbar after closing the dialog. In Quick Search, undo before closing the dialog. A new successful batch replaces the previous record. Quitting clears it. Neither action overwrites files. If an original name is taken, free it and retry undo. Recent files, favorites and group memberships follow successful renames and undo without changing pin order, open counts or timestamps. If both paths already appear in the same list, the move is flagged as a conflict. [繁體中文操作說明](README.zh-CN.md#rename-rules-tw)
+
+### Related files
+
+Check one search result and choose **Related files**, or right-click a result and choose the same action. The graph searches the whole index and shows 40 files per page. **All** counts each path once, even when several filters match.
+
+- **Other formats** finds the same stem with a different extension, including in another folder.
+- **Derivatives and exports** uses naming clues such as `-export` or `-v2` and common conversions such as DOCX to PDF. These are estimates. Check the paths before relying on a suggested source.
+- **Same folder** includes direct siblings only.
+
+Choose **Explore** to make a related file the center. **Back** restores the previous file, filter and page. **Open** launches a file and **Show in Finder** reveals it. Offline files can still be explored. Reconnect the drive and choose **Refresh** to enable file actions. Closing the graph keeps the search selection. [繁體中文操作說明](README.zh-CN.md#related-files-tw)
 
 ## Keep useful searches and collections
 

@@ -53,7 +53,7 @@ class Element {
     // navigation inside each actual listbox group, including its title.
     this.headings = []
     let previous
-    for (const [tag] of html.matchAll(/<(?:div|button|span|input)\b[^>]*>/g)) {
+    for (const [tag] of html.matchAll(/<(?:div|button|span|input|fieldset|select)\b[^>]*>/g)) {
       const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
       const id = attr('id'), action = attr('data-action'), type = attr('data-type')
       const heading = attr('class') === 'qp-day'
@@ -117,6 +117,7 @@ async function invoke(cmd, args) {
     return mock.actionHistory = ids
   }
   if (cmd === 'import_favorites') return mock.favorite(args.paths)
+  if (cmd === 'rename_regex') return mock.renameRegex(args)
   if (cmd === 'preview_rename') return mock.preview(args.items)
   if (['recent', 'recent_files', 'recently_opened', 'search', 'semantic', 'snapshot'].includes(cmd)) requests.push([cmd, args])
   const { hits, failure, pause, pendingSearch } = mock

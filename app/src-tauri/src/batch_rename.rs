@@ -2,8 +2,10 @@
 //! revision crosses the bridge on apply/undo. Never overwrite a destination.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+mod pattern;
 mod spelling;
 use crate::file_ops::{exclusive, identity, Identity};
+pub use pattern::replace_stems;
 use spelling::Outcome;
 #[cfg(test)]
 use std::fs;
@@ -42,6 +44,8 @@ pub struct Report {
     pub log_rows: Vec<(PathBuf, PathBuf, &'static str, bool)>,
     revision: u64,
     statuses: Vec<&'static str>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    reasons: HashMap<usize, &'static str>,
     undoable: bool,
     pub delayed: bool,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -68,6 +72,7 @@ impl Review {
         self.revision += 1;
         let mut targets = HashMap::new();
         let mut sources = HashMap::new();
+        let mut reasons = HashMap::new();
         for item in &items {
             *sources.entry(item.path.clone()).or_insert(0) += 1;
         }
@@ -83,6 +88,7 @@ impl Review {
             if valid(&name) && lumen_core::config::valid_file_path(&path) {
                 row.to = row.from.with_file_name(&name);
                 row.status = if sources[&path] > 1 {
+                    reasons.insert(rows.len(), "duplicateSource");
                     "conflict"
                 } else if row.from == row.to {
                     "same"
@@ -93,9 +99,11 @@ impl Review {
                         .to
                         .symlink_metadata()
                         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-                    if conflicts(&row.from, &row.to)
-                        || (!absent && !spelling::alias(&row.from, &row.to, key))
-                    {
+                    if !absent && !spelling::alias(&row.from, &row.to, key) {
+                        reasons.insert(rows.len(), "occupied");
+                        "conflict"
+                    } else if conflicts(&row.from, &row.to) {
+                        reasons.insert(rows.len(), "listConflict");
                         "conflict"
                     } else {
                         row.identity = Some(key);
@@ -108,9 +116,10 @@ impl Review {
             }
             rows.push(row);
         }
-        for row in &mut rows {
+        for (index, row) in rows.iter_mut().enumerate() {
             if row.status == "ready" && targets[&target_key(&row.to)] > 1 {
                 row.status = "conflict";
+                reasons.insert(index, "duplicateTarget");
             }
         }
         let revision = self.revision;
@@ -120,6 +129,7 @@ impl Review {
             log_rows: Vec::new(),
             revision,
             statuses,
+            reasons,
             undoable: false,
             parked: HashMap::new(),
             delayed: false,
@@ -240,6 +250,7 @@ impl Review {
                 log_rows,
                 revision,
                 statuses,
+                reasons: HashMap::new(),
                 undoable,
                 parked,
                 delayed: false,
@@ -275,6 +286,25 @@ mod tests {
             name: new.into(),
         };
         let mut review = Review::default();
+        let conflicts = review.preview(
+            vec![
+                input("a", "same"),
+                input("b", "SAME"),
+                input("c", "d"),
+                input("e", "pinned"),
+                input("f", "other"),
+                input("f", "another"),
+            ],
+            |_, _| true,
+            |_, to| to == path("pinned"),
+        );
+        assert_eq!(conflicts.statuses, ["conflict"; 6]);
+        assert_eq!(conflicts.reasons[&0], "duplicateTarget");
+        assert_eq!(conflicts.reasons[&1], "duplicateTarget");
+        assert_eq!(conflicts.reasons[&2], "occupied");
+        assert_eq!(conflicts.reasons[&3], "listConflict");
+        assert_eq!(conflicts.reasons[&4], "duplicateSource");
+        assert_eq!(conflicts.reasons[&5], "duplicateSource");
         let preview = review.preview(
             vec![
                 input("a", "out"),

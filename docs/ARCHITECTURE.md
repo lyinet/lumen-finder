@@ -408,6 +408,32 @@ node --single-threaded scripts/check-i18n.mjs
 - `app/ui/rename-rules.js` 每次預覽產生一份提案。`batch_rename::Review` 在記憶體中保留路徑與檔案識別資訊，確認時只傳送版本號與復原標記。逐項複查並以獨占方式移動，允許部分成功。復原時保留失敗項目供重試，下一批成功操作會取代紀錄。
 - 在不區分大小寫的卷宗上，`spelling.rs` 可透過同一資料夾中的暫存名稱中轉。第二次移動與回復原狀都失敗時，報告會提供復原路徑。`scanner::refresh_renames` 核對資料夾清單與檔案識別資訊後才清除舊拼法的索引，保留各個硬連結路徑。
 
+## Rename rules and file relationships · 重命名规则与文件关系 · 重新命名規則與檔案關係
+
+### English
+
+- **Batch rename** sends stems and the pattern to `rename_regex`. The Rust regex compiler limits compiled size to 512 KiB. The browser fixture uses JavaScript on synthetic names, so syntax and Unicode classes can differ. `rename-rules.js` changes case and expands the template once. The final extension stays intact. Only `preview_rename` creates a review. Its row reasons distinguish repeated sources, duplicate targets, occupied paths and list conflicts.
+- **Related files** calls `file_relations` with the center path, filter and page. One read-only SQLite transaction checks membership and computes all counts. When available, `files_fts` narrows name candidates using a shared ASCII alphanumeric run of at least three characters, plus all direct siblings. Otherwise the query scans indexed names. NFC and lowercase comparisons, suffixes and format pairs determine the links without reading file contents. Paths are unique across the 40-row pages of a snapshot. Filters overlap. `file-relations.js` keeps navigation history in the dialog and calls `act` for explicit open and reveal actions.
+
+### 简体中文
+
+- 「批量重命名」将主名和模式交给 `rename_regex`。Rust 正则编译结果上限为 512 KiB。浏览器对合成名称使用 JavaScript，语法和 Unicode 字符类可能不同。`rename-rules.js` 转换大小写后只展开一次模板，保留最后一个扩展名。只有 `preview_rename` 生成待确认批次，逐行区分重复来源、批内重名、已有目标和列表冲突。
+- 「关联文件」向 `file_relations` 发送中心路径、筛选类型和页码。在同一 SQLite 只读事务内核对索引成员并统计。若可用，`files_fts` 按至少三个连续的 ASCII 字母或数字缩小候选范围，并合入同目录文件，否则扫描索引名称。以 NFC 规范化、小写比较、后缀和格式组合推断关系，不读取文件内容。每份快照按路径去重，每页 40 项，各筛选可重叠。`file-relations.js` 在面板内维护导航历史，用户主动打开或定位文件时调用 `act`。
+
+### 繁體中文
+
+- 「批次重新命名」將主名與模式交給 `rename_regex`。Rust 正規表示式編譯結果上限為 512 KiB。瀏覽器對合成名稱使用 JavaScript，語法及 Unicode 字元類別可能不同。`rename-rules.js` 轉換大小寫後只展開一次範本，保留最後一個副檔名。只有 `preview_rename` 產生待確認批次，逐列區分重複來源、批次內重名、既有目標及清單衝突。
+- 「關聯檔案」向 `file_relations` 傳送中心路徑、篩選類型及頁碼。在同一 SQLite 唯讀交易內核對索引成員並統計。若可用，`files_fts` 依至少三個連續的 ASCII 字母或數字縮小候選範圍，並納入同一資料夾的檔案，否則掃描索引名稱。依 NFC 正規化、小寫比對、後綴及格式組合推測關係，不讀取檔案內容。每份快照依路徑去重，每頁 40 項，各篩選可重疊。`file-relations.js` 在面板內維護導覽記錄，使用者主動開啟或定位檔案時呼叫 `act`。
+
+### Targeted checks · 定向检查 · 定向檢查
+
+```sh
+node --single-threaded scripts/check-rename-engine.mjs
+node --single-threaded scripts/check-file-relations.mjs
+node --single-threaded scripts/check-result-interactions.mjs
+node --single-threaded scripts/check-i18n.mjs
+```
+
 ## Activity timeline and tag rules · 修改时间线与标签规则 · 修改時間軸與標籤規則
 
 ### English
