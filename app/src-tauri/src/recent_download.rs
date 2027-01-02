@@ -8,6 +8,7 @@ pub(crate) enum Format {
     Json,
     Workspace,
     Integrity,
+    Health,
     Markdown,
     Text,
     Tsv,
@@ -21,7 +22,7 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
     }
     let extension = match format {
         Format::Csv => "csv",
-        Format::Json | Format::Workspace | Format::Integrity => "json",
+        Format::Json | Format::Workspace | Format::Integrity | Format::Health => "json",
         Format::Markdown => "md",
         Format::Text => "txt",
         Format::Tsv => "tsv",
@@ -36,6 +37,7 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
     let stem = match format {
         Format::Workspace => "lumen-workspace",
         Format::Integrity => "lumen-sha256",
+        Format::Health => "lumen-index-health",
         _ => "lumen-recent-files",
     };
     let mut n = 0;
@@ -53,7 +55,9 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
                     .and_then(|_| file.sync_all())
                 {
                     drop(file);
-                    let _ = fs::remove_file(path);
+                    if !matches!(format, Format::Health) {
+                        let _ = fs::remove_file(path);
+                    }
                     return Err(error);
                 }
                 return Ok(name);
@@ -67,6 +71,28 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_summary_preserves_existing_downloads() -> io::Result<()> {
+        let dir = (0..)
+            .find_map(|n| {
+                let path =
+                    std::env::temp_dir().join(format!("health-export-{}-{n}", std::process::id()));
+                match fs::create_dir(&path) {
+                    Ok(()) => Some(Ok(path)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                    Err(e) => Some(Err(e)),
+                }
+            })
+            .unwrap()?;
+        let original = save(&dir, r#"{"missing":1}"#, Format::Health)?;
+        let next = save(&dir, r#"{"missing":0}"#, Format::Health)?;
+        assert_eq!(original, "lumen-index-health.json");
+        assert_eq!(next, "lumen-index-health-1.json");
+        assert_eq!(fs::read_to_string(dir.join(original))?, r#"{"missing":1}"#);
+        assert_eq!(fs::read_to_string(dir.join(next))?, r#"{"missing":0}"#);
+        Ok(())
+    }
 
     #[test]
     fn csv_preserves_bytes_and_existing_downloads() -> io::Result<()> {

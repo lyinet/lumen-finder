@@ -316,6 +316,14 @@ Select one or more ZIPs for **Batch extract**. All files go directly into the ch
 
 Use **Review and undo…** or open **Transfer log** and confirm undo. The log holds the last 20 batches in this session. Only unchanged outputs go to the Trash. Source and skipped files stay in place. [简体中文](README.zh-CN.md#subscriptions-zip-zh) · [繁體中文](README.zh-CN.md#subscriptions-zip-tw)
 
+### Organize files with rules
+
+Open **Search → Smart organize** and choose a folder. Lumen checks up to 50,000 regular files directly inside it, including files outside the index. It skips links and subfolders. Give each rule a name and a single destination subfolder name, such as `Receipts`.
+
+Use **Add rule** to set up to 100 rules. For example, put a rule for PDFs whose names contain `receipt` above a general PDF rule. Use **Move up**, **Move down** and **Enabled** to control priority. The first enabled rule matching every filled condition wins. Leave a condition blank to ignore it. Extensions accept comma-separated values. File type, byte limits and local modification dates can be combined, with both endpoints included. **Name contains** checks the full filename, ignoring case. Enable **Use regular expression** for patterns such as `^receipt-[0-9]+[.]pdf$`. Choose **Save rules** to keep the order and settings for future sessions.
+
+Select **Preview plan** and check each file’s rule, destination and status. **Confirm moves** creates needed subfolders and moves eligible files on the same volume. Unmatched files, changed sources and conflicts stay in place. Existing files are never replaced. Use **Transfer log → Undo batch → Confirm undo** to return unchanged files to free original paths. Move any blockers aside and retry. Empty subfolders remain. The log holds the last 20 batches in this session. [简体中文](README.zh-CN.md#organize-zh) · [繁體中文](README.zh-CN.md#organize-tw)
+
 ### Compare folders and sync in one direction
 
 Open **Search → Compare folders**, choose a source and a destination outside each other, then select **Compare and preview**. Check the relative paths and the arrow direction. **Confirm one-way sync** copies only **Source only** and **Source newer** files. A newer destination, equal modification times with different sizes, links and path conflicts are skipped. Destination-only files stay in place. **Same** means matching size and modification time. Contents are not compared.
@@ -348,11 +356,19 @@ The default scan starts at your home folder and skips system locations, most of 
 
 Open **Settings → Index health** to see **Indexed files**, **Last completed scan** in local time and **Exclusion rule hits**. Each file or folder skipped by index exclusion rules counts once even when rules overlap. A skipped folder counts as one without reading its contents. Partial and canceled scans preserve the time and hit count of the last completed scan of all roots. **No completed scan** means the initial scan has yet to finish. Older indexes show **Not recorded** for hits until the next completed scan.
 
-In **Settings → Index health**, open **Check and repair index**. Choose **Check index** to see **Missing paths**, **Orphan entries** and **Duplicate records**. Only the first category has checkboxes. Select entries, choose **Review entries**, verify the paths and choose **Confirm index cleanup**. This removes index data only. In **Transfer log**, select **Index cleanup**, then **Undo batch → Confirm undo** to restore entries. You can retry conflicts.
+<a id="index-maintenance"></a>
+
+In **Settings → Index health**, open **Check and repair index** and choose **Check index**. Review counts for **Missing paths**, **Outdated entries**, **Permission denied**, **Duplicate records** and **Orphan entries**. For **undoable cleanup**, select individual **Missing paths**, choose **Review entries**, verify the paths and choose **Confirm index cleanup**. In **Transfer log**, select **Index cleanup**, then **Undo batch → Confirm undo** to restore entries. You can retry conflicts.
+
+Outdated means the size, modification time or file version differs. Duplicates are alternate spellings of a path. Check permissions separately. Offline paths, cloud placeholders and unverifiable files are skipped.
+
+- **Clean outdated entries** shows which missing records will be removed and which changed files will be refreshed.
+- **Rebuild by folder…** checks an included local folder and its descendants. It can add files, refresh entries, remove missing records and resolve duplicate path spellings. Other folders keep their index data.
+- Review the paths and actions before **Confirm index repair**. Each batch supports up to 50,000 entries. Both operations update only the index, run a new check automatically and **cannot be undone**. Compare the new counts. **Export diagnostic summary** saves seven counts in `lumen-index-health.json` in Downloads, without paths or filenames. A name collision adds a numeric suffix. [简体中文](README.zh-CN.md#index-maintenance-zh) · [繁體中文](README.zh-CN.md#index-maintenance-tw)
 
 The check skips configured roots themselves and missing paths with an iCloud placeholder. If a placeholder appears before confirmation, the whole batch is cancelled. Check again before selecting entries. If one appears before undo, that entry stays available for retry while other entries can be restored. No files on disk are moved or deleted.
 
-Undo is available for the latest 20 shared batches in this session. Rebuilding the index, clearing file activity or changing OCR settings invalidates earlier index cleanup snapshots. If the undo data is too large, repeat the check and select fewer entries.
+Undo is available for the latest 20 shared batches in this session. A full index reset, clearing file activity or changing OCR settings invalidates earlier index cleanup snapshots. If the undo data is too large, repeat the check and select fewer entries.
 
 Under **Settings → Index health**, the **Index change queue** shows **Pending changes** as counts of distinct paths and parent folders. **Last batch** shows the local time and result. Choose **Pause queue** to finish the current batch and keep collecting changes. Repeated events for the same path count once while waiting. **Resume queue** checks the latest disk state, including changed directory trees. Manual scans and background reading have separate controls.
 

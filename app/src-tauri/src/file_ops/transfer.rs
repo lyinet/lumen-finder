@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 
 pub mod cold_archive;
 pub mod folder_sync;
+pub mod organize;
 mod tree;
 
 const HISTORY: usize = 20;
@@ -269,7 +270,7 @@ impl<R> Transfers<R> {
         } else {
             self.pending.as_ref().filter(|b| b.revision == revision)
         };
-        batch.is_some_and(|b| b.operation == "move")
+        batch.is_some_and(|b| matches!(b.operation, "move" | "organize"))
     }
 
     pub fn preview(

@@ -270,9 +270,13 @@ node --single-threaded scripts/check-i18n.mjs
 
 **Settings → Index health → Check and repair index → Check index** calls `scan_index_repair`. In `crates/lumen-core/src/index_repair.rs`, `RepairReview::scan` reads one SQLite snapshot and checks filesystem metadata. **Missing paths** are candidates. **Orphan entries** include out-of-root paths and supporting rows without owners. **Duplicate records** show repeated path spellings after path-component comparison, including repeated separators and `.`. Only missing paths have checkboxes. Offline volumes, rows flagged as cloud files and unverifiable paths are skipped. The report shows 100 entries per page.
 
+`probe` classifies denied file or parent access separately. `outdated` compares size, modification time and the disk version stamp. A missing stamp also requires a refresh. `export_index_summary` checks the report revision and saves only `files`, `skipped`, `missing`, `outdated`, `unreadable`, `duplicates` and `orphans` as counts. Supporting orphans can make the categories sum to more than the file count.
+
+`preview_index_maintenance` calls `RepairReview::preview` in `index_repair/reconcile.rs`. Cleanup plans removal of verified missing rows and refresh of eligible outdated files. A folder rebuild walks the included subtree, adds eligible files and removes redundant spellings only when the plan writes their owner. Plans hold up to 50,000 actions. `apply_index_maintenance` takes a single-use ticket, checks scope, index snapshots and disk versions, then uses `FileBatch` and row removals in one SQLite transaction. A mismatch rolls back the batch. The UI requests a fresh scan after success and reports recheck failures separately. Only the manual selection below captures undo data.
+
 **Review entries** freezes the selection in `app/ui/index-repair.js`. **Confirm index cleanup** sends the revision and distinct missing-row keys to `clean_index_entries`. An empty selection or unknown key fails. A changed row, changed path status or undo estimate above 16 MiB rolls back the batch. The command deletes only selected SQLite rows and their dependent data, then emits `index://changed`. **Transfer log → Index cleanup → Undo batch → Confirm undo** routes `commit_transfer` to `undo_index_repair`. The native snapshot restores file records, metadata and search indexes. Occupied IDs and returned files are retryable conflicts. A reset, clearing file activity or an OCR preference change invalidates the snapshot via `repair_epoch`.
 
-`probe` stops at the configured root, including the root itself. When a non-hidden file is missing, it checks the sibling `.name.icloud` with `symlink_metadata`. Only a definite `NotFound` allows the ancestor check to continue. An unverified path is skipped during scanning, aborts cleanup with `staleRepair` at confirmation, and leaves a retryable conflict for that entry during undo. Regression cases in `index_repair/tests.rs` cover all three paths.
+`probe` stops at the configured root, including the root itself. When a non-hidden file is missing, it checks the sibling `.name.icloud` with `symlink_metadata`. The parent chain must be accessible up to the first absent directory. A sibling placeholder blocks a missing-file decision. An unverified path is skipped during scanning, aborts cleanup with `staleRepair` at confirmation, and leaves a retryable conflict for that entry during undo. Regression cases in `index_repair/tests.rs` cover all three paths.
 
 **Search → Folder totals** opens `app/ui/folder-summary.js`. The `search_folders` command calls `Index::search_folders` in `crates/lumen-core/src/search/folders.rs`. It applies the parsed query, conditions and type filters before grouping all hits by `files.parent`, independent of file pagination. Sort 50 folders per page by **Matches**, **Total size**, **Last modified** or **Folder path**. The bar shows a folder’s count divided by all matching files. **Group by folder** still groups only loaded rows. In semantic mode the panel uses the current suggestions, up to 60 files.
 
@@ -282,9 +286,13 @@ A click passes the exact parent separately to `search`. `search_results_in` bind
 
 「设置 → 索引健康 → 检查与修复索引 → 检查索引」调用 `scan_index_repair`。`crates/lumen-core/src/index_repair.rs` 中的 `RepairReview::scan` 在同一个 SQLite 快照中读取记录并检查文件系统元数据。「失效路径」是候选项。「孤儿条目」包含根目录外的路径和找不到主记录的关联行。「重复记录」按路径组件识别多余分隔符、`.` 等不同写法。只有失效路径可勾选。离线卷、带云端标记的记录和无法核实的路径会跳过。报告每页 100 条。
 
-「核对选择」在 `app/ui/index-repair.js` 固定所选项。「确认清理索引」向 `clean_index_entries` 发送扫描版本和不重复的失效行键。空集和未知键会被拒绝。记录变化、路径状态变化或撤销数据估算超过 16 MiB 时整批回滚。命令只删除选中的 SQLite 记录及其关联数据，随后发送 `index://changed`。「操作日志 → 索引清理 → 撤销本批 → 确认撤销」通过 `commit_transfer` 转入 `undo_index_repair`，用原生快照恢复文件记录、元数据和搜索索引。编号被占用、文件已回到原路径等冲突可重试。重建索引、清空文件活动或更改 OCR 设置会通过 `repair_epoch` 使快照失效。
+`probe` 单列文件或上级目录权限不足的条目。`outdated` 比较大小、修改时间和磁盘版本戳，缺少版本戳也需要刷新。`export_index_summary` 核对报告版本，只保存 `files`、`skipped`、`missing`、`outdated`、`unreadable`、`duplicates` 和 `orphans` 的计数。孤立的关联行可能使分类合计超过文件数。
 
-`probe` 的检查范围止于配置的根目录，根目录本身也会跳过。非隐藏文件缺失时，用 `symlink_metadata` 检查同目录的 `.name.icloud`。只有明确返回 `NotFound` 才继续检查上级目录。无法确认时，扫描跳过该路径，确认清理时返回 `staleRepair` 并回滚整批，撤销时则保留该项为可重试冲突。`index_repair/tests.rs` 覆盖这三个阶段。
+`preview_index_maintenance` 调用 `index_repair/reconcile.rs` 的 `RepairReview::preview`。清理计划移除已核实的失效记录，刷新仍符合条件的过期文件。按目录重建遍历允许的子树，补录合格文件，只在计划写入主路径时移除冗余写法。计划最多 50,000 项。`apply_index_maintenance` 接收一次性编号，复核范围、索引快照和磁盘版本，在同一 SQLite 事务内用 `FileBatch` 写入并移除相应记录。不一致时整批回滚。成功后界面重新扫描，单独提示复检失败。只有下述手选清理会保存撤销数据。
+
+「核对选择」在 `app/ui/index-repair.js` 固定所选项。「确认清理索引」向 `clean_index_entries` 发送扫描版本和不重复的失效行键。空集和未知键会被拒绝。记录变化、路径状态变化或撤销数据估算超过 16 MiB 时整批回滚。命令只删除选中的 SQLite 记录及其关联数据，随后发送 `index://changed`。「操作日志 → 索引清理 → 撤销本批 → 确认撤销」通过 `commit_transfer` 转入 `undo_index_repair`，用原生快照恢复文件记录、元数据和搜索索引。编号被占用、文件已回到原路径等冲突可重试。重置整个索引、清空文件活动或更改 OCR 设置会通过 `repair_epoch` 使快照失效。
+
+`probe` 的检查范围止于配置的根目录，根目录本身也会跳过。非隐藏文件缺失时，用 `symlink_metadata` 检查同目录的 `.name.icloud`。从根目录到首个缺失目录之前的各级目录必须可访问。同级占位文件会阻止判定为失效。无法确认时，扫描跳过该路径，确认清理时返回 `staleRepair` 并回滚整批，撤销时则保留该项为可重试冲突。`index_repair/tests.rs` 覆盖这三个阶段。
 
 「搜索 → 文件夹汇总」打开 `app/ui/folder-summary.js`。`search_folders` 调用 `crates/lumen-core/src/search/folders.rs` 的 `Index::search_folders`，先应用查询语法、组合条件和类型筛选，再按 `files.parent` 汇总全部命中，不受文件分页限制。每页显示 50 个目录，可按「命中数」「总大小」「最近修改」或「目录路径」排序。占比条为目录命中数除以全部命中数。「按文件夹分组」只整理已加载的行。语义模式只汇总当前建议，最多 60 条。
 
@@ -294,9 +302,13 @@ A click passes the exact parent separately to `search`. `search_results_in` bind
 
 「設定 → 索引健康 → 檢查與修復索引 → 檢查索引」呼叫 `scan_index_repair`。`crates/lumen-core/src/index_repair.rs` 的 `RepairReview::scan` 在同一個 SQLite 快照中讀取記錄並檢查檔案系統中繼資料。「失效路徑」是候選項目。「孤兒項目」包含根目錄外的路徑與找不到主記錄的關聯資料。「重複記錄」依路徑組成辨識多餘分隔符號和 `.` 等不同寫法。只有失效路徑可勾選。離線磁碟區、具有雲端標記的記錄和無法確認的路徑會略過。報告每頁 100 筆。
 
-「核對選取項目」在 `app/ui/index-repair.js` 固定選取範圍。「確認清理索引」向 `clean_index_entries` 傳送掃描版本和不重複的失效項目鍵。空集合與未知鍵會遭拒絕。記錄改變、路徑狀態改變或復原資料估計超過 16 MiB 時會回復整批變更。命令只移除選取的 SQLite 記錄與關聯資料，隨後發出 `index://changed`。「操作記錄 → 索引清理 → 復原本批 → 確認復原」透過 `commit_transfer` 轉入 `undo_index_repair`，以原生快照復原檔案記錄、中繼資料和搜尋索引。編號已使用、檔案已回到原路徑等衝突可重試。重建索引、清空檔案活動或變更 OCR 設定會透過 `repair_epoch` 使快照失效。
+`probe` 單列檔案或上層資料夾權限不足的項目。`outdated` 比較大小、修改時間和磁碟版本戳記，缺少版本戳記也需要更新。`export_index_summary` 核對報告版本，只儲存 `files`、`skipped`、`missing`、`outdated`、`unreadable`、`duplicates` 和 `orphans` 的計數。孤立的關聯資料可能使分類合計超過檔案數。
 
-`probe` 的檢查範圍止於已設定的根目錄，根目錄本身也會略過。非隱藏檔案遺失時，使用 `symlink_metadata` 檢查同資料夾的 `.name.icloud`。只有明確傳回 `NotFound` 才繼續檢查上層目錄。無法確認時，掃描略過該路徑，確認清理時傳回 `staleRepair` 並回復整批變更，復原時則保留該項目為可重試的衝突。`index_repair/tests.rs` 涵蓋這三個階段。
+`preview_index_maintenance` 呼叫 `index_repair/reconcile.rs` 的 `RepairReview::preview`。清理計畫移除已確認的失效記錄，更新仍符合條件的過期檔案。依資料夾重建會走訪允許的子樹，補入合格檔案，只在計畫寫入主路徑時移除多餘寫法。計畫最多 50,000 項。`apply_index_maintenance` 接收一次性編號，複核範圍、索引快照和磁碟版本，在同一個 SQLite 交易內以 `FileBatch` 寫入並移除對應記錄。不一致時回復整批變更。成功後介面重新掃描，另行提示複檢失敗。只有下述手動選取清理會儲存復原資料。
+
+「核對選取項目」在 `app/ui/index-repair.js` 固定選取範圍。「確認清理索引」向 `clean_index_entries` 傳送掃描版本和不重複的失效項目鍵。空集合與未知鍵會遭拒絕。記錄改變、路徑狀態改變或復原資料估計超過 16 MiB 時會回復整批變更。命令只移除選取的 SQLite 記錄與關聯資料，隨後發出 `index://changed`。「操作記錄 → 索引清理 → 復原本批 → 確認復原」透過 `commit_transfer` 轉入 `undo_index_repair`，以原生快照復原檔案記錄、中繼資料和搜尋索引。編號已使用、檔案已回到原路徑等衝突可重試。重設整個索引、清空檔案活動或變更 OCR 設定會透過 `repair_epoch` 使快照失效。
+
+`probe` 的檢查範圍止於已設定的根目錄，根目錄本身也會略過。非隱藏檔案遺失時，使用 `symlink_metadata` 檢查同資料夾的 `.name.icloud`。從根目錄到第一個遺失資料夾之前的各層資料夾必須可存取。同層佔位檔案會阻止判定為失效。無法確認時，掃描略過該路徑，確認清理時傳回 `staleRepair` 並回復整批變更，復原時則保留該項目為可重試的衝突。`index_repair/tests.rs` 涵蓋這三個階段。
 
 「搜尋 → 資料夾彙總」開啟 `app/ui/folder-summary.js`。`search_folders` 呼叫 `crates/lumen-core/src/search/folders.rs` 的 `Index::search_folders`，先套用查詢語法、組合條件與類型篩選，再依 `files.parent` 彙總所有符合的檔案，不受檔案分頁限制。每頁顯示 50 個資料夾，可依「符合筆數」「總大小」「最近修改」或「資料夾路徑」排序。占比條為資料夾符合筆數除以全部符合筆數。「依資料夾分組」只整理已載入的項目。語意模式只統計目前的建議，最多 60 筆。
 
@@ -312,6 +324,8 @@ export TMPDIR="$PWD/target/index-folder-check/tmp"
 cargo test --offline --locked --jobs 1 -p lumen-core --lib index_repair:: -- --test-threads=1
 cargo test --offline --locked --jobs 1 -p lumen-core --lib search::folders:: -- --test-threads=1
 node --single-threaded scripts/check-index-repair.mjs
+node --single-threaded scripts/check-index-maintenance.mjs
+node --single-threaded scripts/check-index-health.mjs
 node --single-threaded scripts/check-folder-summary.mjs
 node --single-threaded scripts/check-result-interactions.mjs
 node --single-threaded scripts/check-i18n.mjs
@@ -433,6 +447,26 @@ node --single-threaded scripts/check-i18n.mjs
 # macOS with Tauri dependencies · 需 macOS 与 Tauri 依赖 · 需 macOS 與 Tauri 相依套件
 cargo test --manifest-path app/src-tauri/Cargo.toml -j1 -- subscriptions::tests:: zip_browser::tests::workbench:: --test-threads=1
 ```
+
+## Smart organize · 智能整理 · 智慧整理
+
+### English
+
+- `app/ui/organize-dialog.js` sends ordered rules to the `organize` command. `app/src-tauri/src/file_ops/transfer/organize.rs` validates up to 100 rules, compiles literal names or regular expressions once per preview and uses `Kind::from_ext` for types. The UI converts local date bounds to inclusive epoch seconds. Explicit saves replace the rule list in `organize.sqlite`, separate from the search index.
+- `Planner::preview` checks up to 50,000 direct regular files. The first enabled match fixes a single child folder, even if the target conflicts. Rows are sorted by source path. The UI displays 50 per page. File and directory identities stay native.
+- `Planner::commit` consumes the revision, checks identities and creates missing folders through `Tree::ensure`. Shared `Transfers::apply_rows` uses exclusive renames. The `organize` batch records per-file outcomes. `finish_transfer` updates recent files, favorites and the index for successful moves and undo. Undo checks the written version and leaves occupied paths retryable. See `organize/tests.rs` and `scripts/check-organize.mjs`.
+
+### 简体中文
+
+- `app/ui/organize-dialog.js` 按优先级把规则传给 `organize` 命令。`app/src-tauri/src/file_ops/transfer/organize.rs` 校验最多 100 条规则，每次预览为每条规则编译一次名称文本或正则表达式，用 `Kind::from_ext` 判断类型。界面把本地日期转换为包含首尾的时间戳秒数。主动保存时，规则列表写入独立于搜索索引的 `organize.sqlite`。
+- `Planner::preview` 最多检查 50,000 个直属普通文件。首条命中的启用规则确定单层子目录，目标冲突时也不会改用下一条规则。按源路径排序，每页显示 50 项。原生侧保留文件和目录身份。
+- `Planner::commit` 消耗预览版本号，核验身份，经 `Tree::ensure` 创建缺失目录。`Transfers::apply_rows` 通过排他重命名移动文件，`organize` 批次逐项记录结果。`finish_transfer` 根据成功移动或撤销的路径更新最近文件、收藏和索引。撤销时核验写入版本，原路径被占用时可重试。测试见 `organize/tests.rs` 和 `scripts/check-organize.mjs`。
+
+### 繁體中文
+
+- `app/ui/organize-dialog.js` 依優先順序將規則傳給 `organize` 命令。`app/src-tauri/src/file_ops/transfer/organize.rs` 驗證最多 100 條規則，每次預覽為每條規則編譯一次檔名文字或規則運算式，用 `Kind::from_ext` 判斷類型。介面將本機日期轉換為包含首尾的時間戳記秒數。手動儲存時，規則清單寫入獨立於搜尋索引的 `organize.sqlite`。
+- `Planner::preview` 最多檢查 50,000 個直屬一般檔案。第一條符合的啟用規則決定單層子資料夾，目標衝突時也不會改用下一條規則。依來源路徑排序，每頁顯示 50 項。原生端保留檔案與資料夾身分。
+- `Planner::commit` 耗用預覽版本號，核對身分，透過 `Tree::ensure` 建立缺少的資料夾。`Transfers::apply_rows` 以排他重新命名移動檔案，`organize` 批次逐項記錄結果。`finish_transfer` 依成功移動或復原的路徑更新最近檔案、喜好項目和索引。復原時核對寫入版本，原路徑被佔用時可重試。測試見 `organize/tests.rs` 和 `scripts/check-organize.mjs`。
 
 ## One-way sync and cold archives · 单向同步与冷文件归档 · 單向同步與冷檔案封存
 

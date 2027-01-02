@@ -67,6 +67,7 @@ struct AppState {
     rename_review: Mutex<batch_rename::Review>,
     transfers: Mutex<file_ops::transfer::Transfers<RepairUndo>>,
     cold_archive: Mutex<file_ops::transfer::cold_archive::Planner>,
+    organize: Mutex<file_ops::transfer::organize::Planner>,
     folder_sync: Mutex<file_ops::transfer::folder_sync::Planner>,
     integrity_store: Mutex<()>,
     directory_snapshots: Mutex<()>,
@@ -401,6 +402,37 @@ fn scan_index_repair(state: State<AppState>) -> Res<lumen_core::index_repair::Re
 }
 
 #[tauri::command(async)]
+fn preview_index_maintenance(
+    state: State<AppState>, revision: u64, scope: Option<PathBuf>,
+) -> Res<serde_json::Value> {
+    let mut review = state.repair_review.lock().map_err(err)?;
+    if state.rebuilding.load(Ordering::SeqCst) { return Err("staleRepair".into()); }
+    let cfg = state.config.lock().map_err(err)?.clone();
+    Ok(serde_json::json!(review.preview(&state.index, &cfg, revision, scope)?))
+}
+
+#[tauri::command(async)]
+fn apply_index_maintenance(app: AppHandle, state: State<AppState>, ticket: u64) -> Res<serde_json::Value> {
+    let mut review = state.repair_review.lock().map_err(err)?;
+    let config = state.config.lock().map_err(err)?;
+    if state.rebuilding.load(Ordering::SeqCst) { return Err("staleRepair".into()); }
+    let (upserted, removed) = review.apply(&state.index, &config, ticket)?;
+    drop(config);
+    let result = serde_json::json!({ "upserted": upserted, "removed": removed });
+    let _ = app.emit("index://changed", result.clone());
+    Ok(result)
+}
+
+#[tauri::command(async)]
+fn export_index_summary(app: AppHandle, state: State<AppState>, revision: u64) -> Res<String> {
+    let review = state.repair_review.lock().map_err(err)?;
+    let json = serde_json::to_string_pretty(review.summary(revision)?).map_err(err)?;
+    drop(review);
+    let downloads = app.path().download_dir().map_err(err)?;
+    recent_download::save(&downloads, &json, RecentFormat::Health).map_err(err)
+}
+
+#[tauri::command(async)]
 fn clean_index_entries(app: AppHandle, state: State<AppState>, revision: u64, keys: Vec<usize>) -> Res<serde_json::Value> {
     let mut review = state.repair_review.lock().map_err(err)?;
     let mut transfers = state.transfers.lock().map_err(err)?;
@@ -537,6 +569,53 @@ async fn cold_archive(
             let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
         }
         reply
+    }).await.map_err(|_| "failed")?
+}
+
+fn finish_transfer(app: &AppHandle, state: &AppState, batch: &mut file_ops::transfer::Batch<RepairUndo>,
+    changed: &[PathBuf], mut config: Option<std::sync::MutexGuard<'_, RunningConfig>>) {
+    if !changed.is_empty() {
+        let (recent, favorites) = if let Some(cfg) = config.as_mut() {
+            let result = cfg.follow_renames(&state.config_path, changed);
+            batch.lists_failed |= result.is_err();
+            result.unwrap_or_default()
+        } else { (false, false) };
+        drop(config);
+        if recent { let _ = app.emit("app://recent-files", ()); }
+        if favorites { let _ = app.emit("app://favorites", ()); }
+        refresh_transfer(app, state, batch, changed);
+    }
+}
+
+#[tauri::command]
+async fn organize(
+    app: AppHandle, request: file_ops::transfer::organize::Request,
+) -> Result<serde_json::Value, &'static str> {
+    use file_ops::transfer::organize::{load, Request};
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut planner = state.organize.try_lock().map_err(|_| "busy")?;
+        let data = state.config_path.parent().ok_or("storage")?;
+        match request {
+            Request::Load => Ok(serde_json::json!(load(data)?)),
+            Request::Save { rules } => {
+                planner.save(data, &rules)?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::Preview { source, rules } => {
+                if volume_offline(&source) { return Err("invalidFolder"); }
+                let conflicts = state.config.lock().map_err(|_| "busy")?.rename_conflicts();
+                Ok(serde_json::json!(planner.preview(source, &rules, conflicts)?))
+            }
+            Request::Commit { revision } => {
+                let mut transfers = state.transfers.lock().map_err(|_| "busy")?;
+                if state.rebuilding.load(Ordering::SeqCst) { return Err("busy"); }
+                let config = state.config.lock().map_err(|_| "busy")?;
+                let (batch, changed) = planner.commit(revision, &mut transfers, config.rename_conflicts())?;
+                finish_transfer(&app, &state, batch, &changed, Some(config));
+                Ok(transfer_view(batch))
+            }
+        }
     }).await.map_err(|_| "failed")?
 }
 
@@ -686,17 +765,7 @@ fn commit_transfer(app: AppHandle, state: State<AppState>, revision: u64, undo: 
         |id, path| state.index.current_local_file(id, path).unwrap_or(false),
         |from, to| conflicts.as_ref().is_some_and(|check| check(from, to)),
         |path| trash::delete(path).map_err(|_| "failed"))?;
-    if !changed.is_empty() {
-        let (recent, favorites) = if let Some(cfg) = config.as_mut() {
-            let result = cfg.follow_renames(&state.config_path, &changed);
-            batch.lists_failed |= result.is_err();
-            result.unwrap_or_default()
-        } else { (false, false) };
-        drop(config);
-        if recent { let _ = app.emit("app://recent-files", ()); }
-        if favorites { let _ = app.emit("app://favorites", ()); }
-        refresh_transfer(&app, &state, batch, &changed);
-    }
+    finish_transfer(&app, &state, batch, &changed, config);
     Ok(transfer_view(batch))
 }
 
@@ -2918,6 +2987,7 @@ fn main() {
                 rename_review: Mutex::new(batch_rename::Review::default()),
                 transfers: Mutex::new(file_ops::transfer::Transfers::default()),
                 cold_archive: Mutex::default(),
+                organize: Mutex::default(),
                 folder_sync: Mutex::default(),
                 integrity_store: Mutex::new(()),
                 directory_snapshots: Mutex::new(()),
@@ -3023,9 +3093,13 @@ fn main() {
             preview_rename,
             commit_rename,
             preview_transfer,
+            organize,
             folder_sync,
             cold_archive,
             scan_index_repair,
+            preview_index_maintenance,
+            apply_index_maintenance,
+            export_index_summary,
             clean_index_entries,
             scan_large_files,
             preview_large_cleanup,

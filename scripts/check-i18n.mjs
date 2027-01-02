@@ -47,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
+for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -75,6 +75,8 @@ for (const [section, keys] of Object.entries({
   conditions: [...aliases(editor), ...conditionFields, 'and', 'or', 'min', 'max', 'badDate', 'badSize', 'badExtension', 'invalid', 'reversed'],
   workspace: [...aliases(workspace), 'collection', 'search', 'searches', 'history', 'favorites'],
   result_groups: resultTypes,
+  organize_rules: [...aliases(readFileSync(new URL('../app/ui/organize-dialog.js', import.meta.url), 'utf8')),
+    'organize', 'ruleInvalid', 'patternInvalid', 'storage', 'unmatched'],
   cold_archive: [...aliases(readFileSync(new URL('../app/ui/cold-archive-dialog.js', import.meta.url), 'utf8')),
     'coldArchive', 'coldRestore', 'days', 'min', 'max', 'filtersInvalid', 'sameVolume', 'indexError',
     'invalidManifest', 'limit', 'storage', 'partial', 'archived', 'restored', 'alreadyRestored'],
@@ -100,7 +102,7 @@ for (const [section, keys] of Object.entries({
     'semantic', 'failed', 'stale', 'invalid', 'writeFailed', 'saved', 'remove', 'closeQuote', 'clearTypes', 'replace'],
   scope_presets: aliases(readFileSync(new URL('../app/ui/scope-preset-field.js', import.meta.url), 'utf8')),
   index_health: aliases(health),
-  index_repair: [...aliases(readFileSync(new URL('../app/ui/index-repair.js', import.meta.url), 'utf8')), 'missing', 'orphans', 'duplicates'],
+  index_repair: [...aliases(readFileSync(new URL('../app/ui/index-repair.js', import.meta.url), 'utf8')), 'missing', 'orphans', 'duplicates', 'outdated', 'unreadable', 'add', 'alias', 'refresh', 'remove'],
   index_queue: aliases(readFileSync(new URL('../app/ui/index-queue.js', import.meta.url), 'utf8')),
   collection_action: [...aliases(readFileSync(new URL('../app/ui/collection-action.js', import.meta.url), 'utf8')), 'consent', 'enable', 'automatic'],
   duplicate_cleanup: [...aliases(readFileSync(new URL('../app/ui/duplicate-cleanup.js', import.meta.url), 'utf8')), 'group', 'all'],

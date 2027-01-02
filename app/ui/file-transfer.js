@@ -34,23 +34,84 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     return ambiguous
   }
 
+  // Match Rust Path components without folding case or resolving "..".
+  const spelling = path => path.split('/').filter((part, i) => !i || (part && part !== '.')).join('/')
   let repair
   async function scanIndexRepair() {
-    const current = indexed(), owners = new Set(), rows = []
-    const report = { revision: ++revision, files: current.length, skipped: 0, missing: [], duplicates: [], orphans: [] }
+    const current = indexed(), owners = new Map(), rows = [], missingAliases = new Set()
+    const report = { revision: ++revision, files: current.length, skipped: 0, missing: [], outdated: [], unreadable: [], duplicates: [], orphans: [] }
     for (const file of current) {
       const { path, id } = file
-      if (owners.has(path)) { report.duplicates.push([path, path]); continue }
-      owners.add(path)
-      if (file.offline || file.cloud || !valid(path)) report.skipped++
+      const normalized = spelling(path)
+      const owner = owners.get(normalized)
+      if (owner) {
+        report.duplicates.push([path, owner.path])
+        if (owner.missing && file.missing && !file.offline && !file.cloud && !file.unreadable && !file.orphan) {
+          missingAliases.add(file)
+        }
+        continue
+      }
+      owners.set(normalized, { path, missing: false })
+      if (file.offline || file.cloud || !valid(normalized)) report.skipped++
       else if (file.orphan) report.orphans.push({ table: 'files', id: String(id), path })
+      else if (file.unreadable) report.unreadable.push(path)
       else if (file.missing) {
+        owners.get(normalized).missing = true
         report.missing.push(path)
         rows.push({ file, version: version(file), from: path, to: '', status: 'done', undoable: true })
-      }
+      } else if (file.outdated) report.outdated.push(path)
     }
-    repair = { revision, rows }
+    repair = { revision, rows, missingAliases, report: structuredClone(report) }
     return report
+  }
+
+  function reviewed(id) {
+    if (!repair || repair.revision !== id) throw 'staleRepair'
+    return repair.report
+  }
+
+  async function exportIndexSummary(id) {
+    const r = reviewed(id)
+    return { files: r.files, skipped: r.skipped, missing: r.missing.length, outdated: r.outdated.length,
+      unreadable: r.unreadable.length, duplicates: r.duplicates.length, orphans: r.orphans.length }
+  }
+
+  const observation = f => JSON.stringify([version(f), f.cloud, f.offline, f.missing, f.outdated, f.unreadable, f.orphan])
+  async function previewIndexMaintenance(id, scope) {
+    const report = reviewed(id), current = indexed(), rows = [], seen = new Set()
+    repair.plan = null
+    if (scope && (!valid(scope) || !current.some(f => f.path.startsWith(scope + '/')))) throw 'repairScope'
+    const cleanup = new Set([...report.missing, ...report.outdated])
+    for (const file of current) {
+      const { path } = file
+      const normalized = spelling(path)
+      const extra = repair.missingAliases.has(file) && file.missing
+      if (scope ? !normalized.startsWith(scope + '/') : !extra && !cleanup.has(path)) continue
+      if (file.cloud || file.offline || file.unreadable || file.orphan || !valid(normalized)) continue
+      if (!scope && seen.has(normalized) && !extra) continue
+      const action = file.missing ? 'remove' : seen.has(normalized) ? 'alias' : 'refresh'
+      rows.push({ file, path, action, before: observation(file) })
+      seen.add(normalized)
+    }
+    const ticket = ++revision
+    repair.plan = { ticket, rows }
+    return { ticket, scope, rows: rows.map(({ path, action }) => ({ path, action })) }
+  }
+
+  async function applyIndexMaintenance(ticket) {
+    const plan = repair?.plan
+    if (!plan || ticket !== plan.ticket || !plan.rows.length) throw 'staleRepair'
+    const current = new Set(indexed())
+    if (plan.rows.some(r => !current.has(r.file) || observation(r.file) !== r.before ||
+        (r.action === 'remove' && (bytes.has(r.path) || bytes.has(spelling(r.path)))))) throw 'staleRepair'
+    repair = null
+    let removed = 0, upserted = 0
+    for (const row of plan.rows) {
+      if (row.action === 'refresh') { row.file.outdated = false; upserted++ }
+      else { files.splice(files.indexOf(row.file), 1); removed++ }
+    }
+    changed()
+    return { removed, upserted }
   }
 
   async function cleanIndexEntries(id, keys) {
@@ -219,7 +280,7 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     if (!batch || batch.revision !== ticket ||
         !batch.rows.some(row => undo ? row.undoable : row.status === 'ready')) throw 'staleTransfer'
     if (!undo) batch.check?.()
-    const moving = batch.operation === 'move'
+    const moving = ['move', 'organize'].includes(batch.operation)
     const lists = moving ? fileLists() : null
     pending = null
     if (!undo) {
@@ -305,5 +366,6 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
   }
 
   return { previewTransfer, commitTransfer, transferLog: async () => history.map(view), recordIntegrity, recordArchive,
-    scanDuplicates, trashDuplicates, scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries }
+    scanDuplicates, trashDuplicates, scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries,
+    previewIndexMaintenance, applyIndexMaintenance, exportIndexSummary }
 }

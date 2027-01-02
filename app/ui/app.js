@@ -26,6 +26,7 @@ import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { showColdArchive } from './cold-archive-dialog.js'
+import { showOrganize } from './organize-dialog.js'
 import { showFolderSync } from './folder-sync-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
 import { showArchives } from './archive-dialog.js'
@@ -2850,6 +2851,7 @@ function viewSearch(v) {
     <select class="tagin" id="tag-filter" aria-label="${esc(T.file_tags.filter)}" aria-controls="results"></select>
     <button type="button" class="btn small" id="timeline-toggle" aria-controls="timeline-panel" aria-expanded="false">${esc(T.result_timeline.title)}</button>
     <button type="button" class="btn small" id="folders-toggle" aria-controls="folders-panel" aria-expanded="false">${esc(T.folder_summary.title)}</button>
+    <button type="button" class="btn small" id="organize" aria-haspopup="dialog">${esc(T.organize_rules.title)}</button>
     <button type="button" class="btn small" id="cold-archive" aria-haspopup="dialog">${esc(T.cold_archive.title)}</button>
     <button type="button" class="btn small" id="folder-sync" aria-haspopup="dialog">${esc(T.folder_sync.title)}</button>
     <button type="button" class="btn small" id="index-subscriptions" aria-haspopup="dialog">${esc(T.subscriptions.title)}</button>
@@ -2936,6 +2938,7 @@ function viewSearch(v) {
   $('#batch-transfer').onclick = () => transferDialog()
   $('#file-integrity').onclick = integrityDialog
   $('#transfer-log').onclick = () => transferDialog(true)
+  $('#organize').onclick = organizeDialog
   $('#cold-archive').onclick = coldArchiveDialog
   $('#folder-sync').onclick = folderSyncDialog
   $('#index-subscriptions').onclick = () => showSubscriptions(() => $('#index-subscriptions')?.focus())
@@ -3505,6 +3508,11 @@ function directorySnapshotDialog() {
 function integrityDialog() {
   const files = selectedHits(state.hits, state.selectedPaths)
   return showIntegrityDialog(files, downloadFile, () => $('#file-integrity')?.focus(), () => transferDialog(true))
+}
+
+function organizeDialog() {
+  return showOrganize(() => $('#organize')?.focus(),
+    () => { if (state.view === 'search' && !isApp) runSearch(true) })
 }
 
 function coldArchiveDialog() {
@@ -4678,10 +4686,11 @@ async function viewSettings(v) {
   const showRepairLog = (opener, batch) => showTransferDialog([], true, () => opener.focus(), refreshHealth, batch)
   repairLog.onclick = () => showRepairLog(repairLog)
   repair.onclick = () => {
-    if (!repair.disabled) showIndexRepair(api, () => repair.focus(), batch => {
+    if (!repair.disabled) showIndexRepair(api, () => repair.focus(), (batch, recheck) => {
       refreshHealth()
       showRepairLog(repair, batch)
-    })
+      toast(recheck)
+    }, downloadFile, refreshHealth)
   }
   form.append(healthPanel.root)
   healthPanel.queue.refresh()

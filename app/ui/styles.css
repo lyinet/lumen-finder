@@ -952,13 +952,16 @@ body:has(.matches-card) .toasts { z-index: 61; }
 #ir-groups [aria-pressed="true"] { color: var(--accent-2); border-color: var(--accent); background: var(--panel-2); }
 #ir-summary, #ir-page, #ir-count { font-variant-numeric: tabular-nums; }
 #ir-list { min-height: 48px; overflow-y: auto; overscroll-behavior: contain; }
-#ir-list:empty, #ir-status:empty, #ir-error:empty { display: none; }
+#ir-outcome:empty, #ir-list:empty, #ir-status:empty, #ir-error:empty { display: none; }
 #ir-list > * { padding: 9px 12px; border-bottom: 1px solid var(--line); line-height: 1.5; }
 #ir-list label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 #ir-list label:hover, #ir-list label:focus-within, #ir-list label:has(:checked) { background: var(--panel-2); }
 #ir-list input { flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
 #ir-list bdi { overflow-wrap: anywhere; white-space: pre-wrap; }
 #ir-error { color: var(--danger); }
+#ir-outcome { color: var(--accent-2); font-weight: 600; }
+#ir-status, #ir-outcome, #ir-count { overflow-wrap: anywhere; }
+.matches-card:has(#ir-groups) .modal-acts { flex-wrap: wrap; }
 #ir-status, #ir-error { line-height: 1.5; font-weight: 600; }
 #lc-list { overflow-y: auto; min-height: min(150px, 35vh); overscroll-behavior: contain; }
 #lc-list h4 { position: sticky; top: 0; margin: 0; padding: 9px 12px; background: var(--panel-2); color: var(--text); }
@@ -1105,3 +1108,10 @@ body:has(.matches-card) .toasts { z-index: 61; }
 #cold-summary { font-weight: 600; font-variant-numeric: tabular-nums; }
 #cold-path { user-select: text; overflow-wrap: anywhere; white-space: pre-wrap; }
 #cold-summary:empty, #cold-path:empty { display: none; }
+
+#org-editor { overflow-y: auto; min-height: 120px; }
+#org-order { flex: 1 1 180px; }
+#org-fields { margin-top: 10px; }
+#org-fields input:not([type="checkbox"]) { min-width: 0; width: 100%; height: 32px; padding-inline: 8px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); font: inherit; }
+#org-fields label:has([type="checkbox"]) { display: flex; align-items: center; min-height: 32px; }
+.org-conflict { color: var(--k-pdf); font-weight: 600; }

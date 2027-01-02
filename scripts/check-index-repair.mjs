@@ -17,6 +17,7 @@ globalThis.localStorage = {
 const { api } = await import('../app/ui/bridge.js')
 const fixture = await import('./file-list-fixture.mjs')
 const { ui, element } = fixture
+const capture = fixture.captureFileDownloads()
 const chrome = element()
 document.querySelector = selector => {
   const item = chrome.querySelector(selector)
@@ -54,7 +55,16 @@ for (const lang of ['en', 'zh', 'zh-TW']) {
   assert.ok(fixture.modal.html.includes(t.help) && fixture.modal.html.includes(t.scan))
   assert.ok(el('ir-apply').disabled)
   await click('ir-scan')
-  for (const group of ['missing', 'orphans', 'duplicates']) {
+  await click('ir-export')
+  const exported = capture.downloads.at(-1)
+  assert.equal(exported.name, 'lumen-index-health.json')
+  const summary = JSON.parse(await exported.blob.text())
+  assert.deepEqual(summary, {
+    files: before, skipped: report.skipped, missing: 2, outdated: 1, unreadable: 1,
+    orphans: report.orphans.length, duplicates: report.duplicates.length,
+  })
+  assert.equal(el('ir-outcome').textContent, t.exportStarted)
+  for (const group of ['missing', 'orphans', 'duplicates', 'outdated', 'unreadable']) {
     assert.ok(el('ir-' + group).textContent.includes(t[group]))
     click('ir-' + group)
     assert.equal(el('ir-list').innerHTML.includes('checkbox'), group === 'missing')
@@ -88,6 +98,7 @@ for (const lang of ['en', 'zh', 'zh-TW']) {
   await click('ir-apply')
   await click('ir-apply')
   assert.equal(await count(), before - 1)
+  assert.ok(ui.notices.at(-1).includes(t.rechecked))
   assert.equal((await api.scanIndexRepair()).missing.length, 1)
   assert.ok(el('xf-folder').hidden)
   assert.ok(el('xf-list').innerHTML.includes(log.repaired))

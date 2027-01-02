@@ -52,6 +52,10 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 
 - [ ] **C1 · Collection action** Use a synthetic collection with 301 matches and a name conflict. Dry run both policies, verify no writes, execute copy and move separately, then undo each batch. Enable new paths, add one matching file, reopen, undo and reopen again. Verify no replay. Restart and check that the saved action remains manual.
 
+- [ ] **I2 · Index health and scoped repair** Use a synthetic index with the watcher stopped. Seed five rows in one folder, in order. Use an outdated `live.txt`, a missing file, a read-denied file, `./live.txt` and a cloud placeholder. **Check index** must show one each for outdated, missing, unreadable, duplicate and skipped, with zero orphans. Export twice. Verify seven counts, no paths or names, and a distinct second filename. Cancel the cleanup preview once, then review and confirm.
+  - **Pass** The automatic recheck shows zero missing and outdated entries and four files. Other counts stay unchanged. Grant read access, then create an unindexed text file in the folder and another in a sibling. **Rebuild by folder…** must preview only the selected tree. Confirm and verify the new in-scope hit, one record for `live.txt`, zero unreadable or duplicate rows and unchanged sibling results. Check all disk bytes. In a separate run change a reviewed file before confirmation and verify full rollback. Repeat in English and both Chinese locales.
+  - **Missing aliases** Seed `gone.txt` and `./gone.txt` for one absent file. Expect one missing path and one duplicate. Bulk cleanup must preview both records and leave zero after one confirmation. Manual cleanup must affect only the selected spelling.
+
 - [ ] **I1 · Index repair** Use an isolated synthetic index with a missing file, a cloud row, a path outside the roots, an orphaned supporting row and two spellings of the same path. In **Settings → Index health → Check and repair index**, choose **Check index**. Check **Missing paths**, **Orphan entries** and **Duplicate records**. Only missing paths have checkboxes. Choose **Review entries**, cancel once, then **Confirm index cleanup**. Verify unchanged disk contents and a lower index count. In **Transfer log → Index cleanup**, use **Undo batch → Confirm undo**. Verify conflict retry and restored search hits. A missing nested root must be skipped. Simulate a sibling `.report.pdf.icloud` after review and verify the whole cleanup rolls back. Repeat after cleanup and verify undo restores the other entries. Remove the synthetic placeholder and retry the conflict.
 
 - [ ] **T1 · Tags & notes** Give two synthetic files different notes. Add a shared tag, restart, filter by it and confirm both notes survived. Remove it from one file. Simulate an offline volume, reconnect and verify its annotations. Check that a blank bulk replacement clears notes only when replacement is enabled.
@@ -59,6 +63,8 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 - [ ] **T3 · Tag rules** Combine extensions, exact byte limits, path and name. Include a pre-tagged file with a note. Disable and re-enable the rule. Replace one match after preview and verify confirmation stops. Preview again, apply and compare every path. Delete the rule, restart with the volume offline and undo. Verify original tags and notes survive.
 - [ ] **F3 · Change subscriptions** Start offline with a fresh English profile. Subscribe to an indexed synthetic folder containing `sub/a.txt` and `b.pdf`. Edit the text, delete the PDF and add `sub/c.png`. Make another change in a sibling folder. Wait for indexing, refresh and reopen.
   - **Pass** Exactly those three paths appear as modified, deleted and added. Filter to images in `sub`. Mark all as seen and restart. The whole subscription is clear. Edit `a.txt` again and verify that only this edit appears. Repeat in both Chinese locales.
+- [ ] **F5 · Smart organize** Check that a fresh profile starts in English on a Chinese system. Put `bill-A.pdf`, `bill-B.pdf`, `bill-C.pdf` and `note.txt` in a synthetic folder. Give the PDFs 3, 3 and 4 bytes and the same local modification date. Put different bytes in `Exact/bill-B.pdf`. Rule 1 targets `Exact` for type PDF, extension `pdf`, 3–3 bytes, that date at both ends and name containing `BILL-`. Rule 2 uses only the regex `^bill-[A-C][.]pdf$` and targets `Other`. Disable or demote rule 1 and verify all three PDFs switch to rule 2. Restore priority, enable, save and reopen.
+  - **Pass** Preview writes nothing. A targets `Exact`, B conflicts under rule 1, C targets `Other` and the note has no match. Confirm exactly two moves. Both B files and the note retain their bytes. Undo from the log and verify every original path and byte. In a fresh run occupy C’s destination after preview and verify it is skipped. Repeat in both Chinese locales.
 - [ ] **F4 · Compare folders** Start offline with a fresh profile and verify English. In two synthetic trees create one example each of source-only `sub/a.txt`, newer source, newer destination, equal time with unequal sizes, matching size and time, and destination-only. Compare, confirm and undo through the transfer log.
   - **Pass** Preview writes nothing and classifies all six paths correctly. Only the first two are copied. Both conflicts and the destination-only file keep their bytes. Undo restores the original tree. Repeat with a later edit and verify that undo skips it. Check both Chinese locales.
 - [ ] **C2 · Archive cold files** Index two synthetic documents of 4 and 5 bytes last modified 181 days ago. Include a recent document, an old image and an unindexed file. Choose 180 days, 4–5 bytes and documents. Preview, confirm, restart and reopen `manifest.json`.
@@ -149,6 +155,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 
 - [ ] **C1 · 合集动作** 用 301 个合成命中和一个重名冲突，分别模拟两种策略，确认未写入文件。分别执行复制和移动并撤销。启用新路径自动执行后，新增一个匹配文件，重新打开合集，撤销后再打开，确认未重复处理。重启后确认动作保留且处于手动模式。
 
+- [ ] **I2 · 索引健康与范围修复** 暂停合成索引的文件监听。在同一目录依次准备五条记录，分别是已过期的 `live.txt`、已消失的文件、无读取权限的文件、`./live.txt` 和云端占位项。「检查索引」应显示过期、失效、不可读、重复、跳过各 1 条，孤儿条目 0 条。导出两次，核对七项计数、无路径和文件名、第二份另存。先取消一次清理预览，再核对并确认。
+  - **通过** 自动复检显示失效、过期均为 0，文件总数为 4，其余计数不变。恢复读取权限，在该目录及其同级目录各新增一份未索引文本文件。「按目录重建…」只预览选定目录树。确认后应能搜到范围内的新文件，`live.txt` 仅 1 条，不可读和重复均为 0，同级目录结果不变。核对所有磁盘文件的字节。另用一组合成数据在确认前修改已预览文件，验证整批回滚。英、简、繁分别复测。
+  - **失效路径的重复记录** 同一个已消失文件用 `gone.txt` 和 `./gone.txt` 各建一条索引。报告应为失效 1 条、重复 1 条。批量清理应预览两条记录，确认一次后复检均为 0。手选清理只影响所选写法。
+
 - [ ] **I1 · 索引修复** 使用隔离的合成索引，包含缺失文件、云端记录、根目录外路径、缺少主记录的关联行及同一路径的两种写法。在「设置 → 索引健康 → 检查与修复索引」点击「检查索引」。核对「失效路径」「孤儿条目」「重复记录」，只有失效路径可勾选。点击「核对选择」，先取消一次，再核对并点击「确认清理索引」。核实磁盘内容不变，索引计数减少。在「操作日志 → 索引清理」点击「撤销本批 → 确认撤销」，核对冲突重试和搜索命中恢复。缺失的嵌套根目录本身应被跳过。核对后在同目录模拟 `.report.pdf.icloud`，确认清理整批回滚。改在清理后模拟，确认撤销能恢复其他条目，移除合成占位文件后可重试冲突项。
 
 - [ ] **T1 · 标签与备注** 给两个合成文件写不同备注。批量添加同一标签，重启后按标签筛选，确认原备注均保留。移除一个文件的标签。模拟卷离线再连接，确认记录仍在。验证多选时仅勾选替换并留空保存才会清空备注。
@@ -156,6 +166,8 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 - [ ] **T3 · 标签规则** 组合扩展名、字节上下限端点、路径和名称。给其中一项预置标签及备注。停用再启用规则。预览后替换一个命中项，确认应用被阻止。重新预览并应用，逐路径核对。删除规则，模拟卷离线并重启，撤销后核对原有标签与备注。
 - [ ] **F3 · 变更订阅** 用全新配置离线启动，确认默认英文。订阅含 `sub/a.txt`、`b.pdf` 的合成索引目录。修改文本、删除 PDF、新增 `sub/c.png`，另在相邻目录改动一次。等索引更新后刷新并重新打开。
   - **通过** 只列出上述三条路径，分别为修改、删除、新增。筛选 `sub` 中的图片，全部标记已看后重启，整个订阅应清空。再改一次 `a.txt`，应只显示本次修改。切换简体和繁体分别复核。
+- [ ] **F5 · 智能整理** 在中文系统用全新配置确认默认英文。合成目录中放入 `bill-A.pdf`、`bill-B.pdf`、`bill-C.pdf` 和 `note.txt`。三个 PDF 分别为 3、3、4 字节，修改日期为本地同一天。预先在 `Exact/bill-B.pdf` 放入不同内容。规则 1 设为类型 PDF、扩展名 `pdf`、3–3 字节、起止日期均为当天、文件名包含 `BILL-`，目标为 `Exact`。规则 2 只用正则 `^bill-[A-C][.]pdf$`，目标为 `Other`。停用规则 1 或将其下移，验证三个 PDF 均改用规则 2。恢复顺序并启用，保存后重新打开。
+  - **通过** 预览不写入。A 指向 `Exact`，B 命中规则 1 并标记冲突，C 指向 `Other`，文本文件未命中。确认只移动两项，B 的两份文件和文本文件内容不变。从操作日志撤销，逐项核对原路径和字节。另用一组合成数据在预览后占用 C 的目标，确认跳过该项。切换简体、繁体复测。
 - [ ] **F4 · 文件夹对比** 用全新配置离线启动并确认默认英文。在两棵合成目录树各准备一组样本，覆盖仅源有的 `sub/a.txt`、源较新、目标较新、同时间不同大小、同大小同时间、仅目标有。对比并确认，再从操作日志撤销。
   - **通过** 预览不写入，六条路径分类准确。只复制前两项，两项冲突和目标独有文件的字节不变。撤销后恢复原树。再次同步后编辑副本，确认撤销跳过该项。切换简体、繁体核对界面。
 - [ ] **C2 · 冷文件归档** 索引两份 181 天前修改的合成文档，分别为 4 和 5 字节。另备近期文档、旧图片和未索引文件。选择 180 天、4–5 字节和文档类型。预览、确认、重启并重新打开 `manifest.json`。
@@ -246,6 +258,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 
 - [ ] **C1 · 合集動作** 用 301 個合成相符項目和一個同名衝突，分別模擬兩種策略，確認未寫入檔案。分別執行複製和移動並復原。啟用新路徑自動執行後，新增一個相符檔案，重新開啟合集，復原後再開啟，確認未重複處理。重新啟動後確認動作保留且處於手動模式。
 
+- [ ] **I2 · 索引健康與範圍修復** 暫停合成索引的檔案監看。在同一資料夾依序準備五筆記錄，分別是已過期的 `live.txt`、已遺失的檔案、無讀取權限的檔案、`./live.txt` 和雲端佔位項目。「檢查索引」應顯示過期、失效、無讀取權限、重複、略過各 1 筆，孤兒項目 0 筆。匯出兩次，核對七項計數、無路徑和檔名、第二份另存。先取消一次清理預覽，再核對並確認。
+  - **通過** 自動複檢顯示失效、過期均為 0，檔案總數為 4，其餘計數不變。恢復讀取權限，在該資料夾及其同層資料夾各新增一份未索引文字檔。「依資料夾重建…」只預覽選定資料夾樹。確認後應能找到範圍內的新檔案，`live.txt` 僅 1 筆，無讀取權限和重複均為 0，同層資料夾結果不變。核對所有磁碟檔案的位元組。另用一組合成資料在確認前修改已預覽檔案，驗證整批回復。英、簡、繁分別複測。
+  - **失效路徑的重複記錄** 同一個已遺失檔案用 `gone.txt` 和 `./gone.txt` 各建一筆索引。報告應為失效 1 筆、重複 1 筆。批次清理應預覽兩筆記錄，確認一次後複檢均為 0。手動選取清理只影響所選寫法。
+
 - [ ] **I1 · 索引修復** 使用隔離的合成索引，包含遺失檔案、雲端記錄、根目錄外的路徑、缺少主記錄的關聯資料及同一路徑的兩種寫法。在「設定 → 索引健康 → 檢查與修復索引」按「檢查索引」。核對「失效路徑」「孤兒項目」「重複記錄」，只有失效路徑可勾選。按「核對選取項目」，先取消一次，再核對並按「確認清理索引」。確認磁碟內容不變，索引筆數減少。在「操作記錄 → 索引清理」按「復原本批 → 確認復原」，確認衝突可重試且搜尋結果已復原。遺失的巢狀根目錄本身應略過。核對後在同一資料夾模擬 `.report.pdf.icloud`，確認清理時整批回復。改在清理後模擬，確認復原可處理其他項目，移除合成佔位檔案後可重試衝突項目。
 
 - [ ] **T1 · 標籤與備註** 為兩個合成檔案寫入不同備註。批次新增同一標籤，重新啟動後依標籤篩選，確認原備註均保留。移除其中一個檔案的標籤。模擬卷宗離線再連接，確認記錄仍在。驗證多選時僅勾選取代並留空儲存才會清空備註。
@@ -253,6 +269,8 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 - [ ] **T3 · 標籤規則** 組合副檔名、位元組上下限端點、路徑和名稱。為其中一項預設標籤與備註。停用再啟用規則。預覽後替換一筆符合的項目，確認無法套用。重新預覽並套用，逐一路徑核對。刪除規則，模擬磁碟區離線並重新啟動，復原後核對原有標籤與備註。
 - [ ] **F3 · 變更訂閱** 使用全新設定離線啟動，確認預設英文。訂閱含 `sub/a.txt`、`b.pdf` 的合成索引目錄。修改文字、刪除 PDF、新增 `sub/c.png`，另在相鄰目錄變更一次。等索引更新後重新整理並重新開啟。
   - **通過** 只列出上述三條路徑，分別為修改、刪除、新增。篩選 `sub` 中的圖片，全部標記已讀後重新啟動，整個訂閱應清空。再改一次 `a.txt`，應只顯示本次修改。切換簡體和繁體分別複核。
+- [ ] **F5 · 智慧整理** 在中文系統用全新設定確認預設英文。合成資料夾中放入 `bill-A.pdf`、`bill-B.pdf`、`bill-C.pdf` 和 `note.txt`。三個 PDF 分別為 3、3、4 位元組，修改日期為本機同一天。預先在 `Exact/bill-B.pdf` 放入不同內容。規則 1 設為類型 PDF、副檔名 `pdf`、3–3 位元組、起訖日期均為當天、檔名包含 `BILL-`，目標為 `Exact`。規則 2 只用規則運算式 `^bill-[A-C][.]pdf$`，目標為 `Other`。停用規則 1 或將其下移，驗證三個 PDF 均改用規則 2。還原順序並啟用，儲存後重新開啟。
+  - **通過** 預覽不寫入。A 指向 `Exact`，B 符合規則 1 並標示衝突，C 指向 `Other`，文字檔未符合。確認只移動兩項，B 的兩份檔案和文字檔內容不變。從操作記錄復原，逐項核對原路徑和位元組。另用一組合成資料在預覽後佔用 C 的目標，確認略過該項。切換簡體、繁體複測。
 - [ ] **F4 · 資料夾比對** 用全新設定離線啟動並確認預設英文。在兩棵合成目錄樹各準備一組樣本，涵蓋僅來源有的 `sub/a.txt`、來源較新、目標較新、時間相同但大小不同、大小和時間相同、僅目標有。比對並確認，再從操作記錄復原。
   - **通過** 預覽不寫入，六條路徑分類準確。只複製前兩項，兩項衝突和目標獨有檔案的位元組不變。復原後還原原目錄樹。再次同步後編輯副本，確認復原略過該項。切換簡體、繁體核對介面。
 - [ ] **C2 · 冷檔案封存** 索引兩份 181 天前修改的合成文件，分別為 4 和 5 位元組。另備近期文件、舊圖片和未索引檔案。選擇 180 天、4–5 位元組和文件類型。預覽、確認、重新啟動並重新開啟 `manifest.json`。

@@ -101,7 +101,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       list.innerHTML = integrityRows(rows)
       return
     }
-    const moving = batch.operation === 'move', trash = isTrash(batch), rows = batch.rows
+    const moving = ['move', 'organize'].includes(batch.operation), trash = isTrash(batch), rows = batch.rows
     const count = value => rows.filter(row => row.status === value).length
     const ready = count('ready'), done = count('done') + count('manualRestore'), remaining = rows.filter(row => row.undoable).length
     const repair = batch.operation === 'repair'
@@ -123,6 +123,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       const problem = !['ready', 'done', 'restored'].includes(row.status)
       const label = cold && row.status === 'done' ? T.cold_archive[batch.operation === 'coldArchive' ? 'archived' : 'restored']
         : cold && ['sameVolume', 'alreadyRestored'].includes(row.status) ? T.cold_archive[row.status]
+        : batch.operation === 'organize' && row.status === 'unmatched' ? T.organize_rules.unmatched
         : batch.operation === 'sync' && Object.hasOwn(T.folder_sync, row.status) ? T.folder_sync[row.status]
         : isArchive(batch) && Object.hasOwn(T.archives, row.status) ? T.archives[row.status]
         : repair && row.status === 'restored' ? t.repairRestored
@@ -173,7 +174,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       entries = data
       if (!entries.length) { status.textContent = t.emptyLog; return }
       history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
-        [date.format(batch.at * 1000), source(batch), t[batch.operation] ?? T.integrity[batch.operation] ?? T.archives[batch.operation] ?? T.folder_sync[batch.operation] ?? T.cold_archive[batch.operation],
+        [date.format(batch.at * 1000), source(batch), t[batch.operation] ?? T.integrity[batch.operation] ?? T.archives[batch.operation] ?? T.folder_sync[batch.operation] ?? T.cold_archive[batch.operation] ?? T.organize_rules[batch.operation],
           batch.target].filter(Boolean).join(' · ')
       )}</option>`).join('')
       history.hidden = false
@@ -193,7 +194,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       confirming = true
       el('cancel').hidden = false
       undo.textContent = t.confirm
-      status.textContent = current.operation === 'sync' ? T.folder_sync.undoHint : isArchive(current) ? T.archives.undoHint : current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
+      status.textContent = current.operation === 'sync' ? T.folder_sync.undoHint : isArchive(current) ? T.archives.undoHint : current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : ['move', 'organize'].includes(current.operation) ? t.undoMove : t.undoCopy
       return
     }
     busy = true

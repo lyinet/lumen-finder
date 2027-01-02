@@ -15,6 +15,7 @@ import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches, MATCH_LIMIT, sameAction, validAction } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
 import { mockColdArchive } from './cold-archive-preview.js'
+import { mockOrganize } from './organize-preview.js'
 import { mockFolderSync } from './folder-sync-preview.js'
 import { mockTransfers } from './file-transfer.js'
 import { mockArchiveBatches } from './archive-preview.js'
@@ -56,6 +57,7 @@ function realBridge() {
     coldArchive: request => invoke('cold_archive', { request }),
     pickColdManifest: async () => tauri.dialog.open({ directory: false, multiple: false,
       filters: [{ name: 'JSON', extensions: ['json'] }] }),
+    organize: request => invoke('organize', { request }),
     folderSync: request => invoke('folder_sync', { request }),
     archiveBatch: request => invoke('archive_batch', { request }),
     browseZip: request => invoke('browse_zip', { request }),
@@ -93,6 +95,9 @@ function realBridge() {
     cancelDuplicates: () => invoke('cancel_duplicates'),
     indexHealth: () => invoke('index_health'),
     scanIndexRepair: () => invoke('scan_index_repair'),
+    previewIndexMaintenance: (revision, scope) => invoke('preview_index_maintenance', { revision, scope }),
+    applyIndexMaintenance: ticket => invoke('apply_index_maintenance', { ticket }),
+    exportIndexSummary: revision => invoke('export_index_summary', { revision }),
     cleanIndexEntries: (revision, keys) => invoke('clean_index_entries', { revision, keys }),
     indexQueue: () => invoke('index_queue'),
     setQueuePaused: paused => invoke('set_queue_paused', { paused }),
@@ -346,6 +351,11 @@ function mockBridge() {
   }
   // The repair scenario has index-only observations with no virtual bytes.
   if (location.hash.includes('repair')) {
+    for (const name of ['stale.txt', 'denied.txt']) {
+      const parent = HOME + '/Documents/Lumen'
+      files.push({ id: files.length + 1, name, parent, path: parent + '/' + name, ext: 'txt', kind: 'document',
+        size: 4, mtime: now - 120, outdated: name === 'stale.txt', unreadable: name === 'denied.txt' })
+    }
     for (const name of ['missing-a.txt', 'missing-b.txt', 'outside.txt']) {
       const parent = HOME + '/Documents'
       files.push({ id: files.length + 1, name, parent, path: parent + '/' + name, ext: 'txt', kind: 'document',
@@ -1130,6 +1140,7 @@ function mockBridge() {
 
   return {
     ...mockColdArchive(files, fixtureBytes, visible, renameFileLists, transfers.recordArchive, () => { if (scanned) indexed = files.length }),
+    organize: mockOrganize(files, fixtureBytes, renameFileLists, transfers.recordArchive),
     folderSync: mockFolderSync(files, fixtureBytes, transfers.recordArchive, () => { if (scanned) indexed = files.length }),
     archiveBatch: mockArchiveBatches(files, fixtureBytes, visible, () => { if (scanned) indexed = files.length }, transfers.recordArchive),
     browseZip: mockZip(files, fixtureBytes, pickerFolder, () => { if (scanned) indexed = files.length }),
@@ -1164,6 +1175,9 @@ function mockBridge() {
       !root.split('/').some(part => opts.excluded_names.includes(part))),
     directorySnapshot: mockDirectorySnapshots(files, pickerFolder),
     scanIndexRepair: transfers.scanIndexRepair,
+    previewIndexMaintenance: transfers.previewIndexMaintenance,
+    applyIndexMaintenance: transfers.applyIndexMaintenance,
+    exportIndexSummary: transfers.exportIndexSummary,
     cleanIndexEntries: transfers.cleanIndexEntries,
     scanLargeFiles: transfers.scanLargeFiles,
     previewLargeCleanup: transfers.previewLargeCleanup,

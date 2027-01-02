@@ -2498,6 +2498,7 @@ dependencies = [
  "libc",
  "log",
  "lumen-core",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

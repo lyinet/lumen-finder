@@ -109,7 +109,7 @@ impl RepairUndo {
                 None => Restore::Restored,
                 Some(_) if !current => Restore::Expired,
                 Some(saved)
-                    if probe(Path::new(&saved.path), false, roots) != State::Missing
+                    if !matches!(probe(Path::new(&saved.path), false, roots), State::Missing)
                         || saved.occupied(&tx).map_err(|_| FAILED)? =>
                 {
                     Restore::Conflict
