@@ -33,6 +33,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 mod cache;
 mod folders;
 pub use folders::FolderSummary;
+mod timeline;
+pub use timeline::{DaySummary, ModifiedRange};
 mod query;
 pub use query::{query_issue, QueryIssue};
 pub(crate) use query::parse;
@@ -863,8 +865,22 @@ impl Index {
         parent: Option<&str>,
         paths: Option<&[String]>,
     ) -> Result<SearchResponse> {
+        self.search_results_during(req, result_type, parent, paths, None)
+    }
+
+    pub fn search_results_during(
+        &self,
+        req: &SearchRequest,
+        result_type: ResultType,
+        parent: Option<&str>,
+        paths: Option<&[String]>,
+        modified: Option<ModifiedRange>,
+    ) -> Result<SearchResponse> {
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
         let mut parsed = request_filters(req);
+        if let Some(range) = modified {
+            range.intersect(&mut parsed);
+        }
         parsed.result_type = Some(result_type);
         parsed.exact_parent = parent.map(str::to_owned);
         parsed.exact_paths = paths.map(serde_json::to_string).transpose()?;

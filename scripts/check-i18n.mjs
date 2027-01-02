@@ -74,9 +74,13 @@ for (const [section, keys] of Object.entries({
   result_groups: resultTypes,
   zip_browser: [...aliases(readFileSync(new URL('../app/ui/zip-dialog.js', import.meta.url), 'utf8')),
     'unavailable', 'changed', 'invalid', 'unsupported', 'unsafe', 'folder', 'limit', 'exists', 'write', 'busy'],
+  tag_rules: [...aliases(readFileSync(new URL('../app/ui/tag-rules-dialog.js', import.meta.url), 'utf8')),
+    'title', 'tags', 'extensions', 'name', 'path', 'min', 'max'],
   file_tags: aliases(readFileSync(new URL('../app/ui/file-tags-dialog.js', import.meta.url), 'utf8')),
   directory_snapshots: [...aliases(readFileSync(new URL('../app/ui/directory-snapshot-dialog.js', import.meta.url), 'utf8')),
     'all', 'added', 'deleted', 'modified', 'busy', 'unavailable', 'invalidName', 'storage', 'stale'],
+  result_timeline: [...aliases(readFileSync(new URL('../app/ui/result-timeline.js', import.meta.url), 'utf8')),
+    'today', 'week', 'month', 'earlier', 'future', 'noMatches'],
   folder_summary: [...aliases(readFileSync(new URL('../app/ui/folder-summary.js', import.meta.url), 'utf8')),
     'count', 'bytes', 'latest', 'parent'],
   saved_health: ['missing', 'offline', 'unknown', 'unmatched', 'syntax', 'types', 'restrictive', 'empty',
@@ -123,6 +127,7 @@ for (const locale of locales) {
     'zip_browser.saved': ['PATH_26'], 'zip_browser.count': ['VISIBLE_51', 'TOTAL_72'],
     'directory_snapshots.captured': ['COUNT_51'], 'directory_snapshots.changed': ['COUNT_19'],
     'directory_snapshots.deleteHint': ['NAME_75'],
+    'tag_rules.added': ['ADDED_38'],
     'folder_summary.summary': ['FOLDERS_15', 'HITS_67'],
     'index_repair.summary': ['FILES_17', 'SKIPPED_19'],
     'index_repair.selected': ['COUNT_18'],
@@ -142,6 +147,9 @@ for (const locale of locales) {
     if (typeof value !== 'string' || /undefined|NaN|\$\{/.test(value) ||
         args.some(arg => value.split(arg).length !== 2)) issues.push(`Bad placeholder in ${locale}.${name}`)
   }
+  if (!t.tag_rules.stale.includes(t.retry)) issues.push(`${locale}.tag_rules.stale lacks the Retry button name`)
+  if (locale === 'en' && (t.tag_rules.added('1') !== '1 tag assignment added' ||
+      t.tag_rules.added('2') !== '2 tag assignments added')) issues.push('Incorrect tag assignment plural')
   if (!t.search_sets.skipped.includes(t.sem_btn)) issues.push(`${locale}.search_sets.skipped lacks the meaning search button name`)
   const empty = t.matches_empty(false), partial = t.matches_empty(true)
   if (!empty.trim() || !partial.includes(empty) || partial === empty || /undefined|NaN|\$\{/.test(partial)) {

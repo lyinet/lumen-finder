@@ -291,8 +291,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .row .acts { display: none; }
 .row:hover .name { color: var(--text); }
 .row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; background: var(--panel-2); }
-.folder-summary[hidden], .folder-summary [hidden], #folders-toggle[hidden] { display: none; }
-#folders-toggle[aria-expanded="true"] { color: var(--accent-2); border-color: currentColor; }
+#timeline-toggle[hidden], .folder-summary[hidden], .folder-summary [hidden], #folders-toggle[hidden] { display: none; }
+#timeline-toggle[aria-expanded="true"], #folders-toggle[aria-expanded="true"] { color: var(--accent-2); border-color: currentColor; }
 .folder-summary { flex: none; margin: 0 2px 8px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel); font-size: 12px; overflow: hidden; }
 .folder-heading, .folder-pages { display: flex; gap: 10px; align-items: center; padding: 7px 10px; }
 .folder-heading { color: var(--text-2); }
@@ -300,7 +300,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #folders-active { flex: 1 1 100px; color: var(--text); font-weight: 600; }
 #folders-active:not([hidden]) + #folders-status { flex: 0 1 42%; font-size: 11px; }
 #folders-sort { margin-left: auto; border: 1px solid var(--line-2); padding: 4px 6px; border-radius: 7px; background: var(--panel-2); color: var(--text); font: inherit; }
-#folders-list { max-height: min(22vh, 200px); overflow-y: auto; overscroll-behavior: contain; }
+#timeline-mode { margin-left: auto; }
+#timeline-status { line-height: 1.45; flex: 1 1 160px; }
+.timeline-hit { display: grid; grid-template-columns: minmax(104px, 1fr) minmax(30px, 2fr) minmax(96px, auto) 90px; width: 100%; align-items: center; padding: 7px 10px; gap: 12px; border-top: 1px solid var(--line); text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.timeline-hit strong { text-align: left; color: var(--text); }
+.timeline-hit progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.timeline-hit:hover, .timeline-hit:focus-visible { background: var(--panel-2); }
+.timeline-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#timeline-list, #folders-list { max-height: min(22vh, 200px); overflow-y: auto; overscroll-behavior: contain; }
 .folder-hit { display: grid; width: 100%; grid-template-columns: minmax(95px, 1fr) minmax(130px, .65fr) 86px minmax(135px, auto); gap: 12px; align-items: center; padding: 8px 10px; text-align: right; border-top: 1px solid var(--line); color: var(--text-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .folder-hit bdi, #folders-active { white-space: pre; text-overflow: ellipsis; overflow: hidden; text-align: left; }
 .folder-hit bdi, .folder-share strong { color: var(--text); }
@@ -1017,6 +1024,21 @@ body:has(.matches-card) .toasts { z-index: 61; }
 #scope-error { color: var(--focus); }
 
 #tag-filter { width: auto; min-width: 90px; max-width: 180px; height: 28px; text-overflow: ellipsis; }
+.modal-card.tag-rules-card { width: min(640px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow-y: auto; font-size: 12px; overflow-wrap: anywhere; }
+.tag-rules-card [hidden] { display: none; }
+.tag-rules-card header, .tr-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.tag-rules-card fieldset { border: none; padding: 0; margin: 0; min-width: 0; }
+.tag-rules-card p, #tr-status { color: var(--text-2); margin: 8px 0; line-height: 1.5; }
+#tr-error:not(:empty) { color: var(--danger, var(--text)); margin: 8px 0; }
+.tag-rules-card article, #tr-form, #tr-preview { padding: 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--panel); margin-top: 10px; }
+.tag-rules-card h4 { margin: 16px 0 8px; font-size: 13px; }
+.tr-actions { justify-content: flex-start; margin-top: 8px; }
+#tr-form:not([hidden]) { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#tr-form label { display: grid; gap: 5px; }
+#tr-form p, #tr-form .tr-actions, #tr-form label:nth-of-type(5) { grid-column: 1 / -1; }
+#tr-paths { max-height: 26vh; overflow-y: auto; overscroll-behavior: contain; }
+#tr-paths bdi { display: block; white-space: pre-wrap; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#tr-summary { margin-top: 0; }
 .file-tags-card { max-height: calc(100vh - 48px); overflow-y: auto; font-size: 12px; }
 .file-tags-card .field { display: grid; gap: 6px; margin-top: 10px; padding: 10px; }
 .file-tags-card p, .ft-path, #ft-status { color: var(--text-2); overflow-wrap: anywhere; margin: 8px 0; }

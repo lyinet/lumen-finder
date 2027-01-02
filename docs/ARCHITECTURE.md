@@ -317,6 +317,41 @@ node --single-threaded scripts/check-result-interactions.mjs
 node --single-threaded scripts/check-i18n.mjs
 ```
 
+## Activity timeline and tag rules · 修改时间线与标签规则 · 修改時間軸與標籤規則
+
+### English
+
+- `search_timeline` in `crates/lumen-core/src/search/timeline.rs` reuses keyword search criteria, type, exact parent and tagged paths in one SQLite read transaction. It groups by local modification day before pagination. `app/ui/result-timeline.js` checks the first and last timestamps against local midnight boundaries and rejects a row spanning two browser days. It assigns each day to one period. Semantic search groups only its returned suggestions.
+- `ModifiedRange::intersect` combines the temporary half-open epoch interval with query dates before ranking, facet counts and folder totals. Each midnight is calculated independently for daylight saving changes. Clearing the interval preserves the other filters.
+- `tag_rules` calls `app/src-tauri/src/file_tags/rules.rs`. Preview reads indexed metadata. Confirmation checks the enabled rule and the complete ordered path list again. A mismatch returns `stale` before writing. NFC and lowercase comparisons preserve the original path as the annotation key.
+- `file-tags.sqlite3` keeps rules, batch history and newly inserted path/tag pairs together. Applying or undoing a batch is transactional. A manual removal cascades to its undo entry so later manual additions survive. Deleting a rule leaves its batches available for offline undo. The browser preview writes annotations and history in one local storage update.
+
+### 简体中文
+
+- `crates/lumen-core/src/search/timeline.rs` 的 `search_timeline` 在同一 SQLite 读事务内复用关键词条件、类型、精确父目录及标签路径，分页前按本地修改日聚合。`app/ui/result-timeline.js` 用本地午夜校验每组首尾时间，拒绝跨越前端日界的分组，再将每天归入唯一时段。语义搜索仅统计已返回的建议。
+- `ModifiedRange::intersect` 在排序、筛选计数和文件夹汇总前，将临时左闭右开时间戳区间与查询日期取交集。分别计算两端午夜以适应夏令时。清除日期范围保留其他筛选。
+- `tag_rules` 调用 `app/src-tauri/src/file_tags/rules.rs`。预览仅查索引元数据，确认时复核启用状态及完整有序路径列表。若不一致，写入前返回 `stale`。NFC 规范化和转小写仅用于匹配，标签保留原始路径。
+- `file-tags.sqlite3` 同库存储规则、批次记录与本批新增的路径和标签关联。应用和撤销各自使用事务。手动删除标签会级联移除对应撤销明细，保护后来手动重加的标签。删除规则后仍可离线撤销。浏览器预览一次写入本地标签和历史。
+
+### 繁體中文
+
+- `crates/lumen-core/src/search/timeline.rs` 的 `search_timeline` 在同一 SQLite 讀取交易中沿用關鍵字條件、類型、精確上層目錄及標籤路徑，分頁前依本機修改日彙總。`app/ui/result-timeline.js` 以本機午夜核對每組首尾時間，拒絕跨越前端日期界線的群組，再將每天歸入單一時段。語意搜尋僅統計已傳回的建議。
+- `ModifiedRange::intersect` 在排序、篩選計數與資料夾彙總前，將暫時的左閉右開時間戳記區間與查詢日期取交集。分別計算兩端午夜以適應日光節約時間。清除日期範圍會保留其他篩選。
+- `tag_rules` 呼叫 `app/src-tauri/src/file_tags/rules.rs`。預覽僅查詢索引中繼資料，確認時核對啟用狀態及完整有序的路徑清單。若不一致，寫入前傳回 `stale`。NFC 正規化與轉小寫僅用於比對，標籤保留原始路徑。
+- `file-tags.sqlite3` 儲存規則、批次記錄及本批新增的路徑與標籤關聯。套用及復原各自使用交易。手動移除標籤會一併移除對應的復原明細，保護後來手動重新新增的標籤。刪除規則後仍可離線復原。瀏覽器預覽一次寫入本機標籤及歷程記錄。
+
+### Targeted checks · 定向验证 · 定向驗證
+
+On a Mac with the app build dependencies · 具备应用构建依赖的 Mac · 已備妥應用程式建置相依套件的 Mac
+
+```sh
+cargo test -j1 -p lumen-core --lib timeline_covers_pages -- --test-threads=1
+cargo test -j1 --manifest-path app/src-tauri/Cargo.toml -- file_tags::rules::tests:: --test-threads=1
+node --single-threaded scripts/check-result-timeline.mjs
+node --single-threaded scripts/check-tag-rules.mjs
+node --single-threaded scripts/check-i18n.mjs
+```
+
 ## File tags and ZIP browsing · 文件标签与 ZIP 浏览 · 檔案標籤與 ZIP 瀏覽
 
 ### English

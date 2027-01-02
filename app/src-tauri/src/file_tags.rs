@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+pub mod rules;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ mod tests;
 #[serde(rename_all = "camelCase")]
 pub enum Error {
     Invalid,
+    Stale,
     Storage,
 }
 
@@ -66,8 +68,11 @@ fn database(data: &Path) -> Result<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    // A manual removal must also retire any rule's claim on that exact tag.
+    // If it is later added again, undoing the old batch must leave it alone.
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tags(path TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(path,tag));
+        "PRAGMA foreign_keys=ON;
+         CREATE TABLE IF NOT EXISTS tags(path TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(path,tag));
          CREATE INDEX IF NOT EXISTS by_tag ON tags(tag,path);
          CREATE TABLE IF NOT EXISTS notes(path TEXT PRIMARY KEY, note TEXT NOT NULL);"
     )?;

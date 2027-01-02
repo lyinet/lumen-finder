@@ -26,6 +26,7 @@ import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
 import { showZip } from './zip-dialog.js'
+import { showTagRules } from './tag-rules-dialog.js'
 import { showFileTags } from './file-tags-dialog.js'
 import { showIntegrityDialog } from './integrity-dialog.js'
 import { showDuplicateCleanup } from './duplicate-cleanup.js'
@@ -39,6 +40,7 @@ import { MATCH_LIMIT } from './collection-history.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups, duplicateSummary, keeperPath } from './result-duplicates.js'
 import { resultTypes, selectResultType } from './result-types.js'
+import { timelineMarkup, timelinePanel, summarizeDays, inModifiedRange, refreshPeriod } from './result-timeline.js'
 import { folderMarkup, folderPanel, summarizeFolders } from './folder-summary.js'
 import { showDirectorySnapshots } from './directory-snapshot-dialog.js'
 import { groupResults, resultGroupId, resultGroupKey } from './result-groups.js'
@@ -116,7 +118,7 @@ const state = {
   userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   favorites: new Set(),
   favoriteGroups: [],
-  resultType: 'all', resultParent: null, resultTag: '', resultLayout: 'list', collapsedResultGroups: new Set(),
+  resultType: 'all', resultParent: null, resultTime: null, resultTag: '', resultLayout: 'list', collapsedResultGroups: new Set(),
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
 const historyResults = resultHistory(api, () => toast(T.activity_error))
@@ -209,6 +211,7 @@ function go(view) {
 const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
+let searchTimeline = null
 let searchFolders = null
 let closeResultDuplicates = null
 let fileListDialog = null
@@ -218,9 +221,11 @@ const savedFiles = fileCollectionSidebar(api, showFileList, () => fileListDialog
 const refreshFileCollections = () => savedFiles.refresh().catch(() => toast(T.file_rule_error))
 function render() {
   commandPanel?.close(false)
+  searchTimeline?.dispose()
+  searchTimeline = null
   searchFolders?.dispose()
   searchFolders = null
-  if (state.view !== 'search') { state.resultParent = null; state.resultTag = '' }
+  if (state.view !== 'search') { state.resultTime = null; state.resultParent = null; state.resultTag = '' }
   healthPanel = null
   clearTimeout(savedSearchMidnight)
   fileListDialog?.close(false)
@@ -463,6 +468,7 @@ function usePreset(preset, type, redraw = render) {
   historyResults.begin()
   openedSavedSearch = type === 'saved' ? preset : null
   state.resultTag = ''
+  state.resultTime = null
   state.resultParent = null
   state.resultType = 'all'
   state.group = fields.group
@@ -668,6 +674,7 @@ function currentSavedSearch(item) {
 const nextLocalMidnight = now => new Date(now).setHours(24, 0, 0, 0)
 function syncSavedSearchDay() {
   if (state.view !== 'search' || document.hidden) return
+  searchTimeline?.syncDay()
   const wrap = $('.saved-searches')
   if (!wrap?.isConnected) return
   clearTimeout(savedSearchMidnight)
@@ -2791,7 +2798,7 @@ function viewSearch(v) {
     const label = isSetGroup(state.group) ? T.search_sets[state.group.mode]
       : T.conditions.active(T.conditions[state.group.mode], state.group.conditions.length)
     const active = h(`<button class="btn small" id="clear-conditions">${esc(label)} ×</button>`)
-    active.onclick = () => { state.resultParent = null; state.resultType = 'all'; state.group = undefined; render() }
+    active.onclick = () => { state.resultTime = null; state.resultParent = null; state.resultType = 'all'; state.group = undefined; render() }
     v.append(active)
   }
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
@@ -2812,7 +2819,9 @@ function viewSearch(v) {
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions">
+    <button class="btn small" id="tag-rules" aria-haspopup="dialog">${esc(T.tag_rules.heading)}</button>
     <select class="tagin" id="tag-filter" aria-label="${esc(T.file_tags.filter)}" aria-controls="results"></select>
+    <button type="button" class="btn small" id="timeline-toggle" aria-controls="timeline-panel" aria-expanded="false">${esc(T.result_timeline.title)}</button>
     <button type="button" class="btn small" id="folders-toggle" aria-controls="folders-panel" aria-expanded="false">${esc(T.folder_summary.title)}</button>
     <button type="button" class="btn small" id="directory-snapshots" aria-haspopup="dialog">${esc(T.directory_snapshots.title)}</button>
     <button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
@@ -2827,12 +2836,23 @@ function viewSearch(v) {
     types.append(button)
   }
   v.append(types)
+  v.append(h(timelineMarkup()))
+  searchTimeline = timelinePanel({
+    current: () => state.resultTime,
+    semantic: () => state.semantic,
+    read: () => state.semantic ? summarizeDays(state.hits)
+      : api.searchTimeline(keywordRequest(state.query, 80, state), state.resultType, state.resultParent, state.resultTag),
+    select: group => {
+      state.resultTime = group
+      return runSearch(true)
+    },
+  })
   v.append(h(folderMarkup()))
   searchFolders = folderPanel({
     parent: () => state.resultParent,
     semantic: () => state.semantic,
     read: () => state.semantic ? summarizeFolders(state.hits)
-      : api.searchFolders(keywordRequest(state.query, 80, state), state.resultType, state.resultTag),
+      : api.searchFolders(keywordRequest(state.query, 80, state), state.resultType, state.resultTag, state.resultTime?.range),
     select: parent => {
       state.resultParent = parent
       return runSearch(true)
@@ -2853,6 +2873,8 @@ function viewSearch(v) {
     clearResultSelection()
     const edit = ++state.seq
     state.resultParent = null
+    state.resultTime = null
+    searchTimeline?.reset()
     searchFolders?.reset()
     state.more = false
     forgetSavedSearch()
@@ -2867,11 +2889,12 @@ function viewSearch(v) {
       if (state.view === 'search' && state.seq === edit) runSearch(true)
     }, 60)
   })
-  $('#clear').onclick = () => { historyResults.cancel(); forgetSavedSearch(); state.resultParent = null; state.resultType = 'all'; q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
+  $('#clear').onclick = () => { historyResults.cancel(); forgetSavedSearch(); state.resultTime = null; state.resultParent = null; state.resultType = 'all'; q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   $('#find-duplicates').onclick = showResultDuplicates
   $('#browse-zip').onclick = () => zipDialog()
   $('#file-tags').onclick = () => fileTagsDialog()
+  $('#tag-rules').onclick = tagRulesDialog
   $('#tag-filter').onchange = event => {
     state.resultTag = event.target.value
     state.resultParent = null
@@ -2904,6 +2927,7 @@ function toggleSemantic(on = !state.semantic) {
   state.group = undefined
   state.resultType = 'all'
   state.resultParent = null
+  state.resultTime = null
   state.semantic = on; state.kinds.clear(); render()
 }
 function moveSeg() {
@@ -2955,7 +2979,14 @@ function updateResultTypes(counts, status = 'pending') {
 }
 
 async function runSearch(reset) {
+  // Never append a new day's page to the previous day's rows.
+  const period = refreshPeriod(state.resultTime)
+  if (period !== state.resultTime) {
+    state.resultTime = period
+    reset = true
+  }
   if (reset) {
+    searchTimeline?.reset()
     searchFolders?.reset()
     clearSavedHealth($('#saved-health'))
     updateResultTypes(null)
@@ -2972,6 +3003,7 @@ async function runSearch(reset) {
   catch {
     if (seq !== state.seq || state.view !== 'search') return
     if (reset) {
+      searchTimeline?.reset(true)
       searchFolders?.reset(true)
       clearResultSelection()
       searchSelection = null
@@ -2988,10 +3020,11 @@ async function runSearch(reset) {
     return
   }
   if (reset && seq === state.seq && state.view === 'search') {
+    searchTimeline?.ready()
     searchFolders?.ready()
-    // Folder drill-down is temporary. It must not affect saved-rule health
+    // Result drill-down is temporary. It must not affect saved-rule health
     // or create an additional history entry for a partial result set.
-    if (state.resultParent != null || state.resultTag) return
+    if (state.resultTime || state.resultParent != null || state.resultTag) return
     const source = openedSavedSearch
     if (source && state.resultType === 'all') {
       showSavedHealth($('#saved-health'), {
@@ -3029,14 +3062,15 @@ async function fetchResults(reset, seq) {
     // Counts per kind from an unfiltered pass, so the chips stay useful.
     const all = q && state.kinds.size ? await api.semantic({ query: q, kinds: [], limit: 60 }, state.resultTag) : res
     if (seq !== state.seq || state.view !== 'search') return
-    const scoped = hits => state.resultParent == null ? hits : hits.filter(hit => resultGroupKey(hit) === state.resultParent)
+    const scoped = hits => hits.filter(hit => inModifiedRange(hit.mtime, state.resultTime?.range) &&
+      (state.resultParent == null || resultGroupKey(hit) === state.resultParent))
     state.counts = {}; scoped(all.hits).forEach(f => state.counts[f.kind] = (state.counts[f.kind] || 0) + 1)
     const { hits, counts } = selectResultType(scoped(res.hits), state.resultType)
     updateResultTypes(counts)
     state.hits = hits; state.total = hits.length; state.took = res.took_us; state.more = false
     renderChips(); renderRows(0); return
   }
-  const res = await api.search(keywordRequest(state.query, 80, state), state.resultType, state.resultParent, state.resultTag)
+  const res = await api.search(keywordRequest(state.query, 80, state), state.resultType, state.resultParent, state.resultTag, state.resultTime?.range)
   if (seq !== state.seq || state.view !== 'search') return
   // Older bridges return unfiltered pages. A complete reply can be
   // grouped locally, but a partial page cannot supply global counts.
@@ -3130,6 +3164,10 @@ function renderRows(from, { preserve = false } = {}) {
   }
   if (!state.hits.length) {
     $('#q')?.removeAttribute('aria-activedescendant')
+    if (state.resultTime) {
+      rows.innerHTML = `<div class="empty" role="status">${esc(T.result_timeline.noMatches)}</div>`
+      $('#sel').style.opacity = 0; renderSelectionToolbar(); return
+    }
     if (state.resultType !== 'all') {
       rows.innerHTML = `<div class="empty" role="status"><div><div class="big">${esc(T.quick_type_empty(T.result_groups[state.resultType]))}</div>
         <button class="btn small" id="reset-result-type">${esc(T.quick_type_reset)}</button></div></div>`
@@ -3400,6 +3438,15 @@ async function refreshTagFilter() {
   } catch {
     if (seq === tagRefresh && select === $('#tag-filter')) toast(T.file_tags.storage)
   }
+}
+
+function tagRulesDialog() {
+  return showTagRules(changed => {
+    $('#tag-rules')?.focus()
+    if (!changed) return
+    refreshTagFilter()
+    if (state.view === 'search' && state.resultTag) runSearch(true)
+  })
 }
 
 function fileTagsDialog(path) {
@@ -5623,6 +5670,7 @@ async function boot() {
     state.resultType = 'all'
     state.resultParent = null
     state.resultTag = ''
+    state.resultTime = null
     Object.assign(state, externalSearch(link))
     historyResults.begin()
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)

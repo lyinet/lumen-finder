@@ -210,3 +210,88 @@ fn tagged_paths_apply_before_paging_ranking_folder_and_semantic_filters() {
         .unwrap();
     assert_eq!(ids.len(), 2);
 }
+
+#[test]
+fn timeline_covers_pages_and_intersects_dates_tags_types_and_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = Index::open(dir.path().join("time.db")).unwrap();
+    populate(&index);
+    index
+        .conn()
+        .execute("UPDATE files SET mtime=mtime+172800 WHERE size>=102400", [])
+        .unwrap();
+    let paths = [
+        format!("{PARENT}/report-0.pdf"),
+        format!("{PARENT}/report-100.pdf"),
+        format!("{CHILD}/report-102.pdf"),
+        format!("{PARENT}/report-104.jpg"),
+    ];
+    let docs = ResultType::Documents;
+    for query in ["", "report", "report date:2024"] {
+        let req = SearchRequest {
+            query: query.into(),
+            limit: 1,
+            offset: 80,
+            sort: Sort::Recent,
+            ..Default::default()
+        };
+        let days = index.search_timeline(&req, docs, None, None).unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!((days[0].count, days[0].bytes), (4, 406 * 1024));
+        assert_eq!((days[1].count, days[1].bytes), (100, 4950 * 1024));
+        assert_eq!((days[1].first, days[1].last), (JAN, JAN + 99));
+        let tagged = index
+            .search_timeline(&req, docs, Some(PARENT), Some(&paths))
+            .unwrap();
+        assert_eq!(
+            tagged
+                .iter()
+                .map(|d| (d.count, d.bytes))
+                .collect::<Vec<_>>(),
+            [(1, 100 * 1024), (1, 0)]
+        );
+        assert!(index
+            .search_timeline(&req, docs, None, Some(&[]))
+            .unwrap()
+            .is_empty());
+        let range = ModifiedRange {
+            after: Some(JAN + 2),
+            before: Some(JAN + 99),
+        };
+        let page = index
+            .search_results_during(&req, docs, None, None, Some(range))
+            .unwrap();
+        assert_eq!(page.total, 97);
+        assert_eq!(page.hits[0].mtime, JAN + 18);
+        assert_eq!(page.kind_counts["pdf"], 97);
+        assert_eq!(index.search_results(&req, docs).unwrap().total, 104);
+        let recent = ModifiedRange {
+            after: Some(JAN + 86400),
+            before: None,
+        };
+        let folders = index
+            .search_folders_during(&req, docs, Some(&paths), Some(recent))
+            .unwrap();
+        assert_eq!(folders.iter().map(|f| f.count).sum::<i64>(), 2);
+        let filtered = index
+            .search_results_during(&req, docs, Some(PARENT), Some(&paths), Some(recent))
+            .unwrap();
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.result_counts, Some([1, 1, 0, 0, 0, 0]));
+    }
+    let req = SearchRequest {
+        query: "date:2024-01-01".into(),
+        ..Default::default()
+    };
+    let range = ModifiedRange {
+        after: Some(JAN + 86400),
+        before: Some(JAN + 86400 * 4),
+    };
+    assert_eq!(
+        index
+            .search_results_during(&req, docs, None, None, Some(range))
+            .unwrap()
+            .total,
+        0
+    );
+}

@@ -222,6 +222,15 @@ fn file_tags(state: State<AppState>, request: file_tags::Request) -> Result<file
     file_tags::run(data, request)
 }
 
+#[tauri::command(async)]
+fn tag_rules(
+    state: State<AppState>,
+    request: file_tags::rules::Request,
+) -> Result<file_tags::rules::Reply, file_tags::Error> {
+    let data = state.config_path.parent().ok_or(file_tags::Error::Storage)?;
+    file_tags::rules::run(data, request, |rule| rule.matches(&state.index.conn()))
+}
+
 fn tagged_paths(state: &AppState, tag: Option<String>) -> Res<Option<Vec<String>>> {
     tag.map(|tag| {
         let data = state.config_path.parent().ok_or("storage")?;
@@ -236,12 +245,13 @@ fn search(
     result_type: Option<lumen_core::search::ResultType>,
     parent: Option<String>,
     tag: Option<String>,
+    modified: Option<lumen_core::search::ModifiedRange>,
 ) -> Res<SearchResponse> {
     use lumen_core::search::ResultType;
     let paths = tagged_paths(&state, tag)?;
     match (result_type, parent.as_deref(), paths.as_deref()) {
-        (None, None, None) => state.index.search(&req),
-        (filter, parent, paths) => state.index.search_results_scoped(&req, filter.unwrap_or(ResultType::All), parent, paths),
+        (None, None, None) if modified.is_none() => state.index.search(&req),
+        (filter, parent, paths) => state.index.search_results_during(&req, filter.unwrap_or(ResultType::All), parent, paths, modified),
     }.map_err(err)
 }
 
@@ -251,9 +261,22 @@ fn search_folders(
     req: SearchRequest,
     result_type: lumen_core::search::ResultType,
     tag: Option<String>,
+    modified: Option<lumen_core::search::ModifiedRange>,
 ) -> Res<Vec<lumen_core::search::FolderSummary>> {
     let paths = tagged_paths(&state, tag)?;
-    state.index.search_folders_scoped(&req, result_type, paths.as_deref()).map_err(err)
+    state.index.search_folders_during(&req, result_type, paths.as_deref(), modified).map_err(err)
+}
+
+#[tauri::command(async)]
+fn search_timeline(
+    state: State<AppState>,
+    req: SearchRequest,
+    result_type: lumen_core::search::ResultType,
+    parent: Option<String>,
+    tag: Option<String>,
+) -> Res<Vec<lumen_core::search::DaySummary>> {
+    let paths = tagged_paths(&state, tag)?;
+    state.index.search_timeline(&req, result_type, parent.as_deref(), paths.as_deref()).map_err(err)
 }
 
 /// Find files by what they are about (v0.6 beta).
@@ -2862,6 +2885,7 @@ fn main() {
             schedule_integrity_recheck,
             search,
             search_folders,
+            search_timeline,
             semantic,
             overview,
             recent,
@@ -2881,6 +2905,7 @@ fn main() {
             transfer_log,
             file_integrity,
             file_tags,
+            tag_rules,
             directory_snapshot,
             browse_zip,
             cancel_duplicates,

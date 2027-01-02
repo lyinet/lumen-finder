@@ -2,7 +2,7 @@
 //! transaction. Reuse the ordinary query plan, including FTS deduplication.
 use super::{
     add_result_type, aggregate_from, build_where, request_filters, Index, Result, ResultType,
-    SearchRequest,
+    ModifiedRange, SearchRequest,
 };
 use serde::Serialize;
 
@@ -31,7 +31,20 @@ impl Index {
         result_type: ResultType,
         paths: Option<&[String]>,
     ) -> Result<Vec<FolderSummary>> {
+        self.search_folders_during(req, result_type, paths, None)
+    }
+
+    pub fn search_folders_during(
+        &self,
+        req: &SearchRequest,
+        result_type: ResultType,
+        paths: Option<&[String]>,
+        modified: Option<ModifiedRange>,
+    ) -> Result<Vec<FolderSummary>> {
         let mut filters = request_filters(req);
+        if let Some(range) = modified {
+            range.intersect(&mut filters);
+        }
         filters.exact_paths = paths.map(serde_json::to_string).transpose()?;
         let mut guard = self.conn();
         let tx = guard.transaction()?;

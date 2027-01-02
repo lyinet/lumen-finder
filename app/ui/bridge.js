@@ -16,10 +16,12 @@ import { collectionStore, encodeCollections, observeMatches, MATCH_LIMIT, sameAc
 import { mockRename } from './batch-rename.js'
 import { mockTransfers } from './file-transfer.js'
 import { mockZip } from './zip-preview.js'
+import { mockTagRules } from './tag-rules-preview.js'
 import { mockFileTags, taggedPaths } from './file-tags-preview.js'
 import { mockIntegrity } from './integrity-preview.js'
 import { mockDirectorySnapshots } from './directory-snapshot-preview.js'
 import { absoluteFolders } from './saved-search-health.js'
+import { inModifiedRange, summarizeDays } from './result-timeline.js'
 import { summarizeFolders } from './folder-summary.js'
 import { resultGroupKey } from './result-groups.js'
 import { selectResultType } from './result-types.js'
@@ -49,10 +51,16 @@ function realBridge() {
     scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
     browseZip: request => invoke('browse_zip', { request }),
     fileTags: request => invoke('file_tags', { request }),
-    search: (req, resultType, parent, tag) => invoke('search', {
-      req, ...(resultType && { resultType }), ...(parent != null && { parent }), ...(tag && { tag }),
+    tagRules: request => invoke('tag_rules', { request }),
+    search: (req, resultType, parent, tag, modified) => invoke('search', {
+      req, ...(resultType && { resultType }), ...(parent != null && { parent }), ...(tag && { tag }), ...(modified && { modified }),
     }),
-    searchFolders: (req, resultType = 'all', tag) => invoke('search_folders', { req, resultType, ...(tag && { tag }) }),
+    searchFolders: (req, resultType = 'all', tag, modified) => invoke('search_folders', {
+      req, resultType, ...(tag && { tag }), ...(modified && { modified }),
+    }),
+    searchTimeline: (req, resultType = 'all', parent, tag) => invoke('search_timeline', {
+      req, resultType, ...(parent != null && { parent }), ...(tag && { tag }),
+    }),
     semantic: (req, tag) => invoke('semantic', { req, ...(tag && { tag }) }),
     overview: () => invoke('overview'),
     recent: limit => invoke('recent', { limit }),
@@ -1019,14 +1027,14 @@ function mockBridge() {
     })
   }
 
-  function query(req, resultType, parent, foldersOnly = false, tag) {
+  function query(req, resultType, parent, summarize, tag, modified) {
     const paths = taggedPaths(tag)
     const t0 = performance.now()
     const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
     const content = opts.content_search && !req.names_only
     const base = visible()
       .map(f => !opts.ocr && f.ocr ? { ...f, text: undefined } : f)
-      .filter(f => (!paths || paths.has(f.path)) && (parent == null || resultGroupKey(f) === parent) && matchFilters(f) && matchText(f, content))
+      .filter(f => inModifiedRange(f.mtime, modified) && (!paths || paths.has(f.path)) && (parent == null || resultGroupKey(f) === parent) && matchFilters(f) && matchText(f, content))
     const kind_counts = {}
     base.forEach(f => kind_counts[f.kind] = (kind_counts[f.kind] || 0) + 1)
     const order = {
@@ -1040,7 +1048,7 @@ function mockBridge() {
     }[req.sort] || compare
     const matches = base.filter(matchKind)
     const { hits, counts } = resultType ? selectResultType(matches, resultType) : { hits: matches }
-    if (foldersOnly) return summarizeFolders(hits)
+    if (summarize) return summarize(hits)
     hits.sort((a, b) => order(a, b) || a.id - b.id)
     const off = req.offset || 0
     const snip = f => {
@@ -1109,6 +1117,7 @@ function mockBridge() {
   return {
     browseZip: mockZip(files, fixtureBytes, pickerFolder, () => { if (scanned) indexed = files.length }),
     fileTags: mockFileTags,
+    tagRules: request => mockTagRules(request, visible),
     semantic: async (req, tag) => semantic(req, tag),
     snapshot: async (view, knownSettings) => ({
       status: {
@@ -1138,8 +1147,9 @@ function mockBridge() {
     scanLargeFiles: transfers.scanLargeFiles,
     previewLargeCleanup: transfers.previewLargeCleanup,
     trashLargeFiles: transfers.trashLargeFiles,
-    search: async (req, resultType, parent, tag) => query(req, resultType, parent, false, tag),
-    searchFolders: async (req, resultType = 'all', tag) => query(req, resultType, null, true, tag),
+    search: async (req, resultType, parent, tag, modified) => query(req, resultType, parent, null, tag, modified),
+    searchFolders: async (req, resultType = 'all', tag, modified) => query(req, resultType, null, summarizeFolders, tag, modified),
+    searchTimeline: async (req, resultType = 'all', parent, tag) => query(req, resultType, parent, summarizeDays, tag),
     collectionAction: async (id, expected) => readAction(id, expected).current,
     saveCollectionAction, previewCollectionAction,
     collectionSearch: req => api.search(req),

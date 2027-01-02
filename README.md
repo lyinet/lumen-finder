@@ -247,6 +247,23 @@ For one file, edit or clear **Note** directly. For multiple files, each keeps it
 
 Choose a tag from **All tags** to narrow the current search across pages. Choose **All tags** again to clear the filter. Tag names are case-sensitive. Lumen stores tags and notes locally by full path. They survive a restart or a disconnected volume. Moving or renaming a file leaves its annotations at the old path.
 
+### Filter search results by modification date
+
+Open **Activity timeline** in **Search**. Each row shows a file count and total size across all matching keyword pages. Semantic search covers the current suggestions, up to 60 files. **Show days** lists individual dates, newest first. **Show periods** switches back.
+
+Lumen uses local calendar days, including daylight saving changes. **Today** starts at local midnight. **This week** starts on Monday and excludes today. **This month** contains the remaining days of this month. A week crossing into a new month still counts as **This week**. Older files appear under **Earlier**, and dates from tomorrow onward under **Future**. Each file counts once. Empty groups are hidden. An empty search result shows a message.
+
+Choose a row to filter by that period or day. You can combine it with a file type, tag or folder. **Clear date filter** keeps those other filters, even if the selection returned no files. Editing the query clears the temporary date filter. Saved searches omit it.
+
+### Preview and apply tag rules
+
+1. In **Search**, choose **Tag rules** → **New rule**. Rules check the entire index, including entries on disconnected volumes. The current search and selection do not limit a rule.
+2. Name the rule, enter one or more comma-separated tags and fill in at least one condition. For example, use `pdf, txt`, a path containing `/Reports/`, a name containing `draft` and a minimum of `1024` bytes. Either extension qualifies. All other supplied conditions must match. Text matching ignores case and treats punctuation literally. Both size limits are inclusive.
+3. Choose **Save rule**, then **Preview**. Check the paths and count before choosing **Confirm and tag**. Saving or enabling a rule alone leaves tags unchanged. If the rule is unavailable or the matched paths change, choose **Retry** and preview again.
+4. **Batch history** shows the file count and the number of new tag assignments. **Undo batch** removes only assignments added by that batch. Existing tags, notes and manually re-added tags survive. A batch that added nothing needs no undo.
+
+**Disable** pauses a rule. **Enable** makes it available again. Deleting a rule keeps its tags and batch history. Rules and history persist locally across restarts, and you can undo a batch while a volume is offline. [繁體中文操作說明](README.zh-CN.md#timeline-rules-tw)
+
 ### Browse a ZIP and extract one file
 
 Right-click a downloaded `.zip` in Search or select just that file and choose **Browse ZIP**. Search by name or path across all pages of 50 entries. **Ratio** is the original size divided by the compressed size. Choose **Extract to…** on a file and pick a folder. For example, `docs/report.txt` becomes `report.txt` directly in that folder. If the name is taken, choose a different folder. The existing file stays intact.
