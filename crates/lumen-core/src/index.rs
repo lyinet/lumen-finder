@@ -1119,6 +1119,24 @@ impl Index {
             .query_row("SELECT count(*) FROM files", [], |r| r.get(0))?)
     }
 
+    /// Count each stored path once, without opening the underlying files.
+    pub fn exclusion_impact(&self, rules: &[crate::config::IndexExclusion]) -> Result<u64> {
+        if rules.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT path FROM files")?;
+        let mut rows = stmt.query([])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if crate::config::IndexExclusion::excludes(rules, Path::new(&path), false) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     /// A reserved generation may belong to a cancelled first scan.
     pub fn has_completed_scan(&self) -> Result<bool> {
         Ok(get_meta_i64(&self.conn(), "generation")?.unwrap_or(0) > 0)

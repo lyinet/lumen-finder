@@ -8,7 +8,9 @@ import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from
 import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { appendSavedSearches } from './saved-search-transfer.js'
+import { indexExcluded, previewExclusionStore } from './index-exclusions.js'
 import { workspaceStore } from './workspace-store.js'
+import { collectionStore, encodeCollections, observeMatches } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference, T } from './i18n.js'
@@ -48,6 +50,8 @@ function realBridge() {
     retryIndexing: stage => invoke('retry_indexing', { stage }),
     cancelScan: () => invoke('cancel_scan'),
     setRoots: (roots, only = false) => invoke('set_roots', { roots, only }),
+    previewExclusions: (expected, rules) => invoke('preview_index_exclusions', { expected, rules }),
+    applyExclusions: ticket => invoke('apply_index_exclusions', { ticket }),
     setExcluded: paths => invoke('set_excluded', { paths }),
     setExcludedNames: names => invoke('set_excluded_names', { names }),
     setPaused: on => invoke('set_paused', { on }),
@@ -72,6 +76,8 @@ function realBridge() {
     collections: () => invoke('collections'),
     collectionSummaries: requests => invoke('collection_summaries', { requests }),
     collection: (id, limit) => invoke('collection', { id, limit }),
+    collectionSearch: req => invoke('collection_search', { req }),
+    collectionHistory: (id, expected, observation = null) => invoke('collection_history', { id, expected, observation }),
     savedSearches: () => invoke('saved_searches'),
     importSavedSearches: searches => invoke('import_saved_searches', { searches }),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
@@ -126,6 +132,7 @@ function realBridge() {
     checkUpdate: () => invoke('check_update'),
     installUpdate: () => invoke('install_update'),
     quickResize: height => invoke('quick_resize', { height }),
+    quickActions: (action = null, expected = null) => invoke('quick_actions', { action, expected }),
     quickHide: () => invoke('quick_hide'),
     showInMain: query => invoke('show_in_main', { query }),
     takeLink: () => invoke('take_link'),
@@ -232,6 +239,22 @@ function mockBridge() {
   // keys are also read by older quick-panel tabs.
   const storageKeys = { language: 'lumen.language', content_search: 'lumen.contentSearch' }
   const storageKey = key => storageKeys[key] || 'lumen.preview.' + key
+  async function quickActions(action = null, expected = null) {
+    const key = storageKey('quick_actions')
+    const allowed = ['open', 'reveal', 'copy', 'preview', 'favorite', 'rename']
+    const edit = () => {
+      const raw = localStorage.getItem(key)
+      let saved
+      try { saved = JSON.parse(raw) } catch { saved = [] }
+      const previous = [...new Set(Array.isArray(saved) ? saved.filter(id => allowed.includes(id)) : [])].slice(0, 3)
+      if (action === null && (expected === null || JSON.stringify(expected) !== JSON.stringify(previous))) return previous
+      if (action !== null && (expected !== null || !allowed.includes(action))) throw new Error('invalid_quick_action')
+      const next = action === null ? [] : [action, ...previous.filter(id => id !== action)].slice(0, 3)
+      if (JSON.stringify(next) !== JSON.stringify(previous)) localStorage.setItem(key, JSON.stringify(next))
+      return next
+    }
+    return globalThis.navigator?.locks?.request ? navigator.locks.request(key, async () => edit()) : edit()
+  }
   const opts = {
     roots: [HOME], excluded_paths: [], excluded_names: ['node_modules', '.git', 'Caches', '*.log'], scope_needs_review: false,
     pause_on_battery: true, background_paused: false, content_search: true, ocr: true, include_external: true,
@@ -321,7 +344,8 @@ function mockBridge() {
     // Fail on an unreadable store, even though ordinary startup can fall back
     // to an empty view. A recovery write must never discard unseen entries.
     const read = key => JSON.parse(workspace.getItem(key) ?? '[]')
-    const collections = read(presetKey('user_collections')), searches = read(presetKey('saved_searches'))
+    const { collections } = collectionStore(workspace.getItem(presetKey('user_collections')))
+    const searches = read(presetKey('saved_searches'))
     const history = read(historyKey), saved = read(favoritesKey)
     const favorites = Array.isArray(saved) ? saved : saved?.paths, groups = saved?.groups ?? []
     if (![collections, searches, history, favorites, groups].every(Array.isArray) ||
@@ -472,7 +496,10 @@ function mockBridge() {
     return kind === 'saved_searches' ? normalizeSavedSearches(valid) : valid
   }
   const readPresets = kind => {
-    try { return visiblePresets(kind, JSON.parse(workspace.getItem(presetKey(kind)) ?? '[]')) }
+    try {
+      const raw = workspace.getItem(presetKey(kind))
+      return visiblePresets(kind, kind === 'user_collections' ? collectionStore(raw).collections : JSON.parse(raw ?? '[]'))
+    }
     catch { return [] }
   }
   function readSearchHistory() {
@@ -481,7 +508,9 @@ function mockBridge() {
   }
   // Publish only after persistence succeeds, just like the native config write.
   const writePresets = (kind, values, expected) => {
-    const key = presetKey(kind), json = JSON.stringify(values)
+    const key = presetKey(kind)
+    const json = kind === 'user_collections'
+      ? encodeCollections(values, collectionStore(expected).history) : JSON.stringify(values)
     // Without Web Locks compare the original bytes after serialization.
     // A mismatch before setItem is safe to retry. A lost write after it isn't.
     const verify = expected !== undefined
@@ -514,7 +543,7 @@ function mockBridge() {
     const before = structuredClone(expected)
     const run = () => {
       const raw = workspace.getItem(key)
-      const stored = JSON.parse(raw ?? '[]')
+      const stored = collectionStore(raw).collections
       const rows = visiblePresets(kind, stored)
       if (before && !sameSmartCollections(rows, before)) throw new Error('user_collections_changed')
       const next = edit(rows)
@@ -524,6 +553,26 @@ function mockBridge() {
     }
     // Always return a promise to the lock manager, including on storage errors.
     return globalThis.navigator?.locks?.request ? workspace.edit(key, async () => run()) : run()
+  }
+  async function collectionHistory(id, expected, observation = null) {
+    const key = presetKey('user_collections')
+    return workspace.edit(key, async () => {
+      const raw = workspace.getItem(key)
+      const { collections, history } = collectionStore(raw)
+      const builtin = expected == null
+      const matches = collections.filter(c => c?.id === id)
+      if (builtin ? !COLS.some(([name]) => name === id) : !sameSmartCollections(matches, [expected])) {
+        throw new Error('user_collections_changed')
+      }
+      const result = observeMatches(history, id, builtin, observation)
+      if (observation && result.revision !== observation.revision) {
+        const next = encodeCollections(collections, history)
+        if (workspace.getItem(key) !== raw) throw new Error('collection_history_changed')
+        workspace.setItem(key, next)
+        if (workspace.getItem(key) !== next) throw new Error('collection_history_changed')
+      }
+      return result
+    })
   }
   function saveUserCollection(value, expected, insertAt) {
     const next = presetInput({ ...value, semantic: false }, 'collection')
@@ -597,6 +646,13 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === exclusionKey) {
+      try {
+        opts.index_exclusions = exclusions.read()
+        settingsRevision++
+        startScan()
+      } catch { /* Do not replace good rules with a damaged value. */ }
+    }
     if (e.key === workspaceKey) workspaceChanged()
     if (e.key === fileCollectionsKey) emit('app://file-collections')
     if (e.key === favoritesKey) emit('app://favorites')
@@ -622,7 +678,20 @@ function mockBridge() {
     publish()
   }
   let timer, indexed = scanned ? files.length : 0
-  const visible = () => files.slice(0, indexed)
+  const exclusionKey = storageKey('index_exclusions')
+  let scannedRules = []
+  const visible = () => {
+    const rows = files.slice(0, indexed)
+    return scannedRules.length ? rows.filter(f => !indexExcluded(scannedRules, f.path)) : rows
+  }
+  const exclusions = previewExclusionStore(exclusionKey, visible, rules => {
+    opts.index_exclusions = rules
+    const patch = { index_exclusions: structuredClone(rules), settingsRevision: ++settingsRevision }
+    startScan()
+    return patch
+  })
+  try { scannedRules = exclusions.read() } catch { /* Keep the synthetic preview usable. */ }
+  opts.index_exclusions = scannedRules
   function snapshotConfig(view, knownSettings) {
     if (view === 'quick') {
       const { language, theme, scope_needs_review, content_search, semantic } = opts
@@ -632,7 +701,7 @@ function mockBridge() {
     if (revision === settingsRevision) return null
     const since = view?.listsSince ?? view?.since
     const knownScope = since ?? view?.knownScope ?? view?.knownSettings
-    const config = { min_size: 1, include_hidden: false, ...opts, background_paused: paused }
+    const config = { min_size: 1, include_hidden: false, ...opts, index_exclusions: structuredClone(opts.index_exclusions), background_paused: paused }
     if (Number.isSafeInteger(knownScope) && knownScope >= 0 && knownScope <= settingsRevision) {
       const r = scopeRevisions
       if (since !== undefined || knownScope >= Math.max(r.roots, r.excluded_paths, r.excluded_names)) {
@@ -700,8 +769,12 @@ function mockBridge() {
       if (fraction < 1) { publish(); return }
       clearInterval(timer)
       p.phase = 'finishing'; publish()
+      const previous = visible().length
+      scannedRules = opts.index_exclusions
+      const count = visible().length
       scanned = true; scanning = false
-      finish('scan', { generation: 1, full, cancelled: false, files: indexed, added: full ? indexed : 0, changed: 0, removed: 0, dirs: p.dirs })
+      finish('scan', { generation: 1, full, cancelled: false, files: count, added: full ? count : Math.max(0, count - previous), changed: 0, removed: Math.max(0, previous - count), dirs: p.dirs })
+      emit('index://changed', { upserted: count, removed: Math.max(0, previous - count) })
       background('content')
     }, 90)
   }
@@ -820,14 +893,14 @@ function mockBridge() {
       if (score >= .30) hits.push({ ...f, text: undefined, ocr: undefined, score, evidence: { semantic: meaning, keyword } })
     }
     hits.sort((a, b) => b.score - a.score || compare(a, b))
-    return { hits: hits.slice(0, req.limit || 40), indexed: files.length, took_us: Math.round((performance.now() - t0) * 1000) + 9000 }
+    return { hits: hits.slice(0, req.limit || 40), indexed: visible().length, took_us: Math.round((performance.now() - t0) * 1000) + 9000 }
   }
 
   return {
     semantic: async req => semantic(req),
     snapshot: async (view, knownSettings) => ({
       status: {
-        files: indexed, bytes: visible().reduce((a, f) => a + f.size, 0),
+        files: visible().length, bytes: visible().reduce((a, f) => a + f.size, 0),
         content_files: opts.content_search ? tasks.content.status === 'done' ? indexed : tasks.content.progress?.done || 0 : 0,
         last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0,
       },
@@ -844,10 +917,12 @@ function mockBridge() {
     previewRename: rename.previewRename,
     commitRename: (revision, undo) => workspace.edit(favoritesKey, () => rename.commitRename(revision, undo)),
     search: async req => query(req),
+    collectionSearch: req => api.search(req),
+    collectionHistory,
     collectionSummaries: async requests => collectionSummaries(requests),
     overview: async () => previewOverview(visible()),
-    recent: async n => [...files].sort((a, b) => b.mtime - a.mtime).slice(0, n || 40).map(metadata),
-    largest: async n => files.filter(f => !f.cloud).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
+    recent: async n => visible().sort((a, b) => b.mtime - a.mtime).slice(0, n || 40).map(metadata),
+    largest: async n => visible().filter(f => !f.cloud).sort((a, b) => b.size - a.size).slice(0, n || 40).map(metadata),
     forgotten: async n => {
       const at = Math.floor(Date.now() / 1000)
       return visible().filter(f => forgotten(f, at)).sort((a, b) => b.size - a.size).slice(0, n ?? 40).map(metadata)
@@ -869,9 +944,11 @@ function mockBridge() {
       if (dupStop) throw 'cancelled'
       const groups = []
       for (let i = 0; i < 8; i++) {
-        const f = files.filter(x => x.size > 5e7)[i * 3]
+        const f = visible().filter(x => x.size > 5e7)[i * 3]
+        if (!f) break
         const copies = 2 + (i % 3)
         const members = Array.from({ length: copies }, (_, j) => ({ ...metadata(f), id: f.id * 100 + j, parent: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}`, path: `${HOME}/${FOLDERS[(i + j * 3) % FOLDERS.length]}/${f.name}` }))
+        if (members.some(m => indexExcluded(scannedRules, m.path))) continue
         members.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : a.id - b.id)
         groups.push({ size: f.size, wasted: f.size * (copies - 1), files: members })
       }
@@ -920,8 +997,8 @@ function mockBridge() {
       if (['contentSearch', 'ocr', 'includeExternal', 'includeIcloud', 'includeCloudStorage'].some(k => o[k] !== undefined) || o.semantic === true) startScan()
       return patch
     },
-    collections: async () => COLS.map(([id, re]) => { const m = files.filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
-    collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return files.filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
+    collections: async () => COLS.map(([id, re]) => { const m = visible().filter(f => re.test(f.name)); return { id, files: m.length, bytes: m.reduce((a, f) => a + f.size, 0), latest: Math.max(0, ...m.map(f => f.mtime)) } }),
+    collection: async (id, limit) => { const re = Object.fromEntries(COLS)[id]; return visible().filter(f => re.test(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, limit || 200).map(metadata) },
     savedSearches: async () => readPresets('saved_searches'),
     importSavedSearches: async searches => {
       const batch = structuredClone(searches)
@@ -1133,6 +1210,7 @@ function mockBridge() {
       ? { version: '0.9.2', current: '0.9.1', notes: '', signed: false }
       : location.hash.includes('update') ? { version: '0.9.2', current: '0.9.1', notes: '', signed: true } : null,
     installUpdate: async () => { for (let p = 0; p <= 1; p += 0.1) { emit('update-progress', p); await new Promise(r => setTimeout(r, 120)) } },
+    quickActions,
     quickResize: async () => {}, quickHide: async () => {}, showInMain: async () => {},
     // #link=ask:北海道 previews a lumen:// link arriving.
     takeLink: async () => { const m = location.hash.match(/^#link=(search|ask):(.*)$/); return m ? { mode: m[1], query: decodeURIComponent(m[2]) } : null },
@@ -1146,6 +1224,8 @@ function mockBridge() {
       startScan()
       return patch
     },
+    previewExclusions: exclusions.previewExclusions,
+    applyExclusions: exclusions.applyExclusions,
     setExcluded: async p => {
       if (!Array.isArray(p) || p.some(v => !validScopePath(v))) throw 'invalid_scope'
       const patch = save({ excluded_paths: [...new Set(p)] })

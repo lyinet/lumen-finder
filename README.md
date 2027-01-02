@@ -49,6 +49,10 @@ Press `⌥ Space` to open the global Quick Search panel. With an empty field it 
 
 Select a file and open **Actions** with `⌘K`, right-click or the Actions button. The menu can **Open**, **Show in Finder**, **Copy Path** or **Quick Look**. A disconnected drive can still provide its stored path. Recent files can be pinned, moved up or down, unpinned and removed from recents. Select a saved search to run it or pin and unpin it.
 
+On a search result, **Actions** also offers **Add to Favorites** and **Batch rename**. Use the arrow keys, Home or End to navigate and Enter or Space to run a command. Favorites and rename use the checked files when selecting multiple results. Quick Look uses the focused row. Review conflicts before applying a rename and undo it in the same dialog.
+
+The three most recently used search actions appear first, marked **Recent**. Only command names are saved locally. Use **Clear recent actions** at the end of the menu to reset the order. The menu is unavailable without a result or with an empty selection.
+
 For several search results, click **Select** or press `Shift+↑/↓` to select a range. With a result focused, `Shift+Space` starts selection too. Use the arrows to move and `Space` or a click to toggle individual files. In the search field, `Shift+Space` still opens Quick Look.
 
 The footer shows the count. Use **Open** (`Return`), **Show in Finder** (`⌘Return`) or **Copy paths** (`⌘C`, one path per line in result order). Failed and offline files stay selected for retry or copying. **Clear selection** or `Esc` leaves selection mode and keeps your query. Changing the query or file type clears the selection.
@@ -103,6 +107,10 @@ Save a query, file-type selection, sort order and optional **Search by Meaning**
 A keyword or file-type rule can be saved as a named smart collection. Open it from **Collections** to see current matches, copy the visible file list as Markdown, edit or delete it, or use **Open in Search** to restore the rule in the search bar. Named smart collections can be exported to or imported from versioned JSON.
 
 Open a collection under **My collections** and choose **Duplicate** to create an independent rule. The copy opens with a unique name ending in “copy”, “copy 2” and so on. **Rename** changes only the name. Blank names and names already in use are rejected. To remove a collection, click **Delete collection** and confirm. Choose **Undo delete** in the collection list to restore the last deleted rule to its original position before making another change. Files stay untouched.
+
+Open any built-in or named collection to see **Match history**. The first visit saves a baseline, even for an empty collection. Later visits compare full paths. Expand **Last change** for the time, counts and lists of added and removed files. Unchanged visits keep the previous change. A rename counts as one removal and one addition.
+
+History covers up to 2,048 matches and 256 KiB of path text per snapshot, including matches beyond the 300 visible rows. If a snapshot is too large or incomplete, the previous one stays in place. The app keeps the 16 most recently created or changed snapshots locally. Deleting a collection clears its history, even if you undo the deletion. Exports omit match history.
 
 In **Collections**, choose **New collection**, or open one under **My collections** and choose **Edit conditions**. Under **Combined conditions**, choose **Add condition** to combine extensions, file sizes in bytes, UTC modification dates, folder path text and file name text. **Match all (AND)** requires every row. **Match any (OR)** requires at least one. The query and file types still apply to the entire group. Ranges include both ends and accept one open end. A single legacy `ext:pdf` rule becomes an editable extension when opened for editing. Other legacy queries keep their original syntax. JSON exports use version 2 and version 1 imports still work.
 
@@ -191,6 +199,10 @@ Star a search result or a recent file to add it to **Favorites**. Up to 100 path
 ## Configure scope, privacy and integrations
 
 The default scan starts at your home folder and skips system locations, most of `~/Library`, applications, packages, common development caches and hidden files. Settings can add roots, choose a first-scan folder, exclude folders or exclude file patterns such as `*.log`. iCloud Drive, cloud-sync folders and external drives can be included. Online-only files remain listed with a cloud or offline marker and are not opened for text, OCR or duplicate hashing.
+
+Open **Settings → Index exclusion rules** to add, edit or remove a **Path prefix**, **Folder name** or **Extension**. A path covers that exact file or folder and its descendants. Folder names match whole folders anywhere, including inside a nested scan root. Extensions accept `pdf`, `.pdf` or `*.pdf` regardless of case. These additional rules start empty and leave existing exclusions in place.
+
+Choose **Preview impact** to count currently indexed matches once, even when rules overlap. Only **Confirm and apply** saves the draft and schedules a scan. The next scan removes matching index entries and skips new matches. Files on disk stay untouched. Preview again after editing or if the count changes. **Discard changes** restores the saved rules.
 
 New installations start with an English interface. Settings can switch to English, 简体中文, 繁體中文 or **Auto**. The selected preference is saved and applies to the main window, Quick Search and the menu bar. Settings also control content search, OCR, Search by Meaning, background work, appearance, the Quick Search shortcut and update checks.
 

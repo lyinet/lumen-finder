@@ -19,6 +19,14 @@ class Element {
   getAttribute(key) { return this.attrs.get(key) ?? null }
   removeAttribute(key) { this.attrs.delete(key) }
   addEventListener(type, fn) { this.listeners[type] = fn }
+  removeEventListener(type) { delete this.listeners[type] }
+  querySelector(selector) { return el(selector.slice(1)) }
+  querySelectorAll() { return this.children }
+  append(node) { this.children.push(node) }
+  remove() {
+    root.children = root.children.filter(child => child !== this)
+    for (const item of this.children) if (item.id) ids.delete(item.id)
+  }
   focus() { document.activeElement = this }
   scrollIntoView(options) { this.scrolled = options }
   select() { this.selectionStart = 0; this.selectionEnd = this.value.length }
@@ -75,12 +83,17 @@ root.innerHTML = readFileSync(new URL('../app/ui/quick.html', import.meta.url), 
 globalThis.document = {
   body: root, activeElement: root, documentElement: { dataset: {} },
   getElementById: el, querySelector: selector => el(selector.slice(1)),
+  createElement: () => ({ set innerHTML(html) {
+    const dialog = new Element()
+    dialog.innerHTML = html
+    this.content = { firstElementChild: dialog }
+  } }),
 }
 const q = el('qq'), menu = el('qactions'), list = el('ql'), status = el('qstatus')
 const handlers = {}, events = {}, calls = [], sizes = []
 const files = ['One.pdf', '合同 & <draft> "2".pdf', '外接.pdf'].map((name, i) => {
   const parent = i === 2 ? '/Volumes/Test' : '/Fixture'
-  return { name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
+  return { id: i + 1, name, parent, path: parent + '/' + name, kind: 'pdf', mtime: 1, size: 42, offline: i === 2 }
 })
 const mock = { hits: files, opened: files, searches: [], savedReads: 0, savedUses: [] }, requests = []
 function pinPaths() {
@@ -93,6 +106,16 @@ function savedFiles() {
     ({ path, openCount: 1, lastOpened: lastOpened ?? 1000 - i, ...(pinned ? { pinned, pinOrder: pins.indexOf(path) } : {}) }))
 }
 async function invoke(cmd, args) {
+  if (cmd === 'quick_actions') {
+    if (mock.actionFailure) throw new Error('write failed')
+    const { action, expected } = args
+    let ids = mock.actionHistory ?? []
+    if (action) ids = [action, ...ids.filter(id => id !== action)].slice(0, 3)
+    if (expected && JSON.stringify(expected) === JSON.stringify(ids)) ids = []
+    return mock.actionHistory = ids
+  }
+  if (cmd === 'import_favorites') return mock.favorite(args.paths)
+  if (cmd === 'preview_rename') return mock.preview(args.items)
   if (['recent', 'recent_files', 'recently_opened', 'search', 'semantic', 'snapshot'].includes(cmd)) requests.push([cmd, args])
   const { hits, failure, pause, pendingSearch } = mock
   if (cmd === 'snapshot') return mock.pendingSnapshot?.promise ??

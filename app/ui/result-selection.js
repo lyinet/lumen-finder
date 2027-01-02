@@ -14,6 +14,11 @@ export function addRange(paths, hits, anchorPath, targetPath) {
   const end = hits.findIndex(hit => hit.path === targetPath)
   if (end < 0) return new Set(paths)
   if (start < 0) return togglePath(paths, targetPath)
+  return addRangeByIndex(paths, hits, start, end)
+}
+
+// Keyboard selection knows the exact row even when a path occurs twice.
+export function addRangeByIndex(paths, hits, start, end) {
   const next = new Set(paths)
   const lo = Math.min(start, end), hi = Math.max(start, end)
   for (let i = lo; i <= hi; i++) next.add(hits[i].path)

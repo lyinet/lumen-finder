@@ -273,38 +273,7 @@ fn scan_inner(
         if get_meta_i64(&tx, "scan_generation")? != Some(gen) || cancel.load(Ordering::Relaxed) {
             cancelled = true;
         } else {
-            let has_volume_rows = !partial && tx.prepare(
-                "SELECT 1 FROM files WHERE seen_gen < ?1 AND path LIKE '/Volumes/%' LIMIT 1"
-            )?.exists([gen])?;
-            if !partial && offline.is_empty() && !has_volume_rows {
-                removed = tx.execute("DELETE FROM files WHERE seen_gen < ?1", [gen])? as i64;
-            } else {
-                let mut stmt = tx.prepare(if partial {
-                    "SELECT path FROM files WHERE seen_gen < ?1 AND id IN temp.lumen_scope"
-                } else {
-                    "SELECT path FROM files WHERE seen_gen < ?1"
-                })?;
-                let stale = stmt.query_map([gen], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-                drop(stmt);
-                let mut del = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
-                for p in stale {
-                    let path = Path::new(&p);
-                    // Preserve separate roots behind excluded folders or
-                    // nested links, which this walk never entered.
-                    if partial && !scope_covers(path, &filter, &roots) {
-                        continue;
-                    }
-                    if offline.iter().any(|o| path.starts_with(o)) || crate::config::volume_offline(path) {
-                        continue;
-                    }
-                    if cfg.include_external && crate::config::volume_root(path).is_some()
-                        && !roots.iter().any(|r| path.starts_with(r))
-                    {
-                        continue; // reconnected since we enumerated drives
-                    }
-                    removed += del.execute([p])? as i64;
-                }
-            }
+            removed = sweep_stale(&tx, gen, partial, &offline, &roots, &filter, cfg.include_external)?;
             if !partial {
                 set_meta(&tx, "generation", gen)?;
                 set_meta(&tx, "last_scan_at", now())?;
@@ -343,6 +312,61 @@ fn scan_inner(
         dirs: counters.dirs.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+// Only called after the generation and cancellation checks, inside the
+// finishing transaction. An explicitly excluded stale row can be removed
+// without inferring that an unreadable or offline file has disappeared.
+fn sweep_stale(
+    tx: &rusqlite::Transaction<'_>,
+    gen: i64,
+    partial: bool,
+    offline: &[PathBuf],
+    roots: &[PathBuf],
+    filter: &PathFilter,
+    include_external: bool,
+) -> Result<i64> {
+    let mut removed = 0;
+    let has_volume_rows = !partial && tx.prepare(
+        "SELECT 1 FROM files WHERE seen_gen < ?1 AND path LIKE '/Volumes/%' LIMIT 1"
+    )?.exists([gen])?;
+    if !partial && offline.is_empty() && !has_volume_rows {
+        removed = tx.execute("DELETE FROM files WHERE seen_gen < ?1", [gen])? as i64;
+    } else {
+        let mut stmt = tx.prepare(if partial {
+            "SELECT path FROM files WHERE seen_gen < ?1 AND id IN temp.lumen_scope"
+        } else {
+            "SELECT path FROM files WHERE seen_gen < ?1"
+        })?;
+        let stale = stmt.query_map([gen], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        drop(stmt);
+        let mut del = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
+        for p in stale {
+            let path = Path::new(&p);
+            // A confirmed rule also covers previously indexed offline
+            // paths and nested roots. Partial scans only select rows
+            // in their own scope. This never removes a file on disk.
+            if filter.explicitly_excluded(path, false) {
+                removed += del.execute([p])? as i64;
+                continue;
+            }
+            // Preserve separate roots behind excluded folders or
+            // nested links, which this walk never entered.
+            if partial && !scope_covers(path, filter, roots) {
+                continue;
+            }
+            if offline.iter().any(|o| path.starts_with(o)) || crate::config::volume_offline(path) {
+                continue;
+            }
+            if include_external && crate::config::volume_root(path).is_some()
+                && !roots.iter().any(|r| path.starts_with(r))
+            {
+                continue; // reconnected since we enumerated drives
+            }
+            removed += del.execute([p])? as i64;
+        }
+    }
+    Ok(removed)
 }
 
 /// Use the binary path index, including the separator. LIKE would fold case
@@ -698,7 +722,7 @@ fn walk_parallel(
         .threads(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12))
         .filter_entry(move |e| {
             if e.depth() == 0 {
-                return true;
+                return !dir_filter.explicitly_excluded(e.path(), true);
             }
             match e.file_type() {
                 Some(t) if t.is_dir() => dir_filter.allow_dir(e.path()),
@@ -779,7 +803,8 @@ fn index_tree(
 ) -> Result<(usize, usize)> {
     // Flushing the preceding paths may have waited for another writer.
     // A walk starts at dir and would otherwise follow a replaced ancestor.
-    if root_offline(root)
+    if filter.explicitly_excluded(dir, true)
+        || root_offline(root)
         || crate::config::volume_offline(dir)
         || nested_link(dir, root)
         || !event_metadata(dir, root).is_ok_and(|m| m.is_dir())
@@ -1552,6 +1577,49 @@ mod live_tests;
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn index_exclusion_impact_matches_scan_sweep_and_keeps_other_offline_rows() {
+        use crate::config::IndexExclusion::{Extension, Folder, Path as Prefix};
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("exclusions.db")).unwrap();
+        let roots = vec![PathBuf::from("/virtual")];
+        let cfg = Config {
+            roots: roots.clone(),
+            index_exclusions: vec![
+                Prefix("/virtual/logs".into()), Folder("Build".into()), Extension("pdf".into()),
+            ],
+            ..Config::default()
+        };
+        let filter = cfg.filter_for(&roots);
+        let paths = [
+            "/virtual/logs/Build/a.pdf", "/virtual/logs/a.txt", "/virtual/Build/b.txt",
+            "/virtual/a.PDF", "/virtual/logs-old/c.txt", "/virtual/offline/keep.txt",
+        ];
+        for path in paths {
+            index.conn().execute(
+                "INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+                 VALUES (?1,'f','/virtual','txt',0,8,1,1,1,1,1)", [path],
+            ).unwrap();
+        }
+        assert_eq!(index.exclusion_impact(&cfg.index_exclusions).unwrap(), 4);
+        assert_eq!(index.file_count().unwrap(), 6);
+        let mut db = index.conn();
+        let tx = db.transaction().unwrap();
+        // Stamp only files admitted by the real walk filter. The last row
+        // is an unavailable file that would not be seen on this pass.
+        for path in &paths[..5] {
+            if filter.classify_file(Path::new(path)).is_some() {
+                tx.execute("UPDATE files SET seen_gen=2 WHERE path=?1", [path]).unwrap();
+            }
+        }
+        let offline = [PathBuf::from("/virtual/offline"), PathBuf::from("/virtual/logs")];
+        assert_eq!(sweep_stale(&tx, 2, false, &offline, &roots, &filter, false).unwrap(), 4);
+        tx.commit().unwrap();
+        drop(db);
+        assert_eq!(index.file_count().unwrap(), 2);
+        assert_eq!(index.exclusion_impact(&cfg.index_exclusions).unwrap(), 0);
+    }
 
     #[test]
     fn unreadable_is_not_removed() {

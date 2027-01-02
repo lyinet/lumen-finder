@@ -1,3 +1,5 @@
+import { collectionStore, encodeCollections } from './collection-history.js'
+
 // localStorage has no multi-key transactions. On first workspace import,
 // publish all four stores in a single setItem. Subsequent single-item edits
 // update that same record. Existing previews remain readable without migration.
@@ -27,15 +29,17 @@ export function workspaceStore(key, keys) {
     },
     async commit(expected, next, read) {
       const previous = JSON.stringify(expected)
-      const data = JSON.stringify({
-        [keys[0]]: JSON.stringify(next.collections),
+      const data = {
+        [keys[0]]: structuredClone(next.collections),
         [keys[1]]: JSON.stringify(next.searches),
         [keys[2]]: JSON.stringify(next.history),
         [keys[3]]: JSON.stringify({ paths: next.favorites, groups: next.groups }),
-      })
+      }
       await lock([...keys, key], () => {
         if (JSON.stringify(read()) !== previous) throw new Error('workspace_changed')
-        localStorage.setItem(key, data)
+        const { history } = collectionStore(current()?.[keys[0]] ?? localStorage.getItem(keys[0]))
+        data[keys[0]] = encodeCollections(data[keys[0]], history)
+        localStorage.setItem(key, JSON.stringify(data))
       })
     },
   }

@@ -2575,3 +2575,140 @@ fn rename_file_lists_follow_only_successes_and_preserve_pin_order() {
     assert_eq!(restored.recent_files, original);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn quick_action_history_is_bounded_atomic_and_backward_compatible() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut config = sample(1);
+    assert!(config.quick_actions.is_empty());
+    let mut old = serde_json::to_value(&config).unwrap();
+    assert!(old.get("quick_actions").is_none());
+    old["quick_actions"] = serde_json::json!(["open", 4, "unknown", "open", "copy"]);
+    config = serde_json::from_value(old).unwrap();
+    assert_eq!(config.quick_actions, ["open", "copy"]);
+    let mut running = RunningConfig::new(config);
+    for action in ["rename", "favorite", "rename", "preview"] {
+        running.quick_actions(&path, Some(action.into()), None).unwrap();
+    }
+    let history = running.quick_actions(&path, None, None).unwrap();
+    assert_eq!(history, ["preview", "rename", "favorite"]);
+    assert_eq!(Config::load(&path).quick_actions, history);
+    assert!(running.quick_actions(&path, Some("other".into()), None).is_err());
+    assert_eq!(running.quick_actions(&path, None, Some(vec![])).unwrap(), history);
+    assert!(running.quick_actions(&path.join("bad"), None, Some(history.clone())).is_err());
+    assert_eq!(running.quick_actions(&path, None, None).unwrap(), history);
+    assert_eq!(Config::load(&path).quick_actions, history);
+    assert!(running.quick_actions(&path, None, Some(history)).unwrap().is_empty());
+    assert!(Config::load(&path).quick_actions.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn collection_history_tracks_sets_and_rolls_back_with_rule_deletion() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut running = RunningConfig::new(sample(1));
+    let rule = running.user_collections[0].clone();
+    let item = |revision, paths: &[&str]| Some(MatchObservation {
+        revision, paths: paths.iter().map(|p| p.to_string()).collect(),
+    });
+    let first = running.collection_history(&path, "c0", Some(&rule), item(0, &["/a", "/b"])).unwrap();
+    assert_eq!(first.revision, 1);
+    assert_eq!(first.latest, None);
+    let second = running.collection_history(&path, "c0", Some(&rule), item(1, &["/b", "/c"])).unwrap();
+    let change = second.latest.unwrap();
+    assert_eq!(change.added, ["/c"]);
+    assert_eq!(change.removed, ["/a"]);
+    assert!(change.at > 0);
+    let mut running = RunningConfig::new(Config::load(&path));
+    let unchanged = running.collection_history(&path, "c0", Some(&rule), item(2, &["/c", "/b"])).unwrap();
+    assert_eq!(unchanged.latest, Some(change));
+    assert_eq!(unchanged.revision, 2);
+    let before = running.collection_history.clone();
+    let bad = path.join("not-a-directory");
+    assert!(running.collection_history(&path, "c0", Some(&rule), item(1, &[])).is_err());
+    assert!(running.collection_history(&path, "c0", Some(&rule), item(2, &["/dup", "/dup"])).is_err());
+    let mut edited = rule.clone();
+    edited.query = "other".into();
+    assert!(running.collection_history(&path, "c0", Some(&edited), item(2, &[])).is_err());
+    assert!(running.collection_history(&bad, "c0", Some(&rule), item(2, &[])).is_err());
+    assert!(running.delete_user_collection(&bad, "c0", None).is_err());
+    assert_eq!(running.collection_history, before);
+    assert_eq!(Config::load(&path).collection_history, before);
+    running.collection_history(&path, "invoices", None, item(0, &[])).unwrap();
+    running.delete_user_collection(&path, "c0", None).unwrap();
+    assert!(running.collection_history(&path, "c0", Some(&rule), item(2, &[])).is_err());
+    let saved = Config::load(&path);
+    assert!(saved.user_collections.is_empty());
+    assert_eq!(saved.collection_history.len(), 1);
+    assert!(saved.collection_history[0].matches("invoices", true));
+    running.save_user_collection(&path, rule.clone(), Some(&[]), Some(0)).unwrap();
+    assert_eq!(running.collection_history(&path, "c0", Some(&rule), None).unwrap().revision, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn collection_history_limits_and_bad_legacy_rows_are_isolated() {
+    let mut config = sample(18);
+    let paths: Vec<_> = (0..2048).map(|i| format!("/test/{i}")).collect();
+    let history = MatchSnapshot::observe(&[], "c0", false, 0, paths, 123).unwrap().unwrap();
+    let large = vec![format!("/{}", "a".repeat(256 * 1024))];
+    assert_eq!(MatchSnapshot::observe(&history, "c0", false, 1, large, 124), Err("collection_history_limit"));
+    let removed = MatchSnapshot::observe(&history, "c0", false, 1, vec![], 124).unwrap().unwrap();
+    assert_eq!(removed[0].latest.as_ref().unwrap().removed.len(), 2048);
+    for i in 0..18 {
+        config.collection_history = MatchSnapshot::observe(
+            &config.collection_history, &format!("c{i}"), false, 0, vec![], 125,
+        ).unwrap().unwrap();
+    }
+    assert_eq!(config.collection_history.len(), 16);
+    assert_eq!(config.collection_history.last().unwrap().id, "c2");
+    let mut old = to_value(&config).unwrap();
+    old["collection_history"].as_array_mut().unwrap().insert(0, json!({"id":1}));
+    let loaded: Config = serde_json::from_value(old).unwrap();
+    assert_eq!(loaded.collection_history, config.collection_history);
+}
+
+#[test]
+fn index_exclusions_require_current_preview_and_atomic_save() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let config = sample(1);
+    let legacy = to_value(&config).unwrap();
+    assert!(legacy.get("index_exclusions").is_none());
+    let legacy: Config = serde_json::from_value(legacy).unwrap();
+    let mut running = RunningConfig::new(legacy);
+    let rules = IndexExclusion::prepare(&[
+        IndexExclusion::Path("/virtual/logs/".into()),
+        IndexExclusion::Folder(" Build ".into()),
+        IndexExclusion::Extension("*.PDF".into()),
+    ]).unwrap();
+    assert!(running.index_exclusions.is_empty());
+    assert!(running.confirm_exclusions(&path, 0, 1).is_err());
+    let first = running.review_exclusions(vec![], rules.clone(), 3).unwrap();
+    assert_eq!(first.count, 3);
+    assert!(!path.exists());
+    let second = running.review_exclusions(vec![], rules.clone(), 4).unwrap();
+    assert!(running.reviewed_rules(first.ticket).is_err());
+    assert!(running.confirm_exclusions(&path, second.ticket, 5).is_err());
+    assert!(running.confirm_exclusions(&path, second.ticket, 4).is_err());
+    assert!(!path.exists());
+    let review = running.review_exclusions(vec![], rules.clone(), 5).unwrap();
+    assert_eq!(running.reviewed_rules(review.ticket).unwrap(), rules);
+    running.config.save(&path).unwrap();
+    assert!(running.confirm_exclusions(&path.join("invalid"), review.ticket, 5).is_err());
+    assert!(running.index_exclusions.is_empty());
+    let patch = running.confirm_exclusions(&path, review.ticket, 5).unwrap();
+    assert_eq!(patch.index_exclusions, Some(rules.clone()));
+    assert!(running.confirm_exclusions(&path, review.ticket, 5).is_err());
+    assert!(running.review_exclusions(vec![], vec![], 0).is_err());
+    let loaded = Config::load(&path);
+    assert_eq!(loaded.index_exclusions, rules);
+    assert_eq!(loaded.excluded_names, running.excluded_names);
+    assert_eq!(to_value(running.settings()).unwrap()["index_exclusions"], json!(rules));
+    let remove = running.review_exclusions(rules, vec![], 0).unwrap();
+    running.confirm_exclusions(&path, remove.ticket, 0).unwrap();
+    assert!(Config::load(&path).index_exclusions.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

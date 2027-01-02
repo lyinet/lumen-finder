@@ -17,7 +17,7 @@ use tasks::{Job, Progress, Report, Tasks};
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::{
     prepare_excluded_names, volume_offline, Config as CoreConfig, FavoriteGroup, FileCollection,
-    UiLanguage,
+    IndexExclusion, UiLanguage,
 };
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
@@ -542,6 +542,27 @@ fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: O
 }
 
 #[tauri::command(async)]
+fn preview_index_exclusions(
+    state: State<AppState>,
+    expected: Vec<IndexExclusion>,
+    rules: Vec<IndexExclusion>,
+) -> Res<settings::ExclusionImpact> {
+    let rules = IndexExclusion::prepare(&rules)?;
+    let count = state.index.exclusion_impact(&rules).map_err(err)?;
+    state.config.lock().unwrap().review_exclusions(expected, rules, count)
+}
+
+#[tauri::command(async)]
+fn apply_index_exclusions(app: AppHandle, state: State<AppState>, ticket: u64) -> Res<SettingsPatch> {
+    // Never hold the settings lock while enumerating indexed paths.
+    let rules = state.config.lock().unwrap().reviewed_rules(ticket)?;
+    let count = state.index.exclusion_impact(&rules).map_err(err)?;
+    let patch = state.config.lock().unwrap().confirm_exclusions(&state.config_path, ticket, count)?;
+    schedule(&app, Job::Scan, true, true);
+    Ok(patch)
+}
+
+#[tauri::command(async)]
 fn set_excluded(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Res<SettingsPatch> {
     let mut paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     if paths.iter().any(|p| !CoreConfig::valid_scope_path(p)) {
@@ -652,6 +673,24 @@ async fn rebuild_index(app: AppHandle) -> Res<()> {
 #[tauri::command(async)]
 fn collections(state: State<AppState>) -> Res<Vec<CollectionStat>> {
     state.index.collections().map_err(err)
+}
+
+#[tauri::command(async)]
+fn collection_search(state: State<AppState>, mut req: SearchRequest) -> Res<SearchResponse> {
+    req.offset = 0;
+    state.index.collection_search(&req).map_err(err)
+}
+
+#[tauri::command(async)]
+fn collection_history(
+    state: State<AppState>,
+    id: String,
+    expected: Option<UserCollection>,
+    observation: Option<settings::MatchObservation>,
+) -> Res<settings::MatchHistory> {
+    state.config.lock().unwrap().collection_history(
+        &state.config_path, &id, expected.as_ref(), observation,
+    )
 }
 
 #[tauri::command(async)]
@@ -784,6 +823,15 @@ fn import_workspace(
 fn download_workspace(app: AppHandle, json: String) -> Res<String> {
     let downloads = app.path().download_dir().map_err(err)?;
     recent_download::save(&downloads, &json, RecentFormat::Workspace).map_err(err)
+}
+
+#[tauri::command(async)]
+fn quick_actions(
+    state: State<AppState>,
+    action: Option<String>,
+    expected: Option<Vec<String>>,
+) -> Res<Vec<String>> {
+    state.config.lock().unwrap().quick_actions(&state.config_path, action, expected)
 }
 
 #[tauri::command(async)]
@@ -2421,6 +2469,8 @@ fn main() {
             cancel_scan,
             set_roots,
             set_excluded,
+            preview_index_exclusions,
+            apply_index_exclusions,
             set_excluded_names,
             set_paused,
             suggestions,
@@ -2441,6 +2491,8 @@ fn main() {
             quick_resize,
             collections,
             collection_summaries,
+            collection_search,
+            collection_history,
             collection,
             saved_searches,
             save_saved_search,
@@ -2453,6 +2505,7 @@ fn main() {
             delete_saved_search,
             delete_saved_searches,
             search_history,
+            quick_actions,
             save_search_history,
             update_search_history,
             delete_search_history,

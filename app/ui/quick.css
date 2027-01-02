@@ -93,4 +93,7 @@ body.quick-body:not(.browser) .qp { width: 100%; max-height: 640px; overflow-y: 
 .qp-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-top: 1px solid var(--line); background: var(--panel); }
 .qp-actions button { flex: 1; padding: 7px 4px; border-radius: 7px; font-size: 12px; white-space: nowrap; }
 .qp-actions button:disabled { opacity: .45; cursor: default; }
+.qp-actions:has([data-action="rename"]):not([hidden]) { display: grid; grid-template-columns: repeat(3, 1fr); }
+.qp-actions [data-action="clear-actions"] { grid-column: 1 / -1; color: var(--text-2); }
+.qp-recent-action { display: block; margin-bottom: 3px; font-size: 10px; color: var(--accent); }
 .qp-actions button:enabled:hover, .qp-actions button:focus { background: color-mix(in srgb, var(--accent) 22%, transparent); }

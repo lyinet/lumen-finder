@@ -884,6 +884,13 @@ impl Index {
         Ok(self.search_measured(req, true)?.0)
     }
 
+    /// Use one read transaction for the displayed rows and the bounded
+    /// history. A watcher update between pages must not invent removals.
+    pub fn collection_search(&self, req: &SearchRequest) -> Result<SearchResponse> {
+        let limit = crate::config::collection_history::MATCH_LIMIT;
+        Ok(self.search_window(req, false, limit, 300)?.0)
+    }
+
     /// For benchmarks and parity tests. The flag in the result reports a
     /// full page hit. Deriving a page from a ranking counts as a page
     /// miss. Bypassing the cache neither reads nor populates it.
@@ -893,9 +900,19 @@ impl Index {
         req: &SearchRequest,
         use_cache: bool,
     ) -> Result<(SearchResponse, bool)> {
+        let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
+        self.search_window(req, use_cache, limit, limit)
+    }
+
+    fn search_window(
+        &self,
+        req: &SearchRequest,
+        use_cache: bool,
+        limit: usize,
+        snippet_limit: usize,
+    ) -> Result<(SearchResponse, bool)> {
         let started = std::time::Instant::now();
         let parsed = request_filters(req);
-        let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
 
         // Ranking, row lookup and snippets must agree even if a watcher
         // commits a replacement between these queries.
@@ -948,8 +965,9 @@ impl Index {
         } else {
             browse(&conn, p, req.sort, limit, req.offset)?
         };
-        let snippets_complete = if content && !p.terms.is_empty() && reused < hits.len() {
-            add_snippets(&conn, &mut hits[reused..], &p.terms)?
+        let visible = hits.len().min(snippet_limit);
+        let snippets_complete = if content && !p.terms.is_empty() && reused < visible {
+            add_snippets(&conn, &mut hits[reused..visible], &p.terms)?
         } else {
             true
         };
@@ -2573,6 +2591,31 @@ mod tests {
         let results = filtered_summaries(&conn, &group).unwrap();
         let pairs: Vec<_> = results.iter().map(|s| (s.total, s.latest)).collect();
         assert_eq!(pairs, [(1, -2), (2, 3), (0, 0)]);
+    }
+
+    #[test]
+    fn collection_search_reads_beyond_display_and_regular_page_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("history.db")).unwrap();
+        index.conn().execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2049)
+             INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+             SELECT '/virtual/'||i||'.pdf',i||'.pdf','/virtual','pdf',0,i,i,1,1,1,1 FROM n",
+        ).unwrap();
+        for sort in [Sort::Name, Sort::Recent] {
+            let req = SearchRequest {
+                query: "ext:pdf".into(),
+                sort,
+                limit: 2048,
+                ..Default::default()
+            };
+            let page = index.search(&req).unwrap();
+            let full = index.collection_search(&req).unwrap();
+            assert_eq!(page.hits.len(), 500);
+            assert_eq!(full.total, 2049);
+            assert_eq!(full.hits.len(), 2048);
+            assert_eq!(page.hits, full.hits[..500]);
+        }
     }
 
     #[test]

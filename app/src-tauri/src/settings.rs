@@ -10,6 +10,8 @@ use lumen_core::{
     Config, RecentFile, SavedSearch, SearchHistory, UserCollection,
 };
 use serde::{Deserialize, Serialize, Serializer};
+use lumen_core::config::collection_history::{MatchChange, MatchSnapshot};
+use lumen_core::config::IndexExclusion;
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,32 @@ pub(crate) struct RunningConfig {
     scope_revisions: ScopeRevisions,
     scope: OnceLock<Arc<Scope>>,
     saved: Option<PreparedConfig>,
+    exclusion_review: Option<ExclusionReview>,
+}
+
+struct ExclusionReview {
+    ticket: u64,
+    count: u64,
+    expected: Vec<IndexExclusion>,
+    rules: Vec<IndexExclusion>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ExclusionImpact {
+    ticket: u64,
+    count: u64,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MatchObservation {
+    revision: u64,
+    paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct MatchHistory {
+    revision: u64,
+    latest: Option<MatchChange>,
 }
 
 #[derive(Serialize)]
@@ -406,6 +434,7 @@ impl RunningConfig {
             scope_revisions: ScopeRevisions::default(),
             scope: OnceLock::new(),
             saved: None,
+            exclusion_review: None,
         }
     }
 
@@ -772,7 +801,52 @@ impl RunningConfig {
         {
             return Err("user_collections_changed".into());
         }
-        self.delete_preset(path, id)
+        // Remove the baseline and rule in the same atomic config write.
+        let history = &mut Arc::make_mut(&mut self.config).collection_history;
+        let removed = history.iter().position(|s| s.matches(id, false))
+            .map(|i| (i, history.remove(i)));
+        let result = self.delete_preset(path, id);
+        if result.is_err() {
+            if let Some((i, snapshot)) = removed {
+                Arc::make_mut(&mut self.config).collection_history.insert(i, snapshot);
+            }
+        }
+        result
+    }
+
+    pub(crate) fn collection_history(
+        &mut self,
+        path: &Path,
+        id: &str,
+        expected: Option<&UserCollection>,
+        observation: Option<MatchObservation>,
+    ) -> Result<MatchHistory, String> {
+        let builtin = expected.is_none();
+        if let Some(rule) = expected {
+            let mut matches = self.user_collections.iter().filter(|item| item.id == id);
+            if matches.next() != Some(rule) || matches.next().is_some() {
+                return Err("user_collections_changed".into());
+            }
+        } else if !matches!(id, "invoices" | "contracts" | "ids" | "screenshots" | "resumes") {
+            return Err("user_collections_changed".into());
+        }
+        if let Some(update) = observation {
+            if let Some(next) = MatchSnapshot::observe(
+                &self.config.collection_history, id, builtin, update.revision, update.paths,
+                crate::unix_now(),
+            )? {
+                let old = std::mem::replace(&mut Arc::make_mut(&mut self.config).collection_history, next);
+                if let Err(error) = self.persist(path, true) {
+                    Arc::make_mut(&mut self.config).collection_history = old;
+                    return Err(error);
+                }
+            }
+        }
+        let row = self.config.collection_history.iter().find(|s| s.matches(id, builtin));
+        Ok(MatchHistory {
+            revision: row.map_or(0, |s| s.revision),
+            latest: row.and_then(|s| s.latest.clone()),
+        })
     }
 
     // Keep the raw upsert private so callers cannot bypass saved-search
@@ -853,6 +927,39 @@ impl RunningConfig {
             return Err(error);
         }
         Ok(self.presets())
+    }
+
+    // Updates merge with the latest order under the config lock. Only clear
+    // the history the user saw, returning any newer list intact for review.
+    pub(crate) fn quick_actions(
+        &mut self,
+        path: &Path,
+        action: Option<String>,
+        expected: Option<Vec<String>>,
+    ) -> Result<Vec<String>, String> {
+        let old = &self.config.quick_actions;
+        let next = match (action, expected) {
+            (None, None) => return Ok(old.clone()),
+            (None, Some(seen)) if &seen == old => Vec::new(),
+            (None, Some(_)) => return Ok(old.clone()),
+            (Some(id), None) if lumen_core::config::QUICK_ACTIONS.contains(&id.as_str()) => {
+                let mut next = old.clone();
+                next.retain(|item| item != &id);
+                next.insert(0, id);
+                next.truncate(lumen_core::config::QUICK_ACTION_LIMIT);
+                next
+            }
+            _ => return Err("invalid_quick_action".into()),
+        };
+        if &next == old {
+            return Ok(next);
+        }
+        let old = std::mem::replace(&mut Arc::make_mut(&mut self.config).quick_actions, next);
+        if let Err(error) = self.persist(path, true) {
+            Arc::make_mut(&mut self.config).quick_actions = old;
+            return Err(error);
+        }
+        Ok(self.config.quick_actions.clone())
     }
 
     pub(crate) fn search_history(&self) -> Vec<SearchHistory> {
@@ -1243,6 +1350,50 @@ impl RunningConfig {
         Ok(edit)
     }
 
+    pub(crate) fn review_exclusions(
+        &mut self,
+        expected: Vec<IndexExclusion>,
+        rules: Vec<IndexExclusion>,
+        count: u64,
+    ) -> Result<ExclusionImpact, String> {
+        if self.index_exclusions != expected {
+            return Err("exclusions_changed".into());
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let ticket = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.exclusion_review = Some(ExclusionReview { ticket, count, expected, rules });
+        Ok(ExclusionImpact { ticket, count })
+    }
+
+    pub(crate) fn reviewed_rules(&self, ticket: u64) -> Result<Vec<IndexExclusion>, String> {
+        self.exclusion_review.as_ref().filter(|r| r.ticket == ticket)
+            .map(|r| r.rules.clone()).ok_or_else(|| "exclusion_preview_changed".into())
+    }
+
+    pub(crate) fn confirm_exclusions(
+        &mut self,
+        path: &Path,
+        ticket: u64,
+        count: u64,
+    ) -> Result<SettingsPatch, String> {
+        let review = self.exclusion_review.as_ref()
+            .filter(|r| r.ticket == ticket).ok_or("exclusion_preview_changed")?;
+        if review.expected != self.index_exclusions {
+            return Err("exclusions_changed".into());
+        }
+        if review.count != count {
+            self.exclusion_review = None;
+            return Err("exclusion_preview_changed".into());
+        }
+        let edit = SettingsEdit {
+            index_exclusions: Some(review.rules.clone()),
+            ..Default::default()
+        };
+        let previous = self.apply(path, edit)?;
+        self.exclusion_review = None;
+        Ok(self.patch(&previous))
+    }
+
     pub(crate) fn settings(&self) -> Settings {
         let scope = self
             .scope
@@ -1313,6 +1464,7 @@ pub(crate) struct SettingsEdit {
     pub scope_needs_review: Option<bool>,
     pub excluded_paths: Option<Vec<PathBuf>>,
     pub excluded_names: Option<Vec<String>>,
+    pub index_exclusions: Option<Vec<IndexExclusion>>,
     pub hotkey: Option<String>,
     pub content_search: Option<bool>,
     pub include_external: Option<bool>,
@@ -1360,6 +1512,7 @@ impl SettingsEdit {
         exchange!(scope_needs_review);
         exchange!(excluded_paths, same_paths, scope);
         exchange!(excluded_names, PartialEq::eq, scope);
+        exchange!(index_exclusions);
         exchange!(hotkey);
         exchange!(content_search);
         exchange!(include_external);
@@ -1476,6 +1629,8 @@ pub(crate) struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     excluded_names: Option<ListSnapshot<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    index_exclusions: Option<Vec<IndexExclusion>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_search: Option<bool>,
@@ -1530,6 +1685,7 @@ impl RunningConfig {
                 .excluded_names
                 .as_ref()
                 .map(|_| ListSnapshot::names(&self.excluded_names)),
+            index_exclusions: previous.index_exclusions.as_ref().map(|_| self.index_exclusions.clone()),
             hotkey: value!(hotkey),
             content_search: value!(content_search),
             ocr: value!(ocr),
@@ -1678,6 +1834,8 @@ impl Settings {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Preferences {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    index_exclusions: Vec<IndexExclusion>,
     #[serde(flatten)]
     quick: QuickSettings,
     min_size: u64,
@@ -1698,6 +1856,7 @@ impl From<&Config> for Preferences {
     fn from(c: &Config) -> Self {
         Self {
             quick: QuickSettings::from(c),
+            index_exclusions: c.index_exclusions.clone(),
             min_size: c.min_size,
             include_hidden: c.include_hidden,
             ocr: c.ocr,

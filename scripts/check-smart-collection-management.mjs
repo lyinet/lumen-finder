@@ -105,8 +105,10 @@ for (const locale of Object.keys(translations)) {
   assert.equal(button.disabled, true)
   await button.onclick()
   await pending
-  assert.equal(writes, before + 1)
+  assert.equal(writes, before + 2, 'one rule write and one baseline when its detail opens')
   const duplicate = state.userCollections.at(-1)
+  assert.deepEqual(await peer.collectionHistory(duplicate.id, duplicate), { revision: 1, latest: null })
+  assert.equal(writes, before + 2, 'history read must not write')
   assert.deepEqual(duplicate, { ...source, id: duplicate.id, name: `${source.name} ${suffix} 2` })
   assert.equal(new Set(state.userCollections.map(c => c.id)).size, 5)
   assert.equal(state.customCollection, duplicate.id)
@@ -120,7 +122,7 @@ for (const locale of Object.keys(translations)) {
   await save(' Cafe\u0301 <B> ')
   assert.equal(error(), T.collection_name_taken)
   assert.equal(document.activeElement, field('name'))
-  assert.equal(writes, before + 1)
+  assert.equal(writes, before + 2, 'one rule write and one baseline when its detail opens')
   fail = true
   await save('Renamed')
   assert.equal(error(), T.action_error)

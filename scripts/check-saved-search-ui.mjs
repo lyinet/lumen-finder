@@ -1836,7 +1836,7 @@ let detailRequest
 api.search = request => { detailRequest = request; return search(request) }
 await ui.viewUserCollection(oldDetails, custom.id)
 api.search = search
-assert.deepEqual(detailRequest, { query: 'invoice', kinds: ['pdf'], sort: 'relevance', limit: 300, offset: 0 })
+assert.deepEqual(detailRequest, { query: 'invoice', kinds: ['pdf'], sort: 'relevance', limit: 2048, offset: 0 })
 oldDetails.children[0].querySelector('#open-collection').onclick()
 assert.equal(state.sort, 'relevance')
 assert.equal(state.semantic, false, 'collections always use the keyword index')
@@ -2261,7 +2261,7 @@ const expectedList = ['Z &amp; \\<報告\\>', 'A\\|B'].map(folder =>
 let items = rows
 api.collection = async (id, limit) => {
   assert.equal(id, 'invoices')
-  assert.equal(limit, 300)
+  assert.equal(limit, 2049)
   return items
 }
 api.collections = async () => [{ id: 'invoices', files: 401 }]

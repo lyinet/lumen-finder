@@ -10,7 +10,8 @@ import { api, isApp, quickBatch } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
 import { keyboardAction, moveSelection, quickSelectionAction, searchKeyAction, shortcutNumber } from './keyboard.js'
-import { addRange, selectedHits, togglePath } from './result-selection.js'
+import { addRangeByIndex, selectedHits, togglePath } from './result-selection.js'
+import { showRenameDialog } from './rename-dialog.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
@@ -32,6 +33,20 @@ let recentRows = null, recentWrite = null, recentChange = null, recentRead = nul
 // shortcuts, which are selectable options but never files or type counts.
 let shortcuts = null, activePreset = null, savedWrite = null
 let menuActivationKey = null
+let recentActions = [], shownActions = [], actionWrite = Promise.resolve()
+let renaming = false
+
+// Serialize completions and clears. A menu keeps the order it opened with
+// until it closes, even if an earlier command finishes while navigating.
+function saveAction(action, expected = null) {
+  actionWrite = actionWrite.then(async () => {
+    try {
+      recentActions = await api.quickActions(action, expected)
+      return true
+    } catch { return false }
+  })
+  return actionWrite
+}
 function clearPreviewError(resize = false) {
   previewError = null
   if (qerror.hidden) return
@@ -433,7 +448,7 @@ function drawFooter() {
 function fit() {
   // Measure layout before the entrance animation scales the panel.
   const panel = $('#qp')
-  panelCommand(api.quickResize(panel.offsetHeight))
+  panelCommand(api.quickResize(renaming ? 600 : panel.offsetHeight))
   // Menu focus uses preventScroll. Keep its buttons visible at the native cap.
   if (!menu.hidden && panel.scrollHeight > panel.clientHeight) panel.scrollTop = panel.scrollHeight - panel.clientHeight
 }
@@ -775,6 +790,12 @@ async function actBatch(action) {
   let result
   try {
     result = await quickBatch(action, files)
+    if ((action === 'copy' || result.failed.size < files.length) && !await saveAction(action)) {
+      if (checked === paths) status.textContent = T.quick_action_error
+      // Keep the failed paths below, even if saving the command failed.
+      if (action === 'copy') return
+      result.historyError = true
+    }
   } catch {
     if (checked === paths) actionFailed()
     return
@@ -786,10 +807,11 @@ async function actBatch(action) {
   if (checked !== paths) return
   if (action === 'copy') { status.textContent = T.selection_copied(files.length); return }
   const { failed, unsaved } = result
-  const dismiss = !failed.size && !unsaved && id === actionId
+  const dismiss = !failed.size && !unsaved && !result.historyError && id === actionId
   changeSelection(failed.size ? failed : null, false)
   if (dismiss) hide()
   else status.textContent = T.quick_batch_result(files.length - failed.size, failed.size, unsaved)
+    + (result.historyError ? ' ' + T.quick_action_error : '')
 }
 
 async function act(action) {
@@ -807,13 +829,46 @@ async function act(action) {
   const id = ++actionId, search = seq
   const current = () => id === actionId && search === seq && hits[sel] === f
   const preview = action === 'preview'
+  const remember = !shortcuts
+  const record = async () => {
+    if (!remember || await saveAction(action)) return true
+    if (current()) status.textContent = T.quick_action_error
+    return false
+  }
   status.textContent = ''
   try {
+    if (action === 'clear-actions') {
+      const ok = await saveAction(null, shownActions)
+      if (current()) status.textContent = !ok ? T.quick_clear_error
+        : recentActions.length ? T.quick_action_changed : T.quick_action_cleared
+      return
+    }
+    if (action === 'favorite' || action === 'rename') {
+      const files = checked ? selectedHits(hits, checked) : [f]
+      if (!files.length) { status.textContent = T.selection_empty; return }
+      if (action === 'favorite') {
+        const { added, skipped, overLimit } = await api.importFavorites(files.map(file => file.path))
+        if (added && !await record()) return
+        if (current()) status.textContent = T.favorites_import_result(added, skipped, overLimit)
+        return
+      }
+      let changed = false
+      showRenameDialog(files, null, () => {
+        renaming = $('#qp').inert = false
+        fit()
+        q.focus()
+        if (changed) refreshResults()
+      }, () => { changed = true })
+      renaming = $('#qp').inert = true
+      fit()
+      await record()
+      return
+    }
     // A disconnected drive still has a useful indexed path.
     if (action === 'copy') {
       historyResults.select(q.value, f)
       await navigator.clipboard.writeText(f.path)
-      if (current()) status.textContent = T.copied
+      if (await record() && current()) status.textContent = T.copied
       return
     }
     if (f.offline) { status.textContent = preview ? T.offline_preview : T.offline_action; return }
@@ -821,19 +876,23 @@ async function act(action) {
       historyResults.select(q.value, f)
       await api.quickLook(f.path)
       if (current()) clearPreviewError(true)
+      await record()
       return
     }
     historyResults.cancel()
     if (action === 'reveal') await api.reveal(f.path)
     else if (action === 'open') {
       if (await api.open(f.path) === false) {
-        if (current()) status.textContent = T.recent_files_unsaved
+        // The launch succeeded even when the recent-file list could not be saved.
+        const recorded = await record()
+        if (current()) status.textContent = T.recent_files_unsaved + (recorded ? '' : ' ' + T.quick_action_error)
         return
       }
     } else return
-    if (current()) hide()
+    if (await record() && current()) hide()
   } catch (error) {
     if (!current()) return
+    if (action === 'favorite') { status.textContent = T.favorites_error; return }
     if (action === 'copy') { actionFailed(); return }
     const reason = String(error)
     if (reason.includes('offline')) {
@@ -892,6 +951,15 @@ function openActions(origin, last = false) {
     ['copy', checked ? T.selection_copy : T.menu_copy, '⌘C', 'Meta+c'],
     ['preview', T.menu_ql, '⌘Y', 'Meta+y'],
   ]
+  shownActions = shortcuts ? [] : recentActions
+  if (!shortcuts) {
+    items.push(['favorite', T.favorite_add], ['rename', T.rename.title])
+    if (shownActions.length) {
+      const rank = ([id]) => shownActions.includes(id) ? shownActions.indexOf(id) : shownActions.length
+      items.sort((a, b) => rank(a) - rank(b))
+      items.push(['clear-actions', T.quick_clear_actions])
+    }
+  }
   if (canEditRecent()) {
     if (f.pinned) {
       items.push(['move-pin-up', T.quick_move_up, '⌥↑', 'Alt+ArrowUp'],
@@ -903,6 +971,7 @@ function openActions(origin, last = false) {
   menu.setAttribute('aria-label', T.aria_menu + ' · ' + (checked ? T.selection_count(checked.size) : f.preset?.name ?? f.name))
   menu.innerHTML = items.map(([action, label, hint, keys]) =>
     `<button role="menuitem" tabindex="-1" data-action="${action}"${keys ? ` aria-keyshortcuts="${keys}"` : ''}>` +
+    (shownActions.includes(action) ? `<span class="qp-recent-action">${esc(T.quick_action_recent)}</span>` : '') +
     (hint ? `<kbd aria-hidden="true">${hint}</kbd>` : '') + esc(label) + '</button>'
   ).join('')
   updatePinActions()
@@ -988,7 +1057,7 @@ q.addEventListener('input', () => {
   timer = setTimeout(run, 40)
 })
 addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.isComposing) return
+  if (renaming || e.defaultPrevented || e.isComposing) return
   const key = e.key
   // A key event queued on a replaced option or menu cannot act on its successor.
   const option = e.target?.closest?.('.qr')
@@ -1035,9 +1104,9 @@ addEventListener('keydown', e => {
       } else {
         // Extend from a stable snapshot, so reversing direction shrinks
         // the range while keeping earlier individually checked paths.
-        const stretch = range || { base: checked, anchor: hits[sel].path }
+        const stretch = range || { base: checked, anchor: sel }
         setSelection(moveSelection(sel, hits.length, select === 'extend-next' ? 1 : -1), true, e.target)
-        changeSelection(addRange(stretch.base, hits, stretch.anchor, hits[sel].path), true, stretch)
+        changeSelection(addRangeByIndex(stretch.base, hits, stretch.anchor, sel), true, stretch)
       }
       return
     }
@@ -1103,6 +1172,7 @@ list.addEventListener('contextmenu', e => {
 })
 
 function summon() {
+  if (renaming) { fit(); return }
   document.body.classList.remove('qp-in'); void document.body.offsetWidth; document.body.classList.add('qp-in')
   q.focus(); q.select(); run()
 }
@@ -1178,12 +1248,14 @@ function summon() {
   })
   snap = await api.snapshot('quick'); snapshot = snap
   home = snap.home; applyTheme(theme ?? snap.config.theme); localize()
+  const loadedActions = await saveAction(null)
   await api.on('quick://show', summon)
   // lumen://quick?q=…
   await api.on('app://query', v => { leavePreset(); q.value = v; historyResults.begin(); run() })
   const hash = decodeURIComponent(location.hash.slice(1))
   if (hash.startsWith('q=')) q.value = hash.slice(2)
   summon()
+  if (!loadedActions) status.textContent = T.quick_read_error
 })().catch(() => {
   selection = null
   list.innerHTML = `<div class="qp-empty" role="alert">${esc(T.status_error)} <button id="quick-retry">${T.retry}</button></div>`

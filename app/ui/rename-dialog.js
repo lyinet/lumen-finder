@@ -1,0 +1,105 @@
+import { h, trapFocus } from './dialog.js'
+import { T } from './i18n.js'
+import { esc } from './common.js'
+import { api } from './bridge.js'
+import { renameItems } from './batch-rename.js'
+
+export function showRenameDialog(files, previous, onClose, onCommit) {
+  const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+    <div class="modal-card matches-card rename-card">
+      <div class="matches-head"><h3 id="rename-title">${T.rename.title}</h3>
+        <button class="btn small" id="rename-close">${T.share_close}</button></div>
+      <div id="rename-fields"><p>${T.rename.help}</p>
+        <div class="rename-grid">${['prefix', 'suffix', 'find', 'replacement'].map(key =>
+          `<label class="field"><span>${T.rename[key]}</span><input class="tagin" id="rename-${key}" maxlength="255" /></label>`).join('')}</div>
+      </div>
+      <div id="rename-status" role="status"></div>
+      <div id="rename-list" tabindex="0"></div>
+      <div class="modal-acts"><button class="btn" id="rename-retry" hidden>${T.retry}</button>
+        <button class="btn" id="rename-undo" hidden>${T.rename.undo}</button>
+        <button class="btn primary" id="rename-apply" disabled>${T.rename.apply}</button></div>
+    </div></div>`)
+  document.body.append(modal)
+  const el = id => modal.querySelector('#rename-' + id)
+  const fields = el('fields'), apply = el('apply'), undo = el('undo'), retry = el('retry')
+  const list = el('list'), status = el('status')
+  let timer, generation = 0, busy = false, current = previous
+  const close = () => {
+    if (busy) return
+    generation++
+    clearTimeout(timer)
+    release()
+    modal.remove()
+    onClose()
+  }
+  const release = trapFocus(modal, close, previous ? '#rename-undo' : '#rename-prefix')
+  el('close').onclick = close
+  function render() {
+    const { items, report, phase } = current
+    const preview = phase === 'preview'
+    fields.hidden = apply.hidden = !preview
+    undo.hidden = !report.undoable
+    const count = code => report.statuses.filter(s => s === code).length
+    const ready = count('ready')
+    const skipped = items.length - ready - count('same')
+    apply.disabled = !ready
+    apply.textContent = skipped ? T.rename.skip(ready) : T.rename.apply
+    list.innerHTML = items.map(({ path, name }, i) => {
+      const code = report.statuses[i]
+      const issue = ['invalid', 'conflict', 'missing', 'failed'].includes(code)
+      return `<div class="rename-row${issue ? ' rename-issue' : ''}"><span><bdi>${esc(path)}</bdi> → <strong><bdi>${esc(name)}</bdi></strong></span><span>${T.rename[code]}</span></div>`
+    }).join('')
+    status.textContent = (preview ? (ready || skipped ? T.rename.summary(ready, skipped) : T.rename.empty)
+      : phase === 'undo' ? T.rename.undone(count('restored'), report.undoable)
+        : T.rename.result(count('done'), items.length - count('done')))
+      + (report.delayed ? ' ' + T.rename.delayed : '')
+      + (report.listsFailed ? ' ' + T.rename.listsFailed : '')
+  }
+  function update() {
+    if (busy || fields.hidden) return
+    const seq = ++generation
+    clearTimeout(timer)
+    current = null
+    apply.disabled = true
+    retry.hidden = true
+    status.textContent = T.rename.check
+    list.innerHTML = ''
+    const values = Object.fromEntries(['prefix', 'suffix', 'find', 'replacement'].map(key => [key, el(key).value]))
+    if (values.replacement && !values.find) { status.textContent = T.rename.needFind; return }
+    const items = renameItems(files, values)
+    timer = setTimeout(async () => {
+      try {
+        const report = await api.previewRename(items)
+        if (seq !== generation) return
+        current = { items, report, phase: 'preview' }
+        render()
+      } catch {
+        if (seq !== generation) return
+        status.textContent = T.rename.error
+        retry.hidden = false
+      }
+    }, 180)
+  }
+  async function commit(restoring) {
+    if (!current || busy || (restoring ? !current.report.undoable : apply.disabled || fields.hidden)) return
+    busy = apply.disabled = undo.disabled = el('close').disabled = true
+    status.textContent = T.quick_batch_busy
+    try {
+      const report = await api.commitRename(current.report.revision, restoring)
+      current = { items: current.items, report, phase: restoring ? 'undo' : 'apply' }
+      render()
+      onCommit(current, restoring)
+    } catch {
+      status.textContent = T.rename.error
+      retry.hidden = restoring
+    } finally {
+      busy = undo.disabled = el('close').disabled = false
+      ;(undo.hidden ? el('close') : undo).focus()
+    }
+  }
+  fields.oninput = retry.onclick = update
+  apply.onclick = () => commit(false)
+  undo.onclick = () => commit(true)
+  if (previous) render()
+  else update()
+}

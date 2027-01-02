@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub mod collection_history;
+mod index_exclusions;
+pub use index_exclusions::IndexExclusion;
+
 /// Saved preference. Keep Auto distinct from the language it selects today.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiLanguage {
@@ -53,6 +57,8 @@ pub struct Config {
     /// skips every file with that extension instead.
     #[serde(default = "default_excluded_names")]
     pub excluded_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub index_exclusions: Vec<IndexExclusion>,
     /// Smallest file worth indexing, in bytes (skips thumbnails, stubs).
     pub min_size: u64,
     /// Also index hidden files and folders (dotfiles). Off by default.
@@ -94,6 +100,11 @@ pub struct Config {
     /// following the index when files are added, removed or synced elsewhere.
     pub saved_searches: Vec<SavedSearch>,
     pub user_collections: Vec<UserCollection>,
+    #[serde(default, deserialize_with = "collection_history::deserialize", skip_serializing_if = "Vec::is_empty")]
+    pub collection_history: Vec<collection_history::MatchSnapshot>,
+    /// Quick Search remembers command IDs only, never their file arguments.
+    #[serde(default, deserialize_with = "deserialize_quick_actions", skip_serializing_if = "Vec::is_empty")]
+    pub quick_actions: Vec<String>,
     /// The most recent search rules, kept separately from named presets.
     #[serde(default)]
     pub search_history: Vec<SearchHistory>,
@@ -431,6 +442,26 @@ impl RecentFile {
     }
 }
 
+pub const QUICK_ACTIONS: [&str; 6] = ["open", "reveal", "copy", "preview", "favorite", "rename"];
+pub const QUICK_ACTION_LIMIT: usize = 3;
+
+fn deserialize_quick_actions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let mut actions = Vec::new();
+    if let serde_json::Value::Array(values) = serde_json::Value::deserialize(deserializer)? {
+        for id in values.iter().filter_map(|v| v.as_str()) {
+            if QUICK_ACTIONS.contains(&id) && !actions.iter().any(|s| s == id) {
+                actions.push(id.to_owned());
+                if actions.len() == QUICK_ACTION_LIMIT {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(actions)
+}
+
 // Decode each entry separately so one bad field cannot erase its neighbours
 // or force recovery of unrelated settings. Missing paths are kept for retry.
 fn deserialize_recent_files<'de, D: serde::Deserializer<'de>>(
@@ -641,6 +672,7 @@ impl Config {
             scope_needs_review: false,
             excluded_paths: Vec::new(),
             excluded_names: Vec::new(),
+            index_exclusions: Vec::new(),
             min_size: 1,
             include_hidden: false,
             content_search: true,
@@ -659,6 +691,8 @@ impl Config {
             background_paused: false,
             saved_searches: Vec::new(),
             user_collections: Vec::new(),
+            collection_history: Vec::new(),
+            quick_actions: Vec::new(),
             search_history: Vec::new(),
             recent_files: Vec::new(),
             favorites: Vec::new(),
@@ -882,7 +916,17 @@ impl Config {
         // directory names such as `.git` intact. The Settings input converts
         // a newly typed `.log` to `*.log` before it reaches this config.
         cfg.clean_excluded_names();
+        match IndexExclusion::prepare(&cfg.index_exclusions) {
+            Ok(rules) => cfg.index_exclusions = rules,
+            Err(_) => {
+                cfg.index_exclusions.clear();
+                return cfg.unconfirmed();
+            }
+        }
         cfg.clean_search_history();
+        cfg.collection_history.retain(|snapshot| {
+            snapshot.builtin || cfg.user_collections.iter().any(|row| row.id == snapshot.id)
+        });
         let before = cfg.excluded_paths.len();
         cfg.excluded_paths.retain(|p| Self::valid_scope_path(p));
         if cfg.scope_needs_review || cfg.excluded_paths.len() != before || cfg.roots.iter().any(|p| !Self::valid_scope_path(p)) {
@@ -922,7 +966,7 @@ impl Config {
             }
             log::warn!("config: ignoring bad value for {key:?}");
             match key.as_str() {
-                "roots" | "excluded_paths" | "excluded_names" | "scope_needs_review" => {
+                "roots" | "excluded_paths" | "excluded_names" | "index_exclusions" | "scope_needs_review" => {
                     review = true
                 }
                 "include_external"
@@ -1030,6 +1074,7 @@ impl Config {
             .chain(&self.excluded_paths)
             .any(|p| !Self::valid_scope_path(p))
             || !Self::valid_hotkey(&self.hotkey)
+            || IndexExclusion::prepare(&self.index_exclusions).as_ref() != Ok(&self.index_exclusions)
         {
             return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
         }
@@ -1115,6 +1160,7 @@ impl Config {
             excluded_paths: paths,
             root_exceptions,
             excluded_names: self.excluded_names.clone(),
+            index_exclusions: self.index_exclusions.clone(),
             min_size: self.min_size,
             include_hidden: self.include_hidden,
         }
@@ -1191,6 +1237,7 @@ fn parse_excluded_name(value: &str) -> Option<Exclusion<'_>> {
 
 #[derive(Debug, Clone)]
 pub struct PathFilter {
+    index_exclusions: Vec<IndexExclusion>,
     excluded_paths: Vec<PathBuf>,
     root_exceptions: Vec<PathBuf>,
     excluded_names: Vec<String>,
@@ -1199,8 +1246,15 @@ pub struct PathFilter {
 }
 
 impl PathFilter {
+    pub(crate) fn explicitly_excluded(&self, path: &Path, directory: bool) -> bool {
+        IndexExclusion::excludes(&self.index_exclusions, path, directory)
+    }
+
     /// Should the walker descend into this directory?
     pub fn allow_dir(&self, path: &Path) -> bool {
+        if self.explicitly_excluded(path, true) {
+            return false;
+        }
         let name = match path.file_name().and_then(|n| n.to_str()) {
             Some(n) => n,
             None => return true, // a root like "/"
@@ -1223,6 +1277,9 @@ impl PathFilter {
 
     /// Is this file one Lumen keeps? Returns its kind when so.
     pub fn classify_file(&self, path: &Path) -> Option<crate::Kind> {
+        if self.explicitly_excluded(path, false) {
+            return None;
+        }
         let name = path.file_name()?.to_str()?;
         // An iCloud Drive file that is not downloaded (".报告.pdf.icloud"):
         // kept under its real name, whatever the hidden-files setting.
@@ -1501,6 +1558,7 @@ mod tests {
         assert_eq!(roots, vec![home.clone(), icloud.clone()]);
         let f = PathFilter {
             excluded_paths: blocked,
+            index_exclusions: vec![],
             root_exceptions: vec![icloud.clone()],
             excluded_names: vec![],
             min_size: 1,

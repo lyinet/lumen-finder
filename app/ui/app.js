@@ -18,7 +18,10 @@ import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
 import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber } from './keyboard.js'
-import { renameItems } from './batch-rename.js'
+import { h, trapFocus } from './dialog.js'
+import { showRenameDialog } from './rename-dialog.js'
+import { exclusionField } from './index-exclusion-editor.js'
+import { MATCH_LIMIT } from './collection-history.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
 import { groupResults, resultGroupId } from './result-groups.js'
@@ -44,34 +47,10 @@ if (!isApp) document.body.classList.add('browser')
 
 // ------------------------------------------------------------ helpers ----
 const $ = (s, el = document) => el.querySelector(s)
-const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild }
 const KINDS = ['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive']
 const fmt = n => Number(n).toLocaleString(LANG)
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
-const focusable = root => [...root.querySelectorAll('button:not(:disabled):not([hidden]), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')]
-  .filter(item => !item.closest('[hidden]'))
 let menuReturnFocus = null
-function trapFocus(root, close, initial) {
-  const onKey = e => {
-    e.stopPropagation()
-    if (e.isComposing) return
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      if (!e.repeat) close()
-      return
-    }
-    if (e.key !== 'Tab') return
-    const items = focusable(root)
-    if (!items.length) return
-    const first = items[0], last = items[items.length - 1]
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
-  }
-  root.addEventListener('keydown', onKey)
-  const items = focusable(root)
-  setTimeout(() => (initial ? $(initial, root) : items[0])?.focus(), 0)
-  return () => root.removeEventListener('keydown', onKey)
-}
 function focusMenu(menu) {
   const buttons = [...menu.querySelectorAll('button:not(:disabled)')]
   if (!buttons.length) return
@@ -3208,111 +3187,19 @@ let lastRename = null
 function renameDialog(previous = null) {
   const files = selectedHits(state.hits, state.selectedPaths)
   if (!previous && !files.length) { toast(T.selection_empty); return }
-  const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="rename-title">
-    <div class="modal-card matches-card rename-card">
-      <div class="matches-head"><h3 id="rename-title">${T.rename.title}</h3>
-        <button class="btn small" id="rename-close">${T.share_close}</button></div>
-      <div id="rename-fields"><p>${T.rename.help}</p>
-        <div class="rename-grid">${['prefix', 'suffix', 'find', 'replacement'].map(key =>
-          `<label class="field"><span>${T.rename[key]}</span><input class="tagin" id="rename-${key}" maxlength="255" /></label>`).join('')}</div>
-      </div>
-      <div id="rename-status" role="status"></div>
-      <div id="rename-list" tabindex="0"></div>
-      <div class="modal-acts"><button class="btn" id="rename-retry" hidden>${T.retry}</button>
-        <button class="btn" id="rename-undo" hidden>${T.rename.undo}</button>
-        <button class="btn primary" id="rename-apply" disabled>${T.rename.apply}</button></div>
-    </div></div>`)
-  document.body.append(modal)
-  const el = id => $('#rename-' + id, modal)
-  const fields = el('fields'), apply = el('apply'), undo = el('undo'), retry = el('retry')
-  const list = el('list'), status = el('status')
-  let timer, generation = 0, busy = false, current = previous
-  const close = () => {
-    if (busy) return
-    generation++
-    clearTimeout(timer)
-    release()
-    modal.remove()
+  showRenameDialog(files, previous, () => {
     const opener = $(previous ? '#undo-rename' : '#batch-rename')
     if (opener && !opener.disabled && !opener.hidden) opener.focus()
     else $('#q')?.focus()
-  }
-  const release = trapFocus(modal, close, previous ? '#rename-undo' : '#rename-prefix')
-  el('close').onclick = close
-  function render() {
-    const { items, report, phase } = current
-    const preview = phase === 'preview'
-    fields.hidden = apply.hidden = !preview
-    undo.hidden = !report.undoable
-    const count = code => report.statuses.filter(s => s === code).length
-    const ready = count('ready')
-    const skipped = items.length - ready - count('same')
-    apply.disabled = !ready
-    apply.textContent = skipped ? T.rename.skip(ready) : T.rename.apply
-    list.innerHTML = items.map(({ path, name }, i) => {
-      const code = report.statuses[i]
-      const issue = ['invalid', 'conflict', 'missing', 'failed'].includes(code)
-      return `<div class="rename-row${issue ? ' rename-issue' : ''}"><span><bdi>${esc(path)}</bdi> → <strong><bdi>${esc(name)}</bdi></strong></span><span>${T.rename[code]}</span></div>`
-    }).join('')
-    status.textContent = (preview ? (ready || skipped ? T.rename.summary(ready, skipped) : T.rename.empty)
-      : phase === 'undo' ? T.rename.undone(count('restored'), report.undoable)
-        : T.rename.result(count('done'), items.length - count('done')))
-      + (report.delayed ? ' ' + T.rename.delayed : '')
-      + (report.listsFailed ? ' ' + T.rename.listsFailed : '')
-  }
-  function update() {
-    if (busy || fields.hidden) return
-    const seq = ++generation
-    clearTimeout(timer)
-    current = null
-    apply.disabled = true
-    retry.hidden = true
-    status.textContent = T.rename.check
-    list.innerHTML = ''
-    const values = Object.fromEntries(['prefix', 'suffix', 'find', 'replacement'].map(key => [key, el(key).value]))
-    if (values.replacement && !values.find) { status.textContent = T.rename.needFind; return }
-    const items = renameItems(files, values)
-    timer = setTimeout(async () => {
-      try {
-        const report = await api.previewRename(items)
-        if (seq !== generation) return
-        current = { items, report, phase: 'preview' }
-        render()
-      } catch {
-        if (seq !== generation) return
-        status.textContent = T.rename.error
-        retry.hidden = false
-      }
-    }, 180)
-  }
-  async function commit(restoring) {
-    if (!current || busy || (restoring ? !current.report.undoable : apply.disabled || fields.hidden)) return
-    busy = apply.disabled = undo.disabled = el('close').disabled = true
-    status.textContent = T.quick_batch_busy
-    try {
-      const report = await api.commitRename(current.report.revision, restoring)
-      current = { items: current.items, report, phase: restoring ? 'undo' : 'apply' }
-      if (report.undoable) lastRename = current
-      else if (restoring) lastRename = null
-      render()
-      if (state.view === 'search') {
-        const back = $('#undo-rename')
-        if (back) back.hidden = !lastRename
-        if (!isApp) runSearch(true)
-      }
-    } catch {
-      status.textContent = T.rename.error
-      retry.hidden = restoring
-    } finally {
-      busy = undo.disabled = el('close').disabled = false
-      ;(undo.hidden ? el('close') : undo).focus()
+  }, (current, restoring) => {
+    if (current.report.undoable) lastRename = current
+    else if (restoring) lastRename = null
+    if (state.view === 'search') {
+      const back = $('#undo-rename')
+      if (back) back.hidden = !lastRename
+      if (!isApp) runSearch(true)
     }
-  }
-  fields.oninput = retry.onclick = update
-  apply.onclick = () => commit(false)
-  undo.onclick = () => commit(true)
-  if (previous) render()
-  else update()
+  })
 }
 
 async function copySelected(selection = state) {
@@ -3750,6 +3637,76 @@ function showCollectionFiles(head, sc, files, total, edit) {
   }
 }
 
+function matchChangeHTML(change) {
+  const time = new Date(change.at * 1000)
+  const label = time.toLocaleString(LANG, { dateStyle: 'medium', timeStyle: 'medium' })
+  const paths = (title, items) => items.length
+    ? `<h4>${title} (${fmt(items.length)})</h4><ul>${items.map(path => `<li><bdi>${escFileText(path)}</bdi></li>`).join('')}</ul>` : ''
+  return `<details><summary>${T.match_history.summary(fmt(change.added.length), fmt(change.removed.length))}
+    <time datetime="${time.toISOString()}">${esc(label)}</time></summary>
+    ${paths(T.match_history.added, change.added)}${paths(T.match_history.removed, change.removed)}</details>`
+}
+
+async function loadCollectionDetail(v, head, id, rule, edit) {
+  const sc = h(`<div class="scroll"><section class="match-history" aria-labelledby="match-title">
+    <h3 id="match-title">${T.match_history.title}</h3><div id="match-notice" role="status">${T.summary_loading}</div>
+    <div id="match-change"></div></section><div class="list" id="list"></div></div>`)
+  v.append(sc)
+  bindRows(sc)
+  const notice = $('#match-notice', sc), change = $('#match-change', sc)
+  const warn = (message, retry = true) => {
+    notice.innerHTML = esc(message) + (retry ? ` <button class="btn small" id="match-retry">${T.retry}</button>` : '')
+    if (retry) $('#match-retry', sc).onclick = render
+  }
+  const issue = error => {
+    const reason = error?.message ?? error
+    if (reason === 'collection_history_limit') return warn(T.match_history.limit, false)
+    if (reason === 'collection_history_changed' || reason === 'user_collections_changed') return warn(T.match_history.conflict)
+    warn(T.match_history.failed)
+  }
+  // Take the version before reading the index. A slow response must not
+  // replace a newer visit or recreate history after a collection was deleted.
+  let before, readError
+  try { before = await api.collectionHistory(id, rule) }
+  catch (error) { readError = error }
+  if (sc.isConnected === false) return
+  if (before?.latest) change.innerHTML = matchChangeHTML(before.latest)
+  let files, total, valid = true
+  try {
+    if (rule) {
+      const request = presetRequest(rule, MATCH_LIMIT)
+      valid = hasPresetConditions(request)
+      const result = valid ? await api.collectionSearch(request) : { hits: [], total: 0 }
+      files = result.hits
+      total = result.total
+    } else {
+      files = await api.collection(id, MATCH_LIMIT + 1)
+      // The extra row detects overflow even if the card summary failed.
+      const stats = await api.collections().catch(() => [])
+      const count = stats.find(s => s.id === id)?.files
+      total = Math.max(files.length, count ?? 0)
+      valid = count == null || count === files.length
+    }
+  } catch {
+    if (sc.isConnected !== false) warn(T.summary_error)
+    return
+  }
+  if (sc.isConnected === false) return
+  showCollectionFiles(head, sc, files.slice(0, 300), total, edit)
+  if (!before) return issue(readError)
+  if (total > MATCH_LIMIT) return warn(T.match_history.limit, false)
+  if (!valid || files.length !== total) return warn(T.match_history.incomplete)
+  try {
+    const result = await api.collectionHistory(id, rule, { revision: before.revision, paths: files.map(f => f.path) })
+    if (sc.isConnected === false) return
+    notice.textContent = !before.revision ? T.match_history.first
+      : result.revision === before.revision ? T.match_history.unchanged : ''
+    if (result.latest) change.innerHTML = matchChangeHTML(result.latest)
+  } catch (error) {
+    if (sc.isConnected !== false) issue(error)
+  }
+}
+
 async function viewUserCollection(v, id) {
   const expected = state.userCollections
   const c = expected.find(item => item.id === id)
@@ -3788,22 +3745,14 @@ async function viewUserCollection(v, id) {
     finally { duplicate.disabled = remove.disabled = false }
   }
   v.append(head)
-  const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc); bindRows(sc)
-  const request = presetRequest(c, 300)
-  const result = hasPresetConditions(request) ? await api.search(request) : { total: 0, hits: [] }
-  showCollectionFiles(head, sc, result.hits, result.total, edit)
+  await loadCollectionDetail(v, head, id, c, edit)
 }
 async function viewCollection(v, id) {
   const color = Object.fromEntries(COLLECTIONS)[id]
   const head = collectionHead(T.col[id][0], color, ICON.c[id])
   $('.back', head).onclick = () => { state.collection = null; render() }
   v.append(head)
-  const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
-  bindRows(sc)
-  const [items, stats] = await Promise.all([api.collection(id, 300), api.collections().catch(() => [])])
-  // The list is the newest 300; the count is the whole collection (it said "300 files").
-  const total = stats.find(s => s.id === id)?.files ?? 0
-  showCollectionFiles(head, sc, items, Math.max(total, items.length))
+  await loadCollectionDetail(v, head, id, null)
 }
 
 // ---- timeline and insights
@@ -4299,6 +4248,10 @@ async function viewSettings(v) {
     draw(); return f
   }
   form.append(pathList(T.set_roots, reviewingScope ? T.scope_warning : T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items), 'roots', true))
+  form.append(exclusionField(api, snap.config.index_exclusions, patch => {
+    setSnapshotConfig(patch)
+    syncStatus().catch(() => toast(T.status_error))
+  }, render))
   form.append(pathList(T.set_excl, T.set_excl_p, [...snap.config.excluded_paths], T.set_add_excl, items => api.setExcluded(items), 'excluded_paths'))
   if (!snap.fullDiskAccess) form.prepend(fdaCard())
   const feats = h(`<div class="field"><h3>${T.set_features}</h3>
