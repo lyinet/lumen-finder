@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+pub mod cold_archive;
+pub mod folder_sync;
+mod tree;
+
 const HISTORY: usize = 20;
 type Issue = &'static str;
 type Folder = (u64, u64);
@@ -42,6 +46,7 @@ pub struct Batch<R = ()> {
     pub delayed: bool,
     pub lists_failed: bool,
     pub undo_attempted: bool,
+    sync: Option<folder_sync::Recovery>,
 }
 
 pub struct Row {
@@ -54,6 +59,12 @@ pub struct Row {
     parent: Option<Folder>,
     destination: Option<Folder>,
     written: Option<Identity>,
+}
+
+impl<R> Batch<R> {
+    pub fn recovery_path(&self) -> Option<&Path> {
+        self.sync.as_ref().map(|r| r.vault.root.as_path())
+    }
 }
 
 fn folder(path: &Path) -> Option<Folder> {
@@ -95,17 +106,46 @@ fn numbered(path: &Path, n: usize) -> PathBuf {
     path.with_file_name(format!("{stem} ({n}){ext}"))
 }
 
+fn verified_input(from: &Path, expected: Identity) -> Result<(File, fs::Metadata), Issue> {
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(from)
+        .map_err(issue)?;
+    let src = input.metadata().map_err(issue)?;
+    if file_identity(&src) != Some(expected) {
+        return Err("changed");
+    }
+    Ok((input, src))
+}
+
+fn write_checked(
+    from: &Path,
+    expected: Identity,
+    mut input: File,
+    mut output: &File,
+    preserve_time: bool,
+) -> Result<fs::Metadata, Issue> {
+    let bytes = io::copy(&mut input, &mut output).map_err(issue)?;
+    if preserve_time {
+        output
+            .set_modified(input.metadata().and_then(|m| m.modified()).map_err(issue)?)
+            .map_err(issue)?;
+    }
+    output.sync_all().map_err(issue)?;
+    if bytes != expected.2 || identity(from) != Some(expected) {
+        return Err("changed");
+    }
+    output.metadata().map_err(issue)
+}
+
 // Write into a private, exclusively created sibling. Publish only a complete
 // copy, with the same no-replace primitive used for moves. A failed copy
 // must never clean up a destination another writer created during the copy.
 fn copy_new(from: &Path, to: &Path, expected: Identity, target: Folder) -> Result<Identity, Issue> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut input = File::open(from).map_err(issue)?;
-    let src = input.metadata().map_err(issue)?;
-    if file_identity(&src) != Some(expected) {
-        return Err("changed");
-    }
-    let (temp, mut output) = loop {
+    let (input, src) = verified_input(from, expected)?;
+    let (temp, output) = loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tmp = to.with_file_name(format!(".lumen-copy-{}-{n}", std::process::id()));
         if tmp == to {
@@ -123,12 +163,7 @@ fn copy_new(from: &Path, to: &Path, expected: Identity, target: Folder) -> Resul
         }
     };
     let result = (|| {
-        let bytes = io::copy(&mut input, &mut output).map_err(issue)?;
-        output.sync_all().map_err(issue)?;
-        if bytes != expected.2 || identity(from) != Some(expected) {
-            return Err("changed");
-        }
-        let written = output.metadata().map_err(issue)?;
+        let written = write_checked(from, expected, input, &output, false)?;
         if folder(to.parent().unwrap()) != Some(target)
             || identity(&temp) != file_identity(&written)
         {
@@ -370,6 +405,7 @@ impl<R> Transfers<R> {
             delayed: false,
             lists_failed: false,
             undo_attempted: false,
+            sync: None,
         }))
     }
 
@@ -471,6 +507,7 @@ impl<R> Transfers<R> {
             delayed: false,
             lists_failed: false,
             undo_attempted: false,
+            sync: None,
         });
         self.history.truncate(HISTORY);
         self.history.front_mut().unwrap()
@@ -505,6 +542,7 @@ impl<R> Transfers<R> {
             delayed: false,
             lists_failed: false,
             undo_attempted: false,
+            sync: None,
         });
         self.history.truncate(HISTORY);
         self.history.front().unwrap()
@@ -543,6 +581,42 @@ impl<R> Transfers<R> {
         batch.undo_attempted = undo;
         let mut changed = Vec::new();
         let mut restored = HashMap::new();
+        if let Some(sync) = &mut batch.sync {
+            sync.undo(&mut batch.rows, &mut changed, &mut restored)?;
+        } else {
+            Self::apply_rows(
+                batch,
+                undo,
+                indexed,
+                conflicts,
+                discard,
+                &mut changed,
+                &mut restored,
+            );
+        }
+        if !restored.is_empty() {
+            for row in earlier.flat_map(|b| &mut b.rows).filter(|r| r.undoable) {
+                // Match the full pre-move identity, including ctime. Never
+                // adopt an edit or replacement made before the later move.
+                if let Some(&(old, now)) = restored.get(&row.to) {
+                    if row.written == Some(old) {
+                        row.written = Some(now);
+                    }
+                }
+            }
+        }
+        Ok((batch, changed))
+    }
+
+    fn apply_rows(
+        batch: &mut Batch<R>,
+        undo: bool,
+        indexed: impl Fn(i64, &str) -> bool,
+        conflicts: impl Fn(&Path, &Path) -> bool,
+        discard: impl Fn(&Path) -> Result<(), Issue>,
+        changed: &mut Vec<PathBuf>,
+        restored: &mut HashMap<PathBuf, (Identity, Identity)>,
+    ) {
         for row in &mut batch.rows {
             if !(if undo {
                 row.undoable
@@ -615,19 +689,21 @@ impl<R> Transfers<R> {
                 .err()
                 .unwrap_or(if undo { "restored" } else { "done" });
         }
-        if !restored.is_empty() {
-            for row in earlier.flat_map(|b| &mut b.rows).filter(|r| r.undoable) {
-                // Match the full pre-move identity, including ctime. Never
-                // adopt an edit or replacement made before the later move.
-                if let Some(&(old, now)) = restored.get(&row.to) {
-                    if row.written == Some(old) {
-                        row.written = Some(now);
-                    }
-                }
-            }
-        }
-        Ok((batch, changed))
     }
+}
+
+// Rename without replacement, then check the moved inode. A racing
+// replacement must never be adopted as an original or a reviewed copy.
+fn relocate(from: &Path, to: &Path, expected: Identity) -> Result<Identity, Issue> {
+    if identity(from) != Some(expected) {
+        return Err("changed");
+    }
+    exclusive(from, to).map_err(issue)?;
+    if let Some(id) = identity(to).filter(|id| content(*id) == content(expected)) {
+        return Ok(id);
+    }
+    let _ = exclusive(to, from);
+    Err("changed")
 }
 
 fn content(k: Identity) -> (u64, u64, u64, i64, i64) {

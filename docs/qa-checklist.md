@@ -59,6 +59,10 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 - [ ] **T3 · Tag rules** Combine extensions, exact byte limits, path and name. Include a pre-tagged file with a note. Disable and re-enable the rule. Replace one match after preview and verify confirmation stops. Preview again, apply and compare every path. Delete the rule, restart with the volume offline and undo. Verify original tags and notes survive.
 - [ ] **F3 · Change subscriptions** Start offline with a fresh English profile. Subscribe to an indexed synthetic folder containing `sub/a.txt` and `b.pdf`. Edit the text, delete the PDF and add `sub/c.png`. Make another change in a sibling folder. Wait for indexing, refresh and reopen.
   - **Pass** Exactly those three paths appear as modified, deleted and added. Filter to images in `sub`. Mark all as seen and restart. The whole subscription is clear. Edit `a.txt` again and verify that only this edit appears. Repeat in both Chinese locales.
+- [ ] **F4 · Compare folders** Start offline with a fresh profile and verify English. In two synthetic trees create one example each of source-only `sub/a.txt`, newer source, newer destination, equal time with unequal sizes, matching size and time, and destination-only. Compare, confirm and undo through the transfer log.
+  - **Pass** Preview writes nothing and classifies all six paths correctly. Only the first two are copied. Both conflicts and the destination-only file keep their bytes. Undo restores the original tree. Repeat with a later edit and verify that undo skips it. Check both Chinese locales.
+- [ ] **C2 · Archive cold files** Index two synthetic documents of 4 and 5 bytes last modified 181 days ago. Include a recent document, an old image and an unindexed file. Choose 180 days, 4–5 bytes and documents. Preview, confirm, restart and reopen `manifest.json`.
+  - **Pass** Preview shows two files, 9 bytes and the correct destination. Match paths, sizes and times against `plan.json`, the manifest and both moved files. Occupy one original path before restoring. Check that the other returns, the conflict is logged and both versions survive. Move the blocker aside and retry. Only one more file returns. Keep the manifest and verify both log entries and all three languages.
 - [ ] **Z2 · ZIP workbench** Preview two synthetic files with distinct names. Confirm and compare ZIP size, member names and extracted bytes with the preview and sources. Try duplicate basenames, an occupied ZIP name and an archive with a safe entry followed by `../outside.txt`.
   - **Pass** Preview writes nothing. All three conflicts or unsafe inputs leave the destination and its parent unchanged. Extract two ZIPs with `x/a.txt` and `y/a.txt` into a folder containing `a.txt`. Skip leaves the original alone. Automatic renaming creates `a (2).txt` and `a (3).txt`. Undo extraction and packing from the shared log. Compare the original tree and bytes. In a separate run, edit an output before undo and verify the edit survives.
 - [ ] **Z1 · Browse ZIP** Open a synthetic ZIP with over 50 entries. Verify names, sizes and ratios. Filter to a later entry, cancel the picker, then extract into an empty folder. Verify its bytes and filename. Repeat and check that the first file stays intact. Confirm traversal, absolute paths, links and oversized entries cannot be extracted.
@@ -152,6 +156,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 - [ ] **T3 · 标签规则** 组合扩展名、字节上下限端点、路径和名称。给其中一项预置标签及备注。停用再启用规则。预览后替换一个命中项，确认应用被阻止。重新预览并应用，逐路径核对。删除规则，模拟卷离线并重启，撤销后核对原有标签与备注。
 - [ ] **F3 · 变更订阅** 用全新配置离线启动，确认默认英文。订阅含 `sub/a.txt`、`b.pdf` 的合成索引目录。修改文本、删除 PDF、新增 `sub/c.png`，另在相邻目录改动一次。等索引更新后刷新并重新打开。
   - **通过** 只列出上述三条路径，分别为修改、删除、新增。筛选 `sub` 中的图片，全部标记已看后重启，整个订阅应清空。再改一次 `a.txt`，应只显示本次修改。切换简体和繁体分别复核。
+- [ ] **F4 · 文件夹对比** 用全新配置离线启动并确认默认英文。在两棵合成目录树各准备一组样本，覆盖仅源有的 `sub/a.txt`、源较新、目标较新、同时间不同大小、同大小同时间、仅目标有。对比并确认，再从操作日志撤销。
+  - **通过** 预览不写入，六条路径分类准确。只复制前两项，两项冲突和目标独有文件的字节不变。撤销后恢复原树。再次同步后编辑副本，确认撤销跳过该项。切换简体、繁体核对界面。
+- [ ] **C2 · 冷文件归档** 索引两份 181 天前修改的合成文档，分别为 4 和 5 字节。另备近期文档、旧图片和未索引文件。选择 180 天、4–5 字节和文档类型。预览、确认、重启并重新打开 `manifest.json`。
+  - **通过** 预览显示 2 个文件、9 字节及正确目标。逐项核对 `plan.json`、清单和两个已移动文件的路径、大小、时间。还原前占用一个原路径，确认另一项回到原位，冲突记入日志且两份文件都保留。移开占用文件再试，仅新增还原 1 项。保留清单，核对归档与还原日志及三语界面。
 - [ ] **Z2 · ZIP 工作台** 预览两个不同名的合成文件，确认执行后将 ZIP 大小、条目名称及解压字节与预览和源文件核对。分别尝试同名源文件、已占用的 ZIP 文件名，以及安全项后跟 `../outside.txt` 的压缩包。
   - **通过** 预览不写入，三种拒绝场景均保持目标和上级目录不变。把分别含 `x/a.txt`、`y/a.txt` 的两个 ZIP 解压到已有 `a.txt` 的目录。跳过时只保留原件，自动改名生成 `a (2).txt` 和 `a (3).txt`。从共享日志依次撤销解压与打包，核对原目录树和字节。另测撤销前编辑一个输出文件，确认该编辑保留。
 - [ ] **Z1 · 浏览 ZIP** 打开超过 50 项的合成 ZIP，核对名称、大小与压缩比。筛选到后续页的条目，取消选择目录，再提取到空目录。核对文件名和内容，重复提取确认不覆盖。检查穿越、绝对路径、链接和超限项均不可提取。
@@ -245,6 +253,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 - [ ] **T3 · 標籤規則** 組合副檔名、位元組上下限端點、路徑和名稱。為其中一項預設標籤與備註。停用再啟用規則。預覽後替換一筆符合的項目，確認無法套用。重新預覽並套用，逐一路徑核對。刪除規則，模擬磁碟區離線並重新啟動，復原後核對原有標籤與備註。
 - [ ] **F3 · 變更訂閱** 使用全新設定離線啟動，確認預設英文。訂閱含 `sub/a.txt`、`b.pdf` 的合成索引目錄。修改文字、刪除 PDF、新增 `sub/c.png`，另在相鄰目錄變更一次。等索引更新後重新整理並重新開啟。
   - **通過** 只列出上述三條路徑，分別為修改、刪除、新增。篩選 `sub` 中的圖片，全部標記已讀後重新啟動，整個訂閱應清空。再改一次 `a.txt`，應只顯示本次修改。切換簡體和繁體分別複核。
+- [ ] **F4 · 資料夾比對** 用全新設定離線啟動並確認預設英文。在兩棵合成目錄樹各準備一組樣本，涵蓋僅來源有的 `sub/a.txt`、來源較新、目標較新、時間相同但大小不同、大小和時間相同、僅目標有。比對並確認，再從操作記錄復原。
+  - **通過** 預覽不寫入，六條路徑分類準確。只複製前兩項，兩項衝突和目標獨有檔案的位元組不變。復原後還原原目錄樹。再次同步後編輯副本，確認復原略過該項。切換簡體、繁體核對介面。
+- [ ] **C2 · 冷檔案封存** 索引兩份 181 天前修改的合成文件，分別為 4 和 5 位元組。另備近期文件、舊圖片和未索引檔案。選擇 180 天、4–5 位元組和文件類型。預覽、確認、重新啟動並重新開啟 `manifest.json`。
+  - **通過** 預覽顯示 2 個檔案、9 位元組及正確目標。逐項核對 `plan.json`、清單和兩個已移動檔案的路徑、大小、時間。還原前佔用一個原路徑，確認另一項回到原位，衝突寫入記錄且兩份檔案都保留。移開佔用檔案再試，僅新增還原 1 項。保留清單，核對封存與還原記錄及三語介面。
 - [ ] **Z2 · ZIP 工作台** 預覽兩個不同名的合成檔案，確認執行後將 ZIP 大小、項目名稱及解壓縮位元組與預覽和來源檔案核對。分別嘗試同名來源檔案、已占用的 ZIP 檔名，以及安全項目後接 `../outside.txt` 的壓縮檔。
   - **通過** 預覽不寫入，三種拒絕情境均保持目標和上層目錄不變。把分別含 `x/a.txt`、`y/a.txt` 的兩個 ZIP 解壓縮到已有 `a.txt` 的目錄。略過時只保留原件，自動重新命名產生 `a (2).txt` 和 `a (3).txt`。從共用記錄依序復原解壓縮與打包，核對原目錄樹和位元組。另測復原前編輯一個輸出檔案，確認該編輯保留。
 - [ ] **Z1 · 瀏覽 ZIP** 開啟超過 50 項的合成 ZIP，核對名稱、大小與壓縮比。篩選到後續頁面的項目，取消選擇資料夾，再解壓縮至空資料夾。核對檔名與內容，重複操作確認不覆寫。檢查路徑穿越、絕對路徑、連結與超限項目均無法解壓縮。

@@ -25,6 +25,8 @@ import { actionHistory } from './commands.js'
 import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
+import { showColdArchive } from './cold-archive-dialog.js'
+import { showFolderSync } from './folder-sync-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
 import { showArchives } from './archive-dialog.js'
 import { showZip } from './zip-dialog.js'
@@ -2848,6 +2850,8 @@ function viewSearch(v) {
     <select class="tagin" id="tag-filter" aria-label="${esc(T.file_tags.filter)}" aria-controls="results"></select>
     <button type="button" class="btn small" id="timeline-toggle" aria-controls="timeline-panel" aria-expanded="false">${esc(T.result_timeline.title)}</button>
     <button type="button" class="btn small" id="folders-toggle" aria-controls="folders-panel" aria-expanded="false">${esc(T.folder_summary.title)}</button>
+    <button type="button" class="btn small" id="cold-archive" aria-haspopup="dialog">${esc(T.cold_archive.title)}</button>
+    <button type="button" class="btn small" id="folder-sync" aria-haspopup="dialog">${esc(T.folder_sync.title)}</button>
     <button type="button" class="btn small" id="index-subscriptions" aria-haspopup="dialog">${esc(T.subscriptions.title)}</button>
     <button type="button" class="btn small" id="directory-snapshots" aria-haspopup="dialog">${esc(T.directory_snapshots.title)}</button>
     <button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
@@ -2932,6 +2936,8 @@ function viewSearch(v) {
   $('#batch-transfer').onclick = () => transferDialog()
   $('#file-integrity').onclick = integrityDialog
   $('#transfer-log').onclick = () => transferDialog(true)
+  $('#cold-archive').onclick = coldArchiveDialog
+  $('#folder-sync').onclick = folderSyncDialog
   $('#index-subscriptions').onclick = () => showSubscriptions(() => $('#index-subscriptions')?.focus())
   $('#directory-snapshots').onclick = directorySnapshotDialog
   $('#undo-rename').onclick = () => { if (lastRename) renameDialog(lastRename) }
@@ -3499,6 +3505,16 @@ function directorySnapshotDialog() {
 function integrityDialog() {
   const files = selectedHits(state.hits, state.selectedPaths)
   return showIntegrityDialog(files, downloadFile, () => $('#file-integrity')?.focus(), () => transferDialog(true))
+}
+
+function coldArchiveDialog() {
+  return showColdArchive(() => $('#cold-archive')?.focus(),
+    () => { if (state.view === 'search' && !isApp) runSearch(true) }, () => transferDialog(true))
+}
+
+function folderSyncDialog() {
+  return showFolderSync(() => $('#folder-sync')?.focus(),
+    () => { if (state.view === 'search' && !isApp) runSearch(true) })
 }
 
 function archiveDialog() {

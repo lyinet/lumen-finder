@@ -9,6 +9,7 @@ const numbered = (name, n) => {
   return name.slice(0, cut) + ' (' + n + ')' + name.slice(cut)
 }
 const view = batch => ({
+  ...(batch.recovery ? { recovery: batch.recovery } : {}),
   ...(batch.collection ? { collection: { ...batch.collection } } : {}),
   revision: batch.revision, at: batch.at, operation: batch.operation, target: batch.target,
   undoAttempted: batch.undoAttempted, listsFailed: batch.listsFailed, delayed: false,
@@ -254,7 +255,11 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
         row.status = 'changed'
         continue
       }
-      if (!moving && undo) {
+      if (batch.operation === 'sync' && row.saved) {
+        files[files.indexOf(file)] = row.saved.file
+        if (row.saved.data === undefined) bytes.delete(from)
+        else bytes.set(from, row.saved.data)
+      } else if (!moving && undo) {
         files.splice(files.indexOf(file), 1)
         bytes.delete(from)
       } else {
@@ -282,12 +287,12 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     return view(batch)
   }
 
-  function recordArchive(operation, target, outputs) {
-    const rows = outputs.map(({ from, to, file, status }) => {
+  function recordArchive(operation, target, outputs, recovery) {
+    const rows = outputs.map(({ from, to, file, status, saved }) => {
       if (file) nextId = Math.max(nextId, file.id)
-      return { from, to, status, file, undoable: !!file, version: file && version(file) }
+      return { from, to, status, file, saved, undoable: !!file, version: file && version(file) }
     })
-    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows }
+    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation, target, rows, recovery }
     history.unshift(batch)
     if (history.length > 20) history.pop()
     return view(batch)

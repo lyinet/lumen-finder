@@ -1091,3 +1091,17 @@ body:has(.matches-card) .toasts { z-index: 61; }
 #ab-status { font-variant-numeric: tabular-nums; }
 #ab-error { font-weight: 600; color: var(--k-pdf); }
 #ab-error:empty, #ab-path:empty, #ab-name-label[hidden], #ab-policy-label[hidden] { display: none; }
+
+.plan-folders { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 12px; align-items: center; }
+.plan-folders bdi, .plan-card [role="status"], #xf-source { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.plan-card [role="alert"] { font-weight: 600; color: var(--k-pdf); }
+.plan-card [role="alert"]:empty { display: none; }
+.plan-list { min-height: 92px; overflow: auto; border-block: 1px solid var(--line); user-select: text; }
+.plan-list .ds-kind { max-width: 38%; text-align: end; overflow-wrap: anywhere; }
+.plan-card .modal-acts { flex-wrap: wrap; }
+
+#cold-filters { margin-top: 12px; }
+#cold-filters input { width: 100%; min-width: 0; height: 32px; color: var(--text); background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; padding-inline: 9px; font: inherit; }
+#cold-summary { font-weight: 600; font-variant-numeric: tabular-nums; }
+#cold-path { user-select: text; overflow-wrap: anywhere; white-space: pre-wrap; }
+#cold-summary:empty, #cold-path:empty { display: none; }

@@ -316,6 +316,18 @@ Select one or more ZIPs for **Batch extract**. All files go directly into the ch
 
 Use **Review and undo…** or open **Transfer log** and confirm undo. The log holds the last 20 batches in this session. Only unchanged outputs go to the Trash. Source and skipped files stay in place. [简体中文](README.zh-CN.md#subscriptions-zip-zh) · [繁體中文](README.zh-CN.md#subscriptions-zip-tw)
 
+### Compare folders and sync in one direction
+
+Open **Search → Compare folders**, choose a source and a destination outside each other, then select **Compare and preview**. Check the relative paths and the arrow direction. **Confirm one-way sync** copies only **Source only** and **Source newer** files. A newer destination, equal modification times with different sizes, links and path conflicts are skipped. Destination-only files stay in place. **Same** means matching size and modification time. Contents are not compared.
+
+Open **Transfer log → Undo batch → Confirm undo** to put the previous versions back. Later edits are skipped. The log holds the last 20 batches of the session. Keep the hidden `.lumen-sync-*` folder beside the destination. It holds previous versions and undone copies, so the destination needs a writable parent on the same volume.
+
+### Archive cold files and restore them
+
+Open **Search → Archive cold files**. Choose an indexed folder and a separate archive folder on the same volume. Set the minimum days since modification (default 180), inclusive byte limits and file type. **Preview archive plan** shows the count, total size and paths for downloaded, indexed files. Check them before **Confirm and move files**.
+
+Each `Lumen-Cold-*` batch keeps `plan.json`, the files under `files/` in their original relative layout, and `manifest.json` with the original paths, sizes, modification times and outcomes. Use **Restore from manifest** directly or **Open manifest…** from the log. After restarting, select the original `manifest.json` in **Archive cold files**. Keep the batch and this installation’s local receipt intact. Restore skips changed files and occupied paths. Resolve a conflict and reopen the manifest to retry.
+
 ### Duplicate workbench · Preview only
 
 In **Search**, load at least two results and choose **Find duplicates**. The workbench compares all loaded results by size and full-content BLAKE3 hash. The checkboxes select paths for copying or exporting to Markdown and CSV. Empty, offline, online-only and unverifiable files are skipped. If no groups appear, load more results and try again. If a path has conflicting versions or group assignments, Lumen skips it and prompts you to refresh the search.

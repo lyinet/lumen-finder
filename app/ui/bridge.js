@@ -14,6 +14,8 @@ import { scopePreviewStore } from './scope-preview-store.js'
 import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches, MATCH_LIMIT, sameAction, validAction } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
+import { mockColdArchive } from './cold-archive-preview.js'
+import { mockFolderSync } from './folder-sync-preview.js'
 import { mockTransfers } from './file-transfer.js'
 import { mockArchiveBatches } from './archive-preview.js'
 import { mockZip } from './zip-preview.js'
@@ -51,6 +53,10 @@ function realBridge() {
   return {
     snapshot: (view, knownSettings) => invoke('snapshot', { view, knownSettings }),
     scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
+    coldArchive: request => invoke('cold_archive', { request }),
+    pickColdManifest: async () => tauri.dialog.open({ directory: false, multiple: false,
+      filters: [{ name: 'JSON', extensions: ['json'] }] }),
+    folderSync: request => invoke('folder_sync', { request }),
     archiveBatch: request => invoke('archive_batch', { request }),
     browseZip: request => invoke('browse_zip', { request }),
     fileTags: request => invoke('file_tags', { request }),
@@ -1123,6 +1129,8 @@ function mockBridge() {
   }
 
   return {
+    ...mockColdArchive(files, fixtureBytes, visible, renameFileLists, transfers.recordArchive, () => { if (scanned) indexed = files.length }),
+    folderSync: mockFolderSync(files, fixtureBytes, transfers.recordArchive, () => { if (scanned) indexed = files.length }),
     archiveBatch: mockArchiveBatches(files, fixtureBytes, visible, () => { if (scanned) indexed = files.length }, transfers.recordArchive),
     browseZip: mockZip(files, fixtureBytes, pickerFolder, () => { if (scanned) indexed = files.length }),
     fileTags: mockFileTags,
@@ -1533,7 +1541,7 @@ function mockBridge() {
     // #preview-fail lets the browser preview exercise the recoverable Quick
     // Look placeholder without depending on a real macOS generator failure.
     quickLook: async path => { const file = availableFile(path); if (location.hash.includes('preview-fail')) throw 'preview_unavailable'; return file },
-    pickFolder: async () => pickerFolder,
+    pickFolder: async role => role === 'source' ? HOME + '/Documents/Lumen' : role === 'coldSource' ? HOME + '/Pictures/导出' : pickerFolder,
     on: async (e, cb) => { (listeners[e] ||= []).push(cb) },
   }
 }

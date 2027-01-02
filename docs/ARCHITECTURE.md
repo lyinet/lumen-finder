@@ -434,6 +434,36 @@ node --single-threaded scripts/check-i18n.mjs
 cargo test --manifest-path app/src-tauri/Cargo.toml -j1 -- subscriptions::tests:: zip_browser::tests::workbench:: --test-threads=1
 ```
 
+## One-way sync and cold archives · 单向同步与冷文件归档 · 單向同步與冷檔案封存
+
+### English
+
+- `folder_sync` compares the union of relative paths from two non-overlapping disk trees, up to 50,000 entries per tree. The native planner holds the directory identities and file versions. Size and nanosecond modification time determine equality. Commit consumes a preview revision, verifies parents and files again, stages copies with the source timestamp and uses exclusive renames. The hidden sibling `.lumen-sync-*` holds originals and undone copies. `Transfers` routes undo through `Recovery::undo` and refreshes changed paths.
+- `cold_archive/indexed.rs` reads a bounded path range in SQLite `files`, applying age, inclusive byte limits and type. `current_local_file` verifies downloaded candidates at preview and commit. The same-volume batch saves `plan.json` before moving files and writes the outcomes to `manifest.json` and an installation-local receipt. Failure to verify the saved manifest triggers rollback. Check `plan.json` if a file cannot move back.
+- `coldArchive` and `coldRestore` log entries open the manifest. Restore compares the saved bytes, checks the path mapping, parent identities and archived file versions, then moves only to unoccupied paths. Successful pairs update recent files, favorites and the index. The immutable manifest outlives the 20-batch session log.
+
+### 简体中文
+
+- `folder_sync` 对互不包含的两棵磁盘目录树取相对路径并集，每树最多 50,000 项。原生计划保存目录身份和文件版本。大小和纳秒级修改时间均相同就归为相同。执行消耗一次预览版本号，再核验父目录和文件，暂存副本时保留源修改时间，以排他重命名写入。目标旁的隐藏目录 `.lumen-sync-*` 保留原件与撤销移出的副本。共享日志 `Transfers` 调用 `Recovery::undo` 撤销，随后刷新变更路径。
+- `cold_archive/indexed.rs` 在 SQLite 的 `files` 表按路径范围、未修改时长、字节上下限（含端点）和类型查询。`current_local_file` 在预览和执行时核验已下载候选项。同卷移动前先保存 `plan.json`，移动结果写入 `manifest.json` 和本机核对副本。清单写入后校验失败会触发回滚，无法移回时按 `plan.json` 核对。
+- `coldArchive` 和 `coldRestore` 日志项可打开清单。还原时逐字节核对清单，检查路径映射、父目录身份和归档文件版本，原路径空闲才移回。成功移动的路径对用于更新最近文件、收藏和索引。清单保持原样，可在本次会话最近 20 批日志过期后继续使用。
+
+### 繁體中文
+
+- `folder_sync` 對互不包含的兩棵磁碟目錄樹取相對路徑聯集，每樹最多 50,000 項。原生計畫保留資料夾身分和檔案版本。大小和奈秒級修改時間均相同就歸為相同。執行耗用一次預覽版本號，再核對上層資料夾和檔案，暫存副本時保留來源修改時間，以排他重新命名寫入。目標旁的隱藏資料夾 `.lumen-sync-*` 保留原件與復原移出的副本。共用記錄 `Transfers` 呼叫 `Recovery::undo` 復原，隨後重新整理變更路徑。
+- `cold_archive/indexed.rs` 在 SQLite 的 `files` 表依路徑範圍、未修改時間、位元組上下限（含端點）和類型查詢。`current_local_file` 在預覽及執行時核對已下載候選項。同卷移動前先儲存 `plan.json`，移動結果寫入 `manifest.json` 和本機核對副本。清單寫入後驗證失敗會觸發回復，無法移回時依 `plan.json` 核對。
+- `coldArchive` 和 `coldRestore` 記錄項目可開啟清單。還原時逐位元組核對清單，檢查路徑對應、上層資料夾身分和封存檔案版本，原路徑未被佔用才移回。成功移動的路徑配對用於更新最近檔案、喜好項目和索引。清單保持原樣，可在本次工作階段最近 20 批記錄過期後繼續使用。
+
+### Targeted checks · 定向验证 · 定向驗證
+
+```sh
+node --single-threaded scripts/check-folder-sync.mjs
+node --single-threaded scripts/check-cold-archive.mjs
+node --single-threaded scripts/check-i18n.mjs
+# macOS with Tauri dependencies · 需 macOS 与 Tauri 依赖 · 需 macOS 與 Tauri 相依套件
+cargo test --manifest-path app/src-tauri/Cargo.toml -j1 -- folder_sync::tests:: cold_archive::tests:: --test-threads=1
+```
+
 ## File integrity and directory snapshots · 文件校验与目录快照 · 檔案校驗與資料夾快照
 
 ### English

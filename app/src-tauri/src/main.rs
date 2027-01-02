@@ -66,6 +66,8 @@ struct AppState {
     dup_review: Arc<Mutex<DuplicateReview>>,
     rename_review: Mutex<batch_rename::Review>,
     transfers: Mutex<file_ops::transfer::Transfers<RepairUndo>>,
+    cold_archive: Mutex<file_ops::transfer::cold_archive::Planner>,
+    folder_sync: Mutex<file_ops::transfer::folder_sync::Planner>,
     integrity_store: Mutex<()>,
     directory_snapshots: Mutex<()>,
     zip_browser: Mutex<()>,
@@ -369,7 +371,7 @@ fn transfer_view(batch: &file_ops::transfer::Batch<RepairUndo>) -> serde_json::V
     })).collect();
     serde_json::json!({
         "revision": batch.revision, "at": batch.at, "target": batch.target,
-        "operation": batch.operation, "rows": rows,
+        "operation": batch.operation, "rows": rows, "recovery": batch.recovery_path(),
         "collection": batch.collection.as_ref().map(|c| serde_json::json!({
             "id": c.id, "name": c.name, "policy": c.policy, "automatic": c.automatic,
             "targetStamp": c.target_stamp,
@@ -491,6 +493,75 @@ fn preview_transfer(
 #[tauri::command(async)]
 fn transfer_log(state: State<AppState>) -> Vec<serde_json::Value> {
     state.transfers.lock().unwrap().history.iter().map(transfer_view).collect()
+}
+
+#[tauri::command]
+async fn cold_archive(
+    app: AppHandle, request: file_ops::transfer::cold_archive::Request,
+) -> Result<serde_json::Value, &'static str> {
+    use file_ops::transfer::cold_archive::{IndexReview, Request};
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut planner = state.cold_archive.try_lock().map_err(|_| "busy")?;
+        let data = state.config_path.parent().ok_or("storage")?;
+        if let Request::Preview { source, target, .. } = &request {
+            if volume_offline(source) || volume_offline(target) { return Err("invalidFolder"); }
+        }
+        let writing = matches!(request, Request::Commit { .. } | Request::Restore { .. });
+        let mut transfers = if writing { Some(state.transfers.lock().map_err(|_| "busy")?) } else { None };
+        if state.rebuilding.load(Ordering::SeqCst) { return Err("busy"); }
+        let mut changed = Vec::new();
+        let current = |id, path: &str| !volume_offline(Path::new(path))
+            && state.index.current_local_file(id, path).unwrap_or(false);
+        let index = IndexReview { path: state.index.path(), current: &current };
+        if !writing {
+            let conflicts = state.config.lock().map_err(|_| "busy")?.rename_conflicts();
+            return planner.run(request, data, index, transfers.as_deref_mut(), &mut changed, conflicts);
+        }
+        let mut config = state.config.lock().map_err(|_| "busy")?;
+        let mut reply = planner.run(request, data, index, transfers.as_deref_mut(), &mut changed, config.rename_conflicts());
+        if !changed.is_empty() {
+            let lists = config.follow_renames(&state.config_path, &changed);
+            let cfg = config.clone();
+            drop(config);
+            let failed = lists.is_err();
+            let (recent, favorites) = lists.unwrap_or_default();
+            if recent { let _ = app.emit("app://recent-files", ()); }
+            if favorites { let _ = app.emit("app://favorites", ()); }
+            let result = lumen_core::scanner::refresh_renames(&state.index, &cfg, &changed);
+            if let Ok(report) = &mut reply {
+                report["listsFailed"] = failed.into();
+                report["delayed"] = result.is_err().into();
+            }
+            let (upserted, removed) = result.unwrap_or_default();
+            let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
+        }
+        reply
+    }).await.map_err(|_| "failed")?
+}
+
+#[tauri::command]
+async fn folder_sync(
+    app: AppHandle, request: file_ops::transfer::folder_sync::Request,
+) -> Result<serde_json::Value, &'static str> {
+    use file_ops::transfer::folder_sync::Request;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut planner = state.folder_sync.try_lock().map_err(|_| "busy")?;
+        if state.rebuilding.load(Ordering::SeqCst) { return Err("busy"); }
+        match request {
+            Request::Preview { source, target } => {
+                if volume_offline(&source) || volume_offline(&target) { return Err("invalidFolder"); }
+                Ok(serde_json::json!(planner.preview(source, target)?))
+            }
+            Request::Commit { revision } => {
+                let mut transfers = state.transfers.lock().map_err(|_| "busy")?;
+                let (batch, changed) = planner.commit(revision, &mut transfers)?;
+                refresh_transfer(&app, &state, batch, &changed);
+                Ok(transfer_view(batch))
+            }
+        }
+    }).await.map_err(|_| "failed")?
 }
 
 #[tauri::command]
@@ -2846,6 +2917,8 @@ fn main() {
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 rename_review: Mutex::new(batch_rename::Review::default()),
                 transfers: Mutex::new(file_ops::transfer::Transfers::default()),
+                cold_archive: Mutex::default(),
+                folder_sync: Mutex::default(),
                 integrity_store: Mutex::new(()),
                 directory_snapshots: Mutex::new(()),
                 zip_browser: Mutex::new(()),
@@ -2950,6 +3023,8 @@ fn main() {
             preview_rename,
             commit_rename,
             preview_transfer,
+            folder_sync,
+            cold_archive,
             scan_index_repair,
             clean_index_entries,
             scan_large_files,

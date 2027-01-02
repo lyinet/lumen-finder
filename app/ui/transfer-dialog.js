@@ -2,6 +2,7 @@ import { api } from './bridge.js'
 import { esc } from './common.js'
 import { h, trapFocus } from './dialog.js'
 import { LANG, T } from './i18n.js'
+import { showColdArchive } from './cold-archive-dialog.js'
 import { integrityRows, integritySummary } from './integrity-dialog.js'
 
 const isArchive = batch => ['pack', 'extract'].includes(batch.operation)
@@ -37,7 +38,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
         <select id="xf-history" aria-label="${esc(t.log)}" hidden></select>
       </div>
       <strong id="xf-source" hidden></strong>
-      <div class="xf-folder" id="xf-folder"><strong>${esc(t.target)}</strong> <bdi id="xf-target"></bdi></div>
+      <div class="xf-folder" id="xf-folder"><strong id="xf-target-label">${esc(t.target)}</strong> <bdi id="xf-target"></bdi></div>
       <div id="xf-status" role="status"></div>
       <div id="xf-error" role="alert"></div>
       <div id="xf-list" tabindex="0"></div>
@@ -47,6 +48,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
         <button class="btn" id="xf-refresh">${esc(T.retry)}</button>
         <button class="btn" id="xf-cancel" hidden>${esc(t.cancel)}</button>
         <span class="grow"></span>
+        <button class="btn" id="xf-manifest" hidden>${esc(T.cold_archive.open)}</button>
         <button class="btn" id="xf-undo" hidden>${esc(t.undo)}</button>
         <button class="btn primary" id="xf-apply" disabled>${esc(t.applyCopy)}</button>
       </div>
@@ -76,6 +78,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     current = null
     el('source').hidden = el('automation').hidden = el('arm').hidden = true
     confirming = false
+    el('manifest').hidden = true
     undo.hidden = el('cancel').hidden = refresh.hidden = true
     apply.disabled = true
     apply.hidden = logOnly
@@ -102,10 +105,13 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     const count = value => rows.filter(row => row.status === value).length
     const ready = count('ready'), done = count('done') + count('manualRestore'), remaining = rows.filter(row => row.undoable).length
     const repair = batch.operation === 'repair'
+    const cold = ['coldArchive', 'coldRestore'].includes(batch.operation)
+    el('manifest').hidden = !cold
+    el('target-label').textContent = cold ? T.cold_archive.manifest : t.target
     el('folder').hidden = repair
     el('target').textContent = trash ? t.trash : batch.target
-    el('source').hidden = !batch.collection
-    el('source').textContent = batch.collection ? [source(batch), t[batch.operation]].join(' · ') : ''
+    el('source').hidden = !batch.collection && !batch.recovery
+    el('source').textContent = batch.recovery ? T.folder_sync.recovery + ' ' + batch.recovery : batch.collection ? [source(batch), t[batch.operation]].join(' · ') : ''
     el('automation').hidden = el('arm').hidden = !preview || !onArm
     el('options').hidden = !preview || !!batch.collection
     apply.textContent = moving ? t.applyMove : t.applyCopy
@@ -115,7 +121,10 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     undo.textContent = t.undo
     list.innerHTML = rows.map(row => {
       const problem = !['ready', 'done', 'restored'].includes(row.status)
-      const label = isArchive(batch) && Object.hasOwn(T.archives, row.status) ? T.archives[row.status]
+      const label = cold && row.status === 'done' ? T.cold_archive[batch.operation === 'coldArchive' ? 'archived' : 'restored']
+        : cold && ['sameVolume', 'alreadyRestored'].includes(row.status) ? T.cold_archive[row.status]
+        : batch.operation === 'sync' && Object.hasOwn(T.folder_sync, row.status) ? T.folder_sync[row.status]
+        : isArchive(batch) && Object.hasOwn(T.archives, row.status) ? T.archives[row.status]
         : repair && row.status === 'restored' ? t.repairRestored
         : row.status === 'done' ? (repair ? t.repaired : trash ? t.trashed : moving ? t.moved : t.copied)
         : Object.hasOwn(t, row.status) ? t[row.status] : t.failed
@@ -126,6 +135,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     status.textContent = preview ? t.preview(ready, rows.length - ready)
       : batch.undoAttempted ? t.undone(count('restored'), remaining)
         : t.result(done, rows.length - done)
+    if (cold) status.textContent = T.cold_archive[batch.operation] + ' · ' + status.textContent
     if (isArchive(batch)) status.textContent = T.archives[batch.operation] + ' · ' + status.textContent
     if ((repair || batch.operation === 'duplicates') && !batch.undoAttempted) {
       status.textContent = (repair ? t.repair : t.duplicates) + ' · ' + status.textContent
@@ -163,7 +173,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       entries = data
       if (!entries.length) { status.textContent = t.emptyLog; return }
       history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
-        [date.format(batch.at * 1000), source(batch), t[batch.operation] ?? T.integrity[batch.operation] ?? T.archives[batch.operation],
+        [date.format(batch.at * 1000), source(batch), t[batch.operation] ?? T.integrity[batch.operation] ?? T.archives[batch.operation] ?? T.folder_sync[batch.operation] ?? T.cold_archive[batch.operation],
           batch.target].filter(Boolean).join(' · ')
       )}</option>`).join('')
       history.hidden = false
@@ -183,7 +193,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       confirming = true
       el('cancel').hidden = false
       undo.textContent = t.confirm
-      status.textContent = isArchive(current) ? T.archives.undoHint : current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
+      status.textContent = current.operation === 'sync' ? T.folder_sync.undoHint : isArchive(current) ? T.archives.undoHint : current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
       return
     }
     busy = true
@@ -209,6 +219,14 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     }
   }
 
+  el('manifest').onclick = () => {
+    if (busy || closed || !current || el('manifest').hidden) return
+    closed = true
+    release()
+    modal.remove()
+    return showColdArchive(onClose, onCommit,
+      () => showTransferDialog([], true, onClose, onCommit), current.target)
+  }
   pick.onclick = async () => {
     if (busy || closed || pick.disabled) return
     pick.disabled = operation.disabled = policy.disabled = true
