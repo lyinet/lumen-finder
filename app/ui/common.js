@@ -1,5 +1,6 @@
 // Shared by the main window and the quick-search panel.
 import { LANG, T } from './i18n.js'
+import { readFilter, tokensFor } from './query-syntax.js'
 import { presetFields } from './presets.js'
 import { groupIssue, isSetGroup } from './collection-conditions.js'
 
@@ -189,19 +190,11 @@ function normalizedTerms(terms) {
 /** Terms shown in a result are the free-text part of the query. Name filters
  * keep their value because that value is visible in the filename. */
 export function termsForHighlight(query) {
-  const tokens = String(query ?? '').normalize('NFC').replace(/[“”]/g, '"').match(/(?:[^"\s]+)?"[^"]*"?|[^"\s]+/g) || []
-  const terms = []
-  for (const token of tokens) {
-    const plain = token.replaceAll('"', '')
-    if (!plain) continue
-    const keyed = plain.match(/^([^:：]+)[:：](.*)$/)
-    if (keyed) {
-      if (/^(name|名|文件名|檔名|檔案名稱)$/i.test(keyed[1]) && keyed[2]) terms.push(keyed[2])
-      else if (/^(kind|type|类型|類型|is|ext|后缀|後綴|副檔名|in|folder|在|資料夾|cloud|云盘|雲碟|雲端|雲端硬碟|云|雲|after|since|之后|之後|before|until|之前)$/i.test(keyed[1])) continue
-      else terms.push(plain)
-      continue
-    }
-    terms.push(plain)
+  const terms = [], now = Date.now()
+  for (const token of tokensFor(query)) {
+    const filter = readFilter(token, now)
+    if (filter?.field === 'name') terms.push(filter.value)
+    else if (!filter || filter.error) terms.push(token.value)
   }
   return normalizedTerms(terms)
 }

@@ -11,10 +11,11 @@
   <div class="qp" id="qp">
     <div class="qp-bar" data-tauri-drag-region>
       <span class="qp-mark" aria-hidden="true"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/><path class="spark" d="M10.5 7.2l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z"/></svg></span>
-      <input id="qq" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="ql" aria-expanded="true" aria-label="Quick search files" />
+      <input id="qq" aria-describedby="quick-syntax" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="ql" aria-expanded="true" aria-label="Quick search files" />
       <span class="qp-took" id="qstatus" role="status"></span>
       <span class="qp-took" id="qtook"></span>
     </div>
+    <div class="syntax-warning" id="quick-syntax" role="status" aria-live="polite" hidden></div>
     <button type="button" id="quick-back" class="qp-back" hidden></button>
     <div class="saved-health" id="saved-health" role="status" hidden></div>
     <div class="qp-types" id="qtypes" role="group" hidden></div>

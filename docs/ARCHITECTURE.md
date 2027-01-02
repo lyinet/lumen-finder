@@ -9,6 +9,8 @@
 │    commands: snapshot search overview recent largest forgotten     │
 │              duplicates start_scan cancel_scan set_roots           │
 │              set_excluded open_path reveal quick_look              │
+│              scan_large_files preview_large_cleanup               │
+│              trash_large_files transfer_log commit_transfer       │
 │    events:   tasks://changed  pace://hold                          │
 │              index://changed  app://summon                         │
 │    ⌥Space global shortcut · close = hide · Dock click = show       │
@@ -19,6 +21,7 @@
 │    watcher ─ notify (FSEvents) → 25/100 ms quiet → apply_paths     │
 │    index  ─ SQLite WAL, files + files_fts + files_cjk              │
 │    search ─ query language → SQL, facets, relevance                │
+│    large_files ─ indexed candidates, groups, estimate, review     │
 │    insights ─ overview, recent, largest, forgotten, duplicates     │
 └────────────────────────────────────────────────────────────────────┘
         index.db + config.json in ~/Library/Application Support/app.lumen.desktop
@@ -171,6 +174,64 @@ A separate contentless FTS5 table now indexes single CJK characters and
 adjacent pairs for names and folders. Chip counts and totals stay exact. The
 existing trigram, pinyin and document indexes continue to serve longer terms,
 Latin text and document text.
+
+## Cleanup and search filters · 清理与搜索筛选 · 清理與搜尋篩選
+
+### English
+
+**Large Files → Cleanup assistant** opens `app/ui/large-cleanup.js`. **Scan index** calls `scan_large_files` with a positive whole number of MiB (default 100). In `crates/lumen-core/src/large_files.rs`, `LargeReview` queries the full index with an inclusive threshold, releases the SQLite lock and checks local metadata. It skips stale versions, offline volumes, cloud placeholders, symbolic links, multiple hard links and Trash paths. Groups are ordered by total size, files by size then path. The estimate sums logical sizes. Space may be reclaimed only after emptying the Trash.
+
+**Review selection** sends a revision and distinct row keys to `preview_large_cleanup`. An empty, repeated or unknown selection fails. **Confirm move to Trash** sends only the single-use ticket to `trash_large_files`. A new scan invalidates earlier confirmations. The shell checks each original again and records the destination returned by Foundation in `app/src-tauri/src/file_ops/trash.m`. If verification fails after a move, use Finder to restore it manually.
+
+**Transfer log** in **Large Files** or **Search** reads `transfer_log`. Cleanup, copies and moves share 20 in-memory batches. **Undo batch → Confirm undo** calls `commit_transfer` with `undo=true`. Restore checks file and directory identity, never overwrites an occupied path and can retry conflicts. `refresh_transfer` reconciles the original paths with the index.
+
+**Search → ? → Search filters** inserts examples. Both search fields accept `film type:video ext:.MP4 size:>100MB date:7d`. In `crates/lumen-core/src/search/query.rs`, `parse` accumulates inclusive byte bounds and an exclusive upper timestamp. `size:100MB` matches exactly 100 MiB. `date:2024-02..2024-03` includes all of February and March. `date:7d` includes today and the previous six UTC dates. **Save search** and **Collections → New collection** preserve the query string, so the dates are resolved on each run. The existing `kind:pdf >10mb after:2024` form still works.
+
+`query_issue` reports the first error as a half-open UTF-16 span in the original input. The UI mirrors the rules locally in `app/ui/query-syntax.js`. In `film date:0d`, **Select error at character 6** selects the invalid token. Invalid tokens remain search text. Quoting a whole token makes it literal. Smart collection validation rejects a malformed filter.
+
+### 简体中文
+
+「大文件 → 清理助手」打开 `app/ui/large-cleanup.js`。「扫描索引」调用 `scan_large_files`，最小大小为正整数，默认 100 MiB。`crates/lumen-core/src/large_files.rs` 的 `LargeReview` 按包含等值的阈值查询整个索引，释放 SQLite 锁后核对本地元数据。跳过过期记录、离线卷、云端占位文件、符号链接、多重硬链接和废纸篓路径。分组按总大小降序，组内按大小降序、路径升序排列。预估值为所选文件的逻辑大小之和，清空废纸篓后才可能释放空间。
+
+「核对所选文件」将扫描版本和所选行的键传给 `preview_large_cleanup`，拒绝空集、重复键和未知键。「确认移入废纸篓」只向 `trash_large_files` 发送一次性票据。重新扫描会使旧票据失效。命令层逐项复核原文件，通过 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 返回的实际路径。移入后若无法验证目标，请在访达中手动恢复。
+
+「大文件」和「搜索」的「操作日志」调用 `transfer_log`，清理、复制、移动共用本次会话最近 20 批记录。「撤销本批 → 确认撤销」调用 `commit_transfer`，传入 `undo=true`。恢复时核对文件和目录身份，避免覆盖被占用的路径，解决冲突后可重试。`refresh_transfer` 将原路径的变更同步到索引。
+
+「搜索 → ? → 筛选写法」可以插入示例。两个搜索框都支持 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合并大小上下限，按字节包含边界，修改日期的上限时间戳不包含在内。`size:100MB` 精确匹配 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 个 UTC 日历日。「保存搜索」与「合集 → 新建合集」保留查询原文，每次执行时重新计算日期。旧写法 `kind:pdf >10mb after:2024` 仍然有效。
+
+`query_issue` 返回首个错误在原输入中的 UTF-16 左闭右开区间。界面通过 `app/ui/query-syntax.js` 在本地执行同样的检查。输入 `film date:0d` 后，点击「选中第 6 个字符处的错误」可选中无效条件。搜索时无效条件保留为普通文字。给整个条件加引号可按字面搜索。智能合集校验会拒绝格式错误的条件。
+
+### 繁體中文
+
+「大檔案 → 清理助理」開啟 `app/ui/large-cleanup.js`。「掃描索引」呼叫 `scan_large_files`，最小大小為正整數，預設 100 MiB。`crates/lumen-core/src/large_files.rs` 的 `LargeReview` 查詢整個索引，包含剛好達到門檻的檔案，釋放 SQLite 鎖後核對本機中繼資料。略過過期記錄、離線卷宗、雲端佔位檔、符號連結、多重硬連結和垃圾桶路徑。群組依總大小由大到小排列，群組內依大小遞減、路徑遞增排列。預估值為所選檔案的邏輯大小總和，清空垃圾桶後才可能釋出空間。
+
+「核對所選檔案」將掃描版本與所選項目的鍵傳給 `preview_large_cleanup`，拒絕空集合、重複鍵和未知鍵。「確認移至垃圾桶」只向 `trash_large_files` 傳送一次性票據。重新掃描會使舊票據失效。命令層逐項核對原始檔案，透過 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 傳回的實際路徑。移動後若無法驗證目的地，請在 Finder 中手動復原。
+
+「大檔案」和「搜尋」的「操作記錄」呼叫 `transfer_log`，清理、複製和移動共用本次工作階段最近 20 批記錄。「復原本批 → 確認復原」呼叫 `commit_transfer`，傳入 `undo=true`。復原時核對檔案和資料夾身分，避免覆寫已佔用的路徑，解決衝突後可重試。`refresh_transfer` 將原始路徑的變更同步到索引。
+
+「搜尋 → ? → 篩選寫法」可以插入範例。兩個搜尋欄都支援 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合併大小上下限，以位元組計算並包含邊界，修改日期的上限時間戳記不包含在內。`size:100MB` 精確比對 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 個 UTC 日曆日。「儲存搜尋」與「合集 → 新增合集」保留查詢原文，每次執行時重新計算日期。舊寫法 `kind:pdf >10mb after:2024` 仍然有效。
+
+`query_issue` 傳回第一個錯誤在原始輸入中的 UTF-16 區間，包含起點並排除終點。介面透過 `app/ui/query-syntax.js` 在本機執行相同檢查。輸入 `film date:0d` 後，按一下「選取第 6 個字元的錯誤」即可選取無效條件。搜尋時無效條件保留為一般文字。以引號括住整個條件可依字面搜尋。智慧合集驗證會拒絕格式錯誤的條件。
+
+### Targeted checks · 定向测试 · 定向測試
+
+Run from the project root with the locked dependencies available. 使用合成数据，在项目根目录运行。使用合成資料，在專案根目錄執行。
+
+```sh
+mkdir -p target/cleanup-query/tmp
+export TMPDIR="$PWD/target/cleanup-query/tmp"
+cargo test --locked --jobs 1 -p lumen-core --lib large_files:: -- --test-threads=1
+cargo test --locked --jobs 1 -p lumen-core --lib search::query:: -- --test-threads=1
+rustc --edition=2021 --test app/src-tauri/src/file_ops/mod.rs -o target/cleanup-query/file-ops
+target/cleanup-query/file-ops --test-threads=1
+node --single-threaded scripts/check-large-cleanup.mjs
+node --single-threaded scripts/check-search-operators.mjs
+node --single-threaded scripts/check-quick-saved-searches.mjs
+node --single-threaded scripts/check-smart-collection-preview.mjs
+node --single-threaded scripts/check-i18n.mjs
+```
+
+[Real Mac checks](qa-checklist.md#english) · [Mac 真机检查](qa-checklist.md#简体中文) · [Mac 實機檢查](qa-checklist.md#繁體中文)
 
 ## Testing
 

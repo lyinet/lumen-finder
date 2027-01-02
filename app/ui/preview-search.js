@@ -1,20 +1,9 @@
 // Browser-only fixture search. Native windows always use lumen-core.
 import { fold } from './common.js'
 import { conditionFilter, groupIssue, isSetGroup, previewBuiltins } from './collection-conditions.js'
-import { tokensFor } from './query-syntax.js'
+import { readFilter, tokensFor } from './query-syntax.js'
 
 const plain = text => Array.from(text.normalize('NFC'), fold).join('')
-const aliases = new Map()
-for (const group of [
-  'document doc docs text 文档 文件', 'spreadsheet sheet xls 表格 試算表', 'presentation slides ppt keynote 幻灯片 演示 簡報 投影片',
-  'pdf', 'ebook book books 电子书 书 電子書 書', 'audio music song songs 音乐 音频 音樂 音訊',
-  'video videos movie movies 视频 电影 影片 視頻 電影', 'image images photo photos picture 图片 照片 圖片 相片',
-  'archive zip 压缩包 壓縮包 壓縮檔', 'design 设计 設計',
-]) {
-  const [kind, ...rest] = group.split(' ')
-  for (const alias of [kind, ...rest]) aliases.set(alias, kind)
-}
-
 // Only the Han characters used in sample titles. The native index gets
 // full syllables and initials from the Rust pinyin crate.
 const syllables = new Map(`
@@ -49,24 +38,11 @@ function wholeComponent(name, word) {
   return false
 }
 
-function dateBound(value, end) {
-  if (!/^\d{4}([./-]\d{1,2}){0,2}$/.test(value)) return
-  const [y, m, d] = value.split(/[./-]/).map(Number)
-  const day = new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1))
-  if (y < 1970 || y > 2100 || day.getUTCMonth() + 1 !== (m ?? 1) || day.getUTCDate() !== (d ?? 1)) return
-  if (end) {
-    if (!m) day.setUTCFullYear(y + 1)
-    else if (!d) day.setUTCMonth(m)
-    else day.setUTCDate(d + 1)
-  }
-  return day.getTime() / 1000
-}
-
-function setFilter(group) {
+function setFilter(group, nowMs) {
   if (groupIssue(group)) return () => false
   const [left, right] = group.conditions.map(row => {
     if (row.field === 'builtin') return file => previewBuiltins.get(row.id).test(file.name)
-    const rule = previewSearch(row)
+    const rule = previewSearch(row, nowMs)
     return (file, content) => rule.matchKind(file) && rule.matchFilters(file) && rule.matchText(file, content)
   })
   if (group.mode === 'union') return (f, c) => left(f, c) || right(f, c)
@@ -74,39 +50,31 @@ function setFilter(group) {
   return (f, c) => left(f, c) && right(f, c)
 }
 
-export function previewSearch(req) {
+export function previewSearch(req, nowMs = Date.now()) {
   const terms = [], names = [], filters = [], exts = new Set(), kinds = new Set(req.kinds)
-  const combined = isSetGroup(req.group) && setFilter(req.group)
+  const combined = isSetGroup(req.group) && setFilter(req.group, nowMs)
   if (req.group !== undefined && !combined) filters.push(conditionFilter(req.group))
-  for (const { value, literal } of tokensFor(req.query)) {
-    const word = value.toLowerCase()
-    if (!word) continue
-    if (literal) { terms.push(word); continue }
-    const [, key, v] = word.match(/^([^:：]+)[:：](.+)$/) || []
-    if (/^(kind|type|类型|類型|is)$/.test(key) && aliases.has(v)) { kinds.add(aliases.get(v)); continue }
-    if (/^(name|名|文件名|檔名|檔案名稱)$/.test(key)) { names.push(v); continue }
-    if (/^(ext|后缀|後綴|副檔名)$/.test(key)) { exts.add(v.replace(/^\.+/, '')); continue }
-    if (/^(in|folder|在|資料夾)$/.test(key)) { filters.push(f => fields(f).parent.includes(v)); continue }
-    if (/^(cloud|云盘|雲碟|雲端|雲端硬碟|云|雲)$/.test(key)) {
+  for (const token of tokensFor(req.query)) {
+    const filter = readFilter(token, nowMs)
+    if (!filter || filter.error) {
+      if (token.value) terms.push(token.value.toLowerCase())
+      continue
+    }
+    const { field, value: v, range } = filter
+    if (field === 'kind') kinds.add(v)
+    else if (field === 'name') names.push(v.toLowerCase())
+    else if (field === 'ext') exts.add(v)
+    else if (field === 'folder') filters.push(f => fields(f).parent.includes(v))
+    else if (field === 'size') filters.push(f => f.size >= range[0] && f.size <= range[1])
+    else if (field === 'date') filters.push(f => f.mtime >= range[0] && f.mtime < range[1])
+    else if (field === 'cloud') {
       const id = /^(any|all|yes|全部|任意|是)$/.test(v) ? 'any' : /^(none|no|否|无|無)$/.test(v) ? 'none'
         : /^(google|google[- ]?drive|谷歌)$/.test(v) ? 'gdrive' : v
       filters.push(f => {
         const service = f.provider?.id || (f.parent.startsWith('/Users/lin/Dropbox/') ? 'dropbox' : '')
         return id === 'none' ? !service : id === 'any' ? !!service : service === id
       })
-      continue
     }
-    if (/^(after|since|之后|之後|before|until|之前)$/.test(key)) {
-      const end = /^(before|until|之前)$/.test(key), t = dateBound(v, end)
-      if (t !== undefined) { filters.push(f => end ? f.mtime < t : f.mtime >= t); continue }
-    }
-    const size = word.match(/^([<>＜＞])([=＝]?)(\d+\.?\d*|\.\d+)([kmgt]?)b?$/)
-    if (size) {
-      const [, op, equal, n, unit] = size, bytes = Number(n) * 1024 ** ' kmgt'.indexOf(unit)
-      filters.push(f => f.size === bytes ? !!equal : /[>＞]/.test(op) ? f.size > bytes : f.size < bytes)
-      continue
-    }
-    terms.push(word)
   }
   const words = [...terms, ...names].map(plain), phrase = words.join(' ')
   if (words.some(w => !w || w.includes('\0'))) filters.push(() => false)

@@ -21,6 +21,7 @@ use lumen_core::config::{
     IndexExclusion, IndexScope, ScopePreset, UiLanguage,
 };
 use lumen_core::content::set_ocr_queue_helper;
+use lumen_core::large_files::{Estimate, LargeReview};
 use lumen_core::pace::{self, Hold};
 use lumen_core::watcher::queue::{ChangeQueue, Outcome, QueueStatus};
 use lumen_core::{
@@ -57,6 +58,7 @@ struct AppState {
     dup_review: Arc<Mutex<DuplicateReview>>,
     rename_review: Mutex<batch_rename::Review>,
     transfers: Mutex<file_ops::transfer::Transfers>,
+    large_review: Mutex<LargeReview>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
     /// a watcher or a reading pass on the old rows until it has.
     rebuilding: AtomicBool,
@@ -303,9 +305,53 @@ fn transfer_view(batch: &file_ops::transfer::Batch) -> serde_json::Value {
     })).collect();
     serde_json::json!({
         "revision": batch.revision, "at": batch.at, "target": batch.target,
-        "operation": if batch.moving { "move" } else { "copy" }, "rows": rows,
+        "operation": batch.operation, "rows": rows,
         "delayed": batch.delayed, "listsFailed": batch.lists_failed, "undoAttempted": batch.undo_attempted,
     })
+}
+
+#[tauri::command(async)]
+fn scan_large_files(state: State<AppState>, minimum_mib: u32) -> Res<serde_json::Value> {
+    let mut review = state.large_review.lock().map_err(err)?;
+    let scan = review.scan(&state.index, minimum_mib)?;
+    serde_json::to_value(scan).map_err(err)
+}
+
+#[tauri::command(async)]
+fn preview_large_cleanup(state: State<AppState>, revision: u64, keys: Vec<usize>) -> Res<Estimate> {
+    Ok(state.large_review.lock().map_err(err)?.preview(revision, &keys)?)
+}
+
+#[tauri::command(async)]
+fn trash_large_files(app: AppHandle, state: State<AppState>, ticket: u64) -> Res<serde_json::Value> {
+    let mut transfers = state.transfers.lock().map_err(err)?;
+    if state.rebuilding.load(Ordering::SeqCst) {
+        return Err("cancelled".into());
+    }
+    let files = state.large_review.lock().map_err(err)?.take(ticket)?;
+    // Validate each item just before its move, including edits already
+    // reflected in the live index since this scan was displayed.
+    let items = files.into_iter().map(|file| {
+        let path = PathBuf::from(&file.path);
+        let source = file_ops::identity(&path).filter(|_| {
+            state.index.current_local_file(file.id, &file.path).unwrap_or(false) && file.unchanged()
+        });
+        (file.id, path, source)
+    });
+    let (batch, changed) = transfers.trash(items, file_ops::move_to_trash);
+    refresh_transfer(&app, &state, batch, &changed);
+    Ok(transfer_view(batch))
+}
+
+fn refresh_transfer(app: &AppHandle, state: &AppState, batch: &mut file_ops::transfer::Batch, changed: &[PathBuf]) {
+    if changed.is_empty() {
+        return;
+    }
+    let cfg = state.config.lock().unwrap().clone();
+    let result = lumen_core::scanner::refresh_paths(&state.index, &cfg, changed);
+    batch.delayed = result.is_err();
+    let (upserted, removed) = result.unwrap_or_default();
+    let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
 }
 
 #[tauri::command(async)]
@@ -348,11 +394,7 @@ fn commit_transfer(app: AppHandle, state: State<AppState>, revision: u64, undo: 
         drop(config);
         if recent { let _ = app.emit("app://recent-files", ()); }
         if favorites { let _ = app.emit("app://favorites", ()); }
-        let cfg = state.config.lock().unwrap().clone();
-        let result = lumen_core::scanner::refresh_paths(&state.index, &cfg, &changed);
-        batch.delayed = result.is_err();
-        let (upserted, removed) = result.unwrap_or_default();
-        let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));
+        refresh_transfer(&app, &state, batch, &changed);
     }
     Ok(transfer_view(batch))
 }
@@ -2545,6 +2587,7 @@ fn main() {
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 rename_review: Mutex::new(batch_rename::Review::default()),
                 transfers: Mutex::new(file_ops::transfer::Transfers::default()),
+                large_review: Mutex::new(LargeReview::default()),
                 rebuilding: AtomicBool::new(false),
                 rebuilt: AtomicBool::new(recovery.is_some()),
                 recovery: Mutex::new(recovery),
@@ -2641,6 +2684,9 @@ fn main() {
             preview_rename,
             commit_rename,
             preview_transfer,
+            scan_large_files,
+            preview_large_cleanup,
+            trash_large_files,
             commit_transfer,
             transfer_log,
             cancel_duplicates,

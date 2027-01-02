@@ -16,12 +16,10 @@ export function collectionRuleError(rule, describeIssue) {
   const issue = analyzeQuery(rule.query)
   if (issue) {
     if (issue.type === 'unknown_key') return T.collection_preview_unknown(issue.token)
-    if (issue.type === 'missing_value') return T.collection_preview_missing(issue.token)
+    if (issue.type === 'missing_value') return T.collection_preview_missing(issue.token.trimEnd())
     return T.collection_preview_invalid(issue.token || '"', describeIssue(issue))
   }
   const tokens = tokensFor(rule.query)
-  const blankFilter = tokens.find(t => !t.literal && /^[^:：]+[:：]\s*$/u.test(t.value))
-  if (blankFilter) return T.collection_preview_missing(blankFilter.value.trim())
   if (rule.query && !tokens.some(token => token.value.trim())) return T.collection_preview_blank
   return ''
 }

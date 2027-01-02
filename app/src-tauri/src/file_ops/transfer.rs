@@ -22,14 +22,13 @@ pub struct Transfers {
 
 pub struct Batch {
     pub revision: u64,
-    pub moving: bool,
+    pub operation: &'static str,
     pub target: PathBuf,
     pub rows: Vec<Row>,
     pub at: u64,
     pub delayed: bool,
     pub lists_failed: bool,
     pub undo_attempted: bool,
-    folder: Folder,
 }
 
 pub struct Row {
@@ -40,6 +39,7 @@ pub struct Row {
     id: i64,
     source: Option<Identity>,
     parent: Option<Folder>,
+    destination: Option<Folder>,
     written: Option<Identity>,
 }
 
@@ -144,7 +144,7 @@ impl Transfers {
         } else {
             self.pending.as_ref().filter(|b| b.revision == revision)
         };
-        batch.is_some_and(|b| b.moving)
+        batch.is_some_and(|b| b.operation == "move")
     }
 
     pub fn preview(
@@ -184,6 +184,7 @@ impl Transfers {
                 undoable: false,
                 source: None,
                 parent: None,
+                destination: Some(destination),
                 written: None,
             };
             let ready = (|| -> Result<(), Issue> {
@@ -229,15 +230,79 @@ impl Transfers {
         self.revision += 1;
         Ok(self.pending.insert(Batch {
             revision: self.revision,
-            moving,
+            operation: if moving { "move" } else { "copy" },
             target,
-            folder: destination,
             rows,
             at: 0,
             delayed: false,
             lists_failed: false,
             undo_attempted: false,
         }))
+    }
+
+    /// Each volume can have a different Trash. Only the system can report
+    /// the actual destination (including any collision suffix).
+    pub fn trash(
+        &mut self,
+        items: impl IntoIterator<Item = (i64, PathBuf, Option<Identity>)>,
+        discard: impl Fn(&Path) -> Result<Option<PathBuf>, Issue>,
+    ) -> (&mut Batch, Vec<PathBuf>) {
+        let mut rows = Vec::new();
+        let mut changed = Vec::new();
+        for (id, from, source) in items {
+            let parent = from.parent().and_then(folder);
+            let mut row = Row {
+                from,
+                id,
+                parent,
+                source,
+                to: PathBuf::new(),
+                destination: None,
+                status: "changed",
+                undoable: false,
+                written: None,
+            };
+            let result = (|| -> Result<(), Issue> {
+                let expected = source.ok_or("changed")?;
+                if parent.is_none()
+                    || !row.from.to_str().is_some_and(valid)
+                    || identity(&row.from) != Some(expected)
+                {
+                    return Err("changed");
+                }
+                let actual = discard(&row.from)?;
+                changed.push(row.from.clone());
+                // The system already moved the file. Never guess a name or
+                // claim undo is possible if the result cannot be verified.
+                row.to = actual.ok_or("manualRestore")?;
+                row.destination = row.to.parent().and_then(folder);
+                let written = identity(&row.to).ok_or("manualRestore")?;
+                if row.destination.is_none()
+                    || row.from == row.to
+                    || content(written) != content(expected)
+                {
+                    return Err("manualRestore");
+                }
+                row.written = Some(written);
+                row.undoable = true;
+                Ok(())
+            })();
+            row.status = result.err().unwrap_or("done");
+            rows.push(row);
+        }
+        self.revision += 1;
+        self.history.push_front(Batch {
+            revision: self.revision,
+            operation: "trash",
+            target: PathBuf::new(),
+            rows,
+            at: UNIX_EPOCH.elapsed().unwrap_or_default().as_secs(),
+            delayed: false,
+            lists_failed: false,
+            undo_attempted: false,
+        });
+        self.history.truncate(HISTORY);
+        (self.history.front_mut().unwrap(), changed)
     }
 
     /// Undo uses only successful rows with a verifiable output. A conflicting
@@ -278,10 +343,12 @@ impl Transfers {
                 continue;
             }
             let result = (|| -> Result<(), Issue> {
-                if folder(&batch.target) != Some(batch.folder) {
+                let destination = row.destination.ok_or("folderChanged")?;
+                if row.to.parent().and_then(folder) != Some(destination) {
                     return Err("folderChanged");
                 }
-                if (batch.moving || !undo) && folder(row.from.parent().unwrap()) != row.parent {
+                let moving = batch.operation != "copy";
+                if (moving || !undo) && folder(row.from.parent().unwrap()) != row.parent {
                     return Err("folderChanged");
                 }
                 let (from, to, expected) = if undo {
@@ -296,17 +363,19 @@ impl Transfers {
                 if !undo && !indexed(row.id, from.to_str().unwrap()) {
                     return Err("missing");
                 }
-                if batch.moving {
+                if moving {
                     if conflicts(from, to) {
                         return Err("conflict");
                     }
                     exclusive(from, to).map_err(issue)?;
-                    changed.extend([from.clone(), to.clone()]);
+                    if batch.operation != "trash" {
+                        changed.push(from.clone());
+                    }
+                    changed.push(to.clone());
                     if undo {
                         // A rename changes ctime. Bridge only our two verified
                         // renames of the same inode, size and modification time.
                         if let (Some(old), Some(now)) = (row.source, identity(to)) {
-                            let content = |k: Identity| (k.0, k.1, k.2, k.3, k.4);
                             if content(old) == content(expected)
                                 && content(expected) == content(now)
                             {
@@ -327,7 +396,7 @@ impl Transfers {
                     if occupied(to)? {
                         return Err("conflict");
                     }
-                    row.written = Some(copy_new(from, to, expected, batch.folder)?);
+                    row.written = Some(copy_new(from, to, expected, destination)?);
                     changed.push(to.clone());
                 }
                 row.undoable = !undo;
@@ -350,4 +419,8 @@ impl Transfers {
         }
         Ok((batch, changed))
     }
+}
+
+fn content(k: Identity) -> (u64, u64, u64, i64, i64) {
+    (k.0, k.1, k.2, k.3, k.4)
 }

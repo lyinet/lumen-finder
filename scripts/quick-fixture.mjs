@@ -23,6 +23,8 @@ class Element {
   querySelector(selector) { return el(selector.slice(1)) }
   querySelectorAll() { return this.children }
   append(node) { this.children.push(node) }
+  replaceChildren(...nodes) { this.children = nodes }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end }
   remove() {
     root.children = root.children.filter(child => child !== this)
     for (const item of this.children) if (item.id) ids.delete(item.id)

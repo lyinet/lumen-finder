@@ -96,7 +96,7 @@ async function check(locale) {
   await tick(500)
   assert.equal(requests.length, before + 1)
 
-  for (const bad of ['after:2027-02-29', 'kind:wrong', 'ext:a.b', 'in:', '>ten', 'typo:pdf', '"unclosed']) {
+  for (const bad of ['date:2025..2024', 'size:>bad', 'type:nope', 'after:2027-02-29', 'kind:wrong', 'ext:a.b', 'in:', '>ten', 'typo:pdf', '"unclosed']) {
     draft.change('query', 'report ' + bad)
     assert.equal(draft.samples.innerHTML, '')
     assert.ok(draft.status.textContent.includes(bad.replace('"', '')), bad)

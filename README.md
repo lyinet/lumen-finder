@@ -63,21 +63,28 @@ Above the results in the main window, **Documents**, **Images**, **Audio**, **Vi
 
 ### Search with filters
 
-Free text can be combined with filters. The `?` button in the search bar lists the forms available in the current UI language.
+Try `film type:video ext:.MP4 size:>100MB date:7d` in **Search** or Quick Search. It finds matching MP4 videos larger than 100 MiB modified in the last seven UTC calendar days. In the main window, open **?** (**Search filters**) to insert a filter or try a complete example.
 
 | Write | Meaning |
 |---|---|
 | `invoice` `合同` `hetong` `ht` | Match a name, parent folder or pinyin field. |
 | `name:invoice` | Match the file name only. |
 | `kind:pdf` | Filter by type, such as `document`, `spreadsheet`, `presentation`, `pdf`, `ebook`, `audio`, `video`, `image`, `archive` or `design`. Aliases such as `doc`, `sheet`, `slides`, `music`, `photo` and `zip` are accepted. |
-| `ext:key` | Filter by extension without the leading dot. |
+| `ext:key` `ext:.MP4` | Match one extension per filter. The leading dot is optional. Repeating `ext:` accepts any of the listed extensions. |
 | `in:Downloads` | Match a folder path. Quote values with spaces. `folder:` is an alias. |
 | `cloud:dropbox` | Filter a cloud provider. Use `cloud:any` or `cloud:none` for broad cloud filtering. |
-| `>100mb` `<=2gb` | Filter by size with `b`, `kb`, `mb`, `gb` or `tb`. |
+| `size:>100MB` `size:<=2GB` | Combine bounds to narrow the range. Use `>=` or `<=` to include the limit. Units use powers of 1024 and ignore case. The short forms `>100mb` and `<=2gb` still work. |
+| `size:1.5KB` `size:=1536` | Match exactly 1,536 bytes. Bare numbers are bytes. Supported units are `B`, `KB`, `MB`, `GB` and `TB`. |
+| `date:2024-02` `date:2024-02-29..2024-03-01` | Match a modification period or a range including both ends. Use a year from 1970 to 2100, a year and month, or a full date. |
+| `date:7d` `date:-7d` | Include today and the previous six UTC dates. The day count must be a positive integer. |
 | `after:2024-03` `before:2025` | Filter modification dates. `YYYY`, `YYYY-MM` and `YYYY-MM-DD` are accepted with `/` or `.` separators. |
 | `"meeting notes"` | Match an exact phrase. Filter values can also be quoted, as in `name:"meeting notes"`. |
 
 `type:` and `is:` alias `kind:`, `since:` aliases `after:` and `until:` aliases `before:`. Simplified and Traditional Chinese filter keys are supported.
+
+For `film date:0d`, choose **Select error at character 6** to select `date:0d` in either search field. The first invalid filter is flagged and remains search text. To match the literal text of a valid filter, quote the whole token, such as `"date:7d"`.
+
+Use **Save search** or enter the query in **Collections → New collection**. Saved searches and smart collections keep the query text and recalculate relative dates each time they run. Existing rules keep their format. [繁體中文](docs/ARCHITECTURE.md#繁體中文)
 
 ### Copy or move selected files
 
@@ -86,6 +93,16 @@ Select files in the main search window and choose **Copy or move**. Select **Cop
 Under **Name conflicts**, **Skip conflicts** leaves occupied names alone. If several files need the same free name, the first eligible file in result order gets it. **Keep both** adds a number before the final extension, for example `notes (2).txt`. Existing files are never overwritten. If a name becomes occupied after the preview, that item fails. Check the per-file results for skipped and failed items. Moves require the same volume. Choose Copy for another volume.
 
 Open **Transfer log** in the search toolbar, even with no selection, to review the last 20 batches in this app session. Choose a batch, then **Undo batch** and **Confirm undo**. Undo sends unchanged copies to the Trash or returns moved files to their original paths. Changed files and occupied restore paths are left alone. Free an occupied path and retry undo for the remaining items. Closing the app clears the log.
+
+### Clean up large files
+
+Open **Large Files** → **Cleanup assistant**, enter a positive whole number of MiB (default 100) and choose **Scan index**. Select files in the type groups, choose **Review selection**, check the paths and choose **Confirm move to Trash**. Changing the threshold clears the selection.
+
+The assistant scans the entire index, beyond the 60 files shown on the page. At 100 MiB it includes files exactly that size, like `size:>=100MB`. It skips unavailable files, cloud placeholders, symbolic links, files with multiple hard links and entries whose metadata no longer matches the index.
+
+The estimate adds up selected file sizes. Moving files to the Trash keeps them on disk. After emptying it, the space reclaimed may be lower than the estimate.
+
+Check each result. Before emptying the Trash, choose **Undo batch** and **Confirm undo** on the result screen or reopen **Transfer log** from **Large Files** or **Search**. Cleanup, copies and moves share the last 20 batches in this app session. Undo skips changed files and occupied paths. Resolve a name conflict and retry to restore the remaining files. If Lumen cannot verify the Trash destination, restore the file manually in Finder.
 
 ### Batch rename search results
 

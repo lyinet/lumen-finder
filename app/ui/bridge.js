@@ -55,6 +55,9 @@ function realBridge() {
     }),
     commitTransfer: (revision, undo) => invoke('commit_transfer', { revision, undo }),
     transferLog: () => invoke('transfer_log'),
+    scanLargeFiles: minimumMib => invoke('scan_large_files', { minimumMib }),
+    previewLargeCleanup: (revision, keys) => invoke('preview_large_cleanup', { revision, keys }),
+    trashLargeFiles: ticket => invoke('trash_large_files', { ticket }),
     resultDuplicates: paths => invoke('result_duplicates', { paths }),
     cancelDuplicates: () => invoke('cancel_duplicates'),
     indexHealth: () => invoke('index_health'),
@@ -794,7 +797,7 @@ function mockBridge() {
   const changeQueue = previewChangeQueue(emit, visible)
   const transfers = mockTransfers(files, fixtureBytes, renameFileLists, () => {
     if (scanned) indexed = files.length
-  })
+  }, visible)
   const exclusions = previewExclusionStore(exclusionKey, visible, rules => {
     opts.index_exclusions = rules
     const patch = { index_exclusions: structuredClone(rules), settingsRevision: ++settingsRevision }
@@ -1037,6 +1040,9 @@ function mockBridge() {
     previewTransfer: transfers.previewTransfer,
     commitTransfer: (revision, undo) => workspace.edit(favoritesKey, () => transfers.commitTransfer(revision, undo)),
     transferLog: transfers.transferLog,
+    scanLargeFiles: transfers.scanLargeFiles,
+    previewLargeCleanup: transfers.previewLargeCleanup,
+    trashLargeFiles: transfers.trashLargeFiles,
     search: async (req, resultType) => query(req, resultType),
     collectionSearch: req => api.search(req),
     collectionHistory,

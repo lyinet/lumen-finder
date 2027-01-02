@@ -3,7 +3,7 @@ import { esc } from './common.js'
 import { h, trapFocus } from './dialog.js'
 import { LANG, T } from './i18n.js'
 
-export function showTransferDialog(files, logOnly, onClose, onCommit) {
+export function showTransferDialog(files, logOnly, onClose, onCommit, initialBatch) {
   const t = T.file_transfer
   const date = new Intl.DateTimeFormat(LANG, { dateStyle: 'short', timeStyle: 'medium' })
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="xf-title">
@@ -73,10 +73,10 @@ export function showTransferDialog(files, logOnly, onClose, onCommit) {
   function paint(batch, preview = false) {
     reset()
     current = batch
-    const moving = batch.operation === 'move', rows = batch.rows
+    const moving = batch.operation === 'move', trash = batch.operation === 'trash', rows = batch.rows
     const count = value => rows.filter(row => row.status === value).length
-    const ready = count('ready'), done = count('done'), remaining = rows.filter(row => row.undoable).length
-    el('target').textContent = batch.target
+    const ready = count('ready'), done = count('done') + count('manualRestore'), remaining = rows.filter(row => row.undoable).length
+    el('target').textContent = trash ? t.trash : batch.target
     el('options').hidden = !preview
     apply.hidden = !preview
     apply.disabled = !preview || !ready
@@ -84,10 +84,10 @@ export function showTransferDialog(files, logOnly, onClose, onCommit) {
     undo.textContent = t.undo
     list.innerHTML = rows.map(row => {
       const problem = !['ready', 'done', 'restored'].includes(row.status)
-      const label = row.status === 'done' ? (moving ? t.moved : t.copied)
+      const label = row.status === 'done' ? (trash ? t.trashed : moving ? t.moved : t.copied)
         : Object.hasOwn(t, row.status) ? t[row.status] : t.failed
       return `<div class="rename-row${problem ? ' rename-issue' : ''}">
-        <span><bdi>${esc(row.from)}</bdi><br>→ <strong><bdi>${esc(row.to)}</bdi></strong></span>
+        <span><bdi>${esc(row.from)}</bdi>${row.to ? `<br>→ <strong><bdi>${esc(row.to)}</bdi></strong>` : ''}</span>
         <span>${esc(label)}</span></div>`
     }).join('')
     status.textContent = preview ? t.preview(ready, rows.length - ready)
@@ -117,6 +117,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit) {
     if (busy || closed) return
     const id = ++ticket
     reset()
+    el('log').hidden = false
     history.hidden = true
     status.textContent = t.checking
     try {
@@ -125,7 +126,8 @@ export function showTransferDialog(files, logOnly, onClose, onCommit) {
       entries = data
       if (!entries.length) { status.textContent = t.emptyLog; return }
       history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
-        [date.format(batch.at * 1000), batch.operation === 'move' ? t.move : t.copy, batch.target].join(' · ')
+        [date.format(batch.at * 1000), batch.operation === 'trash' ? t.trash : batch.operation === 'move' ? t.move : t.copy,
+          batch.target].filter(Boolean).join(' · ')
       )}</option>`).join('')
       history.hidden = false
       history.value = '0'
@@ -144,7 +146,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit) {
       confirming = true
       el('cancel').hidden = false
       undo.textContent = t.confirm
-      status.textContent = current.operation === 'move' ? t.undoMove : t.undoCopy
+      status.textContent = current.operation === 'trash' ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
       return
     }
     busy = true
@@ -188,8 +190,11 @@ export function showTransferDialog(files, logOnly, onClose, onCommit) {
   history.onchange = () => { if (!busy && entries[history.value]) paint(entries[history.value]) }
   refresh.onclick = logOnly ? loadLog : review
   apply.onclick = () => commit(false)
-  undo.onclick = () => commit(true)
+  undo.onclick = event => { if (!(event?.detail > 1)) return commit(true) }
   el('cancel').onclick = () => { if (!busy && current) paint(current) }
-  if (logOnly) loadLog()
+  if (initialBatch) {
+    el('log').hidden = true
+    paint(initialBatch)
+  } else if (logOnly) loadLog()
   else review()
 }

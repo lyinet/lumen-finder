@@ -317,3 +317,74 @@ fn list_conflicts_and_failing_trash_preserve_the_undo_record() {
     assert!(paths.is_empty() && report.rows[0].undoable);
     assert_eq!(statuses(disk.commit(&mut log, rev, true)), ["restored"]);
 }
+
+fn reviewed(tree: &Tree, paths: &[&str]) -> Vec<(i64, PathBuf, Option<super::Identity>)> {
+    tree.items(paths)
+        .into_iter()
+        .map(|(id, name)| {
+            let from = PathBuf::from(name);
+            (id, from.clone(), super::identity(&from))
+        })
+        .collect()
+}
+
+#[test]
+fn trash_uses_system_names_and_retries_only_conflicts() {
+    let tree = Tree::new();
+    let mut log = Transfers::default();
+    let items = reviewed(&tree, &["a/file.txt", "b/file.txt", "a/two"]);
+    let (batch, changed) = log.trash(items, |from| {
+        let to = if from == tree.path("a/file.txt") {
+            tree.path("trash/file.txt")
+        } else if from == tree.path("b/file.txt") {
+            tree.path("trash/file 2.txt")
+        } else {
+            return Err("permission");
+        };
+        super::exclusive(from, &to).unwrap();
+        Ok(Some(to))
+    });
+    let revision = batch.revision;
+    assert_eq!(batch.operation, "trash");
+    assert_eq!(changed, [tree.path("a/file.txt"), tree.path("b/file.txt")]);
+    assert_eq!(batch.rows[2].status, "permission");
+    assert_eq!(tree.read("a/two"), "a/two");
+    assert!(!log.is_move(revision, true)); // Never retarget pins into Trash.
+    fs::write(tree.path("a/file.txt"), b"occupied").unwrap();
+    let batch = tree.commit(&mut log, revision, true);
+    assert_eq!(batch.rows[0].status, "conflict");
+    assert!(batch.rows[0].undoable);
+    assert_eq!(batch.rows[1].status, "restored");
+    assert_eq!(tree.read("b/file.txt"), "b/file.txt");
+    assert_eq!(tree.read("a/file.txt"), "occupied");
+    fs::remove_file(tree.path("a/file.txt")).unwrap();
+    let batch = tree.commit(&mut log, revision, true);
+    assert!(batch.rows.iter().all(|r| !r.undoable));
+    assert_eq!(tree.read("a/file.txt"), "a/file.txt");
+    assert_eq!(log.history.len(), 1);
+}
+
+#[test]
+fn trash_rejects_replacements_and_never_guesses_a_restore_path() {
+    let tree = Tree::new();
+    let mut log = Transfers::default();
+    let items = reviewed(&tree, &["a/file.txt", "b/other", "a/two"]);
+    fs::write(tree.path("a/file.txt"), b"changed before confirmation").unwrap();
+    let (batch, changed) = log.trash(items, |from| {
+        let to = tree.path("trash").join(from.file_name().unwrap());
+        super::exclusive(from, &to).unwrap();
+        Ok((from != tree.path("a/two")).then_some(to))
+    });
+    let revision = batch.revision;
+    assert_eq!(batch.rows[0].status, "changed");
+    assert_eq!(batch.rows[2].status, "manualRestore");
+    assert!(!batch.rows[2].undoable);
+    assert_eq!(changed.len(), 2);
+    fs::write(tree.path("trash/other"), b"edited in Trash").unwrap();
+    let batch = tree.commit(&mut log, revision, true);
+    assert_eq!(batch.rows[1].status, "changed");
+    assert!(!tree.path("b/other").exists());
+    assert_eq!(tree.read("trash/other"), "edited in Trash");
+    assert_eq!(tree.read("trash/two"), "a/two");
+    assert_eq!(tree.read("a/file.txt"), "changed before confirmation");
+}

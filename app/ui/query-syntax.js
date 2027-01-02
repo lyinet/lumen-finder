@@ -1,43 +1,31 @@
-// Lightweight client-side diagnostics for the shared query language.
-// Native search remains the source of truth. These checks only explain input
-// that the native parser deliberately keeps as ordinary text.
-
-const KIND_VALUES = new Set([
-  'document', 'doc', 'docs', 'text', '文档', '文件',
-  'spreadsheet', 'sheet', 'xls', '表格', '試算表',
-  'presentation', 'slides', 'ppt', 'keynote', '幻灯片', '演示', '簡報', '投影片',
-  'pdf',
-  'ebook', 'book', 'books', '电子书', '书', '電子書', '書',
-  'audio', 'music', 'song', 'songs', '音乐', '音频', '音樂', '音訊',
-  'video', 'videos', 'movie', 'movies', '视频', '电影', '影片', '視頻', '電影',
-  'image', 'images', 'photo', 'photos', 'picture', '图片', '照片', '圖片', '相片',
-  'archive', 'zip', '压缩包', '壓縮包', '壓縮檔',
-  'design', '设计', '設計',
-])
-
-const FILTER_KEYS = new Set([
-  'kind', 'type', 'is', '类型', '類型',
-  'name', '名', '文件名', '檔名', '檔案名稱',
-  'ext', '后缀', '後綴', '副檔名',
-  'in', 'folder', '在', '資料夾',
-  'cloud', '云盘', '雲碟', '雲端', '雲端硬碟', '云', '雲',
-  'after', 'since', '之后', '之後', 'before', 'until', '之前',
-])
+// The preview, diagnostics and highlighter share the same token grammar.
+// Keep bounds and raw UTF-16 positions aligned with search/query.rs.
+const aliases = new Map()
+for (const group of [
+  'document doc docs text 文档 文件', 'spreadsheet sheet xls 表格 試算表', 'presentation slides ppt keynote 幻灯片 演示 簡報 投影片',
+  'pdf', 'ebook book books 电子书 书 電子書 書', 'audio music song songs 音乐 音频 音樂 音訊',
+  'video videos movie movies 视频 电影 影片 視頻 電影', 'image images photo photos picture 图片 照片 圖片 相片',
+  'archive zip 压缩包 壓縮包 壓縮檔', 'design 设计 設計',
+]) {
+  const [kind, ...rest] = group.split(' ')
+  for (const alias of [kind, ...rest]) aliases.set(alias, kind)
+}
 
 const DATE_KEYS = new Set(['after', 'since', '之后', '之後', 'before', 'until', '之前'])
 const KIND_KEYS = new Set(['kind', 'type', 'is', '类型', '類型'])
 const EXT_KEYS = new Set(['ext', '后缀', '後綴', '副檔名'])
+const SIZE_KEYS = new Set(['size', '大小', '文件大小', '檔案大小'])
 const URL_KEYS = new Set(['http', 'https', 'file', 'mailto'])
 
 // Keep each original spelling when editing a saved query. In particular a
 // quoted literal like "in:Drafts" must never become an executable filter.
 export function tokensFor(query, withSource = false) {
   const tokens = []
-  let value = '', raw = '', literal = false, opened = false
-  const push = () => {
+  let value = '', raw = '', literal = false, opened = false, offset = 0
+  const push = (end = offset) => {
     if (value || opened) {
       const token = { value: value.normalize('NFC'), literal, closed: !opened }
-      if (withSource) token.raw = raw
+      if (withSource) Object.assign(token, { raw, start: end - raw.length, end })
       tokens.push(token)
     }
     value = ''; raw = ''; literal = false
@@ -49,7 +37,7 @@ export function tokensFor(query, withSource = false) {
       if (opened) {
         if (withSource) raw += char
         opened = false
-        push()
+        push(offset + char.length)
       } else {
         if (!/[:：]$/u.test(value)) { push(); literal = true }
         if (withSource) raw += char
@@ -60,44 +48,99 @@ export function tokensFor(query, withSource = false) {
       if (withSource) raw += char
       value += char
     }
+    offset += char.length
   }
   push()
   return tokens
 }
 
-function validDate(value) {
-  if (!/^\d{4}([./-]\d{1,2}){0,2}$/u.test(value)) return false
-  const [y, m = 1, d = 1] = value.split(/[./-]/u).map(Number)
-  if (y < 1970 || y > 2100) return false
-  const date = new Date(Date.UTC(y, m - 1, d))
-  return date.getUTCFullYear() === y && date.getUTCMonth() + 1 === m && date.getUTCDate() === d
+function dateBound(value, end) {
+  if (!/^\d{4}([./-]\d{1,2}){0,2}$/.test(value)) return
+  const [y, m, d] = value.split(/[./-]/).map(Number)
+  const day = new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1))
+  if (y < 1970 || y > 2100 || day.getUTCFullYear() !== y || day.getUTCMonth() + 1 !== (m ?? 1) || day.getUTCDate() !== (d ?? 1)) return
+  if (end) {
+    if (!m) day.setUTCFullYear(y + 1)
+    else if (!d) day.setUTCMonth(m)
+    else day.setUTCDate(d + 1)
+  }
+  return day.getTime() / 1000
 }
 
-function validSize(value) {
-  return /^[=＝]?\d+(?:\.\d+)?(?:b|kb|k|mb|m|gb|g|tb|t)?$/iu.test(value)
-    || /^[=＝]?\.\d+(?:b|kb|k|mb|m|gb|g|tb|t)?$/iu.test(value)
+function dateWindow(value, nowMs) {
+  const relative = /^-?(\d+)(?:d|天)$/u.exec(value)
+  if (relative) {
+    const n = Number(relative[1])
+    if (!n || n > 0xffffffff) return
+    const end = (Math.floor(nowMs / 86400000) + 1) * 86400
+    return [end - n * 86400, end]
+  }
+  const parts = value.split('..')
+  if (parts.length > 2) return
+  const start = dateBound(parts[0], false), end = dateBound(parts.at(-1), true)
+  if (start < end) return [start, end]
+}
+
+// Files have whole-byte sizes. Convert strict comparisons to inclusive
+// integer bounds exactly as the native SQL builder does.
+function sizeRange(value) {
+  // Match byte_count's unit.trim() without changing the original token span.
+  const match = /^([<>＜＞]?)([=＝]?)(\d+(?:\.\d+)?|\.\d+)\s*(b|[kmgt]b?)?$/u.exec(value.trimEnd())
+  if (!match) return
+  const [, op, equal, n, unit = 'b'] = match
+  const bytes = Number(n) * 1024 ** 'bkmgt'.indexOf(unit[0])
+  if (bytes >= 2 ** 63) return
+  if (!op) return Number.isInteger(bytes) ? [bytes, bytes] : undefined
+  if (op === '>' || op === '＞') return [equal ? Math.ceil(bytes) : Math.floor(bytes) + 1, Infinity]
+  return [-Infinity, equal ? Math.floor(bytes) : Math.ceil(bytes) - 1]
+}
+
+export function readFilter(token, nowMs) {
+  if (!token.closed) return { error: 'quotes' }
+  if (token.literal) return null
+  const text = token.value
+  const match = /^([^:：]+)[:：]([\s\S]*)$/u.exec(text)
+  const bareSize = /^[<>＜＞]/u.test(text)
+  if (!match && !bareSize) return null
+  const key = bareSize ? 'size' : match[1].toLowerCase()
+  const value = bareSize ? text : match[2]
+  if (!value.trim()) return { error: 'missing_value', key }
+  const lower = value.toLowerCase()
+  if (SIZE_KEYS.has(key)) {
+    const range = sizeRange(lower)
+    return range ? { field: 'size', range } : { error: 'size_value' }
+  }
+  if (key === 'date' || key === '日期') {
+    const range = dateWindow(lower, nowMs)
+    return range ? { field: 'date', range } : { error: 'date_value', value }
+  }
+  if (DATE_KEYS.has(key)) {
+    const end = /^(before|until|之前)$/u.test(key), t = dateBound(value, end)
+    if (t === undefined) return { error: 'date_value', value }
+    return { field: 'date', range: end ? [-Infinity, t] : [t, Infinity] }
+  }
+  if (KIND_KEYS.has(key)) {
+    return aliases.has(lower) ? { field: 'kind', value: aliases.get(lower) } : { error: 'kind_value', value }
+  }
+  if (EXT_KEYS.has(key)) {
+    if (!/^\.?[\p{L}\p{N}_-]+$/u.test(lower)) return { error: 'ext_value', value }
+    return { field: 'ext', value: lower.replace(/^\./, '') }
+  }
+  if (/^(name|名|文件名|檔名|檔案名稱)$/u.test(key)) return { field: 'name', value }
+  if (/^(in|folder|在|資料夾)$/u.test(key)) return { field: 'folder', value: lower }
+  if (/^(cloud|云盘|雲碟|雲端|雲端硬碟|云|雲)$/u.test(key)) return { field: 'cloud', value: lower }
+  return URL_KEYS.has(key) ? null : { error: 'unknown_key', key }
 }
 
 /** Return the first actionable syntax issue, or null for a valid query. */
 export function analyzeQuery(query) {
-  for (const token of tokensFor(query)) {
-    if (!token.closed) return { type: 'quotes', token: token.value }
-    if (token.literal) continue
-    const match = token.value.match(/^([^:：]+)[:：](.*)$/u)
-    if (match) {
-      const key = match[1].toLowerCase(), value = match[2]
-      if (!value) return { type: 'missing_value', token: token.value, key }
-      if (!FILTER_KEYS.has(key)) {
-        if (!URL_KEYS.has(key)) return { type: 'unknown_key', token: token.value, key }
-        continue
-      }
-      if (KIND_KEYS.has(key) && !KIND_VALUES.has(value.toLowerCase())) return { type: 'kind_value', token: token.value, value }
-      if (EXT_KEYS.has(key) && !/^\.?[\p{L}\p{N}_-]+$/u.test(value)) return { type: 'ext_value', token: token.value, value }
-      if (DATE_KEYS.has(key) && !validDate(value)) return { type: 'date_value', token: token.value, value }
-      continue
+  const now = Date.now()
+  for (const token of tokensFor(query, true)) {
+    const filter = readFilter(token, now)
+    if (filter?.error) {
+      const { error: type, ...detail } = filter
+      return { type, token: token.value, start: token.start, end: token.end, ...detail }
     }
-    const operator = token.value.match(/^[<>＜＞](.*)$/u)
-    if (operator && !validSize(operator[1])) return { type: 'size_value', token: token.value }
   }
   return null
 }

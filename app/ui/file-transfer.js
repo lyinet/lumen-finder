@@ -14,11 +14,77 @@ const view = batch => ({
   rows: batch.rows.map(({ from, to, status, undoable }) => ({ from, to, status, undoable })),
 })
 
-export function mockTransfers(files, bytes, fileLists, changed) {
+export function mockTransfers(files, bytes, fileLists, changed, indexed = () => files) {
   const history = []
   let pending, revision = 0, nextId = files.reduce((max, file) => Math.max(max, file.id), 0)
   const version = file => JSON.stringify([file.id, file.path, file.size, file.mtime, bytes.get(file.path)])
   const available = file => file && !file.offline && !file.cloud
+
+  // The random preview catalog can contain several owners for one path.
+  // Such a row could not be put back safely even immediately after Trash.
+  function ambiguousPaths() {
+    const seen = new Set(), ambiguous = new Set()
+    for (const file of files) {
+      const path = key(file.path)
+      if (seen.has(path)) ambiguous.add(path)
+      seen.add(path)
+    }
+    return ambiguous
+  }
+
+  let scan, selection
+  async function scanLargeFiles(minimumMib) {
+    scan = selection = null
+    if (!Number.isInteger(minimumMib) || minimumMib < 1 || minimumMib > 0xffffffff) throw 'invalidThreshold'
+    const groups = new Map(), ambiguous = ambiguousPaths()
+    const rows = indexed().filter(file => available(file) && valid(file.path) && !ambiguous.has(key(file.path)) &&
+      !/\/(?:\.Trash|\.Trashes)\//.test(file.path) && file.size >= minimumMib * 1024 * 1024)
+      .sort((a, b) => b.size - a.size || a.path.localeCompare(b.path))
+      .map((file, key) => {
+        const { path, kind, size } = file
+        if (!groups.has(kind)) groups.set(kind, { kind, bytes: 0, files: [] })
+        const group = groups.get(kind)
+        group.files.push({ key, path, size })
+        group.bytes += size
+        return { file, from: path, size, version: version(file) }
+      })
+    scan = { revision: ++revision, rows }
+    return { revision, groups: [...groups.values()].sort((a, b) => b.bytes - a.bytes) }
+  }
+
+  async function previewLargeCleanup(id, keys) {
+    selection = null
+    if (!scan || id !== scan.revision) throw 'staleCleanup'
+    if (!keys.length || new Set(keys).size !== keys.length ||
+        keys.some(k => !Number.isInteger(k) || !scan.rows[k])) throw 'invalidSelection'
+    const rows = keys.map(k => scan.rows[k])
+    selection = { ticket: ++revision, rows }
+    return { ticket: revision, count: rows.length, bytes: rows.reduce((n, row) => n + row.size, 0) }
+  }
+
+  async function trashLargeFiles(ticket) {
+    if (!selection || selection.ticket !== ticket) throw 'staleCleanup'
+    const { rows } = selection
+    scan = selection = null
+    const current = new Set(indexed()), ambiguous = ambiguousPaths()
+    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation: 'trash',
+      target: '', listsFailed: false, undoAttempted: false, rows }
+    for (const [i, row] of rows.entries()) {
+      const { file, from } = row
+      Object.assign(row, { status: 'changed', to: '', undoable: false })
+      if (!available(file) || !current.has(file) || ambiguous.has(key(from)) || version(file) !== row.version) continue
+      row.to = '/.Trash/' + revision + '-' + i + '-' + file.name
+      row.contents = bytes.get(from)
+      bytes.delete(from)
+      files.splice(files.indexOf(file), 1)
+      row.status = 'done'
+      row.undoable = true
+    }
+    history.unshift(batch)
+    if (history.length > 20) history.pop()
+    changed()
+    return view(batch)
+  }
 
   async function previewTransfer(items, target, operation, policy) {
     pending = null
@@ -75,6 +141,14 @@ export function mockTransfers(files, bytes, fileLists, changed) {
       if (undo ? !row.undoable : row.status !== 'ready') continue
       const from = undo ? row.to : row.from, to = undo ? row.from : row.to
       const file = row.file
+      if (batch.operation === 'trash') {
+        if (files.some(f => key(f.path) === key(to))) { row.status = 'conflict'; continue }
+        files.push(file)
+        if (row.contents !== undefined) bytes.set(to, row.contents)
+        row.status = 'restored'
+        row.undoable = false
+        continue
+      }
       if (!available(file) || !files.includes(file) || version(file) !== row.version) {
         row.status = 'changed'
         continue
@@ -107,5 +181,6 @@ export function mockTransfers(files, bytes, fileLists, changed) {
     return view(batch)
   }
 
-  return { previewTransfer, commitTransfer, transferLog: async () => history.map(view) }
+  return { previewTransfer, commitTransfer, transferLog: async () => history.map(view),
+    scanLargeFiles, previewLargeCleanup, trashLargeFiles }
 }

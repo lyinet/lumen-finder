@@ -2,6 +2,7 @@
 // middle of the screen. ⌘K lists the actions for the current result.
 import { clearSavedHealth, localizeSavedHealth, showSavedHealth } from './saved-health-view.js'
 import { fileType } from './file-types.js'
+import { showQueryWarning } from './query-warning.js'
 import { keywordRequest } from './search.js'
 import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest, sameSearchRule, savedSearchShortcuts } from './presets.js'
 import { resultHistory } from './activity.js'
@@ -481,6 +482,7 @@ async function run({ keepRecentSelection = false, returnTo = null, savedSource =
   if (keepRecentSelection && menuOrigin) closeActions()
   invalidateResults()
   const my = seq, preset = activePreset, query = preset?.query ?? q.value.trim()
+  showQueryWarning($('#quick-syntax'), q, q.value)
   try {
     if (!query && !preset) {
       historyResults.cancel()
@@ -1213,6 +1215,7 @@ function summon() {
     preference = value
     if (!snap) return
     localize()
+    showQueryWarning($('#quick-syntax'), q, q.value)
     localizeSavedHealth($('#saved-health'))
     if (shortcuts) drawRecentPanel(menuOrigin || document.activeElement)
     else {

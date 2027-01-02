@@ -10,6 +10,7 @@ license = "MIT"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 lumen-core = { path = "../../crates/lumen-core" }

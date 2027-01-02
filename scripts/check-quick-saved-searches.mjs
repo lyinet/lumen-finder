@@ -793,4 +793,23 @@ order(keyword, types)
   assert.deepEqual(mock.savedUses.slice(count), [second, first, second])
 }
 
+// Error spans refer to the raw field, even though IPC trims outer whitespace.
+for (const [locale, t] of Object.entries(translations)) {
+  emit('app://language', locale)
+  const prefix = '  📝 résumé '
+  emit('app://query', prefix + 'date:0d size:>1MB')
+  await check()
+  const warning = el('quick-syntax')
+  assert.equal(warning.hidden, false)
+  assert.equal(warning.children[0].textContent, t.syntax_date_invalid('0d'))
+  warning.children[1].onclick()
+  assert.equal(document.activeElement, q)
+  assert.equal(q.value.slice(q.selectionStart, q.selectionEnd), 'date:0d')
+  const valid = 'film type:video ext:mov size:>1MB date:7d'
+  emit('app://query', valid)
+  await check()
+  assert.equal(warning.hidden, true)
+  assert.deepEqual(requests.at(-1), search(valid))
+}
+
 console.log('Quick saved searches OK — locales, rules, recents, numbered pins, focus, cross-window edits and stale replies')

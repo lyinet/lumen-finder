@@ -16,6 +16,7 @@ pub mod index;
 pub mod index_health;
 pub mod insights;
 pub mod kind;
+pub mod large_files;
 pub mod pace;
 pub mod scanner;
 pub mod search;

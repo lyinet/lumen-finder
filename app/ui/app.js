@@ -2,7 +2,7 @@ import { exportWorkspace, parseWorkspace, workspacePlan, workspaceSize } from '.
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { clearSavedHealth, showSavedHealth } from './saved-health-view.js'
-import { analyzeQuery } from './query-syntax.js'
+import { showQueryWarning, syntaxIssueText } from './query-warning.js'
 import { conditionEditor } from './condition-editor.js'
 import { editCollectionFields, isSetGroup } from './collection-conditions.js'
 import { openSearchSets } from './search-set-dialog.js'
@@ -25,6 +25,7 @@ import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
+import { showLargeCleanup } from './large-cleanup.js'
 import { indexHealthPanel } from './index-health.js'
 import { scopePresetField } from './scope-preset-field.js'
 import { exclusionField } from './index-exclusion-editor.js'
@@ -406,25 +407,11 @@ function bindRows(container, getList) {
 // ---- search
 const SPARK = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>'
 const searchPh = () => state.semantic ? T.sem_ph : state.snapshot?.config?.content_search === false ? T.search_ph : T.search_ph2
-function syntaxIssueText(issue) {
-  if (issue.type === 'unknown_key') return T.syntax_unknown(issue.key)
-  if (issue.type === 'kind_value') return T.syntax_kind_invalid(issue.value)
-  if (issue.type === 'ext_value') return T.syntax_ext_invalid(issue.value)
-  if (issue.type === 'date_value') return T.syntax_date_invalid(issue.value)
-  if (issue.type === 'size_value') return T.syntax_size_invalid(issue.token)
-  if (issue.type === 'quotes') return T.syntax_quotes_invalid
-  return T.syntax_missing_value(issue.key)
-}
 function renderSyntaxWarning() {
-  const el = $('#syntax-warning'); if (!el) return
-  const issue = state.semantic ? null : analyzeQuery(state.query)
-  el.replaceChildren()
-  if (!issue) { el.hidden = true; return }
-  el.hidden = false
-  const text = document.createElement('span'); text.textContent = syntaxIssueText(issue); el.append(text)
-  const help = document.createElement('button'); help.type = 'button'; help.textContent = T.syntax_help
-  help.onclick = () => { const syntax = $('#syntax'); if (syntax) syntaxMenu(syntax) }
-  el.append(help)
+  showQueryWarning($('#syntax-warning'), $('#q'), state.query, () => {
+    const button = $('#syntax')
+    if (button) syntaxMenu(button)
+  })
 }
 let collectionUndo = null
 let setDialog = null
@@ -2781,7 +2768,7 @@ function viewSearch(v) {
     v.append(b)
   }
   v.append(h(`<div class="searchbar ${state.query ? 'has-q' : ''}" role="search" aria-label="${esc(T.aria_search)}">${state.semantic ? SPARK : ICON.search}
-      <input id="q" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="true" aria-label="${esc(T.aria_search)}" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
+      <input id="q" aria-describedby="syntax-warning" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="true" aria-label="${esc(T.aria_search)}" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
       <span class="meta" id="meta" aria-live="polite"></span><button class="clear" id="clear" tabindex="${state.query ? 0 : -1}" aria-label="${esc(T.aria_clear)}">${ICON.x}</button>
       <button class="save-search btn small" id="save-search" aria-haspopup="dialog" ${canSaveSearch() ? '' : 'disabled'}>${ICON.plus}${state.group ? T.collection_save : T.search_save}</button>
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
@@ -3615,11 +3602,30 @@ async function viewRecent(v) {
 async function viewList(kind) {
   const v = $('#view')
   const [title, sub, fn] = { large: [T.large_title, T.large_sub, api.largest], forgotten: [T.forgot_title, T.forgot_sub, api.forgotten] }[kind]
-  v.append(h(`<div class="head"><div><h1>${title}</h1><p>${sub}</p></div></div>`))
+  const head = h(`<div class="head"><div><h1>${title}</h1><p>${sub}</p></div>
+    ${kind === 'large' ? `<div class="xf-controls">
+      <button class="btn" id="large-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
+      <button class="btn primary" id="large-cleanup" aria-haspopup="dialog">${T.large_cleanup.title}</button>
+    </div>` : ''}</div>`)
+  v.append(head)
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc)
   bindRows(sc)
-  const items = await fn(60)
-  $('#list', sc).innerHTML = listHTML(items) || `<div class="empty" style="padding:40px">—</div>`
+  let load = 0
+  async function refresh() {
+    const id = ++load
+    const items = await fn(60)
+    if (id === load) $('#list', sc).innerHTML = listHTML(items) || `<div class="empty" style="padding:40px">—</div>`
+  }
+  if (kind === 'large') {
+    const cleanup = $('#large-cleanup', head), log = $('#large-log', head)
+    const changed = () => refresh().catch(() => toast(T.action_error))
+    log.onclick = () => showTransferDialog([], true, () => log.focus(), changed)
+    cleanup.onclick = () => showLargeCleanup(() => cleanup.focus(), batch => {
+      changed()
+      showTransferDialog([], true, () => cleanup.focus(), changed, batch)
+    })
+  }
+  await refresh()
 }
 
 // ---- smart collections
@@ -4856,6 +4862,7 @@ function syntaxMenu(btn) {
   document.body.append(m)
   const b = btn.getBoundingClientRect(), r = m.getBoundingClientRect()
   m.style.left = Math.max(8, Math.min(b.right - r.width, innerWidth - r.width - 8)) + 'px'; m.style.top = (b.bottom + 10) + 'px'
+  m.style.maxHeight = Math.max(100, innerHeight - b.bottom - 18) + 'px'
   m.onclick = e => {
     const x = e.target.closest('button'); if (!x) return
     if (x.dataset.t === '⌘J') { closeMenu(); toggleSemantic(true); return }

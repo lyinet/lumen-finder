@@ -8,6 +8,37 @@ use std::path::Path;
 
 pub mod transfer;
 
+#[cfg(target_os = "macos")]
+pub fn move_to_trash(path: &Path) -> Result<Option<std::path::PathBuf>, &'static str> {
+    use std::ffi::{c_char, CStr, OsStr};
+    extern "C" {
+        fn lumen_trash(path: *const c_char, destination: *mut c_char, capacity: usize) -> i32;
+    }
+    let source = CString::new(path.as_os_str().as_bytes()).map_err(|_| "invalid")?;
+    let mut destination = [0u8; 4096];
+    // Foundation copies a terminated path into our buffer only on return 1.
+    match unsafe {
+        lumen_trash(
+            source.as_ptr(),
+            destination.as_mut_ptr().cast(),
+            destination.len(),
+        )
+    } {
+        1 => Ok(CStr::from_bytes_until_nul(&destination)
+            .ok()
+            .map(|s| std::path::PathBuf::from(OsStr::from_bytes(s.to_bytes())))
+            .filter(|p| p.is_absolute() && p.to_str().is_some())),
+        2 => Ok(None),
+        -1 => Err("permission"),
+        _ => Err("failed"),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn move_to_trash(_: &Path) -> Result<Option<std::path::PathBuf>, &'static str> {
+    Err("failed")
+}
+
 #[cfg(test)]
 mod tests;
 

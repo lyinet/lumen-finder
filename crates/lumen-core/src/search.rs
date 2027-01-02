@@ -7,6 +7,8 @@
 //! kind:video  类型:视频  only one kind (also: doc, music, pdf, photo, ebook, zip…)
 //! ext:pdf               one extension
 //! in:Downloads          folder path contains (in:"Application Support" for spaces)
+//! size:>100MB type:video   named size bounds and kind aliases
+//! date:2025-01..2025-03 date:7d   inclusive periods or recent UTC days
 //! >100mb  <=2gb         strict or inclusive size bounds (b, kb, mb, gb, tb)
 //! after:2024-03 before:2025   modified date bounds (YYYY, YYYY-MM, YYYY-MM-DD)
 //! "exact phrase"        quoted text kept together
@@ -29,6 +31,12 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
 mod cache;
+mod query;
+pub use query::{query_issue, QueryIssue};
+pub(crate) use query::parse;
+use query::parse_date;
+#[cfg(test)]
+use query::days_from_civil;
 pub(crate) use cache::SearchCache;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -138,196 +146,6 @@ pub(crate) struct Parsed {
 /// Use the same quoting, aliases and normalization as the executed saved rule.
 pub fn folder_filters(query: &str) -> Vec<String> {
     parse(query).folders
-}
-
-pub(crate) fn parse(q: &str) -> Parsed {
-    let mut p = Parsed::default();
-    // Names and text are stored precomposed: a query pasted in decomposed
-    // form (copied from a file name) must match them too.
-    let q = crate::nfc(q);
-    for tok in tokenize(&q) {
-        let (quoted, tok) = match tok {
-            Tok::Quoted(s) => (true, s),
-            Tok::Word(s) => (false, s),
-        };
-        if quoted {
-            if !tok.is_empty() {
-                p.terms.push(tok);
-            }
-            continue;
-        }
-        let lower = tok.to_lowercase();
-        if let Some((key, val)) = lower.split_once([':', '：']) {
-            if !val.is_empty() {
-                match key {
-                    "kind" | "type" | "类型" | "類型" | "is" => {
-                        if let Some(k) = Kind::parse(val) {
-                            p.kinds.push(k);
-                            continue;
-                        }
-                    }
-                    "name" | "名" | "文件名" | "檔名" | "檔案名稱" => {
-                        let orig = tok.split_once([':', '：']).map(|x| x.1).unwrap_or(val).to_string();
-                        p.name_terms.push(orig);
-                        continue;
-                    }
-                    "ext" | "后缀" | "後綴" | "副檔名" => {
-                        p.exts.push(val.trim_start_matches('.').to_string());
-                        continue;
-                    }
-                    "in" | "folder" | "在" | "資料夾" => {
-                        p.folders.push(tok.split_once([':', '：']).map(|x| x.1).unwrap_or(val).to_string());
-                        continue;
-                    }
-                    "cloud" | "云盘" | "雲碟" | "雲端" | "雲端硬碟" | "云" | "雲" => {
-                        p.clouds.push(crate::config::provider_alias(val));
-                        continue;
-                    }
-                    "after" | "since" | "之后" | "之後" => {
-                        if let Some(t) = parse_date(val, false) {
-                            p.after = Some(p.after.map_or(t, |old| old.max(t)));
-                            continue;
-                        }
-                    }
-                    "before" | "until" | "之前" => {
-                        if let Some(t) = parse_date(val, true) {
-                            p.before = Some(p.before.map_or(t, |old| old.min(t)));
-                            continue;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Some(rest) = lower.strip_prefix(['>', '＞']) {
-            if let Some(n) = size_bound(rest, true) {
-                p.min_size = Some(p.min_size.map_or(n, |old| old.max(n)));
-                continue;
-            }
-        }
-        if let Some(rest) = lower.strip_prefix(['<', '＜']) {
-            if let Some(n) = size_bound(rest, false) {
-                p.max_size = Some(p.max_size.map_or(n, |old| old.min(n)));
-                continue;
-            }
-        }
-        p.terms.push(tok);
-    }
-    p
-}
-
-enum Tok {
-    Word(String),
-    Quoted(String),
-}
-
-fn tokenize(q: &str) -> Vec<Tok> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quote = false;
-    let mut keyed = false;
-    for c in q.chars() {
-        match c {
-            '"' | '“' | '”' => {
-                if in_quote {
-                    let t = std::mem::take(&mut cur);
-                    out.push(if keyed { Tok::Word(t) } else { Tok::Quoted(t) });
-                    keyed = false;
-                } else if cur.ends_with([':', '：']) {
-                    // in:"Application Support", name:"q3 report": the quoted
-                    // text is the filter's value, spaces and all. Before, the
-                    // key was left as a bare word ("in:") that matched nothing.
-                    keyed = true;
-                } else if !cur.is_empty() {
-                    out.push(Tok::Word(std::mem::take(&mut cur)));
-                }
-                in_quote = !in_quote;
-            }
-            c if c.is_whitespace() && !in_quote => {
-                if !cur.is_empty() {
-                    out.push(Tok::Word(std::mem::take(&mut cur)));
-                }
-            }
-            c => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(if in_quote && !keyed { Tok::Quoted(cur) } else { Tok::Word(cur) });
-    }
-    out
-}
-
-/// Convert to an inclusive integer range once. For example, <1.5 bytes
-/// permits one byte, while <1 byte permits only a zero-byte placeholder.
-fn size_bound(s: &str, lower: bool) -> Option<i64> {
-    let inclusive = s.strip_prefix(['=', '＝']);
-    let s = inclusive.unwrap_or(s);
-    let idx = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
-    let (num, unit) = s.split_at(idx);
-    let n: f64 = num.parse().ok()?;
-    let mul = match unit.trim() {
-        "" | "b" => 1.0,
-        "k" | "kb" => 1024.0,
-        "m" | "mb" => 1024.0 * 1024.0,
-        "g" | "gb" => 1024.0 * 1024.0 * 1024.0,
-        "t" | "tb" => 1024.0f64.powi(4),
-        _ => return None,
-    };
-    let bytes = n * mul;
-    if bytes >= i64::MAX as f64 {
-        return None;
-    }
-    Some(match (lower, inclusive.is_some()) {
-        (true, false) => bytes.floor() as i64 + 1,
-        (true, true) => bytes.ceil() as i64,
-        (false, false) => bytes.ceil() as i64 - 1,
-        (false, true) => bytes.floor() as i64,
-    })
-}
-
-/// YYYY, YYYY-MM or YYYY-MM-DD (also with / or .), local-agnostic UTC days.
-/// `end` gives the first second after the period, for exclusive upper bounds.
-fn parse_date(s: &str, end: bool) -> Option<i64> {
-    let parts: Vec<&str> = s.split(['-', '/', '.']).collect();
-    let y: i64 = parts.first()?.parse().ok()?;
-    if parts.len() > 3 || !(1970..=2100).contains(&y) {
-        return None;
-    }
-    let m: i64 = parts.get(1).map(|v| v.parse().ok()).unwrap_or(Some(1))?;
-    let d: i64 = parts.get(2).map(|v| v.parse().ok()).unwrap_or(Some(1))?;
-    let days = match m {
-        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        1..=12 => 31,
-        _ => return None,
-    };
-    if !(1..=days).contains(&d) {
-        return None;
-    }
-    let start = days_from_civil(y, m, d) * 86_400;
-    if !end {
-        return Some(start);
-    }
-    Some(match parts.len() {
-        1 => days_from_civil(y + 1, 1, 1) * 86_400,
-        2 => {
-            let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-            days_from_civil(ny, nm, 1) * 86_400
-        }
-        _ => start + 86_400,
-    })
-}
-
-/// Howard Hinnant's days-from-civil.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 fn like_escape(s: &str) -> String {
