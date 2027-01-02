@@ -1,5 +1,7 @@
 // Run from the repository root with Node.js 22.7+ (no dependencies).
 import { readFileSync } from 'node:fs'
+import { lanes } from '../app/ui/result-triage.js'
+import { queryFields, operators } from '../app/ui/query-expression.js'
 import { conditionFields, setModes } from '../app/ui/collection-conditions.js'
 import { metadataColors } from '../app/ui/metadata.js'
 import { resultTypes } from '../app/ui/result-types.js'
@@ -53,7 +55,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'metadata-dialog.js', 'metadata-board.js', 'file-relations.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'storage-analysis.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
+for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'metadata-dialog.js', 'metadata-board.js', 'file-relations.js', 'query-builder.js', 'triage-board.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'storage-analysis.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -97,6 +99,9 @@ for (const [section, keys] of Object.entries({
     'unavailable', 'changed', 'invalid', 'unsupported', 'unsafe', 'folder', 'limit', 'exists', 'write', 'busy'],
   tag_rules: [...aliases(readFileSync(new URL('../app/ui/tag-rules-dialog.js', import.meta.url), 'utf8')),
     'title', 'tags', 'extensions', 'name', 'path', 'min', 'max'],
+  triage: [...lanes, ...aliases(readFileSync(new URL('../app/ui/triage-board.js', import.meta.url), 'utf8'))],
+  builder: [...aliases(readFileSync(new URL('../app/ui/query-builder.js', import.meta.url), 'utf8')),
+    ...operators, ...queryFields, 'limits', 'syntax', 'quotes', 'empty', 'missing', 'badTag', 'date_value', 'size_value', 'ext_value'],
   relations: [...aliases(readFileSync(new URL('../app/ui/file-relations.js', import.meta.url), 'utf8')),
     'all', 'format', 'derived', 'folder', 'source', 'output', 'version'],
   board: aliases(readFileSync(new URL('../app/ui/metadata-board.js', import.meta.url), 'utf8')),

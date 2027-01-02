@@ -94,6 +94,22 @@ For `film date:0d`, choose **Select error at character 6** to select `date:0d` i
 
 Use **Save search** or enter the query in **Collections → New collection**. Saved searches and smart collections keep the query text and recalculate relative dates each time they run. Existing rules keep their format. [繁體中文](docs/ARCHITECTURE.md#繁體中文)
 
+### Build and save a query
+
+In the main keyword search, open **Query builder**. Use **+ Condition** and **+ Group** to combine a file name, extension, size, modification date, exact tag or content keyword. Use ↑ and ↓ to reorder items, → to move into an adjacent group and ← to move out. Edit the generated text directly to rebuild the groups. The count updates as you edit.
+
+Try `AND(name:"Orbit", OR(ext:"docx", ext:"pdf"), NOT(tag:"Done"))`. This finds Orbit documents in either format without the exact tag `Done`. A multi-item `NOT` excludes files matching **all** its items. Use `NOT(OR(...))` to exclude any of them. In quoted values, write `\"` for a quote and `\\` for a backslash. Dates use UTC. Content keywords match indexed document text. Fill every group and correct invalid sizes or dates before running.
+
+Choose **Run search**, or enter a name and choose **Save and search**. Use **Edit** on the saved entry to reopen the groups, then **Update and search**. Running keeps file types and sort order and clears temporary result filters.
+
+### Triage search results
+
+Open **Triage board**. **Load all results** brings in the remaining pages of the same search. Each column has a name or path filter and shows matching and total counts when filtered. **Select matches** includes the column's other pages. Filtering clears selections it hides.
+
+- Use a card’s menu for one file. For a batch, select cards with a click or Space and choose **To review**, **Keep**, **Archive** or **Later**. Keys `1`–`4` follow that order. On an unselected card the shortcut changes only that card.
+- **Archive** only marks a status. Files stay in place. Reopening restores decisions by full path on this device. A renamed file has a new path.
+- Enter comma-separated tags and choose **Add tags**. **Undo tag batch** restores previous tags. **Undo batch** restores previous columns. You can also press ⌘Z or Ctrl+Z with a card focused. Undo requires the affected cards to be loaded in the same app session.
+
 ### Copy or move selected files
 
 Select files in the main search window and choose **Copy or move**. Select **Copy** or **Move**, then **Choose destination**. The dry run shows each source, proposed destination and status. Changing the action or conflict policy refreshes the preview. Files stay unchanged until you choose **Copy files** or **Move files**.

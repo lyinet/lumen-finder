@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { setImmediate as settle, setTimeout as wait } from 'node:timers/promises'
-import { T } from '../app/ui/i18n.js'
+import { T, setLanguage } from '../app/ui/i18n.js'
 
 const ids = new Map(), el = id => ids.get(id)
 const downloads = [], blobs = new Map(), copied = [], previews = []
@@ -46,7 +46,7 @@ class Element {
   }
   removeEventListener(type) { delete this.handlers[type] }
   querySelector(selector) {
-    if (/^#(xf|sa|ws|md|mb|rename|fr)-/.test(selector)) return el(selector.slice(1))
+    if (/^#(xf|sa|ws|md|mb|rename|fr|qb|tr)-/.test(selector)) return el(selector.slice(1))
     if (this.id === 'saved-health') return el(selector.slice(1))
     if (selector === '#matches-close') return this.closeButton
     return Object.assign(new Element(), { parentElement: this })
@@ -83,7 +83,7 @@ class Element {
   }
   scrollIntoView() {}
   set innerHTML(html) {
-    if (this.id.startsWith('mb-') || ['fr-list', 'fr-root', 'rename-list', 'folders-list', 'md-review', 'xf-history', 'xf-list', 'tag-filter'].includes(this.id)) this.markup = html
+    if (this.id.startsWith('tr-list-') || this.id.startsWith('mb-') || ['qb-tree', 'fr-list', 'fr-root', 'rename-list', 'folders-list', 'md-review', 'xf-history', 'xf-list', 'tag-filter'].includes(this.id)) this.markup = html
     if (this.id === 'saved-health') {
       this.markup = html
       for (const id of ['apply', 'edit', 'replace', 'retry', 'error']) ids.delete('health-' + id)
@@ -1230,4 +1230,251 @@ assert.equal(document.activeElement, el('file-relations'))
 assert.equal(ui.state.query, 'Orbit brief.docx')
 assert.deepEqual([...ui.state.selectedPaths], [orbit])
 check(0)
+// Open the main builder, assemble a query, persist it through the real
+// preview bridge, reopen it after a usage update and save over the same ID.
+assert.equal(T.builder.title, 'Query builder')
+for (const method of ['saveSavedSearch', 'recordSavedSearchUse', 'savedSearchFolders']) ui.api[method] = previewApi[method]
+Object.assign(ui.state, { query: '', selectedPaths: new Set(), matchMode: 'all' })
+ui.usePreset({ query: 'name:Orbit' })
+await settle()
+el('query-builder').onclick()
+const qb = (row, action) => el('qb-tree').onclick({ target: { dataset: { row, action } } })
+const qbValue = (row, value, tagName = 'INPUT') => el('qb-tree')[tagName === 'SELECT' ? 'onchange' : 'oninput']({
+  target: { tagName, dataset: { row }, value },
+})
+assert.match(el('qb-tree').markup, /File name contains/)
+qb(0, 'group')
+qbValue(3, 'ext', 'SELECT')
+qbValue(3, 'docx')
+qb(2, 'condition')
+qbValue(4, 'ext', 'SELECT')
+qbValue(4, 'pdf')
+qb(2, 'up')
+assert.equal(el('qb-text').value, 'AND(OR(ext:"docx", ext:"pdf"), name:"Orbit")')
+qb(4, 'in')
+qb(4, 'out')
+qb(3, 'remove')
+assert.equal(el('qb-text').value, 'AND(OR(ext:"docx"), name:"Orbit")')
+await wait(170)
+assert.equal(el('qb-status').textContent, '1 match')
+el('qb-name').value = 'Orbit review'
+await el('qb-save').onclick()
+await settle()
+const storedQuery = ui.state.savedSearches.find(item => item.name === 'Orbit review')
+assert.equal(storedQuery.query, 'AND(OR(ext:"docx"), name:"Orbit")')
+assert.equal(ui.state.hits[0].path, orbit)
+await ui.runSavedSearch(storedQuery)
+await settle()
+el('query-builder').onclick()
+assert.equal(el('qb-name').value, 'Orbit review')
+assert.equal(el('qb-text').value, storedQuery.query)
+el('qb-text').value = 'NOT(OR())'
+el('qb-text').oninput()
+assert.equal(el('qb-save').disabled, true)
+assert.equal(el('qb-status').textContent, T.builder.empty)
+el('qb-text').value = 'name:Orbit AND NOT (ext:docx OR ext:png)'
+el('qb-text').oninput()
+assert.match(el('qb-tree').markup, /NOT · Exclude all/)
+await el('qb-save').onclick()
+await settle()
+const updatedQuery = ui.state.savedSearches.filter(item => item.name === 'Orbit review')
+assert.equal(updatedQuery.length, 1)
+assert.equal(updatedQuery[0].id, storedQuery.id)
+assert.equal(updatedQuery[0].query, 'AND(name:"Orbit", NOT(OR(ext:"docx", ext:"png")))')
+assert.ok(ui.state.hits.some(hit => hit.ext === 'pdf'))
+assert.ok(ui.state.hits.every(hit => !['png', 'docx'].includes(hit.ext)))
+el('query-builder').onclick()
+el('qb-reset').onclick()
+qbValue(1, 'Orbit brief.docx')
+el('qb-apply').onclick()
+await settle()
+assert.equal(ui.state.hits.length, 1)
+assert.equal(ui.state.hits[0].path, orbit)
+// A late count must not overwrite a newer syntax error or a closed dialog.
+let resolveCount
+ui.api.search = () => new Promise(resolve => { resolveCount = resolve })
+el('query-builder').onclick()
+await wait(160)
+el('qb-text').value = 'NOT(size:bad)'
+el('qb-text').oninput()
+resolveCount({ total: 999 })
+await settle()
+assert.equal(el('qb-status').textContent, T.builder.size_value)
+assert.equal(el('qb-apply').disabled, true)
+el('qb-close').onclick()
+assert.equal(document.activeElement, el('query-builder'))
+ui.api.search = previewApi.search
+console.log('Default English Query builder OK — live total, group edits, save, run, reopen, parse and update')
+// A query created in the builder opens the same scoped hits on the board.
+assert.equal(T.triage.title, 'Triage board')
+assert.equal(el('triage-board').disabled, false)
+el('triage-board').onclick()
+assert.equal(el('tr-total').textContent, '1 of 1 loaded')
+assert.ok(el('tr-list-review').markup.includes(orbit))
+el('tr-close').onclick()
+assert.equal(document.activeElement, el('triage-board'))
+
+// Keep the search on page one and let the board fetch further hits on its own.
+const triageFiles = Array.from({ length: 39 }, (_, i) => {
+  const name = (i === 0 ? '<draft>&' : 'Plan-' + i) + '.txt'
+  return { name, id: i + 1000, parent: '/Triage', path: '/Triage/' + name, size: 24, mtime: 1000, ext: 'txt', kind: 'document' }
+})
+const beforeTriage = structuredClone(triageFiles)
+const triageReqs = []
+const triageSearch = async (req, resultType, parent, tag, range) => {
+  triageReqs.push({ req, resultType, parent, tag, range })
+  return { hits: triageFiles.slice(req.offset, req.offset + 8), total: 39, took_us: 25,
+    kind_counts: { document: 39 }, result_counts: [39, 0, 0, 0, 0, 0] }
+}
+ui.api.search = triageSearch
+Object.assign(ui.state, { query: 'AND(ext:"txt", size:"<1KB")', kinds: new Set(['document']), sort: 'name',
+  resultType: 'documents', resultParent: '/Triage', resultTag: 'Research', resultTime: { range: { after: 1, before: 2000 } } })
+await ui.runSearch(true)
+assert.equal(ui.state.hits.length, 8)
+click(1, { check: true })
+click(2, { check: true })
+const mainPaths = [...ui.state.selectedPaths]
+assert.deepEqual(mainPaths, [triageFiles[1].path, triageFiles[2].path])
+const priorTags = [await readTags(mainPaths[0]), await readTags(mainPaths[1])]
+el('triage-board').onclick()
+const sizes = () => ['review', 'keep', 'archive', 'later'].map(lane => el('tr-size-' + lane).textContent)
+const cardKey = (lane, index) => [...el('tr-list-' + lane).markup.matchAll(/data-pick="([^"]+)"/g)][index][1]
+const press = (key, pick, options = {}) => {
+  const target = { tagName: 'BUTTON', dataset: { pick } }
+  return document.body.children.at(-1).onkeydown({ key, target, preventDefault() {}, ...options })
+}
+assert.equal(el('tr-count').textContent, '2 selected')
+assert.equal(el('tr-total').textContent, '8 of 39 loaded')
+assert.ok(el('tr-list-review').markup.includes('&lt;draft&gt;&amp;'))
+assert.ok(!el('tr-list-review').markup.includes('<draft>'))
+await el('tr-load').onclick()
+assert.deepEqual(triageReqs.map(call => call.req.offset), [0, 8, 16, 24, 32])
+for (const { req, resultType, parent, tag, range } of triageReqs) {
+  assert.equal(req.query, 'AND(ext:"txt", size:"<1KB")')
+  assert.deepEqual(req.kinds, ['document'])
+  assert.equal(resultType, 'documents')
+  assert.equal(parent, '/Triage')
+  assert.equal(tag, 'Research')
+  assert.deepEqual(range, { after: 1, before: 2000 })
+}
+assert.equal(el('tr-total').textContent, '39 of 39 loaded')
+assert.equal(el('tr-page-review').textContent, '1 / 2')
+el('tr-next-review').onclick()
+assert.match(el('tr-list-review').markup, /Plan-38\.txt/)
+el('tr-prev-review').onclick()
+assert.deepEqual(sizes(), ['39', '0', '0', '0'])
+el('tr-move-keep').onclick()
+assert.equal(el('tr-status').textContent, 'Marked 2 files as Keep.')
+assert.deepEqual(sizes(), ['37', '2', '0', '0'])
+press('3', cardKey('keep', 0))
+assert.deepEqual(sizes(), ['37', '0', '2', '0'])
+press('4', cardKey('review', 0))
+assert.deepEqual(sizes(), ['36', '0', '2', '1'])
+assert.equal(el('tr-count').textContent, '2 selected')
+const staleCard = cardKey('later', 0)
+el('tr-list-later').onchange({ target: { dataset: { move: staleCard }, value: 'keep' } })
+el('tr-list-later').onchange({ target: { dataset: { move: staleCard }, value: 'archive' } })
+assert.deepEqual(sizes(), ['36', '1', '2', '0'])
+await press('z', undefined, { ctrlKey: true })
+assert.deepEqual(sizes(), ['36', '0', '2', '1'])
+el('tr-filter-archive').value = 'plan-2'
+el('tr-filter-archive').oninput()
+assert.equal(el('tr-size-archive').textContent, '1 / 2')
+assert.equal(el('tr-count').textContent, '1 selected')
+assert.match(el('tr-list-archive').markup, /Plan-2\.txt/)
+assert.doesNotMatch(el('tr-list-archive').markup, /Plan-1\.txt/)
+el('tr-close').onclick()
+assert.deepEqual(ui.state.hits, triageFiles.slice(0, 8))
+assert.deepEqual([...ui.state.selectedPaths], mainPaths)
+el('triage-board').onclick()
+assert.deepEqual(sizes(), ['5', '0', '2', '1'])
+assert.equal(el('tr-count').textContent, '2 selected')
+el('tr-tags').value = 'Review, 待办，Review'
+el('tr-tags').oninput()
+await el('tr-tag').onclick()
+assert.equal(el('tr-status').textContent, 'Added tags to 2 files.')
+assert.equal(el('tr-undo').textContent, 'Undo tag batch')
+for (const path of mainPaths) assert.deepEqual((await readTags(path)).tags, ['Review', '待办'])
+await el('tr-undo').onclick()
+assert.equal(el('tr-status').textContent, 'Undid changes to 2 files.')
+assert.deepEqual([await readTags(mainPaths[0]), await readTags(mainPaths[1])], priorTags)
+assert.equal(el('tr-undo').textContent, 'Undo batch')
+await el('tr-undo').onclick()
+assert.deepEqual(sizes(), ['6', '0', '2', '0'])
+await el('tr-undo').onclick()
+assert.deepEqual(sizes(), ['6', '2', '0', '0'])
+await el('tr-undo').onclick()
+assert.deepEqual(sizes(), ['8', '0', '0', '0'])
+assert.equal(el('tr-undo').disabled, true)
+el('tr-clear').onclick()
+el('tr-filter-review').value = 'plan-3'
+el('tr-filter-review').oninput()
+el('tr-all-review').onclick()
+assert.equal(el('tr-count').textContent, '1 selected')
+el('tr-move-archive').onclick()
+assert.equal(el('tr-size-review').textContent, '0 / 7')
+assert.equal(el('tr-size-archive').textContent, '1')
+el('tr-close').onclick()
+await settle()
+assert.deepEqual(triageFiles, beforeTriage)
+assert.deepEqual([...ui.state.selectedPaths], mainPaths)
+// Cancel an in-flight extension. A late response cannot append a page.
+// A scope change after dispatch must reject even the final page.
+let resolveTriagePage
+ui.api.search = () => new Promise(resolve => { resolveTriagePage = resolve })
+el('triage-board').onclick()
+const canceledPage = el('tr-load').onclick()
+assert.equal(el('tr-load').textContent, T.cancel)
+await el('tr-load').onclick()
+resolveTriagePage({ hits: triageFiles.slice(8), total: 39 })
+await canceledPage
+assert.equal(el('tr-total').textContent, '8 of 39 loaded')
+const changedPage = el('tr-load').onclick()
+ui.state.resultTag = 'Changed'
+resolveTriagePage({ hits: triageFiles.slice(8), total: 39 })
+await changedPage
+assert.equal(el('tr-total').textContent, '8 of 39 loaded', 'ignore a final page after scope changed')
+assert.equal(el('tr-status').textContent, T.triage.changed)
+el('tr-close').onclick()
+ui.state.resultTag = 'Research'
+ui.api.search = triageSearch
+// Hit testing, keyboard guards and local labels use the same handlers
+// when the language is switched. The underlying decisions are language-free.
+document.documentElement = {}
+for (const locale of ['zh', 'zh-TW', 'en']) {
+  setLanguage(locale)
+  el('triage-board').onclick()
+  el('tr-clear').onclick()
+  const list = el('tr-list-review')
+  const pick = cardKey('review', 0)
+  list.onclick({ target: { closest: () => ({ dataset: { pick } }) } })
+  assert.equal(el('tr-count').textContent, T.selection_count('1'))
+  assert.match(list.markup, /aria-pressed="true"/)
+  const one = cardKey('review', 0)
+  press('2', pick) // detached card
+  press('2', one, { isComposing: true })
+  press('2', one, { repeat: true })
+  press('2', one, { target: { tagName: 'INPUT' } })
+  assert.equal(el('tr-size-keep').textContent, '0')
+  el('tr-move-keep').onclick()
+  assert.equal(el('tr-status').textContent, T.triage.moved('1', T.triage.keep))
+  assert.ok(el('tr-list-keep').markup.includes(T.triage.review))
+  await press('z', undefined, { metaKey: true })
+  assert.equal(el('tr-status').textContent, T.triage.undone('1'))
+  el('tr-close').onclick()
+}
+const decisionKey = 'lumen.result-triage.v1'
+const originalDecisions = storage.get(decisionKey)
+storage.set(decisionKey, 'broken')
+el('triage-board').onclick()
+assert.equal(el('tr-status').textContent, T.triage.storage)
+assert.equal(el('tr-move-archive').disabled, true)
+assert.equal(el('tr-tag').disabled, true)
+assert.equal(el('tr-undo').disabled, true)
+press('3')
+el('tr-close').onclick()
+assert.equal(storage.get(decisionKey), 'broken')
+storage.set(decisionKey, originalDecisions)
+assert.deepEqual(triageFiles, beforeTriage)
+console.log('Default English Triage board OK — builder handoff, scoped paging, keyboard and buttons, filters, Archive state only, reopen, batch tags and undo')
 console.log('Main result handlers OK — related files across the index with filters, traversal, reveal and open, regex/template batch rename and toolbar undo, workspace sessions, tag and color board, reviewed batch metadata and undo, folder drill-down, selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

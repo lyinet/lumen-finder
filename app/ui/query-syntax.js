@@ -1,3 +1,4 @@
+import { isExpression, parseExpression } from './query-expression.js'
 // The preview, diagnostics and highlighter share the same token grammar.
 // Keep bounds and raw UTF-16 positions aligned with search/query.rs.
 const aliases = new Map()
@@ -134,6 +135,10 @@ export function readFilter(token, nowMs) {
 
 /** Return the first actionable syntax issue, or null for a valid query. */
 export function analyzeQuery(query) {
+  if (isExpression(query)) {
+    try { parseExpression(query); return null }
+    catch (error) { return { type: 'expression', code: error.message, start: 0, end: query.length } }
+  }
   const now = Date.now()
   for (const token of tokensFor(query, true)) {
     const filter = readFilter(token, now)

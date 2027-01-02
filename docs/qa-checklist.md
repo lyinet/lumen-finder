@@ -97,6 +97,10 @@ Automated checks passed for the F8 and F9 edit flows, selection changes, Unicode
   - **Pass** when the newly created 1 MiB sample matches only the inclusive bound, the error button selects exactly `date:0d`, and all three reopened rules find the sample.
 - [ ] **Q2 · Contents only** In an isolated folder index `note.txt` containing `CAT catfish cat_2 cat`, `cat.txt` containing `sky` and `binary.txt` containing `cat` followed by a NUL byte. Disconnect the network. Search `cat ext:txt` with both switches on.
   - **Pass** Only `note.txt` appears. The excerpt equals the full line and highlights only the final word. **Names and folders** finds `cat.txt` without a snippet. Use a parent folder whose name does not contain `cat`.
+- [ ] **Q3 · Query builder** Index synthetic `Orbit.docx`, `Orbit.pdf` and `Orbit.txt`. In **Query builder**, enter `AND(name:"Orbit", OR(ext:"docx", ext:"pdf"), NOT(tag:"Done"))`. Choose **Save and search**, reopen with **Edit** and remove the PDF condition. Choose **Update and search**.
+  - **Pass** The count drops from two to one. The same saved entry reopens with the edited group. An empty group blocks running.
+- [ ] **F10 · Triage board** Restore the two matches from Q3. In **Triage board**, check both, use `2` for **Keep** and move one to **Archive**. Reopen, filter each column, select both and use **Add tags** with `Demo`. Choose **Undo tag batch**, then **Undo batch**.
+  - **Pass** Both decisions persist across reopening. Undo restores original tags and then both cards to Keep. File paths and contents stay unchanged.
 - [ ] **R1 · Batch rename** Select synthetic `Memo_A.txt` and `Memo_B.txt` in that order. Replace `Memo` with `draft`, uppercase, start at 7 with three digits and use prefix `run-`. Try an invalid slash, then remove it. Create a separate file named `run-DRAFT_A-007.txt` before preview.
   - **Pass** The slash is flagged. The occupied file stays intact and the second row keeps `008`. Confirm the eligible row, close the dialog and undo from the toolbar. Compare both original names and bytes. On a case-insensitive volume also check a case-only change and undo for duplicate index rows.
 - [ ] **R2 · Batch rename** Select `Art/Img_12-A.JPG` and `Art/Img_34-B.JPG` in order, both modified locally on February 29, 2024. Enable **Regular expression**, find `^Img_([0-9]+)-([A-Z])$`, replace with `$2_$1`, choose lowercase, `YYYYMMDD` and start at 9 with two digits. Set **Name template (optional)** to `{parent}_{modified}_{seq}_{name}`. Verify the preview, choose **Apply rename**, close and reopen **Undo rename** to restore both.
@@ -216,6 +220,10 @@ F8 和 F9 的编辑流程、选择变化、Unicode 排序与翻页边界焦点�
   - **通过条件**为新建的 1 MiB 样本仅在包含等值时命中，错误按钮准确选中 `date:0d`，重开的三条规则都能找到样本。
 - [ ] **Q2 · 仅正文** 在路径不含 `cat` 的隔离目录索引三个合成文件。`note.txt` 写入 `CAT catfish cat_2 cat`，`cat.txt` 写入 `sky`，`binary.txt` 写入 `cat` 后跟一个空字节。断网，开启两个开关，搜索 `cat ext:txt`。
   - **通过条件** 仅返回 `note.txt`，片段等于整行且只高亮末词。切到「名称与文件夹」只返回 `cat.txt` 且无正文片段。
+- [ ] **Q3 · 查询构建器** 索引合成文件 `Orbit.docx`、`Orbit.pdf` 和 `Orbit.txt`。在「查询构建器」输入 `AND(name:"Orbit", OR(ext:"docx", ext:"pdf"), NOT(tag:"Done"))`，点击「保存并搜索」。用「编辑」重开，删除 PDF 条件，点击「更新并搜索」。
+  - **通过** 命中数从两项变成一项。原保存条目重开后保留修改，空分组不能运行。
+- [ ] **F10 · 结果分诊看板** 恢复 Q3 的两条结果。在「结果分诊看板」勾选两项，按 `2` 标为「保留」，再将一项标为「归档」。重开后分别筛选两列，选中两项，用「添加标签」添加 `Demo`。依次点击「撤销整批标签」和「撤销整批」。
+  - **通过** 重开保留两项状态。撤销先恢复原有标签，再让两张卡片回到保留列。文件路径及内容不变。
 - [ ] **R1 · 批量重命名** 预先创建占名文件 `run-DRAFT_A-007.txt`。依次勾选合成文件 `Memo_A.txt`、`Memo_B.txt`，将 `Memo` 替换为 `draft`，转大写，序号从 7 开始补足三位，前缀设为 `run-`。试加非法斜杠再删除。
   - **通过条件** 斜杠有明确提示。占名文件未动，第二行保留 `008`。确认可执行项，关闭对话框，从工具栏撤销。比对原名和字节。在不区分大小写的卷上另测仅改大小写及撤销，索引不应重复。
 - [ ] **R2 · 批量重命名** 依次勾选本地修改日期均为 2024 年 2 月 29 日的 `Art/Img_12-A.JPG` 和 `Art/Img_34-B.JPG`。开启「正则表达式」，查找 `^Img_([0-9]+)-([A-Z])$`，替换为 `$2_$1`，选择小写、`YYYYMMDD`，从 9 开始补足两位。「名称模板（可选）」填 `{parent}_{modified}_{seq}_{name}`。检查预览，点击「应用重命名」，关闭后重新打开「撤销重命名」恢复两项。
@@ -335,6 +343,10 @@ F8 和 F9 的編輯流程、選取項目變更、Unicode 排序與換頁邊界�
   - **通過條件**為新建的 1 MiB 樣本僅在包含等值時符合條件，錯誤按鈕準確選取 `date:0d`，重新開啟的三條規則都能找到樣本。
 - [ ] **Q2 · 僅內文** 在路徑不含 `cat` 的隔離資料夾索引三個合成檔案。`note.txt` 寫入 `CAT catfish cat_2 cat`，`cat.txt` 寫入 `sky`，`binary.txt` 寫入 `cat` 後接一個空位元組。中斷網路，開啟兩個選項，搜尋 `cat ext:txt`。
   - **通過條件** 只列出 `note.txt`，片段等於整行且只有最後一個字醒目顯示。切到「名稱與資料夾」只列出 `cat.txt` 且無內文片段。
+- [ ] **Q3 · 查詢建構器** 為合成檔案 `Orbit.docx`、`Orbit.pdf` 和 `Orbit.txt` 建立索引。在「查詢建構器」輸入 `AND(name:"Orbit", OR(ext:"docx", ext:"pdf"), NOT(tag:"Done"))`，按一下「儲存並搜尋」。用「編輯」重新開啟，移除 PDF 條件，按一下「更新並搜尋」。
+  - **通過** 符合筆數從兩筆變成一筆。重新開啟原儲存項目後保留變更，空群組無法執行。
+- [ ] **F10 · 結果分診看板** 還原 Q3 的兩筆結果。在「結果分診看板」勾選兩項，按 `2` 標為「保留」，再將一項標為「封存」。重新開啟後分別篩選兩欄，選取兩項，用「新增標籤」加入 `Demo`。依序按一下「復原整批標籤」和「復原整批」。
+  - **通過** 重新開啟後保留兩項狀態。復原時先還原原有標籤，再讓兩張卡片回到保留欄。檔案路徑及內容不變。
 - [ ] **R1 · 批次重新命名** 預先建立占用名稱的檔案 `run-DRAFT_A-007.txt`。依序勾選合成檔案 `Memo_A.txt`、`Memo_B.txt`，將 `Memo` 取代為 `draft`，轉大寫，序號從 7 開始補足三位，前綴設為 `run-`。試加無效斜線再刪除。
   - **通過條件** 斜線有明確提示。占用名稱的檔案未變更，第二列保留 `008`。確認可執行項目，關閉對話框，從工具列復原。比對原名與位元組。在不區分大小寫的卷宗另測只改大小寫及復原，索引不應重複。
 - [ ] **R2 · 批次重新命名** 依序勾選本機修改日期均為 2024 年 2 月 29 日的 `Art/Img_12-A.JPG` 和 `Art/Img_34-B.JPG`。開啟「正規表示式」，尋找 `^Img_([0-9]+)-([A-Z])$`，取代為 `$2_$1`，選擇小寫、`YYYYMMDD`，從 9 開始補足兩位。「名稱範本（選填）」填入 `{parent}_{modified}_{seq}_{name}`。檢查預覽，按一下「套用重新命名」，關閉後重新開啟「復原重新命名」還原兩項。

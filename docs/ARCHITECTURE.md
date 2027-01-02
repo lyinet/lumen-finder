@@ -175,6 +175,36 @@ adjacent pairs for names and folders. Chip counts and totals stay exact. The
 existing trigram, pinyin and document indexes continue to serve longer terms,
 Latin text and document text.
 
+## Query builder and triage · 查询构建与分诊 · 查詢建構與分診
+
+### English
+
+**Query builder** stores the expression as ordinary saved-search text. `query-expression.js` and `search/query/expression.rs` parse nested groups and infix operators in order of precedence `NOT`, `AND`, `OR`. The editor limits a query to 64 nodes, 12 nested levels and 2,000 characters. A malformed group invalidates the whole expression, even under negation. `query-builder.js` requests one hit and displays the full count, discarding superseded replies. Rust binds values before pagination and aggregation. Tag membership comes from the read-only annotation database beside the index. Expression searches bypass the page cache because tags can change independently.
+
+**Triage board** takes a separate copy of the selected paths. `result-triage.js` checks page boundaries and totals. `openTriageBoard` checks the search scope and sequence before and after each page request. `triage-board.js` shows 30 cards per column page. Local storage keeps non-default statuses by path under `lumen.result-triage.v1`. Archive never invokes file operations. A window retains up to 20 batches for undo. Status changes use one storage write after checking all affected paths. Tags use the metadata preview, commit and undo commands. A conflict aborts the whole batch.
+
+### 简体中文
+
+「查询构建器」把表达式作为普通已保存搜索的查询文本。`query-expression.js` 和 `search/query/expression.rs` 解析嵌套分组，中缀运算优先级依次为 `NOT`、`AND`、`OR`。编辑器上限为 64 个节点、12 层嵌套和 2000 个字符。非法分组使整条表达式失效，即使位于否定组内也一样。`query-builder.js` 请求一条结果并显示总数，丢弃过期响应。Rust 在分页和汇总前绑定条件参数，从索引旁的只读标注库查询标签。标签可以独立变化，因此表达式查询跳过分页缓存。
+
+「结果分诊看板」单独复制勾选路径。`result-triage.js` 校验页边界及总数，`openTriageBoard` 在每次请求前后校验查询范围和序号。`triage-board.js` 每列每页显示 30 张卡片。浏览器本地存储的 `lumen.result-triage.v1` 按路径保存非默认状态。归档不调用文件操作。每个窗口最多保留 20 批撤销记录。状态变更先核对全部受影响路径，再一次写入。标签复用元数据预览、确认和撤销命令，遇冲突整批停止。
+
+### 繁體中文
+
+「查詢建構器」把運算式存為一般已儲存搜尋的查詢文字。`query-expression.js` 和 `search/query/expression.rs` 解析巢狀群組，中綴運算優先順序依次為 `NOT`、`AND`、`OR`。編輯器上限為 64 個節點、12 層巢狀群組和 2000 個字元。無效群組會使整條運算式失效，即使位於否定群組內也一樣。`query-builder.js` 只要求一筆結果並顯示總數，捨棄過期回應。Rust 在分頁和彙總前繫結條件參數，從索引旁的唯讀註記資料庫查詢標籤。標籤可以獨立變更，因此運算式查詢略過分頁快取。
+
+「結果分診看板」另行複製勾選路徑。`result-triage.js` 檢查頁面邊界及總數，`openTriageBoard` 在每次請求前後檢查查詢範圍和序號。`triage-board.js` 每欄每頁顯示 30 張卡片。瀏覽器本機儲存空間的 `lumen.result-triage.v1` 依路徑儲存非預設狀態。封存不會呼叫檔案操作。每個視窗最多保留 20 批復原記錄。變更狀態前會核對所有受影響路徑，再一次寫入。標籤沿用中繼資料預覽、確認及復原命令，遇到衝突時整批停止。
+
+### Targeted checks · 定向检查 · 定向檢查
+
+```sh
+node --single-threaded scripts/check-query-builder.mjs
+node --single-threaded scripts/check-result-triage.mjs
+node --single-threaded scripts/check-result-interactions.mjs
+node --single-threaded scripts/check-i18n.mjs
+cargo test -p lumen-core -j1 --lib -- visual_query --test-threads=1
+```
+
 ## Workspace sessions, batch metadata and the tag board · 工作区会话、批量元数据与看板 · 工作區工作階段、批次中繼資料與看板
 
 ### English

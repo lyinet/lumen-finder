@@ -137,6 +137,7 @@ pub struct CollectionSummary {
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parsed {
+    expression: Option<query::expression::Expression>,
     text_match: Option<TextMatch>,
     result_type: Option<ResultType>,
     // A temporary drill-down is separate from the saved folder: substring syntax.
@@ -645,6 +646,9 @@ fn add_filters(
     with_kinds: bool,
     content: bool,
 ) -> Result<()> {
+    if let Some(expr) = &p.expression {
+        w.sql.push(expr.sql(conn, content, &mut w.args)?);
+    }
     if let Some(paths) = &p.exact_paths {
         w.sql.push("f.path IN (SELECT value FROM json_each(?))".into());
         w.args.push(Value::Text(paths.clone()));

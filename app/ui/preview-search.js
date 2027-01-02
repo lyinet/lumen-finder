@@ -1,4 +1,6 @@
 // Browser-only fixture search. Native windows always use lumen-core.
+import { isExpression, parseExpression } from './query-expression.js'
+import { taggedPaths } from './file-tags-preview.js'
 import { documentExcerpt } from './content-search.js'
 import { fold } from './common.js'
 import { conditionFilter, groupIssue, isSetGroup, previewBuiltins } from './collection-conditions.js'
@@ -55,7 +57,8 @@ export function previewSearch(req, nowMs = Date.now()) {
   const terms = [], names = [], filters = [], exts = new Set(), kinds = new Set(req.kinds)
   const combined = isSetGroup(req.group) && setFilter(req.group, nowMs)
   if (req.group !== undefined && !combined) filters.push(conditionFilter(req.group))
-  for (const token of tokensFor(req.query)) {
+  const expression = isExpression(req.query)
+  for (const token of expression ? [] : tokensFor(req.query)) {
     const filter = readFilter(token, nowMs)
     if (!filter || filter.error) {
       if (token.value) terms.push(req.text_match ? token.value : token.value.toLowerCase())
@@ -90,6 +93,38 @@ export function previewSearch(req, nowMs = Date.now()) {
     }
     return parent.includes(word) ? 6 : 7
   }
+  function compile(node) {
+    if (node.items) {
+      const children = node.items.map(compile)
+      if (node.op === 'OR') return (f, c) => children.some(test => test(f, c))
+      return (f, c) => children.every(test => test(f, c)) !== (node.op === 'NOT')
+    }
+    const { field, value } = node
+    if (field === 'tag') {
+      const paths = taggedPaths(value.trim())
+      return f => paths.has(f.path)
+    }
+    const normal = value.normalize('NFC')
+    if (field === 'content') {
+      const match = documentExcerpt([normal], {})
+      return (f, c) => c && !!match(f)
+    }
+    if (field === 'word' || field === 'name') {
+      const word = plain(normal)
+      return (f, c) => !!word && (field === 'name' ? tier(f, word) <= 5
+        : tier(f, word) < 7 || c && plain(f.text || '').includes(word))
+    }
+    const rule = readFilter({ value: field + ':' + normal, closed: true }, nowMs)
+    if (field === 'ext') return f => f.ext === rule.value
+    const [min, max] = rule.range
+    return field === 'size' ? f => f.size >= min && f.size <= max : f => f.mtime >= min && f.mtime < max
+  }
+  let evaluate
+  if (expression) {
+    let root
+    try { root = parseExpression(req.query) } catch { filters.push(() => false) }
+    if (root) evaluate = compile(root)
+  }
   const ranks = new WeakMap()
   function rank(f) {
     if (ranks.has(f)) return ranks.get(f)
@@ -111,7 +146,7 @@ export function previewSearch(req, nowMs = Date.now()) {
     terms, excerpt,
     matchKind: f => !kinds.size || kinds.has(f.kind),
     matchFilters: f => (!exts.size || exts.has(f.ext)) && filters.every(test => test(f)) && names.every(n => tier(f, plain(n)) <= 5),
-    matchText: (f, content) => (!combined || combined(f, content)) &&
+    matchText: (f, content) => (!evaluate || evaluate(f, content)) && (!combined || combined(f, content)) &&
       (excerpt ? content && !!excerpt(f) : terms.every(t => tier(f, plain(t)) < 7 || (content && plain(f.text || '').includes(plain(t))))),
     compare(a, b) {
       const x = rank(a), y = rank(b)

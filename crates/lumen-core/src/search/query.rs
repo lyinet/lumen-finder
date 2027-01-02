@@ -1,4 +1,5 @@
 //! Shared parser for live searches, saved queries and collection operands.
+pub(super) mod expression;
 use super::Parsed;
 use crate::kind::Kind;
 use serde::Serialize;
@@ -95,6 +96,16 @@ fn tokenize(q: &str) -> Vec<Token> {
 
 fn parse_at(query: &str, now: i64) -> (Parsed, Option<QueryIssue>) {
     let mut parsed = Parsed::default();
+    if expression::recognizes(query) {
+        let result = expression::parse(query, now);
+        let issue = result.as_ref().err().map(|&code| QueryIssue {
+            code,
+            start: 0,
+            end: query.encode_utf16().count(),
+        });
+        parsed.expression = Some(result.unwrap_or(expression::Expression::Invalid));
+        return (parsed, issue);
+    }
     let mut first = None;
     for token in tokenize(query) {
         let value = crate::nfc(&token.value);

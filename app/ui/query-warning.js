@@ -2,6 +2,7 @@ import { T } from './i18n.js'
 import { analyzeQuery } from './query-syntax.js'
 
 export function syntaxIssueText(issue) {
+  if (issue.type === 'expression') return T.builder[issue.code] || T.builder.syntax
   if (issue.type === 'unknown_key') return T.syntax_unknown(issue.key)
   if (issue.type === 'kind_value') return T.syntax_kind_invalid(issue.value)
   if (issue.type === 'ext_value') return T.syntax_ext_invalid(issue.value)

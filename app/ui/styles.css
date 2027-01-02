@@ -1303,3 +1303,62 @@ body:has(.matches-card) .toasts { z-index: 61; }
   .sa-file { grid-template-columns: minmax(0, 1fr) auto; }
   .sa-file button { justify-self: start; }
 }
+
+/* Boolean query editor */
+.searchbar #q { min-width: 0; }
+#query-builder { flex: none; }
+.modal-card.qb-card { width: min(860px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow: auto; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); font-size: 13px; }
+.qb-help, #qb-status { color: var(--text-2); line-height: 1.55; }
+#qb-tree { overflow: auto; max-height: 46vh; }
+.qb-group { border: 1px solid var(--line-2); border-left: 3px solid var(--accent); border-radius: 12px; background: var(--panel); padding: 6px 10px 10px; margin: 0; }
+.qb-group legend { color: var(--text-2); font-size: 12px; padding: 0 5px; }
+.qb-row, .qb-actions, .qb-move { display: flex; align-items: center; gap: 7px; }
+.qb-row { margin: 5px 0; min-width: max-content; }
+.qb-row select { width: 166px; }
+.qb-move { margin-left: auto; gap: 3px; }
+.qb-move .btn { min-width: 28px; padding: 4px 6px; justify-content: center; }
+.qb-card :is(input, select, textarea) { background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 7px 9px; font: inherit; }
+.qb-card :is(input, textarea) { user-select: text; -webkit-user-select: text; flex: 1; min-width: 140px; }
+.qb-card #qb-text { font-family: ui-monospace, monospace; resize: vertical; line-height: 1.5; }
+.qb-card :is(input, select, textarea):focus { outline: 2px solid var(--accent); }
+.qb-card button:disabled { opacity: .45; }
+.qb-actions { justify-content: space-between; }
+.qb-actions button { flex: none; }
+
+/* Search triage */
+.modal-card.tr-card { width: min(1200px, calc(100vw - 36px)); height: min(800px, calc(100vh - 36px)); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.tr-card [hidden] { display: none; }
+.tr-card .matches-head, .tr-tools, .tr-heading, .tr-pager { display: flex; align-items: center; gap: 8px; }
+.tr-tools, .tr-card .matches-head { flex-wrap: wrap; }
+.tr-tools .grow { flex: 1; }
+.tr-query { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 12px var(--mono); }
+.tr-query, #tr-help, #tr-total, #tr-status, .tr-empty { color: var(--text-2); }
+#tr-status { min-height: 1.5em; }
+.tr-card button:disabled { opacity: .42; cursor: default; transform: none; }
+.tr-card kbd { margin-right: 4px; }
+.tr-columns { flex: 1; display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(222px, 1fr)); overflow-x: auto; min-height: 255px; }
+.tr-column { --lane: var(--k-document); display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 10px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line-2); }
+.tr-column[data-lane=keep] { --lane: var(--ok); }
+.tr-column[data-lane=archive] { --lane: var(--accent); }
+.tr-column[data-lane=later] { --lane: var(--accent-2); }
+.tr-heading h4 { display: flex; align-items: center; gap: 7px; font-size: 14px; margin: 0 auto 0 0; }
+.tr-heading h4::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--lane); }
+.tr-heading > span { font-weight: 600; padding: 2px 8px; border-radius: 20px; background: var(--panel-2); }
+.tr-column .tagin { width: 100%; min-width: 0; height: 31px; font-size: 12px; }
+.tr-pager { gap: 4px; }
+.tr-pager .btn { padding: 4px 7px; }
+.tr-pager button:first-child { margin-right: auto; }
+.tr-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 2px 3px; flex: 1; }
+.tr-empty { padding: 20px 4px; text-align: center; }
+.tr-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 9px; margin-bottom: 8px; border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 11px; }
+.tr-item:has([aria-pressed=true]) { border-color: var(--lane); box-shadow: inset 3px 0 var(--lane); }
+.tr-pick { display: grid; gap: 4px; width: 100%; text-align: start; color: var(--text-2); overflow-wrap: anywhere; }
+.tr-pick strong { color: var(--text); font-size: 13px; }
+.tr-pick[aria-pressed=true] strong span { color: var(--lane); }
+.tr-pick:focus-visible { outline: 2px solid var(--focus); border-radius: 4px; }
+.tr-path { font-size: 11px; white-space: pre-wrap; }
+#tr-tags { flex: 1; min-width: 200px; }
+@media (max-width: 900px) {
+  .modal-card.tr-card { padding: 14px; }
+  .tr-columns { grid-template-columns: repeat(4, minmax(210px, 1fr)); }
+}

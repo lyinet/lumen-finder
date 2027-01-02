@@ -10,7 +10,7 @@ import { conditionEditor } from './condition-editor.js'
 import { editCollectionFields, isSetGroup } from './collection-conditions.js'
 import { openSearchSets } from './search-set-dialog.js'
 import { collectionPreview, collectionRuleError } from './collection-preview.js'
-import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, sameSavedRow, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
+import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, sameSavedRow, sameSearchRule, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
@@ -35,8 +35,11 @@ import { showArchives } from './archive-dialog.js'
 import { showZip } from './zip-dialog.js'
 import { showTagRules } from './tag-rules-dialog.js'
 import { showFileTags } from './file-tags-dialog.js'
+import { showQueryBuilder } from './query-builder.js'
+import { isExpression } from './query-expression.js'
 import { showFileRelations } from './file-relations.js'
 import { showMetadataEditor } from './metadata-dialog.js'
+import { showTriageBoard } from './triage-board.js'
 import { showMetadataBoard } from './metadata-board.js'
 import { metadataColors } from './metadata.js'
 import { showIntegrityDialog } from './integrity-dialog.js'
@@ -507,6 +510,30 @@ async function runSavedSearch(preset) {
   // Preserve the search even if the local settings file cannot be written.
   try { await presets.saved(api.recordSavedSearchUse(preset)) }
   catch { toast(T.saved_search_usage_error) }
+}
+function openQueryBuilder(opener, saved, source = saved || currentPreset()) {
+  const fields = { kinds: [...source.kinds], sort: source.sort, semantic: false }
+  showQueryBuilder({
+    opener, saved, query: source.query,
+    preview: query => api.search({ ...keywordRequest(query, 1), kinds: fields.kinds }),
+    async save(query, name) {
+      if (saved && !state.savedSearches.some(row => sameSearchRule(row, saved))) throw new Error(T.saved_search_copy_conflict)
+      const next = presetInput({ ...fields, id: saved?.id, name, query }, 'search')
+      try {
+        if (await presets.saved(api.saveSavedSearch(next)) === 'duplicate') throw new Error(T.saved_search_duplicate)
+      } catch (error) {
+        const reason = error?.message ?? error
+        throw new Error(reason === 'saved_search_limit' ? T.saved_search_limit :
+          reason === T.saved_search_duplicate ? reason : T.action_error)
+      }
+      toast(T.search_saved)
+      return state.savedSearches.find(row => row.id === next.id) || next
+    },
+    apply(query, updated) {
+      if (updated) usePreset(updated, 'saved')
+      else usePreset({ ...fields, query })
+    },
+  })
 }
 function presetDialog(type, existing = null, renameOnly = false) {
   const collection = type === 'collection' || (!existing && !!state.group)
@@ -1036,6 +1063,7 @@ function savedSearchesView() {
     }
     if (action === 'move-up' || action === 'move-down') await moveSavedSearch(preset, action === 'move-up' ? -1 : 1)
     else if (action === 'run') await runSavedSearch(preset)
+    else if (action === 'edit' && !preset.semantic && isExpression(preset.query)) openQueryBuilder(button, preset)
     else if (action === 'edit') presetDialog('search', preset)
     else if (action === 'duplicate') await duplicateSavedSearch(preset, button)
   }
@@ -2876,6 +2904,7 @@ function viewSearch(v, session) {
   v.append(h(`<div class="searchbar ${state.query ? 'has-q' : ''}" role="search" aria-label="${esc(T.aria_search)}">${state.semantic ? SPARK : ICON.search}
       <input id="q" aria-describedby="syntax-warning" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="results" aria-expanded="true" aria-label="${esc(T.aria_search)}" placeholder="${esc(searchPh())}" value="${esc(state.query)}" />
       <span class="meta" id="meta" aria-live="polite"></span><button class="clear" id="clear" tabindex="${state.query ? 0 : -1}" aria-label="${esc(T.aria_clear)}">${ICON.x}</button>
+      ${!state.semantic && !state.group ? `<button class="btn small" id="query-builder" aria-haspopup="dialog">${esc(T.builder.title)}</button>` : ''}
       <button class="save-search btn small" id="save-search" aria-haspopup="dialog" ${canSaveSearch() ? '' : 'disabled'}>${ICON.plus}${state.group ? T.collection_save : T.search_save}</button>
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
@@ -2922,6 +2951,7 @@ function viewSearch(v, session) {
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions">
+    <button class="btn small" id="triage-board" aria-haspopup="dialog" disabled>${esc(T.triage.title)}</button>
     <button class="btn small" id="metadata-board" aria-haspopup="dialog">${esc(T.board.title)}</button>
     <button class="btn small" id="tag-rules" aria-haspopup="dialog">${esc(T.tag_rules.heading)}</button>
     <select class="tagin" id="tag-filter" aria-label="${esc(T.file_tags.filter)}" aria-controls="results"></select>
@@ -2980,6 +3010,7 @@ function viewSearch(v, session) {
     historyResults.begin()
     closeResultDuplicates?.(false)
     $('#find-duplicates').disabled = true
+    $('#triage-board').disabled = true
     clearResultSelection()
     const edit = ++state.seq
     pendingSession = null
@@ -3002,6 +3033,8 @@ function viewSearch(v, session) {
     }, 60)
   })
   $('#clear').onclick = () => { historyResults.cancel(); forgetSavedSearch(); state.resultTime = null; state.resultParent = null; state.resultType = 'all'; q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
+  const builder = $('#query-builder')
+  if (builder) builder.onclick = () => openQueryBuilder(builder, openedSavedSearch, currentPreset())
   $('#save-search').onclick = () => presetDialog('search')
   $('#workspace-sessions').onclick = sessionDialog
   $('#find-duplicates').onclick = showResultDuplicates
@@ -3013,6 +3046,7 @@ function viewSearch(v, session) {
   }
   $('#file-tags').onclick = () => fileTagsDialog()
   $('#batch-metadata').onclick = () => metadataDialog()
+  $('#triage-board').onclick = openTriageBoard
   $('#metadata-board').onclick = () => showMetadataBoard($('#metadata-board'), metadataSaved)
   $('#tag-rules').onclick = tagRulesDialog
   $('#tag-filter').onchange = event => {
@@ -3122,6 +3156,8 @@ async function runSearch(reset, session) {
     }
     const find = $('#find-duplicates')
     if (find) find.disabled = true
+    const triage = $('#triage-board')
+    if (triage) triage.disabled = true
   }
   if (reset) {
     const key = selectionKey(state)
@@ -3321,6 +3357,8 @@ function toggleResultGroup(button) {
 function renderRows(from, { preserve = false, session } = {}) {
   const find = $('#find-duplicates')
   if (find) find.disabled = state.hits.length < 2
+  const triage = $('#triage-board')
+  if (triage) triage.disabled = !state.hits.length
   const rows = $('#rows'), total = fmt(state.total)
   $('#meta').textContent = state.semantic
     ? (state.learning ? T.sem_learning(fmt(state.learning.done), fmt(state.learning.total)) : state.query ? T.sem_matches(total, (state.took / 1000).toFixed(1)) : '')
@@ -3649,6 +3687,30 @@ async function refreshTagFilter() {
   } catch {
     if (seq === tagRefresh && select === $('#tag-filter')) toast(T.file_tags.storage)
   }
+}
+
+// Keep this board independent of the main list's scroll position and
+// checked rows. The semantic window already holds all its candidates.
+function openTriageBoard() {
+  const opener = $('#triage-board')
+  const key = selectionKey(state)
+  if (opener.disabled || !state.hits.length || searchSelection?.key !== key) return
+  const { hits, total, query, selectedPaths, resultType, resultParent, resultTag, resultTime } = state
+  const request = keywordRequest(query, 500, state)
+  const seq = state.seq
+  const checkScope = () => {
+    if (state.view !== 'search' || state.seq !== seq || selectionKey(state) !== key) throw new Error('changed')
+  }
+  const readPage = async offset => {
+    checkScope()
+    const page = await api.search({ ...request, offset }, resultType, resultParent, resultTag, resultTime?.range)
+    checkScope()
+    return page
+  }
+  showTriageBoard({
+    opener, hits, total, query, selected: selectedPaths, readPage: state.semantic ? null : readPage,
+    onTagsChanged: () => refreshAfterTransfer('metadata'),
+  })
 }
 
 function tagRulesDialog() {

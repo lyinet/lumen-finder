@@ -78,6 +78,8 @@ pub(super) fn page_offline(mut check: impl FnMut(&Path) -> bool) -> impl FnMut(&
 pub(super) fn eligible(req: &SearchRequest) -> bool {
     // Bound the retained parser allocations as well as the result rows.
     req.query.len() <= 1024 && req.kinds.len() <= 32 && req.group.is_none()
+        // An annotation edit need not change the index revision.
+        && !super::query::expression::recognizes(&req.query)
 }
 
 #[derive(PartialEq)]
