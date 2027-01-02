@@ -280,12 +280,13 @@ async function exercise(locale, [label, empty, copied, failure]) {
   const late = Promise.withResolvers()
   pending = late.promise
   const closing = click(button)
+  assert.equal(status.textContent, '', 'clear the previous copy receipt while waiting')
   ui.fileListDialog.close()
   assert.equal(document.activeElement, trigger)
   late.reject(new Error('closed dialog'))
   await closing
   pending = undefined
-  assert.equal(status.textContent, T.file_list_copied(1))
+  assert.equal(status.textContent, '', 'a late error must not update a closed dialog')
   storage.set(recent, '[]')
   click(trigger)
   await wait(0)

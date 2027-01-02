@@ -1,6 +1,8 @@
 // Synthetic preview only. No real paths, system clipboard or desktop window.
 import assert from 'node:assert/strict'
-import { setTimeout as wait } from 'node:timers/promises'
+import { resolveObjectURL } from 'node:buffer'
+import { mock } from 'node:test'
+import { setImmediate as settle } from 'node:timers/promises'
 import { fileExtension } from '../app/ui/file-types.js'
 import { LANG, T, setLanguage } from '../app/ui/i18n.js'
 import { recentFileJson } from '../app/ui/recent-file-transfer.js'
@@ -9,7 +11,7 @@ assert.equal(LANG, 'en')
 const now = Date.parse('2026-06-30T12:00:00.000Z')
 const rows = [
   { path: '/virtual/Work/Report.MD', lastOpened: now, openCount: 4 },
-  { path: '/virtual/Home/.profile', lastOpened: now - 1000, openCount: 2 },
+  { path: '/virtual/報告"\\&\t\r\n/.profile', lastOpened: now - 1000, openCount: 8 },
   { path: '/virtual/Archive/archive.tar.gz', lastOpened: now - 2000, openCount: 1 },
 ]
 const expected = rows.map(({ path, lastOpened }) => ({
@@ -31,10 +33,13 @@ globalThis.localStorage = {
 const clipboard = {
   writeText(text) { copies.push(text); return Promise.resolve() },
 }
-Object.defineProperty(globalThis, 'navigator', { value: { clipboard } })
+let accesses = 0
+Object.defineProperty(globalThis, 'navigator', { value: { get clipboard() { accesses++; return clipboard } } })
 const { api } = await import('../app/ui/bridge.js')
 const fixture = await import('./file-list-fixture.mjs')
 const { ui } = fixture
+const capture = fixture.captureFileDownloads()
+const names = new Set()
 api.fileListMetadata = async () => rows.map(({ path }) => ({ path, size: 1, mtime: now / 1000 }))
 
 const click = button => button.onclick({ stopPropagation() {} })
@@ -51,15 +56,17 @@ async function exercise(locale, [label, empty, copied, failure]) {
   const before = new Map(storage)
   const trigger = ui.searchHistoryView().querySelector('.recent-files-trigger')
   click(trigger)
-  await wait(0)
+  await settle()
   const { modal } = fixture
   const input = modal.querySelector('#file-list-filter')
   const list = modal.querySelector('.recent-files-list')
   const json = modal.querySelector('#recent-files-copy-json')
+  const download = modal.querySelector('#recent-files-download-json')
   const markdown = modal.querySelector('#recent-files-copy-markdown')
   const status = modal.querySelector('#recent-files-copy-status')
   assert.match(modal.html, /id="recent-files-copy-json"[^>]*>/)
   assert.ok(modal.html.includes('id="recent-files-copy-json" aria-describedby="recent-files-copy-status" disabled>' + label))
+  assert.ok(modal.html.includes('id="recent-files-download-json" aria-describedby="recent-files-copy-status" disabled>' + T.recent_files_download_json))
   assert.equal(json.disabled, false)
   assert.equal(markdown.disabled, false)
   assert.equal(copies.length, 0)
@@ -67,12 +74,48 @@ async function exercise(locale, [label, empty, copied, failure]) {
   const details = modal.querySelector('#recent-files-markdown-details')
   assert.ok(controls.indexOf(details) > controls.indexOf(markdown))
   assert.equal(controls[controls.indexOf(details) + 1], json)
+  assert.equal(controls[controls.indexOf(json) + 1], download)
+
+  async function checkDownload(visible) {
+    assert.deepEqual(fixture.visibleFilePaths(list), visible.map(file => file.path))
+    const count = capture.downloads.length, reads = accesses
+    assert.equal(download.disabled, false)
+    await click(download)
+    assert.equal(accesses, reads)
+    assert.equal(capture.links.size, 0)
+    assert.equal(capture.downloads.length, count + 1)
+    const { name, blob } = capture.downloads.at(-1)
+    assert.match(name, /^lumen-recent-files-\d+-\d+\.json$/)
+    assert.ok(!names.has(name))
+    names.add(name)
+    assert.equal(blob.type, 'application/json;charset=utf-8')
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()), Buffer.from(copies.at(-1)))
+    assert.equal(copies.at(-1), JSON.stringify(visible, null, 2) + '\n')
+    assert.equal(status.textContent, T.recent_files_json_download_started(visible.length))
+    assert.deepEqual(storage, before)
+  }
+
+  async function checkDisabled(dialog) {
+    const button = dialog.querySelector('#recent-files-download-json')
+    assert.equal(button.disabled, true)
+    const attempts = capture.urls.length, reads = accesses
+    await click(button)
+    assert.equal(capture.urls.length, attempts)
+    assert.equal(accesses, reads)
+  }
 
   await click(json)
   assert.deepEqual(JSON.parse(copies.at(-1)), expected)
   assert.equal(status.textContent, copied)
   assert.equal(list.innerHTML.includes('Report.MD'), true)
   assert.deepEqual(storage, before)
+  await checkDownload(expected)
+  details.checked = true
+  details.onchange()
+  await checkDownload(expected)
+  click(modal.querySelector('[data-order="frequent"]'))
+  await click(json)
+  await checkDownload([expected[1], expected[0], expected[2]])
 
   input.value = 'archive'
   input.oninput()
@@ -80,6 +123,14 @@ async function exercise(locale, [label, empty, copied, failure]) {
   await click(json)
   assert.deepEqual(JSON.parse(copies.at(-1)), [expected[2]])
   assert.equal(status.textContent, T.recent_files_json_copied(1))
+  await checkDownload([expected[2]])
+  capture.rejectDownload = true
+  const reads = accesses
+  await click(download)
+  capture.rejectDownload = false
+  assert.equal(status.textContent, T.recent_files_json_download_failed)
+  assert.equal(capture.links.size, 0)
+  assert.equal(accesses, reads)
   assert.deepEqual(storage, before)
 
   // A second click wins the feedback race, while an older rejected clipboard
@@ -88,6 +139,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   let writeNumber = 0
   clipboard.writeText = () => ++writeNumber === 1 ? first.promise : second.promise
   const earlier = click(json)
+  assert.equal(status.textContent, '', 'a pending copy should clear the previous download error')
   const later = click(json)
   second.resolve()
   await later
@@ -101,6 +153,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   input.oninput()
   assert.equal(json.disabled, true)
   assert.equal(markdown.disabled, true)
+  await checkDisabled(modal)
   const count = copies.length
   await click(json)
   assert.equal(copies.length, count)
@@ -133,20 +186,25 @@ async function exercise(locale, [label, empty, copied, failure]) {
 
   storage.set(recent, '[]')
   click(trigger)
-  await wait(0)
+  await settle()
   const fresh = fixture.modal
   const emptyJson = fresh.querySelector('#recent-files-copy-json')
   const beforeEmpty = copies.length
   assert.equal(emptyJson.disabled, true)
+  await checkDisabled(fresh)
   await click(emptyJson)
   assert.equal(copies.length, beforeEmpty)
   assert.equal(fresh.querySelector('#recent-files-copy-status').textContent, empty)
   ui.fileListDialog.close()
 }
 
+mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
 try {
   for (const [locale, messages] of Object.entries(labels)) await exercise(locale, messages)
+  mock.timers.tick(1000)
+  for (const url of capture.urls) assert.equal(resolveObjectURL(url), undefined)
 } finally {
   ui.fileListDialog?.close()
+  mock.timers.reset()
 }
-console.log('Recent JSON OK — fields, extension normalization, filtered rows, empty clipboard guard, failure feedback and 3 locales')
+console.log('Recent JSON OK — copy and download bytes, visible order, empty guards, failures and 3 locales')

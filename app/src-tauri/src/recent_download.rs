@@ -5,8 +5,10 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 pub(crate) enum Format {
     Csv,
+    Json,
     Markdown,
     Text,
+    Tsv,
 }
 
 // The webview supplies only the visible list. Keep the destination and
@@ -17,8 +19,10 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
     }
     let extension = match format {
         Format::Csv => "csv",
+        Format::Json => "json",
         Format::Markdown => "md",
         Format::Text => "txt",
+        Format::Tsv => "tsv",
     };
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -67,6 +71,20 @@ mod tests {
     }
 
     #[test]
+    fn json_preserves_bytes_and_existing_downloads() -> io::Result<()> {
+        let json = r#"[
+  {
+    "name": "報告\n.md",
+    "path": "/virtual/報告\n.md",
+    "extension": ".md",
+    "lastUsed": "2027-01-01T00:00:00.000Z"
+  }
+]
+"#;
+        check_download(Format::Json, "json", json)
+    }
+
+    #[test]
     fn markdown_preserves_bytes_and_existing_downloads() -> io::Result<()> {
         let markdown = concat!(
             "- 報告\\.md — /virtual/報告\\.md · 開啟 2 次 · `2027-01-01T00:00:00.000Z`\n",
@@ -82,6 +100,15 @@ mod tests {
             "B.txt — /virtual/B.txt · 開啟 1 次 · 2027-01-01T00:00:01.000Z"
         );
         check_download(Format::Text, "txt", text)
+    }
+
+    #[test]
+    fn tsv_preserves_bytes_and_existing_downloads() -> io::Result<()> {
+        let tsv = concat!(
+            "name\tpath\topenCount\tlastOpenedUtc\n",
+            "'=報告\\n.tsv\t/virtual/=報告\\n.tsv\t2\t2027-01-01T00:00:00.000Z\n"
+        );
+        check_download(Format::Tsv, "tsv", tsv)
     }
 
     fn check_download(format: Format, ext: &str, content: &str) -> io::Result<()> {

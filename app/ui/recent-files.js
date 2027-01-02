@@ -68,6 +68,12 @@ export function orderedRecentPins(files) {
     (a.pinOrder ?? RECENT_FILES_LIMIT) - (b.pinOrder ?? RECENT_FILES_LIMIT))
 }
 
+// Keep pinned rows ahead of the current sort. The caller still owns the
+// visible filter snapshot, so this function never mutates the input array.
+export function recentPinsFirst(files) {
+  return [...orderedRecentPins(files), ...files.filter(file => !file.pinned)]
+}
+
 // Renumber the full history in place, preserving any display metadata.
 export function reindexRecentPins(files) {
   orderedRecentPins(files).forEach((file, index) => { file.pinOrder = index })
@@ -146,7 +152,7 @@ export function recentFileSize(metadata, path) {
 
 // Filter the capped, chronological history first. Stable ties then retain
 // recency, and optional section boundaries stay attached to the visible rows.
-export function sortRecentMatches(files, order, { locale, metadata, headings } = {}) {
+export function sortRecentMatches(files, order, { locale, metadata, headings, pinnedFirst = false } = {}) {
   let compare
   if (order === 'name') {
     const names = new Intl.Collator(locale, { sensitivity: 'base', numeric: true })
@@ -156,12 +162,17 @@ export function sortRecentMatches(files, order, { locale, metadata, headings } =
     compare = (a, b) => recentFileSize(metadata, b.path) - recentFileSize(metadata, a.path)
   } else if (order === 'frequent') {
     compare = (a, b) => b.openCount - a.openCount
-  } else return files
+  } else return pinnedFirst ? recentPinsFirst(files) : files
 
-  if (!headings) return [...files].sort(compare)
+  const sort = values => [...values].sort(compare)
+  const sortWithPins = values => {
+    if (!pinnedFirst) return sort(values)
+    return [...values.filter(file => file.pinned), ...sort(values.filter(file => !file.pinned))]
+  }
+  if (!headings) return sortWithPins(files)
   const sorted = []
   for (const [start, { count }] of headings) {
-    sorted.push(...files.slice(start, start + count).sort(compare))
+    sorted.push(...sortWithPins(files.slice(start, start + count)))
   }
   return sorted
 }

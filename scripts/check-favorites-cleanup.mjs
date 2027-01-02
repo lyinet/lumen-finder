@@ -93,6 +93,7 @@ for (const locale of Object.keys(translations)) {
     assert.ok(first.modal.html.includes('>' + label + '</button>'))
   }
   assert.equal(first.check.textContent, T.favorites_missing_count(2))
+  assert.equal(first.cleanup.textContent, T.favorites_cleanup_count(2))
   assert.equal(first.list.innerHTML.match(/class="favorite-missing"/g).length, 2)
   assert.ok(first.list.innerHTML.includes('aria-label="' + T.menu_open + ' · ' + paths[0] + ' · ' + T.favorites_missing + '"'))
   assert.ok(first.list.innerHTML.includes(T.favorites_offline))
@@ -130,7 +131,7 @@ for (const locale of Object.keys(translations)) {
   assert.equal(writes, before + 1)
   assert.ok(dialog.cleanup.hidden && !dialog.undo.hidden)
   assert.equal(dialog.undo.textContent, T.favorites_undo_cleanup)
-  assert.equal(dialog.status.textContent, T.favorites_cleaned(2))
+  assert.equal(dialog.status.textContent, T.favorites_cleaned_partial(2, 1))
   assert.equal(document.activeElement, dialog.filter)
   dialog.search('Z.txt')
   await click(dialog.added)
@@ -149,6 +150,18 @@ for (const locale of Object.keys(translations)) {
   assert.deepEqual(restored.displayed(), paths)
   restored.close()
 }
+
+// A successful check with no missing paths keeps the preview quiet and does
+// not expose a destructive cleanup action.
+api.checkFavoritePaths = async batch => batch.map(() => 'present')
+save(paths)
+const noMissing = await open()
+assert.equal(noMissing.check.textContent, '')
+assert.ok(noMissing.cleanup.hidden)
+assert.equal(noMissing.cleanup.textContent, T.favorites_cleanup)
+assert.doesNotMatch(noMissing.list.innerHTML, /class="favorite-missing"/)
+noMissing.close()
+api.checkFavoritePaths = inspect
 
 deliver = false
 storage.set(preference, 'corrupt')

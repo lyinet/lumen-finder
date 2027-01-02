@@ -1,18 +1,23 @@
-// Pure grouping rules for the search result view. The native index keeps its
-// detailed kinds, while this view offers a small set of stable buckets.
+// Pure grouping rules for the search result view. Each group is a complete
+// parent folder, and the first result in the current search determines group
+// order.
 
-const GROUP_ORDER = ['documents', 'images', 'audio', 'video', 'code', 'other']
-const GROUP_KINDS = {
-  documents: new Set(['document', 'spreadsheet', 'presentation', 'pdf', 'ebook']),
-  images: new Set(['image']),
-  audio: new Set(['audio']),
-  video: new Set(['video']),
-  code: new Set(['code']),
+function parentPath(hit) {
+  if (typeof hit?.parent === 'string' && hit.parent) return hit.parent
+  const path = typeof hit?.path === 'string' ? hit.path : '/'
+  const slash = path.lastIndexOf('/')
+  return slash > 0 ? path.slice(0, slash) : '/'
 }
 
-export function resultGroupKey(kind) {
-  for (const key of GROUP_ORDER) if (GROUP_KINDS[key]?.has(kind)) return key
-  return 'other'
+export function resultGroupKey(hit) {
+  return parentPath(hit)
+}
+
+// Folder paths can contain any Unicode characters and punctuation. Keep the
+// visible key intact while using a deterministic, DOM-safe id for headings.
+export function resultGroupId(key) {
+  const points = [...String(key)].map(char => char.codePointAt(0).toString(16)).join('-')
+  return 'folder-' + (points || 'root')
 }
 
 // Keep the original result order inside each group and retain each hit's
@@ -21,11 +26,9 @@ export function resultGroupKey(kind) {
 export function groupResults(hits) {
   const groups = new Map()
   hits.forEach((hit, index) => {
-    const key = resultGroupKey(hit?.kind)
-    if (!groups.has(key)) groups.set(key, { key, items: [] })
+    const key = resultGroupKey(hit)
+    if (!groups.has(key)) groups.set(key, { key, label: key, items: [] })
     groups.get(key).items.push({ hit, index })
   })
-  return GROUP_ORDER.filter(key => groups.has(key)).map(key => groups.get(key))
+  return [...groups.values()]
 }
-
-export { GROUP_ORDER }

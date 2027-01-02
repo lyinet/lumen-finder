@@ -1,6 +1,7 @@
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { analyzeQuery } from './query-syntax.js'
+import { collectionPreview, collectionRuleError } from './collection-preview.js'
 import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, sameSavedRow, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
@@ -15,14 +16,14 @@ import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, sel
 import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber } from './keyboard.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
-import { groupResults } from './result-groups.js'
+import { groupResults, resultGroupId } from './result-groups.js'
 import {
   FAVORITES_LIMIT, favoriteGroupFor, favoriteOrder, moveFavorite, normalizeFavoriteGroups, normalizeFavorites,
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
 } from './favorites.js'
 import {
   RECENT_FILES_LIMIT, normalizeRecentFiles, recentFileFolder, recentFileHeadings, recentFileSize,
-  recentOpenCountPeriods, recentOpenedPeriods, repeatedRecentPaths, sortRecentMatches,
+  recentOpenCountPeriods, recentOpenedPeriods, recentPinsFirst, repeatedRecentPaths, sortRecentMatches,
 } from './recent-files.js'
 import { recentFileCsv, recentFileJson, recentFileMarkdown, recentFileText, recentFileTsv } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
@@ -215,6 +216,13 @@ function favoriteButton(path, inResults = false) {
   // Results keep one tab stop. Shift+F10 offers the same action on the row.
   return `<button type="button" class="file-star" data-a="favorite"${inResults ? ' tabindex="-1"' : ''}
     title="${esc(label)}" aria-label="${escFileText(label + ' · ' + path)}" aria-pressed="${state.favorites.has(path)}"></button>`
+}
+
+function recentPinButton(file) {
+  const pinned = file.pinned === true
+  const label = pinned ? T.quick_unpin_recent : T.quick_pin_recent
+  return `<button type="button" class="saved-act recent-pin" data-a="pin" aria-pressed="${pinned}"
+    title="${escFileText(label + ' · ' + file.path)}" aria-label="${escFileText(label + ' · ' + file.path)}">${label}</button>`
 }
 
 let favoritesRequest = 0, favoritesApplied = 0
@@ -446,6 +454,12 @@ function presetDialog(type, existing = null) {
     ${meaning ? '' : `<label class="field"><span>${T.aria_sort}</span><select id="preset-sort" class="tagin">${Object.entries(T.sort).map(([k, label]) =>
       `<option value="${k}" ${initial.sort === k ? 'selected' : ''}>${label}</option>`
     ).join('')}</select></label>`}
+    ${collection || chooseDestination ? `<section class="collection-preview" aria-labelledby="preview-title" hidden>
+      <strong id="preview-title">${T.collection_preview_title}</strong>
+      <span class="preview-status" id="preview-status" role="status" aria-live="polite" aria-atomic="true"></span>
+      <ol class="preview-samples"></ol>
+      <button type="button" class="btn small" hidden>${T.retry}</button>
+    </section>` : ''}
     <div class="preset-error" role="alert"></div>
     <div class="modal-acts"><button type="button" class="btn" data-a="cancel">${T.cancel}</button><span class="grow"></span>${existing ? `<button type="button" class="btn danger" data-a="delete">${collection ? T.collection_delete : T.saved_search_delete}</button>` : ''}<button type="submit" class="btn primary">${collection ? T.collection_save : T.search_save_confirm}</button></div>
   </form></div>`)
@@ -453,7 +467,29 @@ function presetDialog(type, existing = null) {
   document.body.append(modal)
   const form = $('form', modal)
   const error = $('.preset-error', modal)
+  const queryInput = $('#preset-query', modal)
+  const destination = $('#preset-destination', modal)
+  const isCollection = () => collection || destination?.value === 'collection'
+  const readRule = () => ({
+    query: queryInput.value.trim(),
+    kinds: [...form.querySelectorAll('input[name="kind"]:checked')].map(input => input.value),
+    sort: $('#preset-sort', modal)?.value || initial.sort,
+    semantic: meaning,
+  })
+  const preview = collection || chooseDestination
+    ? collectionPreview($('.collection-preview', modal), request => api.search(request)) : null
+  function updatePreview(event) {
+    error.textContent = ''
+    if (!preview) return
+    const rule = isCollection() && !event?.isComposing ? readRule() : null
+    const issue = rule ? collectionRuleError(rule, syntaxIssueText) : ''
+    queryInput.ariaInvalid = issue && rule.query ? 'true' : 'false'
+    if (rule) queryInput.setAttribute?.('aria-describedby', 'preview-status')
+    else queryInput.removeAttribute?.('aria-describedby')
+    preview.update(rule, issue)
+  }
   const close = () => {
+    preview?.cancel()
     modal.remove()
     if (opener?.isConnected) opener.focus()
     else if (state.view === 'search') $('#q')?.focus()
@@ -472,22 +508,22 @@ function presetDialog(type, existing = null) {
     e.preventDefault()
     if (submit.disabled || remove?.disabled) return
     const name = $('#preset-name', modal).value.trim()
-    const query = $('#preset-query', modal).value.trim()
-    const kinds = [...form.querySelectorAll('input[name="kind"]:checked')].map(input => input.value)
+    const rule = readRule()
+    const asCollection = isCollection()
     if (!name) {
       error.textContent = T.preset_name_required
       return $('#preset-name', modal).focus()
     }
-    if (!hasPresetConditions({ query, kinds, semantic: meaning })) {
-      error.textContent = meaning ? T.search_save_empty : T.preset_conditions
-      return $('#preset-query', modal).focus()
+    const issue = asCollection ? collectionRuleError(rule, syntaxIssueText)
+      : hasPresetConditions(rule) ? '' : meaning ? T.search_save_empty : T.preset_conditions
+    if (issue) {
+      error.textContent = issue
+      return queryInput.focus()
     }
-    const asCollection = collection || $('#preset-destination', modal)?.value === 'collection'
-    const sort = $('#preset-sort', modal)?.value || initial.sort
     submit.disabled = true
     if (remove) remove.disabled = true
     try {
-      const next = presetInput({ id: existing?.id, name, query, kinds, sort, semantic: meaning }, asCollection ? 'collection' : 'search')
+      const next = presetInput({ id: existing?.id, name, ...rule }, asCollection ? 'collection' : 'search')
       if (asCollection) await presets.collections(api.saveUserCollection(next), next.id)
       else if (await presets.saved(api.saveSavedSearch(next)) === 'duplicate') {
         error.textContent = T.saved_search_duplicate
@@ -503,7 +539,10 @@ function presetDialog(type, existing = null) {
       if (remove) remove.disabled = false
     }
   }
-  form.oninput = () => { error.textContent = '' }
+  form.oninput = updatePreview
+  form.onchange = updatePreview
+  queryInput.oncompositionend = updatePreview
+  updatePreview()
   trapFocus(modal, close, '#preset-name')
 }
 // The dialog or row can still be mounted when a different window commits
@@ -1097,7 +1136,9 @@ function showFileList(opener, favorites = false, saved = null) {
           <label><input type="checkbox" id="recent-files-markdown-details" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_markdown_details}</label>
         </div>
         <button class="btn small" id="recent-files-copy-json" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_json}</button>
+        <button class="btn small" id="recent-files-download-json" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_download_json}</button>
         <button class="btn small" id="recent-files-copy-tsv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_tsv}</button>
+        <button class="btn small" id="recent-files-download-tsv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_download_tsv}</button>
         <button class="btn small" id="recent-files-copy-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_csv}</button>
         <button class="btn small" id="recent-files-download-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_download_csv}</button>
         <button class="btn small" id="recent-files-copy-text" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_text}</button>
@@ -1139,14 +1180,17 @@ function showFileList(opener, favorites = false, saved = null) {
   const downloadMarkdown = favorites ? null : $('#recent-files-download-markdown', modal)
   const markdownDetails = favorites ? null : $('#recent-files-markdown-details', modal)
   const copyJson = favorites ? null : $('#recent-files-copy-json', modal)
+  const downloadJson = favorites ? null : $('#recent-files-download-json', modal)
   const copyTsv = favorites ? null : $('#recent-files-copy-tsv', modal)
+  const downloadTsv = favorites ? null : $('#recent-files-download-tsv', modal)
   const copyCsv = favorites ? null : $('#recent-files-copy-csv', modal)
   const downloadCsv = favorites ? null : $('#recent-files-download-csv', modal)
   const copyText = favorites ? null : $('#recent-files-copy-text', modal)
   const downloadText = favorites ? null : $('#recent-files-download-text', modal)
   const exportText = favorites ? $('#favorites-export-text', modal) : null
   const exportControls = favorites ? [copyMarkdown, exportText]
-    : [copyMarkdown, downloadMarkdown, markdownDetails, copyJson, copyTsv, copyCsv, downloadCsv, copyText, downloadText]
+    : [copyMarkdown, downloadMarkdown, markdownDetails, copyJson, downloadJson, copyTsv, downloadTsv,
+      copyCsv, downloadCsv, copyText, downloadText]
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], recentRows = [], files = []
@@ -1189,6 +1233,10 @@ function showFileList(opener, favorites = false, saved = null) {
     undoState = paths.length ? { paths, kept, groups } : null
     undo.textContent = kept ? T.favorites_undo_cleanup : T.favorites_undo
     undo.hidden = !paths.length
+  }
+  function showFavoritesCleanup() {
+    if (!favorites || cleanup.classList.contains('armed')) return
+    cleanup.textContent = missing.size ? T.favorites_cleanup_count(missing.size) : T.favorites_cleanup
   }
   function reportFavoritesChanged() {
     // Discard the obsolete undo before draw() can clear the new message.
@@ -1687,6 +1735,16 @@ function showFileList(opener, favorites = false, saved = null) {
       saved: T.recent_files_markdown_downloaded, started: T.recent_files_markdown_download_started,
       failed: T.recent_files_markdown_download_failed,
     },
+    'download-json': {
+      serialize: recentFileJson, ext: 'json', type: 'application/json', save: api.downloadRecentJson,
+      saved: T.recent_files_json_downloaded, started: T.recent_files_json_download_started,
+      failed: T.recent_files_json_download_failed,
+    },
+    'download-tsv': {
+      serialize: recentFileTsv, ext: 'tsv', type: 'text/tab-separated-values', save: api.downloadRecentTsv,
+      saved: T.recent_files_tsv_downloaded, started: T.recent_files_tsv_download_started,
+      failed: T.recent_files_tsv_download_failed,
+    },
     'download-csv': {
       serialize: recentFileCsv, ext: 'csv', type: 'text/csv', save: api.downloadRecentCsv,
       saved: T.recent_files_csv_downloaded, started: T.recent_files_csv_download_started,
@@ -1712,13 +1770,14 @@ function showFileList(opener, favorites = false, saved = null) {
     cancelClear()
     lastExportFormat = format
     const id = ++exportRequest, visible = files, download = downloads[format]
+    // All recent-file actions share a live region. Retire the previous result
+    // before waiting for either clipboard access or a desktop save.
+    if (!favorites) exportStatus.textContent = ''
     let message
     try {
       if (download) {
-        exportStatus.textContent = ''
         message = await downloadRecentList(visible, download)
       } else if (format === 'copy-text' && !favorites) {
-        exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileText(visible))
         message = T.recent_files_text_copied(visible.length)
       } else if (format === 'markdown') {
@@ -1730,11 +1789,9 @@ function showFileList(opener, favorites = false, saved = null) {
         await navigator.clipboard.writeText(recentFileJson(visible))
         message = T.recent_files_json_copied(visible.length)
       } else if (format === 'tsv' && !favorites) {
-        exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileTsv(visible))
         message = T.recent_files_tsv_copied(visible.length)
       } else if (format === 'csv' && !favorites) {
-        exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileCsv(visible))
         message = T.recent_files_csv_copied(visible.length)
       } else {
@@ -1757,7 +1814,9 @@ function showFileList(opener, favorites = false, saved = null) {
   copyMarkdown.onclick = () => exportVisible('markdown')
   if (downloadMarkdown) downloadMarkdown.onclick = () => exportVisible('download-markdown')
   if (copyJson) copyJson.onclick = () => exportVisible('json')
+  if (downloadJson) downloadJson.onclick = () => exportVisible('download-json')
   if (copyTsv) copyTsv.onclick = () => exportVisible('tsv')
+  if (downloadTsv) downloadTsv.onclick = () => exportVisible('download-tsv')
   if (copyCsv) copyCsv.onclick = () => exportVisible('csv')
   if (downloadCsv) downloadCsv.onclick = () => exportVisible('download-csv')
   if (favorites) {
@@ -2000,9 +2059,11 @@ function showFileList(opener, favorites = false, saved = null) {
       missing = new Set(paths.filter((_, i) => result[i] === 'missing'))
       offline = new Set(paths.filter((_, i) => result[i] === 'offline'))
       checkStatus.textContent = missing.size ? T.favorites_missing_count(missing.size) : ''
+      showFavoritesCleanup()
     } catch (error) {
       if (!current()) return false
       checkStatus.textContent = T.favorites_check_failed
+      showFavoritesCleanup()
       // A missed change notification can invalidate the recheck as well as
       // the write. Only a user confirmation can trigger a follow-up reload.
       if (confirming && String(error).includes('favorites_changed')) throw error
@@ -2014,7 +2075,8 @@ function showFileList(opener, favorites = false, saved = null) {
 
   function recentHeading({ period, count }) {
     const range = period === 'week' ? ` <small>${esc(T.recent_files_week_range)}</small>` : ''
-    return `<h4 class="recent-file-group">${esc(T.recent_files_groups[period])} · ${fmt(count)}${range}</h4>`
+    const label = period === 'pinned' ? T.quick_pinned : T.recent_files_groups[period]
+    return `<h4 class="recent-file-group">${esc(label)} · ${fmt(count)}${range}</h4>`
   }
 
   function draw(checkOnly = false) {
@@ -2035,15 +2097,19 @@ function showFileList(opener, favorites = false, saved = null) {
       groupDate.setAttribute('aria-pressed', String(canGroup && groupByDate))
     }
     const grouped = order === 'recent' || (canGroup && groupByDate)
-    const headings = grouped && !waiting ? recentFileHeadings(matches, now) : null
+    const prioritized = favorites ? matches : recentPinsFirst(matches)
+    const headings = grouped && !waiting ? recentFileHeadings(prioritized, now, { pinnedFirst: true }) : null
     // Rows, actions, copies and downloads share this exact snapshot.
-    files = waiting ? [] : favorites ? matches : sortRecentMatches(matches, order, { locale: LANG, metadata, headings })
+    files = waiting ? [] : favorites ? matches : sortRecentMatches(prioritized, order, {
+      locale: LANG, metadata, headings, pinnedFirst: true,
+    })
     list.setAttribute('aria-busy', String(waiting))
     count.textContent = historyState === 'error' ? ''
       : T.file_list_count(failed ? '—' : waiting ? '…' : fmt(files.length), historyState === 'loading' ? '…' : fmt(all.length))
     clear.hidden = !all.length || filtered()
     cleanup.hidden = clear.hidden || (favorites ? !missing.size : recentCheck !== 'ready')
     if (favorites) {
+      showFavoritesCleanup()
       checkStatus.hidden = filtered() && missing.size > 0
       if (undoState && (!sameFavorites(undoState.kept ?? [], [...state.favorites]) ||
           !sameFavoriteGroups(normalizeFavoriteGroups(undoState.groups, undoState.kept ?? []), state.favoriteGroups))) {
@@ -2091,7 +2157,7 @@ function showFileList(opener, favorites = false, saved = null) {
       return `${group ? recentHeading(group) : ''}<div class="recent-file" data-i="${i}">
         <button class="recent-file-open" data-a="open" title="${escFileText(path)}" aria-label="${escFileText(T.menu_open + ' · ' + path + (detail ? ' · ' + detail : ''))}">
           <b>${escFileText(name)}</b><code>${escFileText(path)}</code>${detail ? `<small${missing.has(path) ? ' class="favorite-missing"' : ''}>${esc(detail)}</small>` : ''}</button>
-        ${favorites ? groupPicker(path) : favoriteButton(path)}
+        ${favorites ? groupPicker(path) : recentPinButton({ path, pinned: files[i].pinned }) + favoriteButton(path)}
         <button class="saved-act danger" data-a="remove" aria-label="${escFileText(removeLabel + ' · ' + path)}">${removeLabel}</button>
       </div>`
     }).join('') || `<div class="saved-empty">${empty}</div>`
@@ -2226,11 +2292,15 @@ function showFileList(opener, favorites = false, saved = null) {
     busy = true
     status.textContent = ''
     const opening = button.dataset.a === 'open'
+    const pinning = button.dataset.a === 'pin' && !file?.pinned
     try {
       if (opening) {
         historyResults.cancel()
         if (await api.open(file.path) === false) status.textContent = T.recent_files_unsaved
         else if (!favorites) await refresh()
+      } else if (!favorites && button.dataset.a === 'pin') {
+        await api.setRecentFilePinned(file.path, pinning)
+        await refresh(pinning ? T.quick_pin_success : T.quick_unpin_success)
       } else if (favorites || button.dataset.a === 'favorite') {
         const pinned = !favorites && !state.favorites.has(file.path)
         await changeFavorite(file.path, pinned, message => { status.textContent = message })
@@ -2241,7 +2311,9 @@ function showFileList(opener, favorites = false, saved = null) {
       }
     } catch (error) {
       const reason = String(error)
-      status.textContent = !opening ? errorMessage
+      status.textContent = pinning || button.dataset.a === 'pin'
+        ? (pinning ? T.quick_pin_error : T.quick_unpin_error)
+        : !opening ? errorMessage
         : reason.includes('moved') ? T.recent_files_missing(file.path.split('/').pop())
         : reason.includes('offline') ? T.offline_action : T.action_error
     } finally { busy = false }
@@ -2287,7 +2359,9 @@ function showFileList(opener, favorites = false, saved = null) {
       if (fileListDialog?.close !== close) return
       if (sameFavorites(kept, [...state.favorites]) && sameFavoriteGroups(next, state.favoriteGroups)) {
         setUndo(paths, kept, groups)
-        status.textContent = T.favorites_cleaned(confirmed.length)
+        status.textContent = offline.size
+          ? T.favorites_cleaned_partial(confirmed.length, offline.size)
+          : T.favorites_cleaned(confirmed.length)
       } else {
         setUndo([])
         status.textContent = T.favorites_completed_changed
@@ -2648,12 +2722,13 @@ function renderRows(from, { preserve = false } = {}) {
     const groups = groupResults(state.hits)
     rows.innerHTML = groups.map(({ key, items }) => {
       const collapsed = state.collapsedResultGroups.has(key)
-      const headingId = `result-group-heading-${key}`
-      const bodyId = `result-group-body-${key}`
+      const groupId = resultGroupId(key)
+      const headingId = `result-group-heading-${groupId}`
+      const bodyId = `result-group-body-${groupId}`
       const groupRows = items.map(({ hit, index }) => rowHTML({ ...hit, __resultGroup: key }, index, format)).join('')
       return `<section class="result-group" role="group" aria-labelledby="${headingId}">
-        <button type="button" class="result-group-toggle" data-group="${key}" id="${headingId}" aria-expanded="${!collapsed}" aria-controls="${bodyId}">
-          <span class="result-group-chevron" aria-hidden="true">⌄</span><span>${esc(T.result_groups[key])}</span><b>${fmt(items.length)}</b>
+        <button type="button" class="result-group-toggle" data-group="${esc(key)}" id="${headingId}" aria-expanded="${!collapsed}" aria-controls="${bodyId}">
+          <span class="result-group-chevron" aria-hidden="true">⌄</span><span>${esc(key)}</span><b>${fmt(items.length)}</b>
         </button><div class="result-group-rows" id="${bodyId}"${collapsed ? ' hidden' : ''}>${groupRows}</div>
       </section>`
     }).join('')

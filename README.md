@@ -86,11 +86,13 @@ Save a query, file-type selection, sort order and optional **Search by Meaning**
 
 A keyword or file-type rule can be saved as a named smart collection. Open it from **Collections** to see current matches, copy the visible file list as Markdown, edit or delete it, or use **Open in Search** to restore the rule in the search bar. Named smart collections can be exported to or imported from versioned JSON.
 
+**Rule preview** shows the total number of matches and the first three files in the selected order, with full paths. It updates after you pause typing or change a file type or sort option. In Search, choose **Smart Collections · My collections** under **Save to** to preview a rule. The editor points out invalid filters before saving. To search for literal text, use double quotes as in `"draft:2027"`. You can save a rule with no matches for future files. Previewing or cancelling leaves saved collections unchanged.
+
 **Favorites** and **Recent & Frequent** also support saved file collections. Combine a path or filename filter with file type, modification date, size and, for Favorites, a group. New matching files appear after the index refreshes. These rules are stored locally and can be renamed or deleted without touching files.
 
 ### Reopen recent work
 
-**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. You can pin a file for Quick Search, remove one record or clear the history.
+**Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. In the full list, use **Pin** or **Unpin** beside a file to keep pinned files at the top across recent, frequent, name and size views. Pins are stored locally and also appear first in Quick Search. You can remove one record or clear the history.
 
 In the full list, **Search in** defaults to **Filename or path**. It finds a literal substring anywhere in the path, ignoring case. Choose **Filename only** or **Folder path only** to narrow the search. For example, `report` matches `/Reports/April.pdf` in the folder search and `/April/Report.pdf` in the filename search. A count of `3 / 12` means that three of the twelve recent files match all active filters.
 
@@ -105,13 +107,15 @@ Copy and download actions use only the visible files, in display order. They res
 - **Copy plain text list** puts one file per line, without a header or date group titles. Each line shows the name, full path, open count and last open time in UTC, for example `Notes.txt — /Demo/Notes.txt · Opened 2 times · 2027-01-01T12:00:00.000Z`. Tabs, carriage returns, line feeds and backslashes appear as `\t`, `\r`, `\n` and `\\`.
 - **Download TXT file** saves the same text as `lumen-recent-files.txt`.
 - **Copy Markdown list** puts each filename and full path on one bullet line. It escapes Markdown punctuation, represents tabs as `&#9;` and replaces line breaks with `<br>`. Select **Include open count and last opened time (UTC)** to add both fields to each item, for example `` - Notes\.txt — /Demo/Notes\.txt · Opened 2 times · `2027-01-01T12:00:00.000Z` ``.
-- **Download Markdown file** saves the same list as `lumen-recent-files.md`. The checkbox applies to both Markdown actions and starts unchecked each time you open the dialog.
+- **Download Markdown file** saves the same list as `lumen-recent-files.md`. The checkbox applies only to the two Markdown actions and starts unchecked each time you open the dialog.
 - **Copy JSON list** includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields.
+- **Download JSON file** saves the same array as `lumen-recent-files.json`, with one object per visible file.
 - Use **Copy TSV list** to paste into a spreadsheet. The header is `name`, `path` (full path), `openCount` and `lastOpenedUtc` (ISO 8601 in UTC). Each file occupies one row. Tabs, carriage returns, line feeds, backslashes and double quotes appear as `\t`, `\r`, `\n`, `\\` and `\"`. Filenames that could be read as formulas get a leading apostrophe.
+- **Download TSV file** saves the same header and rows as `lumen-recent-files.tsv`. The file count excludes the header.
 - **Copy CSV list** uses the same `name`, `path`, `openCount` and `lastOpenedUtc` columns and visible order as TSV. Fields are quoted with doubled inner quotes, preserving commas and line breaks. Filenames and paths that could be read as formulas get a leading apostrophe.
 - **Download CSV file** saves the same rows as **Copy CSV list** in `lumen-recent-files.csv`.
 
-Markdown, TXT and CSV downloads match the corresponding copy action byte for byte in UTF-8, without a BOM. Downloading never accesses the clipboard. The desktop app saves to Downloads and adds a numeric suffix such as `-1` if the name is taken. The browser preview suggests a unique filename for each download and uses your browser’s download settings.
+Markdown, JSON, TSV, TXT and CSV downloads match the corresponding copy action byte for byte in UTF-8, without a BOM. Downloading never accesses the clipboard. The desktop app saves to Downloads and adds a numeric suffix such as `-1` if the name is taken. The browser preview suggests a unique filename for each download and uses your browser’s download settings.
 
 In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
 
@@ -153,12 +157,12 @@ With all filters cleared, **Remove missing** shows how many entries point to fil
 
 ### Keep a small favorites list
 
-Star a search result or a recent file to add it to **Favorites**. Up to 100 paths are stored locally. Create groups, move pins between groups, filter by group or path and choose added order or name order. Export groups as versioned JSON, import groups, export visible paths as text or copy local `file:///` Markdown links. Missing-path cleanup and clear-all both provide an undo step, and neither deletes the underlying files.
+Star a search result or a recent file to add it to **Favorites**. Up to 100 paths are stored locally. Create groups, move pins between groups, filter by group or path and choose added order or name order. Export groups as versioned JSON, import groups, export visible paths as text or copy local `file:///` Markdown links. Missing-path cleanup shows the missing count, reports how many were removed and how many offline favorites were retained, then provides an undo step. Clear-all also provides undo, and neither action deletes the underlying files.
 
 ## Work with results
 
 - Select results with checkboxes, `⌘`/`Ctrl`-click, `Shift`-click or `Space`. Copy selected paths or export Markdown and CSV with names, paths, byte sizes and UTC ISO 8601 modification times.
-- Group loaded results by file type while preserving result order inside each group. Collapsing a group keeps its selected files in the batch.
+- Group loaded results by their complete parent folder path while preserving the original search order inside each group. The folder header shows its path and count. Switch between grouped and flat results, and collapsing a group keeps its selected files in the batch. With no matches, Search keeps its clear empty-state message.
 - Choose **Find duplicates** to compare loaded results by size and full-content BLAKE3 hash. Review groups, copy paths or export Markdown and CSV. Lumen skips offline, online-only and unverifiable files.
 - Duplicate cleanup rechecks file identity, metadata and content before moving selected copies to the Trash. A duplicate scan can be stopped and resumed with completed hashes cached.
 
