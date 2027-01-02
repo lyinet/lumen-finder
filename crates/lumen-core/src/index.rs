@@ -1119,6 +1119,27 @@ impl Index {
             .query_row("SELECT count(*) FROM files", [], |r| r.get(0))?)
     }
 
+    /// Estimate coverage of existing rows only. New files require a scan.
+    /// Resolve the target roots before taking the database reader lock.
+    pub fn scope_impact(&self, cfg: &crate::Config) -> Result<crate::config::ScopeImpact> {
+        let roots = cfg.effective_roots();
+        let filter = cfg.filter_for(&roots);
+        let unavailable = cfg.roots.iter().filter(|r| !r.is_dir()).cloned().collect();
+        let mut impact = crate::config::ScopeImpact { total: 0, outside: 0, unavailable };
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT path FROM files")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let path = Path::new(&path);
+            impact.total += 1;
+            if !filter.allow_path_chain(path, &roots) || filter.classify_file(path).is_none() {
+                impact.outside += 1;
+            }
+        }
+        Ok(impact)
+    }
+
     /// Count each stored path once, without opening the underlying files.
     pub fn exclusion_impact(&self, rules: &[crate::config::IndexExclusion]) -> Result<u64> {
         if rules.is_empty() {

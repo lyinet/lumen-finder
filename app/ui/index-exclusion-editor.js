@@ -27,6 +27,7 @@ export function exclusionField(api, initial, saved, reload) {
   const el = name => root.querySelector('#ex-' + name)
   const kind = el('kind'), input = el('input'), list = el('list'), status = el('status')
   let baseline = structuredClone(initial ?? []), rows = baseline, editing = -1, review = null, busy = false
+  root.hasDraft = () => editing >= 0 || !!input.value || JSON.stringify(rows) !== JSON.stringify(baseline)
   const invalidate = (message = '') => {
     review = null
     el('apply').hidden = el('reload').hidden = true

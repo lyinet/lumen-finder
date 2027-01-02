@@ -5,7 +5,6 @@ import { importedPreset, presetNameKey } from './preset-transfer.js'
 import { normalizeSearchHistoryEntry, searchHistoryKey, SEARCH_HISTORY_LIMIT } from './search-history.js'
 import { normalizeFavoriteGroups, sameFavoriteGroups, FAVORITES_LIMIT } from './favorites.js'
 import { validFilePath } from './recent-files.js'
-import { rangeField } from './collection-conditions.js'
 
 const format = 'lumen-finder.workspace'
 const keys = ['collections', 'searches', 'history', 'favorites', 'groups']
@@ -17,11 +16,6 @@ function rule(row, search) {
   const clean = importedPreset(row, search)
   if (!clean || !validString(clean.query) || /[\r\n\0]/u.test(clean.name) ||
       (search && row.group !== undefined) || (!search && row.semantic === true)) fail()
-  if (clean.group) {
-    const { mode, conditions } = clean.group
-    clean.group = { mode, conditions: conditions.map(({ field, min, max, value }) =>
-      rangeField(field) ? { field, min, max } : { field, value }) }
-  }
   if (search) {
     if (!optionalBoolean(row.pinned) || (row.pinOrder != null &&
         (!row.pinned || !Number.isSafeInteger(row.pinOrder) || row.pinOrder < 0))) fail()

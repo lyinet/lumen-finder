@@ -1,4 +1,4 @@
-import { groupIssue } from './collection-conditions.js'
+import { groupIssue, portableGroup } from './collection-conditions.js'
 import { hasPresetConditions, KINDS, SORTS } from './presets.js'
 import { parseNamedImport } from './named-transfer.js'
 
@@ -21,7 +21,7 @@ export function importedPreset(value, isSearch) {
   const fields = { name: name.trim(), query: query.trim(), kinds: [...new Set(kinds)], sort, semantic }
   if (!isSearch && value.group !== undefined) {
     if (groupIssue(value.group)) return
-    fields.group = value.group
+    fields.group = portableGroup(value.group)
   }
   if (!fields.name || !hasPresetConditions(fields)) return
   return fields

@@ -59,9 +59,9 @@ export function previewExclusionHits(rules, files) {
   return count + skipped.size
 }
 
-export function previewExclusionStore(key, visible, publish) {
+export function previewExclusionStore(key, visible, publish, storage = globalThis.localStorage) {
   let nextTicket = 0, review
-  const read = () => prepareExclusions(JSON.parse(localStorage.getItem(key) ?? '[]'))
+  const read = () => prepareExclusions(JSON.parse(storage.getItem(key) ?? '[]'))
   const impact = rules => visible().filter(file => indexExcluded(rules, file.path)).length
   const check = expected => {
     if (JSON.stringify(read()) !== JSON.stringify(expected)) throw new Error('exclusions_changed')
@@ -83,11 +83,11 @@ export function previewExclusionStore(key, visible, publish) {
           review = null
           throw new Error('exclusion_preview_changed')
         }
-        localStorage.setItem(key, JSON.stringify(rules))
+        storage.setItem(key, JSON.stringify(rules))
         review = null
         return publish(rules)
       }
-      return globalThis.navigator?.locks?.request ? navigator.locks.request(key, async () => apply()) : apply()
+      return globalThis.navigator?.locks?.request ? navigator.locks.request(storage.lockKey || key, async () => apply()) : apply()
     },
   }
 }

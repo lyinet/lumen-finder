@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 pub mod collection_history;
 mod index_exclusions;
+mod scope_presets;
+pub use scope_presets::{IndexScope, ScopeImpact, ScopePreset};
 pub use index_exclusions::IndexExclusion;
 
 /// Saved preference. Keep Auto distinct from the language it selects today.
@@ -59,6 +61,8 @@ pub struct Config {
     pub excluded_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub index_exclusions: Vec<IndexExclusion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_presets: Vec<ScopePreset>,
     /// Smallest file worth indexing, in bytes (skips thumbnails, stubs).
     pub min_size: u64,
     /// Also index hidden files and folders (dotfiles). Off by default.
@@ -154,6 +158,17 @@ pub struct SavedSearch {
     pub use_count: u64,
 }
 
+impl SavedSearch {
+    /// Pin changes and usage statistics do not affect membership.
+    pub fn matches_collection_source(&self, rows: &[Self]) -> bool {
+        let mut matches = rows.iter().filter(|row| row.id == self.id);
+        matches.next().is_some_and(|row| {
+            !row.semantic && !self.semantic && row.name == self.name
+                && row.query == self.query && row.kinds == self.kinds && row.sort == self.sort
+        }) && matches.next().is_none()
+    }
+}
+
 fn zero_usage(value: &u64) -> bool {
     *value == 0
 }
@@ -186,6 +201,15 @@ pub enum CollectionCondition {
     Modified { min: String, max: String },
     Path { value: String },
     Name { value: String },
+    /// A set operand owns its rule so moving or deleting the source is safe.
+    Rule {
+        name: String,
+        query: String,
+        kinds: Vec<crate::kind::Kind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<ConditionGroup>,
+    },
+    Builtin { id: String },
 }
 
 /// History stays in most-recent-first order, including pinned entries.
@@ -673,6 +697,7 @@ impl Config {
             excluded_paths: Vec::new(),
             excluded_names: Vec::new(),
             index_exclusions: Vec::new(),
+            scope_presets: Vec::new(),
             min_size: 1,
             include_hidden: false,
             content_search: true,
@@ -916,6 +941,9 @@ impl Config {
         // directory names such as `.git` intact. The Settings input converts
         // a newly typed `.log` to `*.log` before it reaches this config.
         cfg.clean_excluded_names();
+        // A malformed saved copy cannot authorize or invalidate the live scope.
+        let mut names = std::collections::HashSet::new();
+        cfg.scope_presets.retain(|p| p.valid() && names.insert(p.name.clone()));
         match IndexExclusion::prepare(&cfg.index_exclusions) {
             Ok(rules) => cfg.index_exclusions = rules,
             Err(_) => {

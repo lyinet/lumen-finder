@@ -4,7 +4,8 @@ import { resultHistory } from './activity.js'
 import { clearSavedHealth, showSavedHealth } from './saved-health-view.js'
 import { analyzeQuery } from './query-syntax.js'
 import { conditionEditor } from './condition-editor.js'
-import { editCollectionFields } from './collection-conditions.js'
+import { editCollectionFields, isSetGroup } from './collection-conditions.js'
+import { openSearchSets } from './search-set-dialog.js'
 import { collectionPreview, collectionRuleError } from './collection-preview.js'
 import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSavedSearches, presetFields, presetInput, presetLists, presetRequest, sameSavedRow, savedSearchLastUsedCounts, savedSearchShortcuts, savedSearchUsage, savedSearchUsageCounts, updateSavedRows } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
@@ -24,6 +25,7 @@ import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { indexHealthPanel } from './index-health.js'
+import { scopePresetField } from './scope-preset-field.js'
 import { exclusionField } from './index-exclusion-editor.js'
 import { MATCH_LIMIT } from './collection-history.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
@@ -424,11 +426,13 @@ function renderSyntaxWarning() {
   el.append(help)
 }
 let collectionUndo = null
+let setDialog = null
 const presets = presetLists(api, state, (key, openId, previous) => {
   if (key === 'userCollections' && collectionUndo && !sameSmartCollections(state.userCollections, collectionUndo.expected)) {
     collectionUndo = null
   }
   if (!state.ready) return
+  setDialog?.checkSources()
   if (key === 'savedSearches') {
     commandPanel?.refresh()
     // Keep the current results, selection, scroll and semantic search intact.
@@ -2782,7 +2786,9 @@ function viewSearch(v) {
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
   if (state.group) {
-    const active = h(`<button class="btn small" id="clear-conditions">${T.conditions.active(T.conditions[state.group.mode], state.group.conditions.length)} ×</button>`)
+    const label = isSetGroup(state.group) ? T.search_sets[state.group.mode]
+      : T.conditions.active(T.conditions[state.group.mode], state.group.conditions.length)
+    const active = h(`<button class="btn small" id="clear-conditions">${esc(label)} ×</button>`)
     active.onclick = () => { state.resultType = 'all'; state.group = undefined; render() }
     v.append(active)
   }
@@ -3714,11 +3720,23 @@ async function viewCollections(v) {
   $('#new-collection', v).onclick = () => presetDialog('collection')
   const sc = h('<div class="scroll"></div>'); v.append(sc)
   const lists = h(`<div class="file-collections collection-links">
+    <button class="btn small" id="combine-collections" type="button" aria-haspopup="dialog">${T.search_sets.title}</button>
     <span>${T.file_collections_browse}</span>
     <button type="button" class="btn small favorites-trigger" aria-haspopup="dialog">${T.favorites_title}</button>
     <button type="button" class="btn small recent-files-trigger" aria-haspopup="dialog">${T.recent_files_title}</button>
   </div>`)
   sc.append(lists)
+  const combine = $('#combine-collections', lists)
+  combine.onclick = () => {
+    if (setDialog) return
+    setDialog = openSearchSets({
+      state, api, opener: combine, collectionError,
+      save: (next, expected, searches) => presets.collections(api.saveUserCollection(next, expected, expected.length, searches), next.id),
+      refresh: () => presets.refresh({ kind: 'saved_searches' }),
+      saved: () => toast(T.collection_saved),
+      onClose: () => { setDialog = null },
+    })
+  }
   const pins = $('.favorites-trigger', lists), recent = $('.recent-files-trigger', lists)
   pins.onclick = () => showFileList(pins, true)
   recent.onclick = () => showFileList(recent)
@@ -4388,6 +4406,7 @@ async function viewSettings(v) {
       f.inert = true
       try {
         setSnapshotConfig(await save(next))
+        scopePanel.sync()
         items = [...(state.snapshot.config[configKey] || [])]; draw()
         await syncStatus()
         if (reviewingScope && !state.snapshot.config.scope_needs_review && state.view === 'settings') await render()
@@ -4404,17 +4423,41 @@ async function viewSettings(v) {
     $('.btn', f).onclick = async () => {
       try {
         const path = await api.pickFolder()
-        if (path && !items.includes(path)) await update([...items, path])
+        if (path && f.isConnected !== false && !items.includes(path)) await update([...items, path])
       } catch { toast(T.folder_error) }
     }
     draw(); return f
   }
-  form.append(pathList(T.set_roots, reviewingScope ? T.scope_warning : T.set_roots_p, [...snap.config.roots], T.set_add, items => api.setRoots(items), 'roots', true))
-  form.append(exclusionField(api, snap.config.index_exclusions, patch => {
-    setSnapshotConfig(patch)
-    syncStatus().catch(() => toast(T.status_error))
-  }, render))
-  form.append(pathList(T.set_excl, T.set_excl_p, [...snap.config.excluded_paths], T.set_add_excl, items => api.setExcluded(items), 'excluded_paths'))
+  // Rebind only the four scope editors after a successful switch. Other
+  // settings, including unfinished workspace imports, stay exactly as drawn.
+  const scopeEditors = config => [
+    pathList(T.set_roots, reviewingScope ? T.scope_warning : T.set_roots_p, [...config.roots], T.set_add, items => api.setRoots(items), 'roots', true),
+    exclusionField(api, config.index_exclusions, patch => {
+      setSnapshotConfig(patch)
+      scopePanel.sync()
+      syncStatus().catch(() => toast(T.status_error))
+    }, render),
+    pathList(T.set_excl, T.set_excl_p, [...config.excluded_paths], T.set_add_excl, items => api.setExcluded(items), 'excluded_paths'),
+    skipField([...(config.excluded_names || [])], () => scopePanel.sync()),
+  ]
+  let editors = scopeEditors(snap.config)
+  const scopePanel = scopePresetField(api, {
+    config: () => state.snapshot.config,
+    pending: () => editors.some(editor => editor.inert || editor.hasDraft?.()),
+    switching: value => { for (const editor of editors) editor.inert = value },
+    reload: render,
+    applied: patch => {
+      setSnapshotConfig(patch)
+      if (v.dataset.r === r) {
+        const next = scopeEditors(state.snapshot.config)
+        editors.forEach((editor, i) => editor.replaceWith(next[i]))
+        editors = next
+      }
+      syncStatus().catch(() => toast(T.status_error))
+    },
+  })
+  form.append(scopePanel.root)
+  for (const editor of editors.slice(0, 3)) form.append(editor)
   if (!snap.fullDiskAccess) form.prepend(fdaCard())
   const feats = h(`<div class="field"><h3>${T.set_features}</h3>
     ${toggleRow('content', T.set_content, T.set_content_p, snap.config.content_search !== false)}
@@ -4426,7 +4469,7 @@ async function viewSettings(v) {
   if (reviewingScope) feats.querySelectorAll('button').forEach(b => { b.disabled = true })
   form.append(feats)
   form.append(bgField(snap))
-  form.append(skipField([...(snap.config.excluded_names || [])]))
+  form.append(editors[3])
   const gen = h(`<div class="field"><h3>${T.set_general}</h3>
     <div class="toggle"><div><label for="language"><b>${T.set_language}</b></label></div>
       <select id="language"><option value="auto">${T.language_auto}</option>
@@ -4479,7 +4522,7 @@ async function viewSettings(v) {
   feats.querySelectorAll('.switch').forEach(sw => sw.onclick = async () => {
     const on = !sw.classList.contains('on'); sw.classList.toggle('on', on); sw.setAttribute('aria-pressed', on)
     const cfg = await setOption(sw, on, { content: { contentSearch: on }, ocr: { ocr: on }, semantic: { semantic: on }, icloud: { includeIcloud: on }, cloudstorage: { includeCloudStorage: on }, external: { includeExternal: on } }[sw.dataset.k]); if (!cfg) return
-    setSnapshotConfig(cfg); await syncStatus()
+    setSnapshotConfig(cfg); scopePanel.sync(); await syncStatus()
   })
   const hk = h(`<div class="field"><h3>${T.set_hotkey_title}</h3><p>${T.set_shortcuts_p}</p>
     <button class="hotkey" id="hk" aria-label="${esc(T.set_hotkey_title)}">${keycaps(snap.config.hotkey || 'Alt+Space')}</button></div>`)
@@ -4546,7 +4589,7 @@ function normalizeSkipRule(raw) {
   if (value === '.' || value === '..' || /[\/\\*\0]/.test(value)) return null
   return value
 }
-function skipField(items) {
+function skipField(items, changed) {
   const f = h(`<div class="field"><h3>${T.set_skip}</h3><p>${T.set_skip_p}</p><div class="tags"></div>
     <input class="tagin" spellcheck="false" placeholder="${esc(T.set_skip_ph)}" /></div>`)
   const save = async next => {
@@ -4554,6 +4597,7 @@ function skipField(items) {
     f.inert = true
     try {
       setSnapshotConfig(await api.setExcludedNames(next))
+      changed()
       items = next; draw(); inp.value = ''
       await syncStatus()
     } catch { toast(T.settings_error) }
@@ -4564,6 +4608,7 @@ function skipField(items) {
     $('.tags', f).querySelectorAll('button').forEach(b => b.onclick = () => save(items.filter((_, i) => i !== Number(b.dataset.i))))
   }
   const inp = $('.tagin', f)
+  f.hasDraft = () => !!inp.value
   inp.onkeydown = e => {
     if (e.key !== 'Enter') return
     const v = normalizeSkipRule(inp.value)
@@ -4952,7 +4997,7 @@ function setSnapshotConfig({ settingsRevision, ...patch }) {
 
 // Dedicated lists arrive at startup. Even a late full snapshot must not
 // add them to the preferences retained by the main window.
-const dedicatedLists = ['saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups', 'file_collections']
+const dedicatedLists = ['scope_presets', 'saved_searches', 'user_collections', 'search_history', 'recent_files', 'favorites', 'favorite_groups', 'file_collections']
 function detachConfigLists(snapshot) {
   const source = snapshot.config
   if (dedicatedLists.some(key => key in source)) {

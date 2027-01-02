@@ -1,6 +1,6 @@
 // Run from the repository root with Node.js 22.7+ (no dependencies).
 import { readFileSync } from 'node:fs'
-import { conditionFields } from '../app/ui/collection-conditions.js'
+import { conditionFields, setModes } from '../app/ui/collection-conditions.js'
 import { resultTypes } from '../app/ui/result-types.js'
 import { LANG, T, languagePreference, resolveLanguage, translations } from '../app/ui/i18n.js'
 
@@ -47,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'saved-health-view.js', 'index-health.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -67,11 +67,14 @@ const workspace = app.slice(app.indexOf('function workspaceField()'), app.indexO
 const aliases = code => [...code.matchAll(/\bt\.(\w+)/g)].map(match => match[1])
 for (const [section, keys] of Object.entries({
   rename: ['prefix', 'suffix', 'find', 'replacement', 'ready', 'same', 'invalid', 'missing', 'conflict', 'failed', 'done', 'restored'],
+  search_sets: [...aliases(readFileSync(new URL('../app/ui/search-set-dialog.js', import.meta.url), 'utf8')),
+    'left', 'right', ...setModes],
   conditions: [...aliases(editor), ...conditionFields, 'and', 'or', 'min', 'max', 'badDate', 'badSize', 'badExtension', 'invalid', 'reversed'],
   workspace: [...aliases(workspace), 'collection', 'search', 'searches', 'history', 'favorites'],
   result_groups: resultTypes,
   saved_health: ['missing', 'offline', 'unknown', 'unmatched', 'syntax', 'types', 'restrictive', 'empty',
     'semantic', 'failed', 'stale', 'invalid', 'writeFailed', 'saved', 'remove', 'closeQuote', 'clearTypes', 'replace'],
+  scope_presets: aliases(readFileSync(new URL('../app/ui/scope-preset-field.js', import.meta.url), 'utf8')),
   index_health: aliases(health),
 })) {
   for (const locale of locales) for (const key of keys) {
@@ -98,12 +101,15 @@ for (const locale of locales) {
     matches_scope: ['LOADED_13', 'TOTAL_48'], matches_summary: ['GROUPS_31', 'FILES_74'],
     matches_group: ['GROUP_17'], matches_waste: ['EXTRA_27', 'SIZE_54'],
     matches_conflicts: ['PATHS_29'], dupes_copies: ['COPIES_23'], selection_count: ['SELECTED_15'],
-    command_skipped: ['SKIPPED_32'],
+    command_skipped: ['SKIPPED_32'], collection_preview_count: ['HITS_47'],
+    'scope_presets.impact': ['TOTAL_83', 'OUTSIDE_29'],
   })) {
-    const value = t[name]?.(...args)
+    const format = name.split('.').reduce((section, key) => section?.[key], t)
+    const value = typeof format === 'function' && format(...args)
     if (typeof value !== 'string' || /undefined|NaN|\$\{/.test(value) ||
         args.some(arg => value.split(arg).length !== 2)) issues.push(`Bad placeholder in ${locale}.${name}`)
   }
+  if (!t.search_sets.skipped.includes(t.sem_btn)) issues.push(`${locale}.search_sets.skipped lacks the meaning search button name`)
   const empty = t.matches_empty(false), partial = t.matches_empty(true)
   if (!empty.trim() || !partial.includes(empty) || partial === empty || /undefined|NaN|\$\{/.test(partial)) {
     issues.push(`Missing additional-page hint in ${locale}.matches_empty`)
@@ -130,6 +136,13 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
     }
   }
   for (const [anchor, labels] of [
+    [label(t.nav_collections + ' → ' + t.search_sets.title), [
+      ...setModes.map(key => label(t.search_sets[key].split(' · ')[0])), label(t.search_sets.swap)]],
+    [label(t.search_sets.save), [label(t.sem_btn), '3']],
+    [label(t.nav_settings + ' → ' + t.scope_presets.title), [
+      t.set_roots, t.set_excl, t.set_skip, t.exclusions.title, t.scope_presets.save,
+      t.scope_presets.current, t.scope_presets.custom].map(label)],
+    [label(t.scope_presets.apply), [t.scope_presets.reload, t.scope_presets.remove, t.scope_presets.confirm].map(label)],
     [label(t.matches_apply), [t.dupes_keep, t.matches_rule, t.matches_path, t.matches_newest, t.matches_oldest].map(label)],
     [t.quick_type_reset, resultTypes.map(type => t.result_groups[type])],
     [t.saved_health.remove, [t.saved_searches_title, t.saved_search_edit, t.saved_health.replace,

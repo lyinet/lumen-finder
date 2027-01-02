@@ -1,6 +1,7 @@
 // Shared by the main window and the quick-search panel.
 import { LANG, T } from './i18n.js'
 import { presetFields } from './presets.js'
+import { groupIssue, isSetGroup } from './collection-conditions.js'
 
 export function savedSearchKeycap(number) {
   if (!number) return { attrs: '', hint: '' }
@@ -10,10 +11,19 @@ export function savedSearchKeycap(number) {
   }
 }
 
+export function operandName(row) {
+  return row.field === 'builtin' ? T.col[row.id][0] : row.name
+}
+
 export function presetSummary(preset, type) {
   const { query, kinds, sort, semantic, group } = presetFields(preset, type)
   const types = kinds.map(k => T.kind[k]).filter(Boolean).join(', ')
-  return [query, types, group && T.conditions.summary(T.conditions[group.mode], group.conditions.length), semantic ? T.sem_btn : T.sort[sort]].filter(Boolean).join(' · ')
+  // A partially migrated or damaged rule must not hide the other cards.
+  if (groupIssue(group)) return T.conditions.invalid
+  const description = isSetGroup(group)
+    ? [T.search_sets[group.mode], ...group.conditions.map(operandName)].join(' · ')
+    : group && T.conditions.summary(T.conditions[group.mode], group.conditions.length)
+  return [query, types, description, semantic ? T.sem_btn : T.sort[sort]].filter(Boolean).join(' · ')
 }
 
 const needsEscape = /[&<>"']/

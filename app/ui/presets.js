@@ -1,13 +1,13 @@
 // Search-backed user data. Keeping the shape in one place makes the native
 // bridge and browser preview agree on what survives a restart or window handoff.
 
-import { groupIssue } from './collection-conditions.js'
+import { groupIssue, KINDS } from './collection-conditions.js'
 import { copyName } from './named-transfer.js'
 
 // Keep in sync with SAVED_SEARCH_LIMIT in the native settings writer.
 export const SAVED_SEARCH_LIMIT = 1000
 export const SORTS = new Set(['relevance', 'recent', 'oldest', 'largest', 'name'])
-export const KINDS = new Set(['document', 'pdf', 'spreadsheet', 'presentation', 'image', 'video', 'audio', 'ebook', 'design', 'archive'])
+export { KINDS }
 
 // Old snapshots and storage events bypass the write validator. Read just the
 // rule fields without generating an ID or modifying the stored preset.

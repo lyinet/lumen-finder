@@ -1,6 +1,8 @@
 //! The main window starts with a full snapshot. Later replies send only
 //! the settings or preset list requested by the window.
 mod workspace;
+mod scope_presets;
+pub(crate) use scope_presets::{apply_scope_preset, preview_scope_preset, ScopePreview};
 pub(crate) use workspace::Workspace;
 use lumen_core::{
     config::{
@@ -28,6 +30,7 @@ pub(crate) struct RunningConfig {
     scope: OnceLock<Arc<Scope>>,
     saved: Option<PreparedConfig>,
     exclusion_review: Option<ExclusionReview>,
+    scope_review: Option<scope_presets::ScopeReview>,
 }
 
 struct ExclusionReview {
@@ -461,6 +464,7 @@ impl RunningConfig {
             scope: OnceLock::new(),
             saved: None,
             exclusion_review: None,
+            scope_review: None,
         }
     }
 

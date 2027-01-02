@@ -5,16 +5,19 @@
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
 import { sameSmartCollections, smartCollectionName } from './smart-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
-import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
+import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, sameSearchRule, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { appendSavedSearches } from './saved-search-transfer.js'
 import { indexExcluded, previewExclusionHits, previewExclusionStore } from './index-exclusions.js'
+import { scopeFilter, scopeKeys } from './scope-presets.js'
+import { scopePreviewStore } from './scope-preview-store.js'
 import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
 import { absoluteFolders } from './saved-search-health.js'
 import { selectResultType } from './result-types.js'
 import { previewSearch } from './preview-search.js'
+import { previewBuiltins } from './collection-conditions.js'
 import { languagePreference, T } from './i18n.js'
 import { textSnippet } from './common.js'
 import { mergeFavorites, normalizeFavoriteGroups, normalizeFavorites, sameFavoriteGroups, sameFavorites, setFavorite } from './favorites.js'
@@ -52,6 +55,10 @@ function realBridge() {
     startScan: () => invoke('start_scan'),
     retryIndexing: stage => invoke('retry_indexing', { stage }),
     cancelScan: () => invoke('cancel_scan'),
+    scopePresets: () => invoke('scope_presets'),
+    editScopePreset: (preset, remove) => invoke('edit_scope_preset', { preset, remove }),
+    previewScopePreset: (expected, preset) => invoke('preview_scope_preset', { expected, preset }),
+    applyScopePreset: ticket => invoke('apply_scope_preset', { ticket }),
     setRoots: (roots, only = false) => invoke('set_roots', { roots, only }),
     previewExclusions: (expected, rules) => invoke('preview_index_exclusions', { expected, rules }),
     applyExclusions: ticket => invoke('apply_index_exclusions', { ticket }),
@@ -129,7 +136,7 @@ function realBridge() {
     deleteSearchHistory: entry => invoke('delete_search_history', { entry }),
     clearSearchHistory: expected => invoke('clear_search_history', { expected }),
     userCollections: () => invoke('user_collections'),
-    saveUserCollection: (collection, expected, insertAt) => invoke('save_user_collection', { collection, expected, insertAt }),
+    saveUserCollection: (collection, expected, insertAt, expectedSearches) => invoke('save_user_collection', { collection, expected, insertAt, ...(expectedSearches ? { expectedSearches } : {}) }),
     deleteUserCollection: (id, expected) => invoke('delete_user_collection', { id, expected }),
     timeline: () => invoke('timeline'),
     month: (month, kind, limit, offset = 0) => invoke('month', { month, kind: kind || null, limit, offset }),
@@ -245,7 +252,7 @@ function mockBridge() {
   let contentFailures = location.hash.includes('ocr-fail-once') ? 1 : 0
   let semanticFailures = location.hash.includes('semantic-fail-once') ? 1 : 0
   const listeners = {}
-  const COLS = [['invoices', /发票|invoice|收据/i], ['contracts', /合同|协议|contract/i], ['ids', /证件|护照|passport|身份证/i], ['screenshots', /^(Screenshot|截屏)/], ['resumes', /简历|resume/i]]
+  const COLS = [...previewBuiltins]
   // Keep the preview preferences across reloads. The language and text
   // keys are also read by older quick-panel tabs.
   const storageKeys = { language: 'lumen.language', content_search: 'lumen.contentSearch' }
@@ -308,15 +315,28 @@ function mockBridge() {
       if (Array.isArray(value) && value.every(v => typeof v === 'string')) opts[key] = value
     } else opts[key] = raw === 'true'
   }
+  const scopeStore = scopePreviewStore(storageKey, { ...opts }, HOME, () => visible(), () => opts, publishScope)
   for (const key of Object.keys(opts)) {
     try { restore(key, localStorage.getItem(storageKey(key))) } catch {}
   }
+  try { Object.assign(opts, scopeStore.stored()) }
+  catch { if (typeof localStorage !== 'undefined') opts.scope_needs_review = true }
   let settingsRevision = 0
   const scopeRevisions = { roots: 0, excluded_paths: 0, excluded_names: 0 }
+  function publishScope(scope) {
+    const revision = ++settingsRevision
+    Object.assign(opts, structuredClone(scope))
+    for (const key of Object.keys(scopeRevisions)) scopeRevisions[key] = revision
+    startScan()
+    return { ...structuredClone(scope), settingsRevision: revision }
+  }
   function save(values) {
     settingsRevision++
     for (const [key, value] of Object.entries(values)) {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey(key), Array.isArray(value) ? JSON.stringify(value) : String(value))
+      if (typeof localStorage !== 'undefined') {
+        if (scopeKeys.includes(key)) scopeStore.saveList(key, value)
+        else localStorage.setItem(storageKey(key), Array.isArray(value) ? JSON.stringify(value) : String(value))
+      }
       if (Array.isArray(value)) {
         const old = opts[key]
         if (value.length === old.length && value.every((v, i) => v === old[i])) continue
@@ -585,9 +605,16 @@ function mockBridge() {
       return result
     })
   }
-  function saveUserCollection(value, expected, insertAt) {
+  function saveUserCollection(value, expected, insertAt, expectedSearches = []) {
     const next = presetInput({ ...value, semantic: false }, 'collection')
+    const sources = structuredClone(expectedSearches)
     return editUserCollections(expected, rows => {
+      if (sources.length) {
+        const current = readPresets('saved_searches')
+        if (sources.some(source => source.semantic || !matchingSavedSearch(current, source, sameSearchRule))) {
+          throw new Error('set_sources_changed')
+        }
+      }
       const matches = rows.filter(row => row.id === next.id).length
       if (matches > 1) throw new Error('user_collections_changed')
       next.name = smartCollectionName(rows, next.name, next.id)
@@ -657,6 +684,12 @@ function mockBridge() {
         emit('app://' + event, opts[key])
       }
     }
+    if (e.key === scopeStore.key) {
+      try {
+        const scope = scopeStore.stored()
+        if (scope) publishScope(scope)
+      } catch { /* Keep the last usable scope until the stored copy is repaired. */ }
+    }
     if (e.key === exclusionKey) {
       try {
         opts.index_exclusions = exclusions.read()
@@ -690,9 +723,17 @@ function mockBridge() {
   }
   let timer, indexed = scanned ? files.length : 0
   const exclusionKey = storageKey('index_exclusions')
-  let scannedRules = []
+  let scannedRules = [], scannedFilter
+  function scanFilter() {
+    // Preserve the fixture's default index until an explicit scope is set.
+    if (opts.roots.length === 1 && opts.roots[0] === HOME && !opts.excluded_paths.length &&
+        opts.include_external && opts.include_icloud && opts.include_cloud_storage &&
+        opts.excluded_names.join('|') === 'node_modules|.git|Caches|*.log') return null
+    return scopeFilter({ ...opts, index_exclusions: scannedRules }, opts, HOME)
+  }
   const visible = () => {
     const rows = files.slice(0, indexed)
+    if (scannedFilter) return rows.filter(scannedFilter)
     return scannedRules.length ? rows.filter(f => !indexExcluded(scannedRules, f.path)) : rows
   }
   const exclusions = previewExclusionStore(exclusionKey, visible, rules => {
@@ -700,9 +741,10 @@ function mockBridge() {
     const patch = { index_exclusions: structuredClone(rules), settingsRevision: ++settingsRevision }
     startScan()
     return patch
-  })
+  }, scopeStore.exclusionStorage)
   try { scannedRules = exclusions.read() } catch { /* Keep the synthetic preview usable. */ }
   opts.index_exclusions = scannedRules
+  scannedFilter = scanFilter()
   let exclusionHits = scanned ? previewExclusionHits(scannedRules, files) : null
   function snapshotConfig(view, knownSettings) {
     if (view === 'quick') {
@@ -783,6 +825,7 @@ function mockBridge() {
       p.phase = 'finishing'; publish()
       const previous = visible().length
       scannedRules = opts.index_exclusions
+      scannedFilter = scanFilter()
       const count = visible().length
       scanned = true; scanning = false
       lastScanAt = Math.floor(Date.now() / 1000)
@@ -1239,7 +1282,7 @@ function mockBridge() {
       return []
     }),
     userCollections: async () => readPresets('user_collections'),
-    saveUserCollection: async (value, expected, insertAt) => saveUserCollection(value, expected, insertAt),
+    saveUserCollection: async (value, expected, insertAt, expectedSearches) => saveUserCollection(value, expected, insertAt, expectedSearches),
     deleteUserCollection: async (id, expected) => editUserCollections(expected, rows => {
       const kept = rows.filter(row => row.id !== id)
       if (expected && rows.length - kept.length !== 1) throw new Error('user_collections_changed')
@@ -1258,27 +1301,31 @@ function mockBridge() {
     takeLink: async () => { const m = location.hash.match(/^#link=(search|ask):(.*)$/); return m ? { mode: m[1], query: decodeURIComponent(m[2]) } : null },
     setHotkey: async k => { if (!validHotkey(k)) throw 'invalid'; if (k === 'Cmd+Space') throw 'taken'; return save({ hotkey: k }) },
     openFdaSettings: async () => {},
-    setRoots: async (roots, only = false) => {
+    scopePresets: scopeStore.scopePresets,
+    editScopePreset: scopeStore.editScopePreset,
+    previewScopePreset: scopeStore.previewScopePreset,
+    applyScopePreset: scopeStore.applyScopePreset,
+    setRoots: async (roots, only = false) => scopeStore.lock(() => {
       const next = normalizeScopePaths(roots)
       next.sort()
       const values = only ? { roots: next, scope_needs_review: false, include_icloud: false, include_cloud_storage: false, include_external: false } : { roots: next, scope_needs_review: false }
       const patch = save(values)
       startScan()
       return patch
-    },
+    }),
     previewExclusions: exclusions.previewExclusions,
     applyExclusions: exclusions.applyExclusions,
-    setExcluded: async p => {
+    setExcluded: async p => scopeStore.lock(() => {
       if (!Array.isArray(p) || p.some(v => !validScopePath(v))) throw 'invalid_scope'
       const patch = save({ excluded_paths: [...new Set(p)] })
       startScan()
       return patch
-    },
-    setExcludedNames: async names => {
+    }),
+    setExcludedNames: async names => scopeStore.lock(() => {
       const patch = save({ excluded_names: normalizeSkipRules(names) })
       startScan()
       return patch
-    },
+    }),
     setPaused: async on => { if (typeof on !== 'boolean') throw 'invalid_option'; save({ background_paused: on }); paused = on; emit('pace://hold', hold()); return hold() },
     suggestions: async () => [{ query: 'nzzj', name: '2024年终总结.key' }, { query: 'ldht', name: '劳动合同.pdf' }],
     recentlyOpened: async n => readActivity().filter(e => e.count && files[e.id - 1])

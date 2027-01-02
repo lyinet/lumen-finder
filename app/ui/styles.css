@@ -576,6 +576,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .col-head .back, .col-head .col-icon, .head-actions { flex: none; }
 .modal-card.preset-dialog { display: grid; gap: 14px; width: min(460px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow-y: auto; }
 .modal-card.preset-dialog h3 { margin: 0; }
+.modal-card.set-dialog { width: min(540px, calc(100vw - 48px)); grid-template-columns: minmax(0, 1fr); }
+.set-help { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.55; }
+.set-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 8px; }
+.set-pair select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.set-pair .field { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+#set-swap { font-size: 16px; align-self: end; }
 .preset-kinds { border: 0; min-width: 0; padding: 0; color: var(--text-2); font-size: 12px; }
 .preset-kinds div { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; }
 .preset-kinds label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
@@ -850,7 +856,7 @@ body:has(.matches-card) .toasts { z-index: 61; }
 :root[data-theme="light"] .rename-issue { color: #ad1630; }
 
 .condition-editor { min-width: 0; padding: 10px; border: 1px solid var(--line-2); border-radius: 10px; font-size: 12px; }
-.condition-editor p { margin: 0 0 8px; color: var(--text-2); }
+.condition-editor p { margin: 0 0 8px; color: var(--text-2); overflow-wrap: anywhere; }
 .condition-editor .tagin { min-width: 0; padding: 6px; font-size: 12px; }
 .condition-row, .condition-row > div { display: flex; align-items: end; gap: 6px; }
 .condition-row { margin: 8px 0; }
@@ -875,3 +881,17 @@ body:has(.matches-card) .toasts { z-index: 61; }
 .ex-rule bdi { flex: 1 1 120px; overflow-wrap: anywhere; }
 .exclusion-editor [hidden] { display: none; }
 #ex-status:not(:empty) { color: var(--text-2); font-size: 12px; margin: 10px 0; }
+
+.scope-current { display: flex; align-items: baseline; gap: 10px; font-size: 13px; }
+.scope-current bdi { overflow-wrap: anywhere; color: var(--accent); font-weight: 600; }
+.scope-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.scope-controls .tagin { flex: 1 1 180px; min-width: 0; margin: 0; text-overflow: ellipsis; }
+.scope-controls [hidden] { display: none; }
+#scope-diff:not(:empty) { margin-top: 12px; max-height: 230px; overflow: auto; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; font-size: 12px; }
+#scope-diff ul { list-style: none; margin: 4px 0 10px; padding: 0; }
+#scope-diff ul:last-child { margin-bottom: 0; }
+#scope-diff li { display: flex; gap: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+#scope-diff li span { flex: none; color: var(--text-2); }
+#scope-diff bdi { white-space: pre-wrap; user-select: text; }
+#scope-status, #scope-error { font-size: 12px; line-height: 1.5; margin-top: 6px; color: var(--text-2); }
+#scope-error { color: var(--focus); }

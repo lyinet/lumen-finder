@@ -603,7 +603,7 @@ fn build_where(
     content: bool,
 ) -> Result<Where> {
     let mut w = build_words(conn, p, content)?;
-    add_filters(&mut w, p, extra_kinds, with_kinds);
+    add_filters(conn, &mut w, p, extra_kinds, with_kinds, content)?;
     Ok(w)
 }
 
@@ -633,7 +633,73 @@ fn build_words(conn: &rusqlite::Connection, p: &Parsed, content: bool) -> Result
 }
 
 pub fn valid_condition_group(group: &crate::config::ConditionGroup) -> bool {
-    condition_sql(group).is_some()
+    valid_group(group, 0)
+}
+
+// Limit imported expressions as well as UI-created ones to eight leaf rules.
+fn valid_group(group: &crate::config::ConditionGroup, depth: usize) -> bool {
+    use crate::config::CollectionCondition::*;
+    if !matches!(group.mode.as_str(), "intersection" | "union" | "difference") {
+        return condition_sql(group).is_some();
+    }
+    depth < 3 && group.conditions.len() == 2 && group.conditions.iter().all(|item| {
+        match item {
+            Builtin { id } => crate::collections::rule(id).is_some(),
+            Rule { name, query, kinds, group } => {
+                !name.trim().is_empty() && name.chars().count() <= 120
+                    && !name.contains(['\r', '\n', '\0'])
+                    && !query.contains('\0') && query.chars().count() <= 2000
+                    && kinds.len() <= Kind::ALL.len()
+                    && (!query.trim().is_empty() || !kinds.is_empty() || group.is_some())
+                    && group.as_ref().is_none_or(|g| valid_group(g, depth + 1))
+            }
+            _ => false,
+        }
+    })
+}
+
+// Match both operands against the same indexed row in the same transaction.
+// Filtering before sorting/paging avoids truncating either side or duplicating
+// a file that matched both. Kinds inside a source also apply to facet counts.
+fn add_group(
+    conn: &rusqlite::Connection,
+    w: &mut Where,
+    group: &crate::config::ConditionGroup,
+    content: bool,
+) -> Result<()> {
+    use crate::config::CollectionCondition::*;
+    if let Some((clause, args)) = condition_sql(group) {
+        w.sql.push(clause);
+        w.args.extend(args);
+        return Ok(());
+    }
+    if !valid_condition_group(group) {
+        w.sql.push("0".into());
+        return Ok(());
+    }
+    let join = match group.mode.as_str() {
+        "intersection" => " AND ",
+        "union" => " OR ",
+        "difference" => " AND NOT ",
+        _ => unreachable!(),
+    };
+    let mut parts = Vec::new();
+    for item in &group.conditions {
+        let sql = match item {
+            Builtin { id } => crate::collections::rule(id).unwrap().search_filter(content, &mut w.args),
+            Rule { query, kinds, group, .. } => {
+                let mut parsed = parse(query);
+                parsed.group = group.clone();
+                let operand = build_where(conn, &parsed, kinds, true, content)?;
+                w.args.extend(operand.args);
+                if operand.sql.is_empty() { "1".into() } else { operand.sql.join(" AND ") }
+            }
+            _ => unreachable!(),
+        };
+        parts.push(format!("({sql})"));
+    }
+    w.sql.push(format!("({})", parts.join(join)));
+    Ok(())
 }
 
 // Every range is a single, parenthesized OR operand. Bind user text as
@@ -652,6 +718,7 @@ fn condition_sql(group: &crate::config::ConditionGroup) -> Option<(String, Vec<V
     let mut args = Vec::new();
     for condition in &group.conditions {
         match condition {
+            Rule { .. } | Builtin { .. } => return None,
             Extension { value } => {
                 let ext = value.strip_prefix('.').unwrap_or(value);
                 if ext.is_empty()
@@ -728,7 +795,14 @@ fn condition_sql(group: &crate::config::ConditionGroup) -> Option<(String, Vec<V
     Some((format!("({})", clauses.join(join)), args))
 }
 
-fn add_filters(w: &mut Where, p: &Parsed, extra_kinds: &[Kind], with_kinds: bool) {
+fn add_filters(
+    conn: &rusqlite::Connection,
+    w: &mut Where,
+    p: &Parsed,
+    extra_kinds: &[Kind],
+    with_kinds: bool,
+    content: bool,
+) -> Result<()> {
     if with_kinds {
         let mut kinds: Vec<Kind> = p.kinds.clone();
         kinds.extend_from_slice(extra_kinds);
@@ -741,12 +815,7 @@ fn add_filters(w: &mut Where, p: &Parsed, extra_kinds: &[Kind], with_kinds: bool
         }
     }
     if let Some(group) = &p.group {
-        if let Some((clause, args)) = condition_sql(group) {
-            w.sql.push(clause);
-            w.args.extend(args);
-        } else {
-            w.sql.push("0".into());
-        }
+        add_group(conn, w, group, content)?;
     }
     if !p.exts.is_empty() {
         let marks = vec!["?"; p.exts.len()].join(",");
@@ -774,6 +843,7 @@ fn add_filters(w: &mut Where, p: &Parsed, extra_kinds: &[Kind], with_kinds: bool
         w.sql.push("f.mtime < ?".into());
         w.args.push(Value::Integer(t));
     }
+    Ok(())
 }
 
 fn request_filters(req: &SearchRequest) -> Parsed {
@@ -829,7 +899,7 @@ fn filtered_summaries(
     let mut args = Vec::new();
     for (_, key) in group {
         let mut filters = Where::default();
-        add_filters(&mut filters, &key.parsed, &[], true);
+        add_filters(conn, &mut filters, &key.parsed, &[], true, key.content)?;
         if filters.sql.is_empty() {
             columns.push("count(*), coalesce(max(f.mtime), 0)".into());
         } else {
@@ -1019,7 +1089,7 @@ impl Index {
             ordering = ranked_rows;
             found
         } else {
-            browse(&conn, p, req.sort, limit, req.offset)?
+            browse(&conn, p, req.sort, limit, req.offset, content)?
         };
         let visible = hits.len().min(snippet_limit);
         let snippets_complete = if content && !p.terms.is_empty() && reused < visible {
@@ -2026,8 +2096,9 @@ fn browse(
     sort: Sort,
     limit: usize,
     offset: usize,
+    content: bool,
 ) -> Result<Found> {
-    let mut w = build_where(conn, p, &[], true, false)?;
+    let mut w = build_where(conn, p, &[], true, content)?;
     if let Some(filter) = p.result_type.filter(|f| *f != ResultType::All) {
         w.sql.push(format!("({}) = ?", result_type_sql()));
         w.args.push(Value::Integer(filter as i64));
@@ -2051,7 +2122,7 @@ fn browse(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
 
-    let wk = build_where(conn, p, &[], false, false)?;
+    let wk = build_where(conn, p, &[], false, content)?;
     let wk_sql = if wk.sql.is_empty() { "1".to_string() } else { wk.sql.join(" AND ") };
     let mut result_counts = p.result_type.map(|_| [0; 6]);
     let category = if p.result_type.is_some() { result_type_sql() } else { "NULL" };
@@ -2160,6 +2231,85 @@ fn add_snippets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_set_operations_check_saved_sources_at_write_time() {
+        use crate::config::SavedSearch;
+        let expected = SavedSearch {
+            id: "a".into(), name: "Docs".into(), query: "guide".into(),
+            ..Default::default()
+        };
+        let mut actual = expected.clone();
+        actual.pinned = true;
+        actual.use_count = 2;
+        assert!(expected.matches_collection_source(&[actual.clone()]));
+        assert!(!expected.matches_collection_source(&[]));
+        assert!(!expected.matches_collection_source(&[actual.clone(), expected.clone()]));
+        actual.query = "changed".into();
+        assert!(!expected.matches_collection_source(&[actual]));
+    }
+
+    #[test]
+    fn search_set_operations_cover_all_rows_and_preserve_operand_scope() {
+        use crate::config::{CollectionCondition::*, ConditionGroup};
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE files (id INTEGER PRIMARY KEY, path, name, parent, ext, kind, size, mtime, cloud);
+            CREATE VIRTUAL TABLE files_fts USING fts5(name);
+            CREATE VIRTUAL TABLE content_fts USING fts5(body);
+            INSERT INTO files_fts(rowid,name) VALUES (2,'invoice'),(3,'invoice');
+            INSERT INTO content_fts(rowid,body) VALUES (1,'invoice');").unwrap();
+        for (id, kind, size) in [(1, Kind::Pdf, 20), (2, Kind::Pdf, 25), (3, Kind::Image, 40), (4, Kind::Pdf, 5)] {
+            db.execute("INSERT INTO files VALUES (?1, ?2, 'same', '/virtual', 'pdf', ?3, ?4, ?1, 0)",
+                rusqlite::params![id, format!("/virtual/{id}/same"), kind.as_i64(), size]).unwrap();
+        }
+        let mut group = ConditionGroup {
+            mode: "intersection".into(),
+            conditions: vec![
+                Rule {
+                    name: "PDFs".into(), query: String::new(), kinds: vec![Kind::Pdf],
+                    group: Some(ConditionGroup { mode: "and".into(), conditions: vec![
+                        Size { min: "10".into(), max: String::new() },
+                    ] }),
+                },
+                Rule { name: "Invoices".into(), query: "invoice".into(), kinds: vec![], group: None },
+            ],
+        };
+        let page = |group: &ConditionGroup, content| {
+            assert!(valid_condition_group(group));
+            let encoded = serde_json::to_string(group).unwrap();
+            let parsed = request_filters(&SearchRequest {
+                group: Some(serde_json::from_str(&encoded).unwrap()), ..Default::default()
+            });
+            let (hits, total, _, _) = browse(&db, &parsed, Sort::Recent, 1, 0, content).unwrap();
+            (total, hits.first().map(|hit| hit.id))
+        };
+        assert_eq!(page(&group, false), (1, Some(2)));
+        assert_eq!(page(&group, true), (2, Some(2)));
+        group.mode = "union".into();
+        assert_eq!(page(&group, false), (3, Some(3)));
+        group.mode = "difference".into();
+        assert_eq!(page(&group, false), (1, Some(1)));
+        assert_eq!(page(&group, true), (0, None));
+        group.conditions.reverse();
+        assert_eq!(page(&group, false), (1, Some(3)));
+        group.conditions[0] = Builtin { id: "screenshots".into() };
+        assert_eq!(page(&group, false), (0, None));
+        // The matching row lies past the usual 2,048-file history window on
+        // the right. Subtracting only the first page would leave it behind.
+        db.execute("WITH RECURSIVE seq(i) AS (SELECT 5 UNION ALL SELECT i+1 FROM seq WHERE i<2100)
+            INSERT INTO files SELECT i, '/virtual/' || i, 'Screenshot', '/virtual', 'png', ?1, 20, i, 0 FROM seq",
+            [Kind::Image.as_i64()]).unwrap();
+        group.conditions[1] = Rule {
+            name: "All images".into(), query: String::new(), kinds: vec![Kind::Image], group: None,
+        };
+        assert_eq!(page(&group, false), (0, None));
+        group.mode = "union".into();
+        assert_eq!(page(&group, false), (2097, Some(2100)));
+        group.conditions[0] = Builtin { id: "missing".into() };
+        assert!(!valid_condition_group(&group));
+        group.conditions.pop();
+        assert!(!valid_condition_group(&group));
+    }
 
     #[test]
     fn combined_conditions_bind_literal_names_and_inclusive_ranges() {

@@ -362,6 +362,10 @@ impl Rule {
         format!("{ascii} OR (octet_length(f.name) != length(f.name) AND ({other}))")
     }
 
+    pub(crate) fn search_filter(&self, content: bool, args: &mut Vec<Value>) -> String {
+        self.filter(self.content_match(content, None), args)
+    }
+
     fn filter(&self, body: Option<String>, args: &mut Vec<Value>) -> String {
         let mut matches = Self::name_filter(self.names, args);
         if let Some(expr) = body {

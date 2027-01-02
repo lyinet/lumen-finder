@@ -1,6 +1,6 @@
 // Browser-only fixture search. Native windows always use lumen-core.
 import { fold } from './common.js'
-import { conditionFilter } from './collection-conditions.js'
+import { conditionFilter, groupIssue, isSetGroup, previewBuiltins } from './collection-conditions.js'
 import { tokensFor } from './query-syntax.js'
 
 const plain = text => Array.from(text.normalize('NFC'), fold).join('')
@@ -62,9 +62,22 @@ function dateBound(value, end) {
   return day.getTime() / 1000
 }
 
+function setFilter(group) {
+  if (groupIssue(group)) return () => false
+  const [left, right] = group.conditions.map(row => {
+    if (row.field === 'builtin') return file => previewBuiltins.get(row.id).test(file.name)
+    const rule = previewSearch(row)
+    return (file, content) => rule.matchKind(file) && rule.matchFilters(file) && rule.matchText(file, content)
+  })
+  if (group.mode === 'union') return (f, c) => left(f, c) || right(f, c)
+  if (group.mode === 'difference') return (f, c) => left(f, c) && !right(f, c)
+  return (f, c) => left(f, c) && right(f, c)
+}
+
 export function previewSearch(req) {
   const terms = [], names = [], filters = [], exts = new Set(), kinds = new Set(req.kinds)
-  if (req.group !== undefined) filters.push(conditionFilter(req.group))
+  const combined = isSetGroup(req.group) && setFilter(req.group)
+  if (req.group !== undefined && !combined) filters.push(conditionFilter(req.group))
   for (const { value, literal } of tokensFor(req.query)) {
     const word = value.toLowerCase()
     if (!word) continue
@@ -128,7 +141,8 @@ export function previewSearch(req) {
     terms,
     matchKind: f => !kinds.size || kinds.has(f.kind),
     matchFilters: f => (!exts.size || exts.has(f.ext)) && filters.every(test => test(f)) && names.every(n => tier(f, plain(n)) <= 5),
-    matchText: (f, content) => terms.every(t => tier(f, plain(t)) < 7 || (content && plain(f.text || '').includes(plain(t)))),
+    matchText: (f, content) => (!combined || combined(f, content)) &&
+      terms.every(t => tier(f, plain(t)) < 7 || (content && plain(f.text || '').includes(plain(t)))),
     compare(a, b) {
       const x = rank(a), y = rank(b)
       return x.worst - y.worst || x.sum - y.sum || y.components - x.components || b.mtime - a.mtime || a.id - b.id

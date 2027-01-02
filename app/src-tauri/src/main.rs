@@ -17,7 +17,7 @@ use tasks::{Job, Progress, Report, Tasks};
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::{
     prepare_excluded_names, volume_offline, Config as CoreConfig, FavoriteGroup, FileCollection,
-    IndexExclusion, UiLanguage,
+    IndexExclusion, IndexScope, ScopePreset, UiLanguage,
 };
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
@@ -554,6 +554,32 @@ fn set_roots(app: AppHandle, state: State<AppState>, roots: Vec<String>, only: O
     })?;
     schedule(&app, Job::Scan, true, true);
     Ok(cfg)
+}
+
+#[tauri::command(async)]
+fn scope_presets(state: State<AppState>) -> Vec<ScopePreset> {
+    state.config.lock().unwrap().scope_presets.clone()
+}
+
+#[tauri::command(async)]
+fn edit_scope_preset(state: State<AppState>, preset: ScopePreset, remove: bool) -> Res<Vec<ScopePreset>> {
+    state.config.lock().unwrap().edit_scope_preset(&state.config_path, preset, remove)
+}
+
+#[tauri::command(async)]
+fn preview_scope_preset(
+    state: State<AppState>,
+    expected: IndexScope,
+    preset: ScopePreset,
+) -> Res<settings::ScopePreview> {
+    settings::preview_scope_preset(&state.config, &state.index, expected, preset)
+}
+
+#[tauri::command(async)]
+fn apply_scope_preset(app: AppHandle, state: State<AppState>, ticket: u64) -> Res<SettingsPatch> {
+    let patch = settings::apply_scope_preset(&state.config, &state.config_path, &state.index, ticket)?;
+    schedule(&app, Job::Scan, true, true);
+    Ok(patch)
 }
 
 #[tauri::command(async)]
@@ -1160,6 +1186,7 @@ fn save_user_collection(
     mut collection: UserCollection,
     expected: Option<Vec<UserCollection>>,
     insert_at: Option<usize>,
+    expected_searches: Option<Vec<SavedSearch>>,
 ) -> Res<PresetList<UserCollection>> {
     if collection.group.as_ref().is_some_and(|g| !lumen_core::search::valid_condition_group(g)) {
         return Err("invalid_preset".into());
@@ -1174,12 +1201,15 @@ fn save_user_collection(
     // presets remain supported as saved searches, while a collection must
     // stay countable and browsable across every index refresh.
     collection.semantic = false;
-    let collections = state.config.lock().unwrap().save_user_collection(
-        &state.config_path,
-        collection,
-        expected.as_deref(),
-        insert_at,
-    )?;
+    let collections = {
+        let mut config = state.config.lock().unwrap();
+        if let Some(sources) = expected_searches {
+            if !sources.iter().all(|s| s.matches_collection_source(&config.saved_searches)) {
+                return Err("set_sources_changed".into());
+            }
+        }
+        config.save_user_collection(&state.config_path, collection, expected.as_deref(), insert_at)?
+    };
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }
@@ -2515,6 +2545,10 @@ fn main() {
             cancel_scan,
             set_roots,
             set_excluded,
+            scope_presets,
+            edit_scope_preset,
+            preview_scope_preset,
+            apply_scope_preset,
             preview_index_exclusions,
             apply_index_exclusions,
             set_excluded_names,

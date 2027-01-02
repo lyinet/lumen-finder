@@ -1,8 +1,32 @@
-import { conditionFields, groupIssue, maxConditions, rangeField } from './collection-conditions.js'
-import { esc } from './common.js'
+import { conditionFields, groupIssue, isSetGroup, maxConditions, rangeField, setModes } from './collection-conditions.js'
+import { esc, operandName } from './common.js'
 import { T } from './i18n.js'
 
 export function conditionEditor(root, initial, update) {
+  if (isSetGroup(initial) && groupIssue(initial)) {
+    root.textContent = T.conditions.invalid
+    return { read: () => ({ group: initial }), focusIssue: () => false }
+  }
+  if (isSetGroup(initial)) {
+    const sources = structuredClone(initial.conditions)
+    const labels = T.search_sets
+    root.innerHTML = `<legend>${labels.title}</legend><p></p>
+      <select class="tagin" aria-label="${labels.operation}" data-mode>${setModes.map(key =>
+        `<option value="${key}">${labels[key]}</option>`).join('')}</select>
+      <button type="button" class="btn small" data-swap>${labels.swap}</button>`
+    const mode = root.querySelector('[data-mode]')
+    mode.value = initial.mode
+    const show = () => {
+      root.querySelector('p').textContent = [labels.left, labels.right]
+        .map((label, i) => label + ' · ' + operandName(sources[i])).join(' / ')
+    }
+    show()
+    root.querySelector('[data-swap]').onclick = () => { sources.reverse(); show(); update() }
+    return {
+      read: () => ({ group: { mode: mode.value, conditions: structuredClone(sources) } }),
+      focusIssue: () => false,
+    }
+  }
   const t = T.conditions
   const rows = structuredClone(initial?.conditions || [])
   root.innerHTML = `<legend>${t.title}</legend><p>${t.help}</p>

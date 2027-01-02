@@ -2790,3 +2790,80 @@ fn index_exclusions_require_current_preview_and_atomic_save() {
     assert!(Config::load(&path).index_exclusions.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn scope_presets_restore_all_lists_together_and_recheck_before_writing() {
+    use lumen_core::config::{IndexScope, ScopePreset};
+    use lumen_core::Index;
+
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let docs = dir.join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let mut config = sample(0);
+    config.include_external = false;
+    config.include_icloud = false;
+    config.include_cloud_storage = false;
+    config.roots = vec![docs.clone(), dir.join("unavailable")];
+    config.excluded_paths = vec![docs.join("private")];
+    config.excluded_names = vec!["cache".into(), "*.pdf".into()];
+    config.index_exclusions = vec![IndexExclusion::Folder("build".into())];
+    let preset = ScopePreset { name: "Documents".into(), scope: IndexScope::from(&config) };
+    let mut running = RunningConfig::new(config);
+    let invalid = path.join("no-parent");
+    std::fs::write(&path, "{}").unwrap();
+    assert!(running.edit_scope_preset(&invalid, preset.clone(), false).is_err());
+    assert!(running.scope_presets.is_empty());
+    running.edit_scope_preset(&path, preset.clone(), false).unwrap();
+    assert!(running.edit_scope_preset(&path, preset.clone(), false).is_err());
+    let mut duplicate = preset.clone();
+    duplicate.name = "Other".into();
+    assert!(running.edit_scope_preset(&path, duplicate, false).is_err());
+    running.apply(&path, SettingsEdit {
+        roots: Some(vec![dir.clone()]), excluded_paths: Some(vec![]),
+        excluded_names: Some(vec![]), index_exclusions: Some(vec![]), ..Default::default()
+    }).unwrap();
+    let current = Mutex::new(RunningConfig::new(Config::load(&path)));
+    let expected = IndexScope::from(&**current.lock().unwrap());
+    let index = Index::open(dir.join("test.sqlite")).unwrap();
+    let insert = |relative: &str| {
+        let file = dir.join(relative);
+        index.conn().execute("INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+            VALUES (?1,'test','/virtual','txt',1,4,1,1,1,1,1)", [file.to_str().unwrap()]).unwrap();
+    };
+    for file in ["docs/test.txt", "docs/private/test.txt", "docs/cache/test.txt",
+        "docs/build/test.txt", "docs/test.PDF", "docs-old/test.txt"] {
+        insert(file);
+    }
+    let preview = || preview_scope_preset(&current, &index, expected.clone(), preset.clone()).unwrap();
+    let first = preview();
+    assert_eq!((first.impact.total, first.impact.outside), (6, 5));
+    assert_eq!(first.impact.unavailable, vec![dir.join("unavailable")]);
+    assert_eq!(IndexScope::from(&Config::load(&path)), expected);
+    insert("docs/second.txt");
+    assert!(apply_scope_preset(&current, &path, &index, first.ticket).is_err());
+    let second = preview();
+    current.lock().unwrap().apply(&path, SettingsEdit {
+        excluded_names: Some(vec!["added".into()]), ..Default::default()
+    }).unwrap();
+    assert!(apply_scope_preset(&current, &path, &index, second.ticket).is_err());
+    current.lock().unwrap().apply(&path, SettingsEdit {
+        excluded_names: Some(vec![]), ..Default::default()
+    }).unwrap();
+    let ticket = preview().ticket;
+    assert!(apply_scope_preset(&current, &invalid, &index, ticket).is_err());
+    assert_eq!(IndexScope::from(&**current.lock().unwrap()), expected);
+    assert_eq!(IndexScope::from(&Config::load(&path)), expected);
+    let patch = apply_scope_preset(&current, &path, &index, ticket).unwrap();
+    assert_eq!(patch.settings_revision, 3);
+    assert_eq!(patch.index_exclusions.as_ref(), Some(&preset.scope.index_exclusions));
+    assert_eq!(IndexScope::from(&Config::load(&path)), preset.scope);
+    assert!(apply_scope_preset(&current, &path, &index, ticket).is_err());
+    assert!(current.lock().unwrap().edit_scope_preset(&path, preset.clone(), true).unwrap().is_empty());
+    let config = Config::load(&path);
+    assert_eq!(IndexScope::from(&config), preset.scope);
+    assert!(config.scope_presets.is_empty());
+    assert!(!config.include_external && !config.include_cloud_storage && !config.include_icloud);
+    drop(index);
+    std::fs::remove_dir_all(dir).unwrap();
+}
