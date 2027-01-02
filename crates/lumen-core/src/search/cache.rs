@@ -111,6 +111,7 @@ impl Key {
             && self.sort == next.sort
             && p.kinds.is_empty()
             && p.result_type == q.result_type
+            && p.exact_parent == q.exact_parent
             && p.terms == q.terms
             && p.name_terms == q.name_terms
             && p.folders == q.folders

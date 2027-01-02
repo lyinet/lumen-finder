@@ -100,7 +100,7 @@ impl Index {
     pub fn clear_file_activity(&self) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("DELETE FROM file_activity; DELETE FROM opens;")?;
+        tx.execute_batch("DELETE FROM file_activity; DELETE FROM opens; DELETE FROM meta WHERE key='repair_epoch';")?;
         tx.commit()?;
         Ok(())
     }

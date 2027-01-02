@@ -21,6 +21,7 @@ use lumen_core::config::{
     IndexExclusion, IndexScope, ScopePreset, UiLanguage,
 };
 use lumen_core::content::set_ocr_queue_helper;
+use lumen_core::index_repair::{RepairReview, RepairUndo, Restore};
 use lumen_core::large_files::{Estimate, LargeReview};
 use lumen_core::pace::{self, Hold};
 use lumen_core::watcher::queue::{ChangeQueue, Outcome, QueueStatus};
@@ -57,7 +58,8 @@ struct AppState {
     dup_cancel: Mutex<Option<Arc<AtomicBool>>>,
     dup_review: Arc<Mutex<DuplicateReview>>,
     rename_review: Mutex<batch_rename::Review>,
-    transfers: Mutex<file_ops::transfer::Transfers>,
+    transfers: Mutex<file_ops::transfer::Transfers<RepairUndo>>,
+    repair_review: Mutex<RepairReview>,
     large_review: Mutex<LargeReview>,
     /// rebuild_index is stopping work and wiping the index: nothing may start
     /// a watcher or a reading pass on the old rows until it has.
@@ -210,11 +212,22 @@ fn search(
     state: State<AppState>,
     req: SearchRequest,
     result_type: Option<lumen_core::search::ResultType>,
+    parent: Option<String>,
 ) -> Res<SearchResponse> {
-    match result_type {
-        Some(filter) => state.index.search_results(&req, filter),
-        None => state.index.search(&req),
+    use lumen_core::search::ResultType;
+    match (result_type, parent.as_deref()) {
+        (None, None) => state.index.search(&req),
+        (filter, parent) => state.index.search_results_in(&req, filter.unwrap_or(ResultType::All), parent),
     }.map_err(err)
+}
+
+#[tauri::command(async)]
+fn search_folders(
+    state: State<AppState>,
+    req: SearchRequest,
+    result_type: lumen_core::search::ResultType,
+) -> Res<Vec<lumen_core::search::FolderSummary>> {
+    state.index.search_folders(&req, result_type).map_err(err)
 }
 
 /// Find files by what they are about (v0.6 beta).
@@ -299,7 +312,7 @@ fn commit_rename(app: AppHandle, state: State<AppState>, revision: u64, undo: bo
     Ok(report)
 }
 
-fn transfer_view(batch: &file_ops::transfer::Batch) -> serde_json::Value {
+fn transfer_view(batch: &file_ops::transfer::Batch<RepairUndo>) -> serde_json::Value {
     let rows: Vec<_> = batch.rows.iter().map(|row| serde_json::json!({
         "from": row.from, "to": row.to, "status": row.status, "undoable": row.undoable,
     })).collect();
@@ -308,6 +321,60 @@ fn transfer_view(batch: &file_ops::transfer::Batch) -> serde_json::Value {
         "operation": batch.operation, "rows": rows,
         "delayed": batch.delayed, "listsFailed": batch.lists_failed, "undoAttempted": batch.undo_attempted,
     })
+}
+
+fn repair_roots(state: &AppState) -> Res<Vec<PathBuf>> {
+    let config = state.config.lock().map_err(err)?;
+    if config.scope_needs_review || state.rebuilding.load(Ordering::SeqCst) {
+        return Err("staleRepair".into());
+    }
+    let cfg = config.clone();
+    drop(config);
+    // Retain missing configured roots as boundaries. A deeper unavailable
+    // root must not be mistaken for a deleted folder in an online ancestor.
+    let mut roots = cfg.effective_roots();
+    roots.extend(cfg.roots);
+    Ok(roots)
+}
+
+#[tauri::command(async)]
+fn scan_index_repair(state: State<AppState>) -> Res<lumen_core::index_repair::Report> {
+    let mut review = state.repair_review.lock().map_err(err)?;
+    Ok(review.scan(&state.index, &repair_roots(&state)?)?)
+}
+
+#[tauri::command(async)]
+fn clean_index_entries(app: AppHandle, state: State<AppState>, revision: u64, keys: Vec<usize>) -> Res<serde_json::Value> {
+    let mut review = state.repair_review.lock().map_err(err)?;
+    let mut transfers = state.transfers.lock().map_err(err)?;
+    let snapshot = review.clean(&state.index, &repair_roots(&state)?, revision, &keys)?;
+    let paths = snapshot.paths().map(PathBuf::from).collect();
+    let batch = transfers.record_repair(paths, snapshot);
+    let _ = app.emit("index://changed", serde_json::json!({ "upserted": 0, "removed": batch.rows.len() }));
+    Ok(transfer_view(batch))
+}
+
+fn undo_index_repair(app: &AppHandle, state: &AppState, batch: &mut file_ops::transfer::Batch<RepairUndo>) -> Res<serde_json::Value> {
+    let undo = batch.repair.as_mut().ok_or("staleTransfer")?;
+    let results = undo.restore(&state.index, &repair_roots(state)?)?;
+    let mut restored = 0;
+    for (row, result) in batch.rows.iter_mut().zip(results) {
+        if !row.undoable { continue; }
+        row.undoable = result == Restore::Conflict;
+        row.status = match result {
+            Restore::Restored => { restored += 1; "restored" }
+            Restore::Conflict => "repairConflict",
+            Restore::Expired => "repairExpired",
+        };
+    }
+    batch.undo_attempted = true;
+    if !batch.rows.iter().any(|row| row.undoable) {
+        batch.repair = None;
+    }
+    if restored > 0 {
+        let _ = app.emit("index://changed", serde_json::json!({ "upserted": restored, "removed": 0 }));
+    }
+    Ok(transfer_view(batch))
 }
 
 #[tauri::command(async)]
@@ -343,7 +410,7 @@ fn trash_large_files(app: AppHandle, state: State<AppState>, ticket: u64) -> Res
     Ok(transfer_view(batch))
 }
 
-fn refresh_transfer(app: &AppHandle, state: &AppState, batch: &mut file_ops::transfer::Batch, changed: &[PathBuf]) {
+fn refresh_transfer(app: &AppHandle, state: &AppState, batch: &mut file_ops::transfer::Batch<RepairUndo>, changed: &[PathBuf]) {
     if changed.is_empty() {
         return;
     }
@@ -376,6 +443,11 @@ fn commit_transfer(app: AppHandle, state: State<AppState>, revision: u64, undo: 
     let mut transfers = state.transfers.lock().unwrap();
     if state.rebuilding.load(Ordering::SeqCst) {
         return Err("cancelled".into());
+    }
+    if undo {
+        if let Some(batch) = transfers.history.iter_mut().find(|b| b.revision == revision && b.operation == "repair") {
+            return undo_index_repair(&app, &state, batch);
+        }
     }
     // Serialize path changes with pin edits. Copies may stream large files
     // and never change the original lists, so leave settings available.
@@ -2587,6 +2659,7 @@ fn main() {
                 dup_review: Arc::new(Mutex::new(DuplicateReview::default())),
                 rename_review: Mutex::new(batch_rename::Review::default()),
                 transfers: Mutex::new(file_ops::transfer::Transfers::default()),
+                repair_review: Mutex::new(RepairReview::default()),
                 large_review: Mutex::new(LargeReview::default()),
                 rebuilding: AtomicBool::new(false),
                 rebuilt: AtomicBool::new(recovery.is_some()),
@@ -2674,6 +2747,7 @@ fn main() {
             snapshot,
             schedule_integrity_recheck,
             search,
+            search_folders,
             semantic,
             overview,
             recent,
@@ -2684,6 +2758,8 @@ fn main() {
             preview_rename,
             commit_rename,
             preview_transfer,
+            scan_index_repair,
+            clean_index_entries,
             scan_large_files,
             preview_large_cleanup,
             trash_large_files,

@@ -47,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'large-cleanup.js', 'query-warning.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -72,13 +72,16 @@ for (const [section, keys] of Object.entries({
   conditions: [...aliases(editor), ...conditionFields, 'and', 'or', 'min', 'max', 'badDate', 'badSize', 'badExtension', 'invalid', 'reversed'],
   workspace: [...aliases(workspace), 'collection', 'search', 'searches', 'history', 'favorites'],
   result_groups: resultTypes,
+  folder_summary: [...aliases(readFileSync(new URL('../app/ui/folder-summary.js', import.meta.url), 'utf8')),
+    'count', 'bytes', 'latest', 'parent'],
   saved_health: ['missing', 'offline', 'unknown', 'unmatched', 'syntax', 'types', 'restrictive', 'empty',
     'semantic', 'failed', 'stale', 'invalid', 'writeFailed', 'saved', 'remove', 'closeQuote', 'clearTypes', 'replace'],
   scope_presets: aliases(readFileSync(new URL('../app/ui/scope-preset-field.js', import.meta.url), 'utf8')),
   index_health: aliases(health),
+  index_repair: [...aliases(readFileSync(new URL('../app/ui/index-repair.js', import.meta.url), 'utf8')), 'missing', 'orphans', 'duplicates'],
   index_queue: aliases(readFileSync(new URL('../app/ui/index-queue.js', import.meta.url), 'utf8')),
   large_cleanup: aliases(readFileSync(new URL('../app/ui/large-cleanup.js', import.meta.url), 'utf8')),
-  file_transfer: [...aliases(readFileSync(new URL('../app/ui/transfer-dialog.js', import.meta.url), 'utf8')), 'manualRestore',
+  file_transfer: [...aliases(readFileSync(new URL('../app/ui/transfer-dialog.js', import.meta.url), 'utf8')), 'manualRestore', 'repairConflict', 'repairExpired',
     'ready', 'same', 'invalid', 'missing', 'conflict', 'changed', 'permission', 'failed', 'folderChanged', 'crossDevice', 'restored'],
 })) {
   for (const locale of locales) for (const key of keys) {
@@ -107,6 +110,9 @@ for (const locale of locales) {
     matches_conflicts: ['PATHS_29'], dupes_copies: ['COPIES_23'], selection_count: ['SELECTED_15'],
     command_skipped: ['SKIPPED_32'], collection_preview_count: ['HITS_47'],
     'scope_presets.impact': ['TOTAL_83', 'OUTSIDE_29'],
+    'folder_summary.summary': ['FOLDERS_15', 'HITS_67'],
+    'index_repair.summary': ['FILES_17', 'SKIPPED_19'],
+    'index_repair.selected': ['COUNT_18'],
     'index_queue.count': ['PATHS_24', 'FOLDERS_12'],
     'index_queue.applied': ['PATHS_24', 'ADDED_85', 'REMOVED_36'],
     'file_transfer.preview': ['READY_23', 'SKIPPED_16'],
@@ -162,6 +168,9 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
     [t.settings_title + ' → ' + t.index_health.title, [t.index_health.files, t.index_health.last,
       t.index_health.hits, t.index_health.never, t.index_health.unknown]],
     [t.index_health.errors, [t.index_health.refresh, t.set_rescan]],
+    [label(t.folder_summary.title), [t.folder_summary.count, t.folder_summary.bytes, t.folder_summary.latest,
+      t.folder_summary.parent, t.folder_summary.clear].map(label)],
+    [label(t.index_repair.title), [label(t.index_repair.scan), label(t.index_repair.review), label(t.index_repair.confirm), label(t.file_transfer.log)]],
     [label(t.index_queue.title), [t.settings_title + ' → ' + t.index_health.title, t.index_queue.pending,
       t.index_queue.last, t.index_queue.pause, t.index_queue.resume].map(label)],
     [label(t.file_transfer.title), [t.file_transfer.copy, t.file_transfer.move, t.file_transfer.choose,

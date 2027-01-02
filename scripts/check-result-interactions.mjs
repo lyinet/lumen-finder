@@ -57,7 +57,7 @@ class Element {
     return selector === '.chip' ? this.children : []
   }
   closest(selector) {
-    if (this.id.startsWith('result-type-') && selector.startsWith('button,')) return this
+    if ((this.id.startsWith('result-type-') || this.id.startsWith('folders-')) && selector.startsWith('button,')) return this
     return this.classList.contains(selector.slice(1)) ? this : null }
   contains(target) { return rows.includes(target) || target?.classList?.contains('result-group-toggle') }
   // Synthetic layout relative to #results, including heading space and gaps.
@@ -80,6 +80,7 @@ class Element {
   }
   scrollIntoView() {}
   set innerHTML(html) {
+    if (this.id === 'folders-list') this.markup = html
     if (this.id === 'saved-health') {
       this.markup = html
       for (const id of ['apply', 'edit', 'replace', 'retry', 'error']) ids.delete('health-' + id)
@@ -126,7 +127,7 @@ class Element {
 // Only the IDs, chip keys and root classes are needed from each template.
 function template(html) {
   let root
-  for (const [tag] of html.matchAll(/<(?:div|span|b|button|input|section|select)\b[^>]*>/g)) {
+  for (const [tag] of html.matchAll(/<(?:div|span|b|bdi|button|input|section|select)\b[^>]*>/g)) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
@@ -140,7 +141,8 @@ function template(html) {
     for (const key of ['aria-selected', 'aria-controls', 'aria-expanded']) {
       if (attr(key) !== undefined) item.setAttribute(key, attr(key))
     }
-    item.value = attr('value') || ''
+    item.value = (attr('value') || '').replaceAll('&gt;', '>').replaceAll('&lt;', '<')
+      .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&')
     item.hidden = / hidden[ >]/.test(tag)
     if (item.id === 'matches-close') root.closeButton = item
     root ??= item
@@ -712,4 +714,86 @@ await settle()
 assert.ok(el('saved-health').hidden, 'typing discards late folder diagnostics')
 assert.equal(repairs, 2)
 await wait(80)
-console.log('Main result handlers OK — selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')
+// Open a saved query through the real search window. The folder with most
+// hits first appears on page two. Drill-down must reach it without loading
+// the remaining file pages, and must retain its scope during pagination.
+const nested = '/Fixture/sub <folder>'
+const byFolder = files.map((f, i) => {
+  const parent = i < 2 ? '/Fixture' : nested
+  return { ...f, parent, path: parent + '/' + f.name }
+})
+const savedFolders = { ...pin, query: 'fixture ext:pdf size:>=1B' }
+const original = structuredClone(savedFolders)
+const folderCalls = [], requestsByParent = []
+ui.state.savedSearches = [savedFolders]
+ui.api.recordSavedSearchUse = async row => { uses.push(row); return [savedFolders] }
+ui.api.searchFolders = async (req, type) => {
+  folderCalls.push([req, type])
+  return [
+    { parent: '/Fixture', count: 2, bytes: 34, latest: byFolder[1].mtime },
+    { parent: nested, count: 3, bytes: 51, latest: byFolder[4].mtime },
+  ]
+}
+ui.api.search = async (req, type, parent) => {
+  requestsByParent.push([req.offset, parent, req.query])
+  const matches = byFolder.filter(file => parent == null || file.parent === parent)
+  return { ...page(matches.slice(req.offset, req.offset + 2)), total: matches.length,
+    result_counts: [matches.length, 0, 0, 0, 0, 0] }
+}
+const chooseFolder = () => el('folders-list').onclick({ target: { closest: () => ({ dataset: { folder: '0' } }) } })
+await ui.runSavedSearch(savedFolders)
+await settle()
+assert.equal(folderCalls.length, 0)
+assert.equal(ui.state.hits.length, 2)
+click(0, { check: true })
+el('folders-toggle').focus()
+assert.equal(key('Enter'), false)
+await el('folders-toggle').onclick()
+assert.equal(folderCalls[0][0].query, savedFolders.query)
+assert.equal(folderCalls[0][1], 'all')
+assert.deepEqual(folderCalls[0][0].kinds, ['pdf'])
+assert.ok(el('folders-list').markup.includes('max="5" value="3"'))
+assert.ok(el('folders-list').markup.includes('&lt;folder&gt;'))
+await chooseFolder()
+assert.equal(ui.state.resultParent, nested)
+assert.equal(ui.state.total, 3)
+assert.equal(el('folders-clear').hidden, false)
+assert.equal(el('folders-active').textContent, nested)
+assert.equal(el('q').value, savedFolders.query)
+check()
+await ui.loadMore()
+assert.equal(ui.state.hits.length, 3)
+assert.ok(ui.state.hits.every(hit => hit.parent === nested))
+assert.equal(folderCalls.length, 1)
+await el('folders-clear').onclick()
+assert.equal(ui.state.total, 5)
+assert.equal(ui.state.resultParent, null)
+assert.deepEqual(requestsByParent.slice(-4), [
+  [0, null, savedFolders.query], [0, nested, savedFolders.query],
+  [2, nested, savedFolders.query], [0, null, savedFolders.query],
+])
+assert.deepEqual(savedFolders, original)
+assert.equal(uses.filter(row => row === savedFolders).length, 1)
+await chooseFolder()
+await ui.runSavedSearch(savedFolders)
+await settle()
+assert.equal(ui.state.resultParent, null, 'opening the same saved search drops the temporary filter')
+assert.equal(ui.state.total, 5)
+ui.api.semantic = async () => page(byFolder)
+ui.usePreset({ query: 'fixture', kinds: [], sort: 'relevance', semantic: true })
+await settle()
+const readsBeforeSemantic = folderCalls.length
+await el('folders-toggle').onclick()
+assert.ok(el('folders-status').textContent.includes(T.folder_summary.semantic))
+await chooseFolder()
+assert.equal(ui.state.total, 3)
+assert.ok(ui.state.hits.every(hit => hit.parent === nested))
+await el('folders-clear').onclick()
+assert.equal(ui.state.total, 5)
+assert.equal(folderCalls.length, readsBeforeSemantic)
+await chooseFolder()
+el('q').value = 'different query'
+el('q').handlers.input()
+assert.equal(ui.state.resultParent, null)
+await wait(80)
+console.log('Main result handlers OK — folder drill-down, selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

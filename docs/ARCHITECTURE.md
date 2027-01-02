@@ -183,7 +183,7 @@ Latin text and document text.
 
 **Review selection** sends a revision and distinct row keys to `preview_large_cleanup`. An empty, repeated or unknown selection fails. **Confirm move to Trash** sends only the single-use ticket to `trash_large_files`. A new scan invalidates earlier confirmations. The shell checks each original again and records the destination returned by Foundation in `app/src-tauri/src/file_ops/trash.m`. If verification fails after a move, use Finder to restore it manually.
 
-**Transfer log** in **Large Files** or **Search** reads `transfer_log`. Cleanup, copies and moves share 20 in-memory batches. **Undo batch → Confirm undo** calls `commit_transfer` with `undo=true`. Restore checks file and directory identity, never overwrites an occupied path and can retry conflicts. `refresh_transfer` reconciles the original paths with the index.
+**Transfer log** in **Large Files**, **Search** or **Settings → Index health** reads `transfer_log`. Large file cleanup, index cleanup, copies and moves share 20 in-memory batches. **Undo batch → Confirm undo** calls `commit_transfer` with `undo=true`. For files in the Trash, restore checks file and directory identity, never overwrites an occupied path and can retry conflicts. `refresh_transfer` reconciles the original paths with the index.
 
 **Search → ? → Search filters** inserts examples. Both search fields accept `film type:video ext:.MP4 size:>100MB date:7d`. In `crates/lumen-core/src/search/query.rs`, `parse` accumulates inclusive byte bounds and an exclusive upper timestamp. `size:100MB` matches exactly 100 MiB. `date:2024-02..2024-03` includes all of February and March. `date:7d` includes today and the previous six UTC dates. **Save search** and **Collections → New collection** preserve the query string, so the dates are resolved on each run. The existing `kind:pdf >10mb after:2024` form still works.
 
@@ -195,7 +195,7 @@ Latin text and document text.
 
 「核对所选文件」将扫描版本和所选行的键传给 `preview_large_cleanup`，拒绝空集、重复键和未知键。「确认移入废纸篓」只向 `trash_large_files` 发送一次性票据。重新扫描会使旧票据失效。命令层逐项复核原文件，通过 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 返回的实际路径。移入后若无法验证目标，请在访达中手动恢复。
 
-「大文件」和「搜索」的「操作日志」调用 `transfer_log`，清理、复制、移动共用本次会话最近 20 批记录。「撤销本批 → 确认撤销」调用 `commit_transfer`，传入 `undo=true`。恢复时核对文件和目录身份，避免覆盖被占用的路径，解决冲突后可重试。`refresh_transfer` 将原路径的变更同步到索引。
+「大文件」「搜索」和「设置 → 索引健康」的「操作日志」调用 `transfer_log`，大文件清理、索引清理、复制和移动共用本次会话最近 20 批记录。「撤销本批 → 确认撤销」调用 `commit_transfer`，传入 `undo=true`。从废纸篓恢复时核对文件和目录身份，避免覆盖被占用的路径，解决冲突后可重试。`refresh_transfer` 将原路径的变更同步到索引。
 
 「搜索 → ? → 筛选写法」可以插入示例。两个搜索框都支持 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合并大小上下限，按字节包含边界，修改日期的上限时间戳不包含在内。`size:100MB` 精确匹配 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 个 UTC 日历日。「保存搜索」与「合集 → 新建合集」保留查询原文，每次执行时重新计算日期。旧写法 `kind:pdf >10mb after:2024` 仍然有效。
 
@@ -207,7 +207,7 @@ Latin text and document text.
 
 「核對所選檔案」將掃描版本與所選項目的鍵傳給 `preview_large_cleanup`，拒絕空集合、重複鍵和未知鍵。「確認移至垃圾桶」只向 `trash_large_files` 傳送一次性票據。重新掃描會使舊票據失效。命令層逐項核對原始檔案，透過 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 傳回的實際路徑。移動後若無法驗證目的地，請在 Finder 中手動復原。
 
-「大檔案」和「搜尋」的「操作記錄」呼叫 `transfer_log`，清理、複製和移動共用本次工作階段最近 20 批記錄。「復原本批 → 確認復原」呼叫 `commit_transfer`，傳入 `undo=true`。復原時核對檔案和資料夾身分，避免覆寫已佔用的路徑，解決衝突後可重試。`refresh_transfer` 將原始路徑的變更同步到索引。
+「大檔案」「搜尋」和「設定 → 索引健康」的「操作記錄」呼叫 `transfer_log`，大檔案清理、索引清理、複製和移動共用本次工作階段最近 20 批記錄。「復原本批 → 確認復原」呼叫 `commit_transfer`，傳入 `undo=true`。從垃圾桶復原時核對檔案和資料夾身分，避免覆寫已佔用的路徑，解決衝突後可重試。`refresh_transfer` 將原始路徑的變更同步到索引。
 
 「搜尋 → ? → 篩選寫法」可以插入範例。兩個搜尋欄都支援 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合併大小上下限，以位元組計算並包含邊界，修改日期的上限時間戳記不包含在內。`size:100MB` 精確比對 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 個 UTC 日曆日。「儲存搜尋」與「合集 → 新增合集」保留查詢原文，每次執行時重新計算日期。舊寫法 `kind:pdf >10mb after:2024` 仍然有效。
 
@@ -232,6 +232,59 @@ node --single-threaded scripts/check-i18n.mjs
 ```
 
 [Real Mac checks](qa-checklist.md#english) · [Mac 真机检查](qa-checklist.md#简体中文) · [Mac 實機檢查](qa-checklist.md#繁體中文)
+
+## Index repair and folder totals · 索引修复与文件夹汇总 · 索引修復與資料夾彙總
+
+### English
+
+**Settings → Index health → Check and repair index → Check index** calls `scan_index_repair`. In `crates/lumen-core/src/index_repair.rs`, `RepairReview::scan` reads one SQLite snapshot and checks filesystem metadata. **Missing paths** are candidates. **Orphan entries** include out-of-root paths and supporting rows without owners. **Duplicate records** show repeated path spellings after path-component comparison, including repeated separators and `.`. Only missing paths have checkboxes. Offline volumes, rows flagged as cloud files and unverifiable paths are skipped. The report shows 100 entries per page.
+
+**Review entries** freezes the selection in `app/ui/index-repair.js`. **Confirm index cleanup** sends the revision and distinct missing-row keys to `clean_index_entries`. An empty selection or unknown key fails. A changed row, changed path status or undo estimate above 16 MiB rolls back the batch. The command deletes only selected SQLite rows and their dependent data, then emits `index://changed`. **Transfer log → Index cleanup → Undo batch → Confirm undo** routes `commit_transfer` to `undo_index_repair`. The native snapshot restores file records, metadata and search indexes. Occupied IDs and returned files are retryable conflicts. A reset, clearing file activity or an OCR preference change invalidates the snapshot via `repair_epoch`.
+
+`probe` stops at the configured root, including the root itself. When a non-hidden file is missing, it checks the sibling `.name.icloud` with `symlink_metadata`. Only a definite `NotFound` allows the ancestor check to continue. An unverified path is skipped during scanning, aborts cleanup with `staleRepair` at confirmation, and leaves a retryable conflict for that entry during undo. Regression cases in `index_repair/tests.rs` cover all three paths.
+
+**Search → Folder totals** opens `app/ui/folder-summary.js`. The `search_folders` command calls `Index::search_folders` in `crates/lumen-core/src/search/folders.rs`. It applies the parsed query, conditions and type filters before grouping all hits by `files.parent`, independent of file pagination. Sort 50 folders per page by **Matches**, **Total size**, **Last modified** or **Folder path**. The bar shows a folder’s count divided by all matching files. **Group by folder** still groups only loaded rows. In semantic mode the panel uses the current suggestions, up to 60 files.
+
+A click passes the exact parent separately to `search`. `search_results_in` binds `f.parent = ?` before ranking, facet counts and pagination. Cache refinement and selection identity include the parent. **Back to all folders** clears only this filter. Editing the query or reopening a saved search drops it. The saved query and history format stay unchanged.
+
+### 简体中文
+
+「设置 → 索引健康 → 检查与修复索引 → 检查索引」调用 `scan_index_repair`。`crates/lumen-core/src/index_repair.rs` 中的 `RepairReview::scan` 在同一个 SQLite 快照中读取记录并检查文件系统元数据。「失效路径」是候选项。「孤儿条目」包含根目录外的路径和找不到主记录的关联行。「重复记录」按路径组件识别多余分隔符、`.` 等不同写法。只有失效路径可勾选。离线卷、带云端标记的记录和无法核实的路径会跳过。报告每页 100 条。
+
+「核对选择」在 `app/ui/index-repair.js` 固定所选项。「确认清理索引」向 `clean_index_entries` 发送扫描版本和不重复的失效行键。空集和未知键会被拒绝。记录变化、路径状态变化或撤销数据估算超过 16 MiB 时整批回滚。命令只删除选中的 SQLite 记录及其关联数据，随后发送 `index://changed`。「操作日志 → 索引清理 → 撤销本批 → 确认撤销」通过 `commit_transfer` 转入 `undo_index_repair`，用原生快照恢复文件记录、元数据和搜索索引。编号被占用、文件已回到原路径等冲突可重试。重建索引、清空文件活动或更改 OCR 设置会通过 `repair_epoch` 使快照失效。
+
+`probe` 的检查范围止于配置的根目录，根目录本身也会跳过。非隐藏文件缺失时，用 `symlink_metadata` 检查同目录的 `.name.icloud`。只有明确返回 `NotFound` 才继续检查上级目录。无法确认时，扫描跳过该路径，确认清理时返回 `staleRepair` 并回滚整批，撤销时则保留该项为可重试冲突。`index_repair/tests.rs` 覆盖这三个阶段。
+
+「搜索 → 文件夹汇总」打开 `app/ui/folder-summary.js`。`search_folders` 调用 `crates/lumen-core/src/search/folders.rs` 的 `Index::search_folders`，先应用查询语法、组合条件和类型筛选，再按 `files.parent` 汇总全部命中，不受文件分页限制。每页显示 50 个目录，可按「命中数」「总大小」「最近修改」或「目录路径」排序。占比条为目录命中数除以全部命中数。「按文件夹分组」只整理已加载的行。语义模式只汇总当前建议，最多 60 条。
+
+点击目录后，界面将完整父目录作为单独参数传给 `search`。`search_results_in` 在排名、分类计数和分页前绑定 `f.parent = ?`。缓存复用和选择状态都区分父目录。「返回全部文件夹」只清除该目录限制。修改查询或重新打开保存搜索也会清除它。保存搜索与历史格式不变。
+
+### 繁體中文
+
+「設定 → 索引健康 → 檢查與修復索引 → 檢查索引」呼叫 `scan_index_repair`。`crates/lumen-core/src/index_repair.rs` 的 `RepairReview::scan` 在同一個 SQLite 快照中讀取記錄並檢查檔案系統中繼資料。「失效路徑」是候選項目。「孤兒項目」包含根目錄外的路徑與找不到主記錄的關聯資料。「重複記錄」依路徑組成辨識多餘分隔符號和 `.` 等不同寫法。只有失效路徑可勾選。離線磁碟區、具有雲端標記的記錄和無法確認的路徑會略過。報告每頁 100 筆。
+
+「核對選取項目」在 `app/ui/index-repair.js` 固定選取範圍。「確認清理索引」向 `clean_index_entries` 傳送掃描版本和不重複的失效項目鍵。空集合與未知鍵會遭拒絕。記錄改變、路徑狀態改變或復原資料估計超過 16 MiB 時會回復整批變更。命令只移除選取的 SQLite 記錄與關聯資料，隨後發出 `index://changed`。「操作記錄 → 索引清理 → 復原本批 → 確認復原」透過 `commit_transfer` 轉入 `undo_index_repair`，以原生快照復原檔案記錄、中繼資料和搜尋索引。編號已使用、檔案已回到原路徑等衝突可重試。重建索引、清空檔案活動或變更 OCR 設定會透過 `repair_epoch` 使快照失效。
+
+`probe` 的檢查範圍止於已設定的根目錄，根目錄本身也會略過。非隱藏檔案遺失時，使用 `symlink_metadata` 檢查同資料夾的 `.name.icloud`。只有明確傳回 `NotFound` 才繼續檢查上層目錄。無法確認時，掃描略過該路徑，確認清理時傳回 `staleRepair` 並回復整批變更，復原時則保留該項目為可重試的衝突。`index_repair/tests.rs` 涵蓋這三個階段。
+
+「搜尋 → 資料夾彙總」開啟 `app/ui/folder-summary.js`。`search_folders` 呼叫 `crates/lumen-core/src/search/folders.rs` 的 `Index::search_folders`，先套用查詢語法、組合條件與類型篩選，再依 `files.parent` 彙總所有符合的檔案，不受檔案分頁限制。每頁顯示 50 個資料夾，可依「符合筆數」「總大小」「最近修改」或「資料夾路徑」排序。占比條為資料夾符合筆數除以全部符合筆數。「依資料夾分組」只整理已載入的項目。語意模式只統計目前的建議，最多 60 筆。
+
+點選資料夾後，介面將完整上層路徑作為獨立參數傳給 `search`。`search_results_in` 在排名、分類計數與分頁前繫結 `f.parent = ?`。快取重用與選取狀態都區分上層路徑。「返回所有資料夾」只清除此限制。修改查詢或重新開啟已儲存的搜尋也會清除它。已儲存的搜尋與歷史記錄格式不變。
+
+### Focused tests · 定向测试 · 定向測試
+
+Use synthetic fixtures and a local dependency cache. 仅使用合成数据和本地依赖缓存。僅使用合成資料與本機相依套件快取。
+
+```sh
+mkdir -p target/index-folder-check/tmp
+export TMPDIR="$PWD/target/index-folder-check/tmp"
+cargo test --offline --locked --jobs 1 -p lumen-core --lib index_repair:: -- --test-threads=1
+cargo test --offline --locked --jobs 1 -p lumen-core --lib search::folders:: -- --test-threads=1
+node --single-threaded scripts/check-index-repair.mjs
+node --single-threaded scripts/check-folder-summary.mjs
+node --single-threaded scripts/check-result-interactions.mjs
+node --single-threaded scripts/check-i18n.mjs
+```
 
 ## Testing
 

@@ -18,7 +18,7 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
   const history = []
   let pending, revision = 0, nextId = files.reduce((max, file) => Math.max(max, file.id), 0)
   const version = file => JSON.stringify([file.id, file.path, file.size, file.mtime, bytes.get(file.path)])
-  const available = file => file && !file.offline && !file.cloud
+  const available = file => file && !file.offline && !file.cloud && !file.missing
 
   // The random preview catalog can contain several owners for one path.
   // Such a row could not be put back safely even immediately after Trash.
@@ -30,6 +30,43 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
       seen.add(path)
     }
     return ambiguous
+  }
+
+  let repair
+  async function scanIndexRepair() {
+    const current = indexed(), owners = new Set(), rows = []
+    const report = { revision: ++revision, files: current.length, skipped: 0, missing: [], duplicates: [], orphans: [] }
+    for (const file of current) {
+      const { path, id } = file
+      if (owners.has(path)) { report.duplicates.push([path, path]); continue }
+      owners.add(path)
+      if (file.offline || file.cloud || !valid(path)) report.skipped++
+      else if (file.orphan) report.orphans.push({ table: 'files', id: String(id), path })
+      else if (file.missing) {
+        report.missing.push(path)
+        rows.push({ file, version: version(file), from: path, to: '', status: 'done', undoable: true })
+      }
+    }
+    repair = { revision, rows }
+    return report
+  }
+
+  async function cleanIndexEntries(id, keys) {
+    if (!repair || repair.revision !== id) throw 'staleRepair'
+    if (!keys.length || new Set(keys).size !== keys.length ||
+        keys.some(k => !Number.isInteger(k) || !repair.rows[k])) throw 'invalidSelection'
+    const rows = keys.map(k => repair.rows[k]), current = new Set(indexed())
+    repair = pending = null
+    if (rows.some(row => !current.has(row.file) || !files.includes(row.file) || !row.file.missing ||
+        row.file.offline || row.file.cloud || row.file.orphan || bytes.has(row.from) ||
+        version(row.file) !== row.version)) throw 'staleRepair'
+    for (const row of rows) files.splice(files.indexOf(row.file), 1)
+    const batch = { revision: ++revision, at: Math.floor(Date.now() / 1000), operation: 'repair',
+      target: '', listsFailed: false, undoAttempted: false, rows }
+    history.unshift(batch)
+    if (history.length > 20) history.pop()
+    changed()
+    return view(batch)
   }
 
   let scan, selection
@@ -141,6 +178,16 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
       if (undo ? !row.undoable : row.status !== 'ready') continue
       const from = undo ? row.to : row.from, to = undo ? row.from : row.to
       const file = row.file
+      if (batch.operation === 'repair') {
+        if (bytes.has(to) || files.some(f => f.id === file.id || f.path === to)) {
+          row.status = 'repairConflict'
+          continue
+        }
+        files.push(file)
+        row.status = 'restored'
+        row.undoable = false
+        continue
+      }
       if (batch.operation === 'trash') {
         if (files.some(f => key(f.path) === key(to))) { row.status = 'conflict'; continue }
         files.push(file)
@@ -182,5 +229,5 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
   }
 
   return { previewTransfer, commitTransfer, transferLog: async () => history.map(view),
-    scanLargeFiles, previewLargeCleanup, trashLargeFiles }
+    scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries }
 }

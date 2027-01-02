@@ -26,6 +26,7 @@ import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { showTransferDialog } from './transfer-dialog.js'
 import { showLargeCleanup } from './large-cleanup.js'
+import { showIndexRepair } from './index-repair.js'
 import { indexHealthPanel } from './index-health.js'
 import { scopePresetField } from './scope-preset-field.js'
 import { exclusionField } from './index-exclusion-editor.js'
@@ -33,7 +34,8 @@ import { MATCH_LIMIT } from './collection-history.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
 import { duplicateCandidates, duplicateGroups, duplicateSummary, keeperPath } from './result-duplicates.js'
 import { resultTypes, selectResultType } from './result-types.js'
-import { groupResults, resultGroupId } from './result-groups.js'
+import { folderMarkup, folderPanel, summarizeFolders } from './folder-summary.js'
+import { groupResults, resultGroupId, resultGroupKey } from './result-groups.js'
 import {
   FAVORITES_LIMIT, favoriteGroupFor, favoriteOrder, moveFavorite, normalizeFavoriteGroups, normalizeFavorites,
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
@@ -108,7 +110,7 @@ const state = {
   userCollections: [], searchHistory: [], searchHistorySuggestionsDismissed: false, selectedPaths: new Set(), selectionAnchor: null,
   favorites: new Set(),
   favoriteGroups: [],
-  resultType: 'all', resultLayout: 'list', collapsedResultGroups: new Set(),
+  resultType: 'all', resultParent: null, resultLayout: 'list', collapsedResultGroups: new Set(),
 }
 const semReady = () => !!state.snapshot?.semanticReady && state.snapshot.config.semantic !== false
 const historyResults = resultHistory(api, () => toast(T.activity_error))
@@ -201,6 +203,7 @@ function go(view) {
 const VIEWS = { timeline: viewTimeline, collections: viewCollections, search: viewSearch, recent: viewRecent, large: () => viewList('large'), forgotten: () => viewList('forgotten'), insights: viewInsights, dupes: viewDupes, settings: viewSettings }
 // Page appends keep the current option. Replacing the view or rows releases it.
 let searchSelection = null
+let searchFolders = null
 let closeResultDuplicates = null
 let fileListDialog = null
 let savedSearchMidnight
@@ -209,6 +212,9 @@ const savedFiles = fileCollectionSidebar(api, showFileList, () => fileListDialog
 const refreshFileCollections = () => savedFiles.refresh().catch(() => toast(T.file_rule_error))
 function render() {
   commandPanel?.close(false)
+  searchFolders?.dispose()
+  searchFolders = null
+  if (state.view !== 'search') state.resultParent = null
   healthPanel = null
   clearTimeout(savedSearchMidnight)
   fileListDialog?.close(false)
@@ -450,6 +456,7 @@ function usePreset(preset, type, redraw = render) {
   if (semantic && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
   historyResults.begin()
   openedSavedSearch = type === 'saved' ? preset : null
+  state.resultParent = null
   state.resultType = 'all'
   state.group = fields.group
   state.query = query; state.kinds = new Set(kinds); state.sort = sort; state.semantic = semantic
@@ -2777,7 +2784,7 @@ function viewSearch(v) {
     const label = isSetGroup(state.group) ? T.search_sets[state.group.mode]
       : T.conditions.active(T.conditions[state.group.mode], state.group.conditions.length)
     const active = h(`<button class="btn small" id="clear-conditions">${esc(label)} ×</button>`)
-    active.onclick = () => { state.resultType = 'all'; state.group = undefined; render() }
+    active.onclick = () => { state.resultParent = null; state.resultType = 'all'; state.group = undefined; render() }
     v.append(active)
   }
   v.append(h('<div class="syntax-warning" id="syntax-warning" role="status" aria-live="polite" hidden></div>'))
@@ -2794,7 +2801,9 @@ function viewSearch(v) {
     <button class="btn small" id="transfer-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
-  </div><div class="result-view-actions"><button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
+  </div><div class="result-view-actions">
+    <button type="button" class="btn small" id="folders-toggle" aria-controls="folders-panel" aria-expanded="false">${esc(T.folder_summary.title)}</button>
+    <button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
   const types = h(`<div class="result-types" id="result-types" role="group" aria-label="${esc(T.result_filter)}"></div>`)
   for (const type of resultTypes) {
@@ -2806,6 +2815,17 @@ function viewSearch(v) {
     types.append(button)
   }
   v.append(types)
+  v.append(h(folderMarkup()))
+  searchFolders = folderPanel({
+    parent: () => state.resultParent,
+    semantic: () => state.semantic,
+    read: () => state.semantic ? summarizeFolders(state.hits)
+      : api.searchFolders(keywordRequest(state.query, 80, state), state.resultType),
+    select: parent => {
+      state.resultParent = parent
+      return runSearch(true)
+    },
+  })
   const res = h(`<div class="results" id="results" role="listbox" aria-multiselectable="true" aria-label="${esc(T.aria_results)}"><div class="sel" id="sel"></div><div id="rows"></div></div>`); v.append(res)
   v.append(h(`<div class="hint"><span><kbd>↵</kbd>${T.hint_open}</span><span><kbd>⌘↵</kbd>${T.hint_reveal}</span><span><kbd>${T.key_space}</kbd>${T.hint_select}</span><span><kbd>⇧ ${T.key_space}</kbd>${T.hint_ql}</span><span><kbd>⌘C</kbd>${T.hint_copy}</span></div>`))
 
@@ -2820,6 +2840,8 @@ function viewSearch(v) {
     $('#find-duplicates').disabled = true
     clearResultSelection()
     const edit = ++state.seq
+    state.resultParent = null
+    searchFolders?.reset()
     state.more = false
     forgetSavedSearch()
     state.resultType = 'all'
@@ -2833,7 +2855,7 @@ function viewSearch(v) {
       if (state.view === 'search' && state.seq === edit) runSearch(true)
     }, 60)
   })
-  $('#clear').onclick = () => { historyResults.cancel(); forgetSavedSearch(); state.resultType = 'all'; q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
+  $('#clear').onclick = () => { historyResults.cancel(); forgetSavedSearch(); state.resultParent = null; state.resultType = 'all'; q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
   $('#find-duplicates').onclick = showResultDuplicates
   $('#batch-rename').onclick = () => renameDialog()
@@ -2859,6 +2881,7 @@ function toggleSemantic(on = !state.semantic) {
   forgetSavedSearch()
   state.group = undefined
   state.resultType = 'all'
+  state.resultParent = null
   state.semantic = on; state.kinds.clear(); render()
 }
 function moveSeg() {
@@ -2911,6 +2934,7 @@ function updateResultTypes(counts, status = 'pending') {
 
 async function runSearch(reset) {
   if (reset) {
+    searchFolders?.reset()
     clearSavedHealth($('#saved-health'))
     updateResultTypes(null)
     if (closeResultDuplicates) {
@@ -2926,6 +2950,7 @@ async function runSearch(reset) {
   catch {
     if (seq !== state.seq || state.view !== 'search') return
     if (reset) {
+      searchFolders?.reset(true)
       clearResultSelection()
       searchSelection = null
       state.hits = []; state.sel = 0; state.total = 0; state.counts = {}; state.more = false
@@ -2941,6 +2966,10 @@ async function runSearch(reset) {
     return
   }
   if (reset && seq === state.seq && state.view === 'search') {
+    searchFolders?.ready()
+    // Folder drill-down is temporary. It must not affect saved-rule health
+    // or create an additional history entry for a partial result set.
+    if (state.resultParent != null) return
     const source = openedSavedSearch
     if (source && state.resultType === 'all') {
       showSavedHealth($('#saved-health'), {
@@ -2978,13 +3007,14 @@ async function fetchResults(reset, seq) {
     // Counts per kind from an unfiltered pass, so the chips stay useful.
     const all = q && state.kinds.size ? await api.semantic({ query: q, kinds: [], limit: 60 }) : res
     if (seq !== state.seq || state.view !== 'search') return
-    state.counts = {}; all.hits.forEach(f => state.counts[f.kind] = (state.counts[f.kind] || 0) + 1)
-    const { hits, counts } = selectResultType(res.hits, state.resultType)
+    const scoped = hits => state.resultParent == null ? hits : hits.filter(hit => resultGroupKey(hit) === state.resultParent)
+    state.counts = {}; scoped(all.hits).forEach(f => state.counts[f.kind] = (state.counts[f.kind] || 0) + 1)
+    const { hits, counts } = selectResultType(scoped(res.hits), state.resultType)
     updateResultTypes(counts)
     state.hits = hits; state.total = hits.length; state.took = res.took_us; state.more = false
     renderChips(); renderRows(0); return
   }
-  const res = await api.search(keywordRequest(state.query, 80, state), state.resultType)
+  const res = await api.search(keywordRequest(state.query, 80, state), state.resultType, state.resultParent)
   if (seq !== state.seq || state.view !== 'search') return
   // Older bridges return unfiltered pages. A complete reply can be
   // grouped locally, but a partial page cannot supply global counts.
@@ -4422,6 +4452,17 @@ async function viewSettings(v) {
   const reviewingScope = !!snap.config.scope_needs_review
   healthPanel = indexHealthPanel(api, { scan: state.tasks?.scan, review: reviewingScope,
     watchFailed: state.tasks?.watch_failed, sync: syncStatus })
+  const panel = healthPanel
+  const repair = $('#ih-repair', panel.root), repairLog = $('#ih-log', panel.root)
+  const refreshHealth = () => panel.refresh()
+  const showRepairLog = (opener, batch) => showTransferDialog([], true, () => opener.focus(), refreshHealth, batch)
+  repairLog.onclick = () => showRepairLog(repairLog)
+  repair.onclick = () => {
+    if (!repair.disabled) showIndexRepair(api, () => repair.focus(), batch => {
+      refreshHealth()
+      showRepairLog(repair, batch)
+    })
+  }
   form.append(healthPanel.root)
   healthPanel.queue.refresh()
   healthPanel.refresh()
@@ -5455,6 +5496,7 @@ async function boot() {
     forgetSavedSearch()
     state.group = undefined
     state.resultType = 'all'
+    state.resultParent = null
     Object.assign(state, externalSearch(link))
     historyResults.begin()
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)

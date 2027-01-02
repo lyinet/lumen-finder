@@ -102,7 +102,7 @@ The assistant scans the entire index, beyond the 60 files shown on the page. At 
 
 The estimate adds up selected file sizes. Moving files to the Trash keeps them on disk. After emptying it, the space reclaimed may be lower than the estimate.
 
-Check each result. Before emptying the Trash, choose **Undo batch** and **Confirm undo** on the result screen or reopen **Transfer log** from **Large Files** or **Search**. Cleanup, copies and moves share the last 20 batches in this app session. Undo skips changed files and occupied paths. Resolve a name conflict and retry to restore the remaining files. If Lumen cannot verify the Trash destination, restore the file manually in Finder.
+Check each result. Before emptying the Trash, choose **Undo batch** and **Confirm undo** on the result screen or reopen **Transfer log** from **Large Files** or **Search**. Large file cleanup, index cleanup, copies and moves share the last 20 batches in this app session. Undo skips changed files and occupied paths. Resolve a name conflict and retry to restore the remaining files. If Lumen cannot verify the Trash destination, restore the file manually in Finder.
 
 ### Batch rename search results
 
@@ -229,6 +229,12 @@ Star a search result or a recent file to add it to **Favorites**. Up to 100 path
 - Select results with checkboxes, `⌘`/`Ctrl`-click, `Shift`-click or `Space`. Copy selected paths or export Markdown and CSV with names, paths, byte sizes and UTC ISO 8601 modification times.
 - Group loaded results by their complete parent folder path while preserving the original search order inside each group. The folder header shows its path and count. Switch between grouped and flat results, and collapsing a group keeps its selected files in the batch. With no matches, Search keeps its clear empty-state message.
 
+### Compare folders and open one folder’s matches
+
+In **Search**, open **Folder totals** above the results. The panel includes every matching file across all keyword result pages. **Group by folder** groups only the rows already loaded. Sort the panel by **Matches**, **Total size**, **Last modified** or **Folder path**. The bar and percentage show the folder’s share of matching files. Select a path to see only its direct matches. **Back to all folders** removes that filter while keeping the query and type filters.
+
+The temporary folder choice stays out of saved searches. Editing the query or reopening a saved search clears it. In semantic mode the panel summarizes the current suggestions, up to 60 results.
+
 ### Duplicate workbench · Preview only
 
 In **Search**, load at least two results and choose **Find duplicates**. The workbench compares all loaded results by size and full-content BLAKE3 hash. The checkboxes select paths for copying or exporting to Markdown and CSV. Empty, offline, online-only and unverifiable files are skipped. If no groups appear, load more results and try again. If a path has conflicting versions or group assignments, Lumen skips it and prompts you to refresh the search.
@@ -242,6 +248,12 @@ Closing the preview or refreshing the search clears the marks. **The workbench n
 The default scan starts at your home folder and skips system locations, most of `~/Library`, applications, packages, common development caches and hidden files. Settings can add roots, choose a first-scan folder, exclude folders or exclude file patterns such as `*.log`. iCloud Drive, cloud-sync folders and external drives can be included. Online-only files remain listed with a cloud or offline marker and are not opened for text, OCR or duplicate hashing.
 
 Open **Settings → Index health** to see **Indexed files**, **Last completed scan** in local time and **Exclusion rule hits**. Each file or folder skipped by index exclusion rules counts once even when rules overlap. A skipped folder counts as one without reading its contents. Partial and canceled scans preserve the time and hit count of the last completed scan of all roots. **No completed scan** means the initial scan has yet to finish. Older indexes show **Not recorded** for hits until the next completed scan.
+
+In **Settings → Index health**, open **Check and repair index**. Choose **Check index** to see **Missing paths**, **Orphan entries** and **Duplicate records**. Only the first category has checkboxes. Select entries, choose **Review entries**, verify the paths and choose **Confirm index cleanup**. This removes index data only. In **Transfer log**, select **Index cleanup**, then **Undo batch → Confirm undo** to restore entries. You can retry conflicts.
+
+The check skips configured roots themselves and missing paths with an iCloud placeholder. If a placeholder appears before confirmation, the whole batch is cancelled. Check again before selecting entries. If one appears before undo, that entry stays available for retry while other entries can be restored. No files on disk are moved or deleted.
+
+Undo is available for the latest 20 shared batches in this session. Rebuilding the index, clearing file activity or changing OCR settings invalidates earlier index cleanup snapshots. If the undo data is too large, repeat the check and select fewer entries.
 
 Under **Settings → Index health**, the **Index change queue** shows **Pending changes** as counts of distinct paths and parent folders. **Last batch** shows the local time and result. Choose **Pause queue** to finish the current batch and keep collecting changes. Repeated events for the same path count once while waiting. **Resume queue** checks the latest disk state, including changed directory trees. Manual scans and background reading have separate controls.
 

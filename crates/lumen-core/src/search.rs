@@ -31,6 +31,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
 mod cache;
+mod folders;
+pub use folders::FolderSummary;
 mod query;
 pub use query::{query_issue, QueryIssue};
 pub(crate) use query::parse;
@@ -128,6 +130,8 @@ pub struct CollectionSummary {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parsed {
     result_type: Option<ResultType>,
+    // A temporary drill-down is separate from the saved folder: substring syntax.
+    exact_parent: Option<String>,
     pub terms: Vec<String>,
     /// Terms that must match the name (name:…), never the content.
     pub name_terms: Vec<String>,
@@ -621,6 +625,10 @@ fn add_filters(
     with_kinds: bool,
     content: bool,
 ) -> Result<()> {
+    if let Some(parent) = &p.exact_parent {
+        w.sql.push("f.parent = ?".into());
+        w.args.push(Value::Text(parent.clone()));
+    }
     if with_kinds {
         let mut kinds: Vec<Kind> = p.kinds.clone();
         kinds.extend_from_slice(extra_kinds);
@@ -673,16 +681,20 @@ fn request_filters(req: &SearchRequest) -> Parsed {
     parsed
 }
 
-fn collection_summary(conn: &rusqlite::Connection, key: &cache::Key) -> Result<CollectionSummary> {
-    let w = build_where(conn, &key.parsed, &[], true, key.content)?;
-    let from = if w.word_clauses > 0 {
+fn aggregate_from(w: &Where) -> String {
+    if w.word_clauses > 0 {
         w.ranked_sql("")
     } else if w.sql.is_empty() {
         "FROM files f".into()
     } else {
         // Keep the ordinary kind, size and date indexes available for browsing.
         format!("FROM files f WHERE {}", w.sql.join(" AND "))
-    };
+    }
+}
+
+fn collection_summary(conn: &rusqlite::Connection, key: &cache::Key) -> Result<CollectionSummary> {
+    let w = build_where(conn, &key.parsed, &[], true, key.content)?;
+    let from = aggregate_from(&w);
     let sql = format!("SELECT count(*), coalesce(max(f.mtime), 0) {from}");
     let mut stmt = conn.prepare_cached(&sql)?;
     Ok(
@@ -822,15 +834,26 @@ impl Index {
     }
 
     pub fn search_results(&self, req: &SearchRequest, result_type: ResultType) -> Result<SearchResponse> {
+        self.search_results_in(req, result_type, None)
+    }
+
+    /// The parent is an exact index value and applies before ranking, facet
+    /// counts and pagination. It never becomes part of a saved query.
+    pub fn search_results_in(
+        &self,
+        req: &SearchRequest,
+        result_type: ResultType,
+        parent: Option<&str>,
+    ) -> Result<SearchResponse> {
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
-        Ok(self.search_window(req, true, limit, limit, Some(result_type))?.0)
+        Ok(self.search_window(req, true, limit, limit, Some(result_type), parent)?.0)
     }
 
     /// Use one read transaction for the displayed rows and the bounded
     /// history. A watcher update between pages must not invent removals.
     pub fn collection_search(&self, req: &SearchRequest) -> Result<SearchResponse> {
         let limit = crate::config::collection_history::MATCH_LIMIT;
-        Ok(self.search_window(req, false, limit, 300, None)?.0)
+        Ok(self.search_window(req, false, limit, 300, None, None)?.0)
     }
 
     /// For benchmarks and parity tests. The flag in the result reports a
@@ -843,7 +866,7 @@ impl Index {
         use_cache: bool,
     ) -> Result<(SearchResponse, bool)> {
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
-        self.search_window(req, use_cache, limit, limit, None)
+        self.search_window(req, use_cache, limit, limit, None, None)
     }
 
     fn search_window(
@@ -853,10 +876,12 @@ impl Index {
         limit: usize,
         snippet_limit: usize,
         result_type: Option<ResultType>,
+        parent: Option<&str>,
     ) -> Result<(SearchResponse, bool)> {
         let started = std::time::Instant::now();
         let mut parsed = request_filters(req);
         parsed.result_type = result_type;
+        parsed.exact_parent = parent.map(str::to_owned);
 
         // Ranking, row lookup and snippets must agree even if a watcher
         // commits a replacement between these queries.
@@ -1906,6 +1931,13 @@ fn ranking_span(cacheable: bool, panel: bool, sort: Sort, offset: usize, limit: 
     limit * room.clamp(cache::DEEP_RANK_PAGES, cache::RANK_PAGES)
 }
 
+fn add_result_type(w: &mut Where, result_type: Option<ResultType>) {
+    if let Some(filter) = result_type.filter(|f| *f != ResultType::All) {
+        w.sql.push(format!("({}) = ?", result_type_sql()));
+        w.args.push(Value::Integer(filter as i64));
+    }
+}
+
 /// Filters without words (`kind:pdf >10mb`, or nothing at all): the indexes
 /// on kind, mtime and size answer these without a scan.
 fn browse(
@@ -1917,10 +1949,7 @@ fn browse(
     content: bool,
 ) -> Result<Found> {
     let mut w = build_where(conn, p, &[], true, content)?;
-    if let Some(filter) = p.result_type.filter(|f| *f != ResultType::All) {
-        w.sql.push(format!("({}) = ?", result_type_sql()));
-        w.args.push(Value::Integer(filter as i64));
-    }
+    add_result_type(&mut w, p.result_type);
     let where_sql = if w.sql.is_empty() { "1".to_string() } else { w.sql.join(" AND ") };
     let order = match sort {
         Sort::Relevance | Sort::Recent => "f.mtime DESC",

@@ -16,6 +16,8 @@ import { collectionStore, encodeCollections, observeMatches } from './collection
 import { mockRename } from './batch-rename.js'
 import { mockTransfers } from './file-transfer.js'
 import { absoluteFolders } from './saved-search-health.js'
+import { summarizeFolders } from './folder-summary.js'
+import { resultGroupKey } from './result-groups.js'
 import { selectResultType } from './result-types.js'
 import { previewSearch } from './preview-search.js'
 import { previewBuiltins } from './collection-conditions.js'
@@ -41,7 +43,10 @@ function realBridge() {
   return {
     snapshot: (view, knownSettings) => invoke('snapshot', { view, knownSettings }),
     scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
-    search: (req, resultType) => invoke('search', resultType ? { req, resultType } : { req }),
+    search: (req, resultType, parent) => invoke('search', {
+      req, ...(resultType && { resultType }), ...(parent != null && { parent }),
+    }),
+    searchFolders: (req, resultType = 'all') => invoke('search_folders', { req, resultType }),
     semantic: req => invoke('semantic', { req }),
     overview: () => invoke('overview'),
     recent: limit => invoke('recent', { limit }),
@@ -61,6 +66,8 @@ function realBridge() {
     resultDuplicates: paths => invoke('result_duplicates', { paths }),
     cancelDuplicates: () => invoke('cancel_duplicates'),
     indexHealth: () => invoke('index_health'),
+    scanIndexRepair: () => invoke('scan_index_repair'),
+    cleanIndexEntries: (revision, keys) => invoke('clean_index_entries', { revision, keys }),
     indexQueue: () => invoke('index_queue'),
     setQueuePaused: paused => invoke('set_queue_paused', { paused }),
     startScan: () => invoke('start_scan'),
@@ -293,6 +300,14 @@ function mockBridge() {
     const path = `${parent}/${name}`
     files.push({ id: files.length + 1, name, parent, path, ext: 'txt', kind: 'document', size: content.length, mtime: now - files.length })
     fixtureBytes.set(path, content)
+  }
+  // The repair scenario has index-only observations with no virtual bytes.
+  if (location.hash.includes('repair')) {
+    for (const name of ['missing-a.txt', 'missing-b.txt', 'outside.txt']) {
+      const parent = HOME + '/Documents'
+      files.push({ id: files.length + 1, name, parent, path: parent + '/' + name, ext: 'txt', kind: 'document',
+        size: 0, mtime: now - 120, missing: name.startsWith('missing'), orphan: name === 'outside.txt' })
+    }
   }
   let scanned = !location.hash.includes('first') && location.hash !== '#scan', scanning = false
   let lastScanAt = scanned ? now - 1800 : null
@@ -933,13 +948,13 @@ function mockBridge() {
     })
   }
 
-  function query(req, resultType) {
+  function query(req, resultType, parent, foldersOnly = false) {
     const t0 = performance.now()
     const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
     const content = opts.content_search && !req.names_only
     const base = visible()
       .map(f => !opts.ocr && f.ocr ? { ...f, text: undefined } : f)
-      .filter(f => matchFilters(f) && matchText(f, content))
+      .filter(f => (parent == null || resultGroupKey(f) === parent) && matchFilters(f) && matchText(f, content))
     const kind_counts = {}
     base.forEach(f => kind_counts[f.kind] = (kind_counts[f.kind] || 0) + 1)
     const order = {
@@ -953,6 +968,7 @@ function mockBridge() {
     }[req.sort] || compare
     const matches = base.filter(matchKind)
     const { hits, counts } = resultType ? selectResultType(matches, resultType) : { hits: matches }
+    if (foldersOnly) return summarizeFolders(hits)
     hits.sort((a, b) => order(a, b) || a.id - b.id)
     const off = req.offset || 0
     const snip = f => {
@@ -1040,10 +1056,13 @@ function mockBridge() {
     previewTransfer: transfers.previewTransfer,
     commitTransfer: (revision, undo) => workspace.edit(favoritesKey, () => transfers.commitTransfer(revision, undo)),
     transferLog: transfers.transferLog,
+    scanIndexRepair: transfers.scanIndexRepair,
+    cleanIndexEntries: transfers.cleanIndexEntries,
     scanLargeFiles: transfers.scanLargeFiles,
     previewLargeCleanup: transfers.previewLargeCleanup,
     trashLargeFiles: transfers.trashLargeFiles,
-    search: async (req, resultType) => query(req, resultType),
+    search: async (req, resultType, parent) => query(req, resultType, parent),
+    searchFolders: async (req, resultType = 'all') => query(req, resultType, null, true),
     collectionSearch: req => api.search(req),
     collectionHistory,
     collectionSummaries: async requests => collectionSummaries(requests),

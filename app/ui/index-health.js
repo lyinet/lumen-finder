@@ -27,6 +27,8 @@ export function indexHealthPanel(api, { scan, review, watchFailed, sync }) {
     <div id="ih-errors" aria-labelledby="ih-errors-title"></div>
     <div class="ih-controls">
       <button type="button" class="btn primary" id="set-rescan">${esc(T.set_rescan)}</button>
+      <button type="button" class="btn" id="ih-repair" aria-haspopup="dialog">${esc(T.index_repair.title)}</button>
+      <button type="button" class="btn" id="ih-log" aria-haspopup="dialog">${esc(T.file_transfer.log)}</button>
       <button type="button" class="btn" id="ih-refresh">${esc(t.refresh)}</button>
     </div>
     <div id="ih-status" role="status"></div>
@@ -40,6 +42,7 @@ export function indexHealthPanel(api, { scan, review, watchFailed, sync }) {
 
   function status() {
     rescan.disabled = review || starting || active(scan)
+    el('repair').disabled = rescan.disabled
     reload.disabled = loading
     reload.textContent = readFailed ? T.retry : t.refresh
     root.setAttribute('aria-busy', String(loading))

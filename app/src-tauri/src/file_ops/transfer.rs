@@ -14,13 +14,14 @@ type Issue = &'static str;
 type Folder = (u64, u64);
 
 #[derive(Default)]
-pub struct Transfers {
+pub struct Transfers<R = ()> {
     revision: u64,
-    pending: Option<Batch>,
-    pub history: VecDeque<Batch>,
+    pending: Option<Batch<R>>,
+    pub history: VecDeque<Batch<R>>,
 }
 
-pub struct Batch {
+pub struct Batch<R = ()> {
+    pub repair: Option<R>,
     pub revision: u64,
     pub operation: &'static str,
     pub target: PathBuf,
@@ -137,7 +138,7 @@ fn copy_new(from: &Path, to: &Path, expected: Identity, target: Folder) -> Resul
         .ok_or("changed")
 }
 
-impl Transfers {
+impl<R> Transfers<R> {
     pub fn is_move(&self, revision: u64, undo: bool) -> bool {
         let batch = if undo {
             self.history.iter().find(|b| b.revision == revision)
@@ -156,7 +157,7 @@ impl Transfers {
         indexed: impl Fn(i64, &str) -> bool,
         conflicts: impl Fn(&Path, &Path) -> bool,
         key: impl Fn(&Path) -> String,
-    ) -> Result<&Batch, Issue> {
+    ) -> Result<&Batch<R>, Issue> {
         self.pending = None;
         if items.is_empty()
             || !matches!(policy, "skip" | "keepBoth")
@@ -229,6 +230,7 @@ impl Transfers {
         }
         self.revision += 1;
         Ok(self.pending.insert(Batch {
+            repair: None,
             revision: self.revision,
             operation: if moving { "move" } else { "copy" },
             target,
@@ -246,7 +248,7 @@ impl Transfers {
         &mut self,
         items: impl IntoIterator<Item = (i64, PathBuf, Option<Identity>)>,
         discard: impl Fn(&Path) -> Result<Option<PathBuf>, Issue>,
-    ) -> (&mut Batch, Vec<PathBuf>) {
+    ) -> (&mut Batch<R>, Vec<PathBuf>) {
         let mut rows = Vec::new();
         let mut changed = Vec::new();
         for (id, from, source) in items {
@@ -292,6 +294,7 @@ impl Transfers {
         }
         self.revision += 1;
         self.history.push_front(Batch {
+            repair: None,
             revision: self.revision,
             operation: "trash",
             target: PathBuf::new(),
@@ -305,6 +308,39 @@ impl Transfers {
         (self.history.front_mut().unwrap(), changed)
     }
 
+    // Keep native repair data in the same bounded log. Evicting a batch
+    // drops its snapshot. It never participates in file-system transfers.
+    pub fn record_repair(&mut self, paths: Vec<PathBuf>, snapshot: R) -> &Batch<R> {
+        self.revision += 1;
+        self.pending = None;
+        self.history.push_front(Batch {
+            repair: Some(snapshot),
+            revision: self.revision,
+            operation: "repair",
+            target: PathBuf::new(),
+            rows: paths
+                .into_iter()
+                .map(|from| Row {
+                    from,
+                    to: PathBuf::new(),
+                    status: "done",
+                    undoable: true,
+                    id: 0,
+                    source: None,
+                    parent: None,
+                    destination: None,
+                    written: None,
+                })
+                .collect(),
+            at: UNIX_EPOCH.elapsed().unwrap_or_default().as_secs(),
+            delayed: false,
+            lists_failed: false,
+            undo_attempted: false,
+        });
+        self.history.truncate(HISTORY);
+        self.history.front().unwrap()
+    }
+
     /// Undo uses only successful rows with a verifiable output. A conflicting
     /// restore remains retryable, while already restored rows stay untouched.
     pub fn commit(
@@ -314,7 +350,7 @@ impl Transfers {
         indexed: impl Fn(i64, &str) -> bool,
         conflicts: impl Fn(&Path, &Path) -> bool,
         discard: impl Fn(&Path) -> Result<(), Issue>,
-    ) -> Result<(&mut Batch, Vec<PathBuf>), Issue> {
+    ) -> Result<(&mut Batch<R>, Vec<PathBuf>), Issue> {
         if !undo {
             if !self.pending.as_ref().is_some_and(|b| {
                 b.revision == revision && b.rows.iter().any(|r| r.status == "ready")
@@ -328,7 +364,11 @@ impl Transfers {
         }
         let mut earlier = self.history.iter_mut();
         let batch = earlier
-            .find(|b| b.revision == revision && (!undo || b.rows.iter().any(|r| r.undoable)))
+            .find(|b| {
+                b.operation != "repair"
+                    && b.revision == revision
+                    && (!undo || b.rows.iter().any(|r| r.undoable))
+            })
             .ok_or("staleTransfer")?;
         self.pending = None;
         batch.undo_attempted = undo;

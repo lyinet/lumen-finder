@@ -26,7 +26,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
         <p>${esc(t.logHint)}</p>
         <select id="xf-history" aria-label="${esc(t.log)}" hidden></select>
       </div>
-      <div class="xf-folder"><strong>${esc(t.target)}</strong> <bdi id="xf-target"></bdi></div>
+      <div class="xf-folder" id="xf-folder"><strong>${esc(t.target)}</strong> <bdi id="xf-target"></bdi></div>
       <div id="xf-status" role="status"></div>
       <div id="xf-error" role="alert"></div>
       <div id="xf-list" tabindex="0"></div>
@@ -67,6 +67,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     apply.hidden = logOnly
     apply.textContent = operation.value === 'move' ? t.applyMove : t.applyCopy
     list.innerHTML = error.textContent = status.textContent = ''
+    el('folder').hidden = false
     el('target').textContent = target || '—'
   }
 
@@ -76,6 +77,8 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     const moving = batch.operation === 'move', trash = batch.operation === 'trash', rows = batch.rows
     const count = value => rows.filter(row => row.status === value).length
     const ready = count('ready'), done = count('done') + count('manualRestore'), remaining = rows.filter(row => row.undoable).length
+    const repair = batch.operation === 'repair'
+    el('folder').hidden = repair
     el('target').textContent = trash ? t.trash : batch.target
     el('options').hidden = !preview
     apply.hidden = !preview
@@ -84,7 +87,8 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     undo.textContent = t.undo
     list.innerHTML = rows.map(row => {
       const problem = !['ready', 'done', 'restored'].includes(row.status)
-      const label = row.status === 'done' ? (trash ? t.trashed : moving ? t.moved : t.copied)
+      const label = repair && row.status === 'restored' ? t.repairRestored
+        : row.status === 'done' ? (repair ? t.repaired : trash ? t.trashed : moving ? t.moved : t.copied)
         : Object.hasOwn(t, row.status) ? t[row.status] : t.failed
       return `<div class="rename-row${problem ? ' rename-issue' : ''}">
         <span><bdi>${esc(row.from)}</bdi>${row.to ? `<br>→ <strong><bdi>${esc(row.to)}</bdi></strong>` : ''}</span>
@@ -93,6 +97,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     status.textContent = preview ? t.preview(ready, rows.length - ready)
       : batch.undoAttempted ? t.undone(count('restored'), remaining)
         : t.result(done, rows.length - done)
+    if (repair && !batch.undoAttempted) status.textContent = t.repair + ' · ' + status.textContent
     error.textContent = [batch.delayed && T.rename.delayed, batch.listsFailed && t.listsFailed].filter(Boolean).join(' ')
   }
 
@@ -126,7 +131,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       entries = data
       if (!entries.length) { status.textContent = t.emptyLog; return }
       history.innerHTML = entries.map((batch, index) => `<option value="${index}">${esc(
-        [date.format(batch.at * 1000), batch.operation === 'trash' ? t.trash : batch.operation === 'move' ? t.move : t.copy,
+        [date.format(batch.at * 1000), batch.operation === 'repair' ? t.repair : batch.operation === 'trash' ? t.trash : batch.operation === 'move' ? t.move : t.copy,
           batch.target].filter(Boolean).join(' · ')
       )}</option>`).join('')
       history.hidden = false
@@ -146,7 +151,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
       confirming = true
       el('cancel').hidden = false
       undo.textContent = t.confirm
-      status.textContent = current.operation === 'trash' ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
+      status.textContent = current.operation === 'repair' ? t.undoRepair : current.operation === 'trash' ? t.undoTrash : current.operation === 'move' ? t.undoMove : t.undoCopy
       return
     }
     busy = true

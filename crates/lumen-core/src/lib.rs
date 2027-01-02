@@ -14,6 +14,7 @@ pub mod content;
 pub mod activity;
 pub mod index;
 pub mod index_health;
+pub mod index_repair;
 pub mod insights;
 pub mod kind;
 pub mod large_files;

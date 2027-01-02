@@ -957,6 +957,9 @@ impl Index {
         let previous = self.ocr_enabled.swap(enabled, Ordering::AcqRel);
         let result = (|| {
             set_meta(&tx, "ocr_enabled", if enabled { 1 } else { 0 })?;
+            if enabled != was_enabled {
+                tx.execute("DELETE FROM meta WHERE key='repair_epoch'", [])?;
+            }
             if enabled && !was_enabled {
                 tx.execute(
                     "DELETE FROM vectors WHERE id IN (
