@@ -46,6 +46,7 @@ export function element(html = '') {
           if (html.includes('id="recent-files-availability"')) controls.push(item.querySelector('#recent-files-availability'))
           if (html.includes('id="recent-files-name-frequency"')) controls.push(item.querySelector('#recent-files-name-frequency'))
           if (html.includes('id="recent-files-name-length"')) controls.push(item.querySelector('#recent-files-name-length'))
+          if (html.includes('id="recent-files-name-initial"')) controls.push(item.querySelector('#recent-files-name-initial'))
           controls.push(item.querySelector('#file-rule-save'))
           if (html.includes('id="recent-files-reset"')) controls.push(item.querySelector('#recent-files-reset'))
           controls.push(item.querySelector('#file-list-collection'), item.querySelector('#file-list-modified'), item.querySelector('#file-list-size'))

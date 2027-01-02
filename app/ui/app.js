@@ -1012,6 +1012,8 @@ function showFileList(opener, favorites = false, saved = null) {
         <span id="recent-files-name-note" hidden>${T.recent_files_name_frequency_hint}</span>
         <select id="recent-files-name-length" class="tagin" aria-label="${esc(T.recent_files_name_length)}" aria-controls="file-list-results" aria-describedby="recent-files-length-note recent-files-extension-note"></select>
         <span id="recent-files-length-note">${esc(T.recent_files_name_length_hint)}</span>
+        <select id="recent-files-name-initial" class="tagin" aria-label="${esc(T.recent_files_name_initial)}" aria-controls="file-list-results" aria-describedby="recent-files-initial-note recent-files-extension-note"></select>
+        <span id="recent-files-initial-note">${esc(T.recent_files_name_initial_hint)}</span>
         <span id="recent-files-availability-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="file-collections">
@@ -1110,6 +1112,7 @@ function showFileList(opener, favorites = false, saved = null) {
   const folderFilter = $('#recent-files-folder', modal)
   const nameFilter = $('#recent-files-name-frequency', modal)
   const lengthFilter = $('#recent-files-name-length', modal)
+  const initialFilter = $('#recent-files-name-initial', modal)
   const availabilityFilter = $('#recent-files-availability', modal)
   const availabilityStatus = $('#recent-files-availability-status', modal)
   const collectionStatus = $('#file-collection-status', modal)
@@ -1131,14 +1134,15 @@ function showFileList(opener, favorites = false, saved = null) {
   const exportButtons = favorites ? [copyMarkdown, exportText] : [copyMarkdown, copyJson, copyTsv]
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
-  let source = [], files = [], request = 0, busy = false, importRequest = 0, checkRequest = 0
+  let source = [], recentRows = [], files = []
+  let request = 0, busy = false, importRequest = 0, checkRequest = 0
   // Until the first successful read, an empty source is not an empty history.
   let historyState = favorites ? 'ready' : 'loading'
   let refreshFailure = null
   let invalidateGroupTransfer
   let undoState = null, missing = new Set(), offline = new Set()
   let availability = 'all', pathStates = null, recentCheck = 'unchecked'
-  let nameFrequency = 'all', nameLength = 'all'
+  let nameFrequency = 'all', nameLength = 'all', nameInitial = 'all'
   let recentArmedAt, clearingRecent = false
   const checkLabels = {
     unchecked: T.recent_files_unchecked, checking: T.favorites_checking, failed: T.recent_files_check_failed, ready: '',
@@ -1159,7 +1163,8 @@ function showFileList(opener, favorites = false, saved = null) {
   let metadata = new Map(), metadataRequest = 0, loadingMetadata = false
   let midnight, indexTimer, activeId = saved?.id, editingRule, deletingRule
   const hasTemporaryFilters = () => extension !== 'all' || scope !== 'all' || recentPeriod !== 'all' ||
-    openCountPeriod !== 'all' || folder !== 'all' || availability !== 'all' || nameFrequency !== 'all' || nameLength !== 'all'
+    openCountPeriod !== 'all' || folder !== 'all' || availability !== 'all' ||
+    nameFrequency !== 'all' || nameLength !== 'all' || nameInitial !== 'all'
   const hasFacets = () => Object.values(selection).some(value => value !== 'all')
   const filtered = () => !!filter.value || selectedGroup !== null || hasTemporaryFilters() || hasFacets() || !!activeRule()
   const currentRule = () => ({ ...selection, query: filter.value, group: selectedGroup, favorites })
@@ -1290,6 +1295,7 @@ function showFileList(opener, favorites = false, saved = null) {
     availability = 'all'
     nameFrequency = 'all'
     nameLength = 'all'
+    nameInitial = 'all'
   }
   function clearQuery() {
     if (!filter.value) return
@@ -1339,6 +1345,11 @@ function showFileList(opener, favorites = false, saved = null) {
     lengthFilter.onchange = () => {
       if (nameLength === lengthFilter.value) return
       nameLength = lengthFilter.value
+      applyFilter()
+    }
+    initialFilter.onchange = () => {
+      if (nameInitial === initialFilter.value) return
+      nameInitial = initialFilter.value
       applyFilter()
     }
     availabilityFilter.onchange = () => {
@@ -1404,6 +1415,7 @@ function showFileList(opener, favorites = false, saved = null) {
     }
     drawNameOptions(nameFilter, nameFrequency, T.recent_files_name_frequency_options, result.nameCounts, result.nameCandidates)
     drawNameOptions(lengthFilter, nameLength, T.recent_files_name_length_options, result.lengthCounts, result.lengthCandidates)
+    drawNameOptions(initialFilter, nameInitial, T.recent_files_name_initial_options, result.initialCounts, result.initialCandidates)
     const timeOptions = ['all', ...recentOpenedPeriods]
     timeFilter.innerHTML = timeOptions.map(value => {
       const label = value === 'all' ? T.recent_files_all_time : T.recent_files_time[value]
@@ -1448,7 +1460,7 @@ function showFileList(opener, favorites = false, saved = null) {
     const result = favorites
       ? collectFiles(base, metadata, selection, now)
       : collectFiles(base, metadata, selection, now, extension, recentPeriod, openCountPeriod, folder, availability, pathStates,
-          { value: nameFrequency, lengthBand: nameLength, repeated: repeatedRecentPaths(all) })
+          { value: nameFrequency, lengthBand: nameLength, initial: nameInitial, repeated: repeatedRecentPaths(all) })
     const { counts, nameCandidates, matches, unavailable } = result
     const pending = loadingMetadata && base.length > 0
     // Keep an active status on refresh. A failed check is neither zero
@@ -1485,7 +1497,7 @@ function showFileList(opener, favorites = false, saved = null) {
     const id = ++metadataRequest
     if (reset) {
       metadata = new Map()
-      loadingMetadata = !!(favorites ? state.favorites.size : source.length)
+      loadingMetadata = !!(favorites ? state.favorites.size : recentRows.length)
       draw()
       if (!loadingMetadata) return
     }
@@ -1950,7 +1962,7 @@ function showFileList(opener, favorites = false, saved = null) {
     const index = Number(row?.dataset.i)
     const previous = files
     const path = previous[index]?.path
-    const all = favorites ? sortFavorites(state.favorites, order, LANG) : normalizeRecentFiles(source)
+    const all = favorites ? sortFavorites(state.favorites, order, LANG) : recentRows
     // Search only changes membership. Keep original paths for every row action.
     if (favorites) drawGroups()
     const base = filterFileList(all, currentRule(), favorites ? state.favoriteGroups : null, scope)
@@ -1994,6 +2006,7 @@ function showFileList(opener, favorites = false, saved = null) {
     else if (historyState === 'error') empty = '' // The footer already reports the read failure.
     else if (availability !== 'all' && !pathStates) empty = T.recent_files_availability_pending
     else if (waiting) empty = T.file_collections_loading
+    else if (all.length && nameInitial !== 'all') empty = T.recent_files_name_initial_empty(T.recent_files_name_initial_options[nameInitial])
     else if (all.length && nameLength !== 'all') empty = T.recent_files_name_length_empty(T.recent_files_name_length_options[nameLength])
     else if (all.length && nameFrequency !== 'all') empty = T.recent_files_name_frequency_empty(T.recent_files_name_frequency_options[nameFrequency])
     else if (all.length && availability !== 'all') empty = T.recent_files_availability_empty
@@ -2061,11 +2074,15 @@ function showFileList(opener, favorites = false, saved = null) {
     showRecentCleanup()
   }
   function setRecentSource(values) {
+    // Keep the original snapshot for path checks and conditional edits.
+    // Use the same valid rows for empty-history recovery and rendering.
     source = values
-    if (!source.length) {
+    recentRows = normalizeRecentFiles(values)
+    if (!recentRows.length) {
       availability = 'all'
       nameFrequency = 'all'
       nameLength = 'all'
+      nameInitial = 'all'
     }
   }
   async function refresh(notice = '') {
@@ -2094,14 +2111,14 @@ function showFileList(opener, favorites = false, saved = null) {
       refreshFailure = null
       historyState = 'ready'
       setRecentSource(values)
-      if (!source.length) {
+      if (!recentRows.length) {
         recentCheck = 'ready'
         pathStates = new Map()
         showRecentCleanup()
       }
       await refreshMetadata(true)
       if (id !== request) return
-      if (source.length) await checkRecentPaths(id, !notice)
+      if (recentRows.length) await checkRecentPaths(id, !notice)
     } catch {
       if (id !== request) return
       status.textContent = notice ? notice + ' ' + T.recent_files_refresh_failed : errorMessage

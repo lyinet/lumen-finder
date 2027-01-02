@@ -21,6 +21,17 @@ export function recentNameLengthBand(path) {
   return length <= 8 ? 'short' : length <= 20 ? 'medium' : 'long'
 }
 
+export function recentNameInitial(path) {
+  // Test the original basename before folding. Characters like ſ and ı
+  // would otherwise become ASCII letters when uppercased.
+  const first = path.charAt(path.lastIndexOf('/') + 1)
+  if (/[A-Fa-f]/.test(first)) return 'a_f'
+  if (/[G-Lg-l]/.test(first)) return 'g_l'
+  if (/[M-Rm-r]/.test(first)) return 'm_r'
+  if (/[S-Zs-z]/.test(first)) return 's_z'
+  return /[0-9]/.test(first) ? 'digit' : 'other'
+}
+
 function recentNameKey(path) {
   // Lowercase first so ẞ and ß agree, then uppercase to unify ß/SS and ς/σ.
   // Keep dotless ı distinct from i. Decompose before casing and recompose the key.

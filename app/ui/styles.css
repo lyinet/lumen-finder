@@ -659,8 +659,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #recent-files-clear-search { position: absolute; inset-inline-end: 3px; top: 3px; width: 26px; padding: 0; justify-content: center; }
 #recent-files-scope { flex: 0 1 150px; min-width: 0; cursor: pointer; }
 #recent-files-extension { flex: 0 1 165px; min-width: 0; cursor: pointer; font-variant-numeric: tabular-nums; text-overflow: ellipsis; }
-#recent-files-name-length { flex-basis: 170px; }
-#recent-files-length-note { flex: 2 1 280px; font-size: 11.5px; line-height: 1.4; }
+#recent-files-name-length, #recent-files-name-initial { flex-basis: 170px; }
+#recent-files-length-note, #recent-files-initial-note { flex: 2 1 280px; font-size: 11.5px; line-height: 1.4; }
 #recent-files-availability-status:empty { display: none; }
 #recent-files-availability-status, #recent-files-extension-note { flex-basis: 100%; font-size: 11.5px; line-height: 1.4; }
 #recent-files-reset { margin-inline-start: auto; }

@@ -1,7 +1,8 @@
 import { favoriteGroupFor } from './favorites.js'
 import { fileExtension, fileType, fileTypes } from './file-types.js'
 import {
-  recentFileFolder, recentNameLengthBand, recentOpenCountMatches, recentOpenCountPeriods, recentOpenedMatches, recentOpenedPeriods,
+  recentFileFolder, recentNameInitial, recentNameLengthBand,
+  recentOpenCountMatches, recentOpenCountPeriods, recentOpenedMatches, recentOpenedPeriods,
 } from './recent-files.js'
 
 export { fileTypes }
@@ -104,7 +105,8 @@ export function collectFiles(
   const availabilityCounts = Object.fromEntries(['all', ...availabilityStates].map(key => [key, 0]))
   const nameCounts = { all: 0, repeated: 0, unique: 0 }
   const lengthCounts = { all: 0, short: 0, medium: 0, long: 0 }
-  const nameCandidates = new Set(), lengthCandidates = new Set()
+  const initialCounts = { all: 0, a_f: 0, g_l: 0, m_r: 0, s_z: 0, digit: 0, other: 0 }
+  const nameCandidates = new Set(), lengthCandidates = new Set(), initialCandidates = new Set()
   const extensions = new Map(), folderCounts = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -139,17 +141,20 @@ export function collectFiles(
     const state = pathStates?.get(path)
     const availabilityMatch = availability === 'all' || availability === state
     if (nameFilter) {
-      const { lengthBand = 'all' } = nameFilter
+      const { lengthBand = 'all', initial = 'all' } = nameFilter
       const frequency = nameFilter.repeated.has(path) ? 'repeated' : 'unique'
       const band = recentNameLengthBand(path)
+      const first = recentNameInitial(path)
       const frequencyMatch = nameFilter.value === 'all' || nameFilter.value === frequency
       const lengthMatch = lengthBand === 'all' || lengthBand === band
+      const initialMatch = initial === 'all' || initial === first
       // Each filename facet ignores only its own selection when counting.
       if (matchesWithoutMetadata && folderMatch && availabilityMatch) {
-        if (lengthMatch) countNameOption(nameCounts, nameCandidates, frequency, matchesRule)
-        if (frequencyMatch) countNameOption(lengthCounts, lengthCandidates, band, matchesRule)
+        if (lengthMatch && initialMatch) countNameOption(nameCounts, nameCandidates, frequency, matchesRule)
+        if (frequencyMatch && initialMatch) countNameOption(lengthCounts, lengthCandidates, band, matchesRule)
+        if (frequencyMatch && lengthMatch) countNameOption(initialCounts, initialCandidates, first, matchesRule)
       }
-      if (!frequencyMatch || !lengthMatch) return false
+      if (!frequencyMatch || !lengthMatch || !initialMatch) return false
     }
     // Count each state across the selected folder, then constrain every other
     // facet (including folder counts) to the selected state.
@@ -211,6 +216,6 @@ export function collectFiles(
   })
   return {
     counts, extensions, recentCounts, openCounts, folderCounts, availabilityCounts,
-    nameCounts, nameCandidates, lengthCounts, lengthCandidates, matches, unavailable,
+    nameCounts, nameCandidates, lengthCounts, lengthCandidates, initialCounts, initialCandidates, matches, unavailable,
   }
 }
