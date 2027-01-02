@@ -689,6 +689,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #favorites-import-panel:not([hidden]) { display: grid; gap: 8px; flex: none; font-size: 12px; color: var(--text-2); }
 #favorites-import-text { height: auto; min-height: 64px; padding: 7px 10px; resize: vertical; line-height: 1.4; user-select: text; -webkit-user-select: text; }
 .recent-files-tools .recent-files-orders { flex-basis: 100%; }
+.recent-markdown-tools { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
+.recent-markdown-tools label { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; cursor: pointer; }
+.recent-markdown-tools input { flex: none; accent-color: var(--accent); }
+.recent-markdown-tools label:has(:disabled) { opacity: .5; cursor: default; }
 .recent-files-orders [aria-pressed="true"], #recent-files-group-date[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .recent-files-list { min-height: 72px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
 .recent-file-group { margin: 0; padding: 8px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; background: var(--panel); border-radius: 6px; }

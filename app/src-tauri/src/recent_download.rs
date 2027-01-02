@@ -5,6 +5,7 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 pub(crate) enum Format {
     Csv,
+    Markdown,
     Text,
 }
 
@@ -16,6 +17,7 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
     }
     let extension = match format {
         Format::Csv => "csv",
+        Format::Markdown => "md",
         Format::Text => "txt",
     };
     let mut options = OpenOptions::new();
@@ -62,6 +64,15 @@ mod tests {
             "\"'=報告,\"\"A\"\"\n.csv\",\"/virtual/=報告,\"\"A\"\"\n.csv\",\"2\",\"2027-01-01T00:00:00.000Z\"\r\n"
         );
         check_download(Format::Csv, "csv", csv)
+    }
+
+    #[test]
+    fn markdown_preserves_bytes_and_existing_downloads() -> io::Result<()> {
+        let markdown = concat!(
+            "- 報告\\.md — /virtual/報告\\.md · 開啟 2 次 · `2027-01-01T00:00:00.000Z`\n",
+            "- B&amp;C — /virtual/B&amp;C · 開啟 1 次 · `2027-01-01T00:00:01.000Z`"
+        );
+        check_download(Format::Markdown, "md", markdown)
     }
 
     #[test]

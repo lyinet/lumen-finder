@@ -91,13 +91,9 @@ export function element(html = '') {
         }
         controls.push(...item.querySelectorAll('[data-order]'))
         if (html.includes('id="recent-files-group-date"')) controls.push(item.querySelector('#recent-files-group-date'))
-        if (html.includes('id="recent-files-copy-markdown"')) controls.push(item.querySelector('#recent-files-copy-markdown'))
-        if (html.includes('id="recent-files-copy-json"')) controls.push(item.querySelector('#recent-files-copy-json'))
-        if (html.includes('id="recent-files-copy-tsv"')) controls.push(item.querySelector('#recent-files-copy-tsv'))
-        if (html.includes('id="recent-files-copy-csv"')) controls.push(item.querySelector('#recent-files-copy-csv'))
-        if (html.includes('id="recent-files-download-csv"')) controls.push(item.querySelector('#recent-files-download-csv'))
-        if (html.includes('id="recent-files-copy-text"')) controls.push(item.querySelector('#recent-files-copy-text'))
-        if (html.includes('id="recent-files-download-text"')) controls.push(item.querySelector('#recent-files-download-text'))
+        for (const [, id] of html.matchAll(/<(?:button|input)\b[^>]* id="(recent-files-(?:copy-\w+|download-\w+|markdown-details))"/g)) {
+          controls.push(item.querySelector('#' + id))
+        }
         if (html.includes('id="favorites-copy-markdown"')) {
           controls.push(item.querySelector('#favorites-cleanup'))
           controls.push(item.querySelector('#favorites-copy-markdown'), item.querySelector('#favorites-export-text'))

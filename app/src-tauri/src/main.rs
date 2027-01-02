@@ -1805,6 +1805,12 @@ fn download_recent_csv(app: AppHandle, csv: String) -> Res<String> {
 }
 
 #[tauri::command(async)]
+fn download_recent_markdown(app: AppHandle, markdown: String) -> Res<String> {
+    let downloads = app.path().download_dir().map_err(err)?;
+    recent_download::save(&downloads, &markdown, RecentFormat::Markdown).map_err(err)
+}
+
+#[tauri::command(async)]
 fn download_recent_text(app: AppHandle, text: String) -> Res<String> {
     let downloads = app.path().download_dir().map_err(err)?;
     recent_download::save(&downloads, &text, RecentFormat::Text).map_err(err)
@@ -2319,6 +2325,7 @@ fn main() {
             import_favorites,
             clear_favorites,
             download_recent_csv,
+            download_recent_markdown,
             download_recent_text,
             recent_files,
             set_recent_file_pinned,

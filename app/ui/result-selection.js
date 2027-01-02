@@ -102,11 +102,13 @@ export function markdownListField(value) {
     .replace(/^ +| +$/g, spaces => '&#32;'.repeat(spaces.length))
 }
 
+export function markdownFileItem({ path }) {
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  return `- ${markdownListField(name)} — ${markdownListField(path)}`
+}
+
 export function markdownFileList(files) {
-  return files.map(({ path }) => {
-    const name = path.slice(path.lastIndexOf('/') + 1)
-    return `- ${markdownListField(name)} — ${markdownListField(path)}`
-  }).join('\n')
+  return files.map(markdownFileItem).join('\n')
 }
 
 // Encode path components without normalizing the stored Unicode or losing separators.

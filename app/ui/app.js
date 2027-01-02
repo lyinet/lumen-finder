@@ -24,7 +24,7 @@ import {
   RECENT_FILES_LIMIT, normalizeRecentFiles, recentFileFolder, recentFileHeadings, recentFileSize,
   recentOpenCountPeriods, recentOpenedPeriods, repeatedRecentPaths, sortRecentMatches,
 } from './recent-files.js'
-import { recentFileCsv, recentFileJson, recentFileText, recentFileTsv } from './recent-file-transfer.js'
+import { recentFileCsv, recentFileJson, recentFileMarkdown, recentFileText, recentFileTsv } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
 import {
   availabilityStates, collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection, sizeFacets,
@@ -1091,7 +1091,11 @@ function showFileList(opener, favorites = false, saved = null) {
           <button class="btn small" data-order="size" aria-pressed="false">${T.recent_files_size}</button>
         </div>
         <button class="btn small" id="recent-files-group-date" aria-controls="file-list-results" aria-pressed="false" hidden>${T.recent_files_group_date}</button>
-        <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.file_list_copy_markdown}</button>
+        <div class="recent-markdown-tools" role="group" aria-label="${esc(T.recent_files_markdown_group)}">
+          <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.file_list_copy_markdown}</button>
+          <button class="btn small" id="recent-files-download-markdown" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_download_markdown}</button>
+          <label><input type="checkbox" id="recent-files-markdown-details" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_markdown_details}</label>
+        </div>
         <button class="btn small" id="recent-files-copy-json" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_json}</button>
         <button class="btn small" id="recent-files-copy-tsv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_tsv}</button>
         <button class="btn small" id="recent-files-copy-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_csv}</button>
@@ -1132,6 +1136,8 @@ function showFileList(opener, favorites = false, saved = null) {
   const cleanup = $(favorites ? '#favorites-cleanup' : '#recent-files-cleanup', modal)
   const checkStatus = $('#favorites-check-status', modal)
   const copyMarkdown = $(favorites ? '#favorites-copy-markdown' : '#recent-files-copy-markdown', modal)
+  const downloadMarkdown = favorites ? null : $('#recent-files-download-markdown', modal)
+  const markdownDetails = favorites ? null : $('#recent-files-markdown-details', modal)
   const copyJson = favorites ? null : $('#recent-files-copy-json', modal)
   const copyTsv = favorites ? null : $('#recent-files-copy-tsv', modal)
   const copyCsv = favorites ? null : $('#recent-files-copy-csv', modal)
@@ -1139,8 +1145,8 @@ function showFileList(opener, favorites = false, saved = null) {
   const copyText = favorites ? null : $('#recent-files-copy-text', modal)
   const downloadText = favorites ? null : $('#recent-files-download-text', modal)
   const exportText = favorites ? $('#favorites-export-text', modal) : null
-  const exportButtons = favorites ? [copyMarkdown, exportText]
-    : [copyMarkdown, copyJson, copyTsv, copyCsv, downloadCsv, copyText, downloadText]
+  const exportControls = favorites ? [copyMarkdown, exportText]
+    : [copyMarkdown, downloadMarkdown, markdownDetails, copyJson, copyTsv, copyCsv, downloadCsv, copyText, downloadText]
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], recentRows = [], files = []
@@ -1674,22 +1680,52 @@ function showFileList(opener, favorites = false, saved = null) {
     }
   }
 
+  const markdown = rows => favorites ? markdownLinks(rows) : recentFileMarkdown(rows, markdownDetails.checked)
+  const downloads = favorites ? {} : {
+    'download-markdown': {
+      serialize: markdown, ext: 'md', type: 'text/markdown', save: api.downloadRecentMarkdown,
+      saved: T.recent_files_markdown_downloaded, started: T.recent_files_markdown_download_started,
+      failed: T.recent_files_markdown_download_failed,
+    },
+    'download-csv': {
+      serialize: recentFileCsv, ext: 'csv', type: 'text/csv', save: api.downloadRecentCsv,
+      saved: T.recent_files_csv_downloaded, started: T.recent_files_csv_download_started,
+      failed: T.recent_files_csv_download_failed,
+    },
+    'download-text': {
+      serialize: recentFileText, ext: 'txt', type: 'text/plain', save: api.downloadRecentText,
+      saved: T.recent_files_text_downloaded, started: T.recent_files_text_download_started,
+      failed: T.recent_files_text_download_failed,
+    },
+  }
   // A pending copy or download must not overwrite feedback for a newer action or filter.
-  let exportRequest = 0
+  let exportRequest = 0, lastExportFormat
+  if (markdownDetails) markdownDetails.onchange = () => {
+    if (markdownDetails.disabled) return
+    cancelClear()
+    if (lastExportFormat !== 'markdown' && lastExportFormat !== 'download-markdown') return
+    exportRequest++
+    exportStatus.textContent = ''
+  }
   async function exportVisible(format) {
     if (!files.length || fileListDialog?.close !== close) return
     cancelClear()
-    const id = ++exportRequest, visible = files
+    lastExportFormat = format
+    const id = ++exportRequest, visible = files, download = downloads[format]
     let message
     try {
-      if (format === 'copy-text' && !favorites) {
+      if (download) {
+        exportStatus.textContent = ''
+        message = await downloadRecentList(visible, download)
+      } else if (format === 'copy-text' && !favorites) {
         exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileText(visible))
         message = T.recent_files_text_copied(visible.length)
       } else if (format === 'markdown') {
-        const markdown = favorites ? markdownLinks : markdownFileList
+        const detailed = markdownDetails?.checked
         await navigator.clipboard.writeText(markdown(visible))
-        message = favorites ? T.favorites_copied(visible.length) : T.file_list_copied(visible.length)
+        message = favorites ? T.favorites_copied(visible.length)
+          : detailed ? T.recent_files_markdown_details_copied(visible.length) : T.file_list_copied(visible.length)
       } else if (format === 'json' && !favorites) {
         await navigator.clipboard.writeText(recentFileJson(visible))
         message = T.recent_files_json_copied(visible.length)
@@ -1701,21 +1737,17 @@ function showFileList(opener, favorites = false, saved = null) {
         exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileCsv(visible))
         message = T.recent_files_csv_copied(visible.length)
-      } else if ((format === 'download-csv' || format === 'download-text') && !favorites) {
-        exportStatus.textContent = ''
-        message = await downloadRecentList(visible, format)
       } else {
         downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
         message = T.selection_exported('TXT')
       }
     } catch {
-      if (format === 'text') message = T.favorites_export_failed
+      if (download) message = download.failed
+      else if (format === 'text') message = T.favorites_export_failed
       else if (format === 'copy-text') message = T.recent_files_text_copy_failed
-      else if (format === 'download-text') message = T.recent_files_text_download_failed
       else if (format === 'json') message = T.recent_files_json_copy_failed
       else if (format === 'tsv') message = T.recent_files_tsv_copy_failed
       else if (format === 'csv') message = T.recent_files_csv_copy_failed
-      else if (format === 'download-csv') message = T.recent_files_csv_download_failed
       else message = favorites ? T.favorites_copy_failed : T.file_list_copy_failed
     }
     if (id === exportRequest) exportStatus.textContent = message
@@ -1723,6 +1755,7 @@ function showFileList(opener, favorites = false, saved = null) {
   if (copyText) copyText.onclick = () => exportVisible('copy-text')
   if (downloadText) downloadText.onclick = () => exportVisible('download-text')
   copyMarkdown.onclick = () => exportVisible('markdown')
+  if (downloadMarkdown) downloadMarkdown.onclick = () => exportVisible('download-markdown')
   if (copyJson) copyJson.onclick = () => exportVisible('json')
   if (copyTsv) copyTsv.onclick = () => exportVisible('tsv')
   if (copyCsv) copyCsv.onclick = () => exportVisible('csv')
@@ -2026,8 +2059,8 @@ function showFileList(opener, favorites = false, saved = null) {
       exportStatus.textContent = historyState === 'error' || waiting || failed || files.length ? ''
         : favorites ? T.favorites_export_empty : all.length ? T.recent_files_copy_no_matches : T.recent_files_copy_empty
     }
-    for (const button of exportButtons) button.disabled = !files.length
-    if (!files.length && exportButtons.includes(active)) filter.focus()
+    for (const control of exportControls) control.disabled = !files.length
+    if (!files.length && exportControls.includes(active)) filter.focus()
     for (const button of orders) button.setAttribute('aria-pressed', String(order === button.dataset.order))
     let empty = all.length ? T.file_list_no_matches : favorites ? T.favorites_empty : T.recent_files_empty
     if (historyState === 'loading') empty = T.recent_files_loading
@@ -2813,16 +2846,15 @@ async function copySelected(selection = state) {
 
 // Browser previews can start several downloads in the same millisecond.
 let recentDownloadId = 0
-async function downloadRecentList(files, format) {
-  const csv = format === 'download-csv'
-  const content = csv ? recentFileCsv(files) : recentFileText(files)
+async function downloadRecentList(files, { serialize, ext, type, save, saved, started }) {
+  const content = serialize(files)
   if (isApp) {
-    const name = await (csv ? api.downloadRecentCsv(content) : api.downloadRecentText(content))
-    return csv ? T.recent_files_csv_downloaded(files.length, name) : T.recent_files_text_downloaded(files.length, name)
+    const name = await save(content)
+    return saved(files.length, name)
   }
-  const name = `lumen-recent-files-${Date.now()}-${++recentDownloadId}.${csv ? 'csv' : 'txt'}`
-  downloadFile(content, csv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8', name)
-  return csv ? T.recent_files_csv_download_started(files.length) : T.recent_files_text_download_started(files.length)
+  const name = `lumen-recent-files-${Date.now()}-${++recentDownloadId}.${ext}`
+  downloadFile(content, type + ';charset=utf-8', name)
+  return started(files.length)
 }
 
 function downloadFile(content, type, filename) {

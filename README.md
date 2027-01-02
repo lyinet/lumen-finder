@@ -104,12 +104,14 @@ Copy and download actions use only the visible files, in display order. They res
 
 - **Copy plain text list** puts one file per line, without a header or date group titles. Each line shows the name, full path, open count and last open time in UTC, for example `Notes.txt — /Demo/Notes.txt · Opened 2 times · 2027-01-01T12:00:00.000Z`. Tabs, carriage returns, line feeds and backslashes appear as `\t`, `\r`, `\n` and `\\`.
 - **Download TXT file** saves the same text as `lumen-recent-files.txt`.
-- **Copy Markdown list** copies a list of names and paths. **Copy JSON list** includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields.
+- **Copy Markdown list** puts each filename and full path on one bullet line. It escapes Markdown punctuation, represents tabs as `&#9;` and replaces line breaks with `<br>`. Select **Include open count and last opened time (UTC)** to add both fields to each item, for example `` - Notes\.txt — /Demo/Notes\.txt · Opened 2 times · `2027-01-01T12:00:00.000Z` ``.
+- **Download Markdown file** saves the same list as `lumen-recent-files.md`. The checkbox applies to both Markdown actions and starts unchecked each time you open the dialog.
+- **Copy JSON list** includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields.
 - Use **Copy TSV list** to paste into a spreadsheet. The header is `name`, `path` (full path), `openCount` and `lastOpenedUtc` (ISO 8601 in UTC). Each file occupies one row. Tabs, carriage returns, line feeds, backslashes and double quotes appear as `\t`, `\r`, `\n`, `\\` and `\"`. Filenames that could be read as formulas get a leading apostrophe.
 - **Copy CSV list** uses the same `name`, `path`, `openCount` and `lastOpenedUtc` columns and visible order as TSV. Fields are quoted with doubled inner quotes, preserving commas and line breaks. Filenames and paths that could be read as formulas get a leading apostrophe.
 - **Download CSV file** saves the same rows as **Copy CSV list** in `lumen-recent-files.csv`.
 
-TXT and CSV downloads match the corresponding copy action byte for byte in UTF-8, without a BOM. Downloading never accesses the clipboard. The desktop app saves to Downloads and adds a numeric suffix such as `-1` if the name is taken. The browser preview suggests a unique filename for each download and uses your browser’s download settings.
+Markdown, TXT and CSV downloads match the corresponding copy action byte for byte in UTF-8, without a BOM. Downloading never accesses the clipboard. The desktop app saves to Downloads and adds a numeric suffix such as `-1` if the name is taken. The browser preview suggests a unique filename for each download and uses your browser’s download settings.
 
 In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
 

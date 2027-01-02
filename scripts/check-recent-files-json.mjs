@@ -64,7 +64,9 @@ async function exercise(locale, [label, empty, copied, failure]) {
   assert.equal(markdown.disabled, false)
   assert.equal(copies.length, 0)
   const controls = modal.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled)')
-  assert.equal(controls[controls.indexOf(markdown) + 1], json)
+  const details = modal.querySelector('#recent-files-markdown-details')
+  assert.ok(controls.indexOf(details) > controls.indexOf(markdown))
+  assert.equal(controls[controls.indexOf(details) + 1], json)
 
   await click(json)
   assert.deepEqual(JSON.parse(copies.at(-1)), expected)

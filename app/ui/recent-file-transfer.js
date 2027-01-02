@@ -1,6 +1,6 @@
 import { fileExtension } from './file-types.js'
 import { T } from './i18n.js'
-import { csvCell, tsvCell } from './result-selection.js'
+import { csvCell, markdownFileItem, markdownFileList, markdownListField, tsvCell } from './result-selection.js'
 
 function textField(value) {
   // Preserve ordinary punctuation. Escape literal backslashes as well as
@@ -12,6 +12,15 @@ function textField(value) {
 // Keep export formats independent from the stored history shape. The
 // display order is supplied by the caller, so filtered and sorted views export
 // exactly the rows the user can see.
+export function recentFileMarkdown(files, includeDetails = false) {
+  if (!includeDetails) return markdownFileList(files)
+  return files.map(file => {
+    const count = T.recent_files_count(String(file.openCount))
+    const utc = new Date(file.lastOpened).toISOString()
+    return `${markdownFileItem(file)} · ${markdownListField(count)} · \`${utc}\``
+  }).join('\n')
+}
+
 export function recentFileText(files) {
   return files.map(({ path, openCount, lastOpened }) => {
     const name = path.slice(path.lastIndexOf('/') + 1)
