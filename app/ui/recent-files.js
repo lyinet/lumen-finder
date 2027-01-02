@@ -135,6 +135,44 @@ export function recentOpenedMatches(lastOpened, period, now = new Date()) {
   return period === 'older' ? time < recentOpenedStart('last_30_days', now) : time >= start
 }
 
+// Cleanup covers the entire history, independently of the visible filters.
+// A directory boundary keeps /Team separate from /Teamwork and /team.
+export function recentCleanupFolders(rows) {
+  const folders = new Set()
+  for (const { path } of rows) {
+    let folder = recentFileFolder(path)
+    if (folder === '/') folders.add(folder)
+    while (folder !== '/') {
+      folders.add(folder)
+      folder = recentFileFolder(folder)
+    }
+  }
+  return [...folders].sort()
+}
+
+export function recentCleanupPlan(rows, scope, now = new Date()) {
+  const cutoff = scope === 'before7' ? recentOpenedStart('last_7_days', now)
+    : scope === 'before30' ? recentOpenedStart('last_30_days', now) : null
+  const prefix = scope === '/' ? '/' : validFilePath(scope) ? scope + '/' : null
+  let count = 0, pins = 0
+  const kept = rows.filter(row => {
+    const remove = scope === 'all' || (prefix ? row.path.startsWith(prefix) : cutoff !== null && row.lastOpened < cutoff)
+    if (!remove) return true
+    count++
+    if (row.pinned) pins++
+    return false
+  })
+  return { count, pins, kept: normalizeRecentFiles(kept) }
+}
+
+export function sameRecentFiles(rows, expected) {
+  return rows.length === expected.length && rows.every((row, i) => {
+    const other = expected[i]
+    return row.path === other.path && row.openCount === other.openCount && row.lastOpened === other.lastOpened &&
+      !!row.pinned === !!other.pinned && (row.pinOrder ?? null) === (other.pinOrder ?? null)
+  })
+}
+
 export function recentOpenCountMatches(openCount, period) {
   if (period === 'all') return true
   const count = Number(openCount)

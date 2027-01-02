@@ -48,6 +48,17 @@ function hasQuery(input, quick) {
   return quick ? !!input.value.trim() : !!input.value
 }
 
+// Only file results participate. In the field, Space still types and
+// Shift+Space still previews. The first range moves focus into the list.
+export function quickSelectionAction(event, onRow, selecting) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return null
+  if (event.key === ' ' && onRow && (selecting || event.shiftKey)) return 'toggle'
+  if (!event.shiftKey) return null
+  if (event.key === 'ArrowDown') return 'extend-next'
+  if (event.key === 'ArrowUp') return 'extend-previous'
+  return null
+}
+
 // Only text editing and query-dependent commands need the input's DOM state.
 export function searchKeyAction(event, input, hasSelection, quick = false, selection = null, key = event.key) {
   const { target } = event

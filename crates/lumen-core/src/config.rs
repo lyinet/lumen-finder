@@ -159,7 +159,7 @@ pub struct UserCollection {
     pub semantic: bool,
 }
 
-/// An unnamed search rule that can be reopened from the search screen.
+/// History stays in most-recent-first order, including pinned entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchHistory {
@@ -167,6 +167,40 @@ pub struct SearchHistory {
     pub kinds: Vec<String>,
     pub sort: String,
     pub semantic: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+}
+
+impl SearchHistory {
+    pub fn same_rule(&self, other: &Self) -> bool {
+        self.query == other.query
+            && self.kinds == other.kinds
+            && self.sort == other.sort
+            && self.semantic == other.semantic
+    }
+
+    pub fn clean_name(input: &str) -> Option<String> {
+        let name = crate::nfc(
+            input.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')),
+        );
+        if name.is_empty() || name.chars().count() > 120 || name.contains(['\r', '\n', '\0']) {
+            return None;
+        }
+        Some(name.into_owned())
+    }
+
+    // The same capacity rule applies to new searches and imported old configs.
+    pub fn limit(rows: &mut Vec<Self>) {
+        while rows.len() > SEARCH_HISTORY_LIMIT {
+            let index = rows
+                .iter()
+                .rposition(|row| !row.pinned)
+                .unwrap_or(rows.len() - 1);
+            rows.remove(index);
+        }
+    }
 }
 
 pub const RECENT_FILES_LIMIT: usize = 50;
@@ -319,6 +353,16 @@ pub struct RecentFile {
 }
 
 impl RecentFile {
+    /// A conditional edit must never silently drop, reorder or repair rows.
+    pub fn is_normalized(files: &[Self]) -> bool {
+        if files.len() > RECENT_FILES_LIMIT {
+            return false;
+        }
+        let mut clean = files.to_vec();
+        Self::normalize(&mut clean);
+        clean == files
+    }
+
     fn valid(&self) -> bool {
         self.open_count > 0
             && (1..=8_640_000_000_000_000).contains(&self.last_opened)
@@ -914,13 +958,12 @@ impl Config {
             if entry.query.is_empty() && (entry.kinds.is_empty() || entry.semantic) {
                 continue;
             }
-            if clean.iter().any(|old: &SearchHistory| old == &entry) {
+            if clean.iter().any(|old: &SearchHistory| old.same_rule(&entry)) {
                 continue;
             }
+            entry.name = SearchHistory::clean_name(&entry.name).unwrap_or_default();
             clean.push(entry);
-            if clean.len() == SEARCH_HISTORY_LIMIT {
-                break;
-            }
+            SearchHistory::limit(&mut clean);
         }
         self.search_history = clean;
     }

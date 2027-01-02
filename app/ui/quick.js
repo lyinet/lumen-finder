@@ -6,10 +6,11 @@ import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest,
 import { resultHistory } from './activity.js'
 import { orderedRecentPins, recentFileHeadings, reindexRecentPins } from './recent-files.js'
 import { deriveEmptyState } from './empty-state.js'
-import { api, isApp } from './bridge.js'
+import { api, isApp, quickBatch } from './bridge.js'
 import { LANG, T, setLanguage } from './i18n.js'
 import { ICON, esc, bytes, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
-import { keyboardAction, searchKeyAction, shortcutNumber } from './keyboard.js'
+import { keyboardAction, moveSelection, quickSelectionAction, searchKeyAction, shortcutNumber } from './keyboard.js'
+import { addRange, selectedHits, togglePath } from './result-selection.js'
 
 if (!isApp) document.body.classList.add('browser')
 const $ = s => document.querySelector(s)
@@ -23,6 +24,9 @@ const ROWS = 8
 let activeType = 'all', byType = groupResults([]), searchFailed = false
 let hits = [], total = 0, sel = 0, seq = 0, home = '', timer = 0, snapshot = null, previewError = null
 let selection = null, menuOrigin = null, pending = false, actionId = 0, panelCommandId = 0
+// null keeps the original single-result commands. An empty set is still
+// selection mode, so unchecking the last file cannot arm a stray Enter.
+let checked = null, range = null, batch = null
 let recentRows = null, recentWrite = null, recentChange = null, recentRead = null, midnightTimer, dayHeadings
 // An active rule can have filters but no text. Only the landing page has
 // shortcuts, which are selectable options but never files or type counts.
@@ -80,7 +84,7 @@ function row(f, mark, i, age) {
   const offlineLabel = f.offline ? ` · ${T.offline_tip((f.path.match(/^\/Volumes\/([^/]+)/) || [])[1] || f.parent)}` : ''
   const details = f.offline ? ICON.drive : f.cloud ? ICON.cloud + age(f.mtime)
     : f.size == null ? '' : `${bytes(f.size)} · ${age(f.mtime)}`
-  return `<div class="qr${f.offline ? ' off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${i === sel}" aria-label="${esc(T.aria_file_result(f.name, parent) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
+  return `<div class="qr${f.offline ? ' off' : ''}" id="quick-result-${i}" role="option" tabindex="${i === sel ? 0 : -1}" aria-selected="${checked ? checked.has(f.path) : i === sel}" aria-label="${esc(T.aria_file_result(f.name, parent) + offlineLabel)}"${f.offline ? ` title="${esc(offlineLabel.slice(3))}"` : ''} data-i="${i}">
     <div class="tile" style="--c:${kc(f.kind)}">${ICON.k[f.kind] || ICON.k.document}<em>${esc((f.ext || '').slice(0, 4))}</em></div>
     <div class="qt"><div class="qn">${mark(f.name)}</div><div class="qsub">${sub}</div></div>
     <div class="qm">${details}</div></div>`
@@ -122,6 +126,7 @@ function visibleRows() {
 }
 
 function setQuickResults(rows, count = rows.length, failed = false, saved = null) {
+  checked = range = null
   recentRows = null
   shortcuts = saved
   byType = groupResults(rows)
@@ -189,6 +194,7 @@ function drawTypes() {
 // Keep both views of the current batch consistent even if language or task
 // notifications redraw the panel before the next search finishes.
 function setActiveType(type) {
+  checked = range = null
   activeType = type
   hits = visibleRows()
   sel = byType[type].length && shortcuts ? shortcuts.rows.length : 0
@@ -277,6 +283,7 @@ function shortcutMarkup() {
 }
 
 function drawOptions(query, empty = '') {
+  list.setAttribute('aria-multiselectable', !!checked)
   const mark = activePreset?.semantic ? esc : highlighterForQuery(query), age = ageFormatter()
   const offset = shortcuts?.rows.length ?? 0
   const rows = byType[activeType].map((f, i) => row(f, mark, i + offset, age))
@@ -380,11 +387,34 @@ function drawFooter() {
     ? `<span><kbd>↑</kbd><kbd>↓</kbd>${T.saved_searches_title}</span><span><kbd>↵</kbd>${T.saved_search_run}</span>`
     : `<span><kbd>↵</kbd>${T.quick_hint_open}</span><span><kbd>⌘↵</kbd>${T.quick_hint_reveal}</span>` +
       (hasQuery ? `<button id="qall" aria-label="${esc(allLabel)}"><kbd>⌘O</kbd>${allLabel}</button>` : '')
+  const select = shortcuts ? '' : `<button id="qselect" title="${esc(T.quick_select_help)}" aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown"><kbd>⇧↑↓</kbd>${T.quick_select}</button>`
+  const disabled = !checked?.size || batch === checked ? ' disabled' : ''
+  const controls = checked
+    ? `<span id="qcount" role="status" title="${esc(T.quick_select_help)}">${checked.size ? T.selection_count(checked.size) : T.selection_none}</span>
+      <button id="qopen"${disabled}><kbd>↵</kbd>${T.quick_hint_open}</button>
+      <button id="qreveal"${disabled}><kbd>⌘↵</kbd>${T.quick_hint_reveal}</button>
+      <button id="qcopy"${disabled}><kbd>⌘C</kbd>${T.quick_copy_paths}</button>
+      <button id="qclear" aria-keyshortcuts="Escape">${T.selection_clear}</button>`
+    : hints + select
   foot.innerHTML = hits.length
-    ? hints + `<button id="qaction-toggle" aria-haspopup="menu" aria-controls="qactions" aria-expanded="false" aria-keyshortcuts="Meta+k"><kbd aria-hidden="true">⌘K</kbd>${T.quick_actions}</button>`
+    ? controls + `<button id="qaction-toggle" aria-haspopup="menu" aria-controls="qactions" aria-expanded="false" aria-keyshortcuts="Meta+k"><kbd aria-hidden="true">⌘K</kbd>${T.quick_actions}</button>`
     : ''
   $('#qall')?.addEventListener('click', showAll)
+  const start = $('#qselect'), clear = $('#qclear')
+  start?.addEventListener('click', () => {
+    if (start === $('#qselect') && !pending) changeSelection(new Set([hits[sel].path]))
+  })
+  clear?.addEventListener('click', () => {
+    if (clear === $('#qclear')) changeSelection(null)
+  })
+  for (const action of ['open', 'reveal', 'copy']) {
+    const button = $('#q' + action)
+    button?.addEventListener('click', () => {
+      if (button === $('#q' + action) && !button.disabled) act(action)
+    })
+  }
   const toggle = $('#qaction-toggle')
+  if (toggle && checked) toggle.disabled = !checked.size || batch === checked
   toggle?.addEventListener('click', () => {
     if (toggle !== $('#qaction-toggle')) return
     if (menuOrigin) closeActions()
@@ -416,6 +446,7 @@ function invalidateResults() {
   pending = true
   // Resizes from closing the old menu or preview belong to the old results.
   if (menuOrigin) { closeActions(false); q.focus() }
+  if (checked) changeSelection(null, false)
   status.textContent = ''
   clearPreviewError(true)
   seq++
@@ -714,12 +745,60 @@ async function editSavedPin(row, pinned) {
   }
 }
 
+function changeSelection(paths, focus = true, stretch = null) {
+  if (paths && (pending || shortcuts || !selection || (batch && batch === checked))) return
+  if (menuOrigin) closeActions(false)
+  checked = paths
+  range = stretch
+  actionId++
+  status.textContent = ''
+  list.setAttribute('aria-multiselectable', !!checked)
+  hits.forEach((file, i) => {
+    document.getElementById('quick-result-' + i)?.setAttribute('aria-selected', checked ? checked.has(file.path) : i === sel)
+  })
+  if (focus) selection.row.focus({ preventScroll: true })
+  else if (foot.contains(document.activeElement)) q.focus()
+  drawFooter()
+}
+
+async function actBatch(action) {
+  const paths = checked
+  if (batch === paths) return
+  const files = selectedHits(hits, paths)
+  if (!files.length) { status.textContent = T.selection_empty; return }
+  if (action !== 'copy') historyResults.cancel()
+  const id = ++actionId
+  batch = paths
+  if (foot.contains(document.activeElement)) selection.row.focus({ preventScroll: true })
+  drawFooter()
+  status.textContent = T.quick_batch_busy
+  let result
+  try {
+    result = await quickBatch(action, files)
+  } catch {
+    if (checked === paths) actionFailed()
+    return
+  } finally {
+    if (batch === paths) batch = null
+    if (checked === paths) drawFooter()
+  }
+  // A different query, filter or new selection owns the panel now.
+  if (checked !== paths) return
+  if (action === 'copy') { status.textContent = T.selection_copied(files.length); return }
+  const { failed, unsaved } = result
+  const dismiss = !failed.size && !unsaved && id === actionId
+  changeSelection(failed.size ? failed : null, false)
+  if (dismiss) hide()
+  else status.textContent = T.quick_batch_result(files.length - failed.size, failed.size, unsaved)
+}
+
 async function act(action) {
   if (pinMoves.has(action) || action === 'remove-recent' || action === 'pin-recent' || action === 'unpin-recent') {
     return editRecent(action)
   }
   const f = hits[sel]
   if (pending || !f) return
+  if (checked && (action === 'open' || action === 'reveal' || action === 'copy')) return actBatch(action)
   if (f.preset) {
     if (action === 'open') runPreset(f)
     else if (action === 'pin-saved' || action === 'unpin-saved') return editSavedPin(f, action === 'pin-saved')
@@ -783,7 +862,8 @@ function setSelection(next, keyboard = true, eventTarget = null) {
   // Switching groups replaces the footer, including a menu's return target.
   const followRow = active && active !== q &&
     (active === previous || active.closest('.qr') || (changedGroup && foot.contains(active)))
-  selectOption(q, target, previous)
+  range = null
+  selectOption(q, target, previous, { multi: !!checked })
   selection.row = target
   sel = next
   if (changedGroup) drawFooter()
@@ -799,7 +879,7 @@ function setSelection(next, keyboard = true, eventTarget = null) {
 // another row with the pointer must not change the file under the commands.
 function openActions(origin, last = false) {
   const f = hits[sel]
-  if (pending || !f || !selection || !list.contains(selection.row)) return
+  if (pending || !f || !selection || !list.contains(selection.row) || (checked && (!checked.size || batch === checked))) return
   if (origin !== q && origin !== selection.row && origin !== $('#qaction-toggle')) return
   actionId++
   menuOrigin = origin
@@ -807,9 +887,9 @@ function openActions(origin, last = false) {
     ['open', T.saved_search_run, '↵', 'Enter'],
     f.source.pinned === true ? ['unpin-saved', T.quick_unpin_saved] : ['pin-saved', T.quick_pin_saved],
   ] : [
-    ['open', T.menu_open, '↵', 'Enter'],
-    ['reveal', T.menu_reveal, '⌘↵', 'Meta+Enter'],
-    ['copy', T.menu_copy, '⌘C', 'Meta+c'],
+    ['open', checked ? T.quick_open_selected : T.menu_open, '↵', 'Enter'],
+    ['reveal', checked ? T.quick_reveal_selected : T.menu_reveal, '⌘↵', 'Meta+Enter'],
+    ['copy', checked ? T.selection_copy : T.menu_copy, '⌘C', 'Meta+c'],
     ['preview', T.menu_ql, '⌘Y', 'Meta+y'],
   ]
   if (canEditRecent()) {
@@ -820,7 +900,7 @@ function openActions(origin, last = false) {
     items.push(f.pinned ? ['unpin-recent', T.quick_unpin_recent] : ['pin-recent', T.quick_pin_recent])
     items.push(['remove-recent', T.quick_remove_recent, '⌫', 'Delete Backspace'])
   }
-  menu.setAttribute('aria-label', T.aria_menu + ' · ' + (f.preset?.name ?? f.name))
+  menu.setAttribute('aria-label', T.aria_menu + ' · ' + (checked ? T.selection_count(checked.size) : f.preset?.name ?? f.name))
   menu.innerHTML = items.map(([action, label, hint, keys]) =>
     `<button role="menuitem" tabindex="-1" data-action="${action}"${keys ? ` aria-keyshortcuts="${keys}"` : ''}>` +
     (hint ? `<kbd aria-hidden="true">${hint}</kbd>` : '') + esc(label) + '</button>'
@@ -940,6 +1020,28 @@ addEventListener('keydown', e => {
     return
   }
   if (menuOrigin) { menuKey(e); return }
+  if (checked && key === 'Escape') {
+    e.preventDefault()
+    if (!e.repeat) changeSelection(null)
+    return
+  }
+  if (!pending && !shortcuts && hits.length && (e.target === q || option)) {
+    const select = quickSelectionAction(e, !!option, !!checked)
+    if (select) {
+      e.preventDefault()
+      if (batch && batch === checked) return
+      if (select === 'toggle') {
+        if (!e.repeat) changeSelection(togglePath(checked, hits[sel].path))
+      } else {
+        // Extend from a stable snapshot, so reversing direction shrinks
+        // the range while keeping earlier individually checked paths.
+        const stretch = range || { base: checked, anchor: hits[sel].path }
+        setSelection(moveSelection(sel, hits.length, select === 'extend-next' ? 1 : -1), true, e.target)
+        changeSelection(addRange(stretch.base, hits, stretch.anchor, hits[sel].path), true, stretch)
+      }
+      return
+    }
+  }
   const number = shortcutNumber(key, e)
   if (number && number <= reservedSearchKeys()) {
     // Old options stay visible during refresh. Don't fall through to a type.
@@ -986,6 +1088,10 @@ list.addEventListener('click', e => {
   const r = e.target.closest('.qr')
   if (!r || pending || !list.contains(r)) return
   setSelection(Number(r.dataset.i), false)
+  if (!shortcuts && (checked || e.shiftKey)) {
+    changeSelection(togglePath(checked, hits[sel].path))
+    return
+  }
   act(e.metaKey ? 'reveal' : 'open')
 })
 list.addEventListener('contextmenu', e => {
@@ -1016,7 +1122,11 @@ function summon() {
     if (!snap) return
     localize()
     if (shortcuts) drawRecentPanel(menuOrigin || document.activeElement)
-    else draw()
+    else {
+      const onRow = checked && (menuOrigin || document.activeElement) === selection?.row
+      draw()
+      if (onRow) selection.row.focus({ preventScroll: true })
+    }
   })
   // Invalidate in-flight results too. This webview stays alive while hidden.
   await api.on('app://content-search', enabled => {

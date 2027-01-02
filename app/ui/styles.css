@@ -186,6 +186,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .saved-act.armed { color: var(--text); background: var(--panel-2); }
 .saved-act.danger:hover { color: #f87171; }
 .search-history { flex: none; margin: 10px 0 2px; }
+.search-history-filter { flex: 1 1 175px; min-width: 120px; max-width: 330px; height: 26px; padding: 0 9px;
+  border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); font-size: 12px; }
+.search-history-filter:focus-visible, .search-history-item button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.search-history-item:has([aria-pressed="true"]) { border-color: var(--accent); }
+.search-history-item [aria-pressed="true"] { color: var(--accent); font-weight: 600; }
+.history-dialog p { overflow-wrap: anywhere; color: var(--text-2); font-size: 13px; max-height: 120px; overflow-y: auto; }
 .section-title.history-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
 .recent-files-trigger { margin-left: auto; }
 .favorites-trigger::before { content: "★"; color: var(--accent); }
@@ -526,6 +532,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #collection-copy-status:not(:empty)::before { content: "· "; }
 .head-actions { display: flex; flex-wrap: wrap; max-width: 100%; gap: 8px; align-items: center; }
 .collection-transfer-note { margin: -4px 0 12px; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.collection-undo { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 9px 12px;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text-2); font-size: 13px; }
+.collection-undo span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.collection-undo .btn { color: var(--accent); }
 #smart-collection-transfer-status { color: var(--text-2); font-size: 12px; }
 .custom-col .col-name, .custom-col .col-desc, .col-head h1 { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .col-head .back, .col-head .col-icon, .head-actions { flex: none; }
@@ -681,10 +691,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .collection-links > span { margin-right: auto; }
 .collection-links .recent-files-trigger { margin-left: 0; }
 .file-collections select { cursor: pointer; flex: 1 1 135px; min-width: 0; font-variant-numeric: tabular-nums; text-overflow: ellipsis; }
-#file-rule-actions[hidden], #file-rule-editor[hidden] { display: none; }
+#file-rule-actions[hidden], #file-rule-editor[hidden], #file-rule-undo[hidden] { display: none; }
+#file-rule-undo { align-self: flex-start; }
 #file-rule-name, #file-rule-current { min-width: 0; flex: 1 1 130px; }
 #file-rule-current { font-size: 13px; overflow-wrap: anywhere; }
-#file-rule-feedback { font-size: 12px; color: var(--text-2); }
+#file-rule-feedback { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
 #file-rule-feedback:empty { display: none; }
 #file-collection-status { flex-basis: 100%; font-size: 11.5px; line-height: 1.4; }
 #file-collection-status:empty { display: none; }
@@ -715,6 +726,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .recent-file-open b, .recent-file-open code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .recent-file-open code, .recent-file-open small, .recent-files-footer { color: var(--text-2); font-size: 11.5px; }
 .recent-files-footer [role="status"] { flex: 1 1 160px; overflow-wrap: anywhere; }
+.recent-prune { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line);
+  padding-top: 10px; color: var(--text-2); font-size: 12px; }
+.recent-prune select { flex: 1 1 150px; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.recent-prune button:disabled { opacity: .45; cursor: default; }
+#recent-prune-undo[hidden] { display: none; }
+#recent-prune-preview { flex-basis: 100%; line-height: 1.4; overflow-wrap: anywhere; }
 
 /* Read-only duplicate groups in the current search. */
 .matches-card { display: flex; flex-direction: column; gap: 12px; width: min(720px, calc(100vw - 48px)); max-height: calc(100vh - 48px); }

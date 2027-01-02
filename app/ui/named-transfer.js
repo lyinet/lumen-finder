@@ -2,6 +2,25 @@ export function transferNameKey(name) {
   return name.trim().normalize('NFC')
 }
 
+// Reserve space for every suffix digit without splitting a Unicode character.
+export function copyName(rows, original, suffix, maxLength = 120) {
+  suffix = suffix.trim()
+  if (!suffix) throw new Error('invalid_preset')
+  const names = new Set()
+  for (const row of rows) {
+    if (typeof row?.name === 'string') names.add(transferNameKey(row.name))
+  }
+  const base = [...original.trim()]
+  for (let number = 1; ; number++) {
+    const tail = number === 1 ? ` ${suffix}` : ` ${suffix} ${number}`
+    const limit = Math.max(0, maxLength - [...tail].length)
+    const stem = base.slice(0, limit).join('').trimEnd()
+    if (!stem) throw new Error('invalid_preset')
+    const name = stem + tail
+    if (!names.has(transferNameKey(name))) return name
+  }
+}
+
 // Reject a foreign or unsupported file before accepting any rows. Only valid
 // entries reserve a name, so an invalid row cannot mask a later valid one.
 export function parseNamedImport(text, existing, { format, version, key }, parseItem) {

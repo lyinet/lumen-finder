@@ -155,6 +155,27 @@ assert.deepEqual(state, { savedSearches: [changed], userCollections: [empty] })
 await assert.rejects(lists.saved(Promise.reject(new Error('write failed'))), /write failed/)
 assert.deepEqual(state.savedSearches, [changed])
 
+// A notification arriving during a conditional delete must not replace the
+// committed list with an older read or make its undo disappear.
+{
+  let stored = [editedCollection], count = 0
+  const pending = Promise.withResolvers()
+  const view = { userCollections: stored }
+  const collections = presetLists({
+    userCollections: async () => { count++; return stored },
+  }, view, () => {})
+  const deleting = collections.collections(pending.promise)
+  const notification = collections.refresh({ kind: 'user_collections' })
+  await Promise.resolve()
+  assert.equal(count, 0, 'wait for the pending collection write before refreshing')
+  stored = []
+  pending.resolve(stored)
+  await deleting
+  await notification
+  assert.equal(count, 1)
+  assert.deepEqual(view.userCollections, [])
+}
+
 // A Quick Search pin can commit while the main window is still waiting
 // for its own rename or deletion. The notification must not bring back the
 // old name or a deleted rule, even if the pending write started first.

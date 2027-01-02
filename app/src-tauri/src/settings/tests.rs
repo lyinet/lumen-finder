@@ -157,6 +157,133 @@ fn sample_file_collection() -> FileCollection {
 }
 
 #[test]
+fn search_history_pin_name_recency_capacity_and_rollback() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut running = RunningConfig::new(sample(0));
+    let row = |i| SearchHistory {
+        query: format!("term-{i}"),
+        kinds: vec!["pdf".into()],
+        sort: "name".into(),
+        ..SearchHistory::default()
+    };
+    let old: SearchHistory = serde_json::from_value(json!({
+        "query": "term-0", "kinds": ["pdf"], "sort": "name", "semantic": false
+    }))
+    .unwrap();
+    assert_eq!(old, row(0));
+    assert!(to_value(&old).unwrap().get("name").is_none());
+    for i in 0..20 {
+        running.remember_search_history(&path, row(i)).unwrap();
+    }
+    let pinned = running
+        .update_search_history(&path, &old, Some(true), None)
+        .unwrap();
+    assert!(pinned[19].pinned);
+    assert_eq!(pinned[0], row(19));
+    assert!(running
+        .update_search_history(&path, &old, None, Some("stale".into()))
+        .is_err());
+    for invalid in [" \t ", "a\nb", &"x".repeat(121)] {
+        assert!(running
+            .update_search_history(&path, &pinned[19], None, Some(invalid.into()))
+            .is_err());
+    }
+    let named = running
+        .update_search_history(&path, &pinned[19], None, Some(" Cafe\u{301} ".into()))
+        .unwrap();
+    assert_eq!(named[19].name, "Café");
+    assert_eq!(Config::load(&path).search_history, named);
+    assert!(running
+        .update_search_history(&path.join("bad"), &named[19], Some(false), None)
+        .is_err());
+    assert_eq!(running.search_history(), named);
+    let evicted = running.remember_search_history(&path, row(20)).unwrap();
+    assert_eq!(evicted.len(), 20);
+    assert_eq!(evicted[19], named[19]);
+    assert!(!evicted.contains(&row(1)));
+    let restored = running
+        .update_search_history(&path, &named[19], Some(false), None)
+        .unwrap();
+    assert_eq!(restored[19].name, "Café");
+    assert!(!restored[19].pinned);
+    let promoted = running.remember_search_history(&path, old).unwrap();
+    assert_eq!(promoted[0], restored[19]);
+    assert_eq!(promoted[1], row(20));
+    assert_eq!(Config::load(&path).search_history, promoted);
+    assert_eq!(
+        promoted.iter().filter(|item| item.same_rule(&row(0))).count(),
+        1
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn smart_collections_validate_names_and_restore_original_order_atomically() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let mut running = RunningConfig::new(sample(3));
+    let initial = running.user_collections.clone();
+    let mut copy = initial[1].clone();
+    copy.id = "collection-copy".into();
+    copy.name = " Café ".into();
+    running
+        .save_user_collection(&path, copy.clone(), Some(&initial), None)
+        .unwrap();
+    let before = running.user_collections.clone();
+    assert_eq!(before[3].name, "Café");
+    assert_eq!(before[3].kinds, initial[1].kinds);
+    assert_eq!(before[..3], initial);
+    for (name, reason) in [
+        (" \u{feff} ", "invalid_collection_name"),
+        (" Cafe\u{301} ", "duplicate_collection"),
+    ] {
+        let mut renamed = initial[0].clone();
+        renamed.name = name.into();
+        assert_eq!(
+            running
+                .save_user_collection(&path, renamed, Some(&before), None)
+                .err()
+                .unwrap(),
+            reason
+        );
+    }
+    assert!(running
+        .delete_user_collection(&path, "c1", Some(&initial))
+        .is_err());
+    assert!(running
+        .delete_user_collection(&path.join("bad"), "c1", Some(&before))
+        .is_err());
+    assert_eq!(running.user_collections, before);
+    let held = running
+        .delete_user_collection(&path, "c1", Some(&before))
+        .unwrap();
+    let mut kept = before.clone();
+    let removed = kept.remove(1);
+    assert_eq!(Config::load(&path).user_collections, kept);
+    for (expected, index) in [(None, 1), (Some(&before[..]), 1), (Some(&kept[..]), 9)] {
+        assert!(running
+            .save_user_collection(&path, removed.clone(), expected, Some(index))
+            .is_err());
+    }
+    assert!(running
+        .save_user_collection(&path.join("bad"), removed.clone(), Some(&kept), Some(1))
+        .is_err());
+    assert_eq!(running.user_collections, kept);
+    assert_eq!(Config::load(&path).user_collections, kept);
+    running
+        .save_user_collection(&path, removed.clone(), Some(&kept), Some(1))
+        .unwrap();
+    assert_eq!(Config::load(&path).user_collections, before);
+    assert_eq!(to_vec(&held).unwrap(), to_vec(&kept).unwrap());
+    assert!(running
+        .save_user_collection(&path, removed, Some(&before), Some(1))
+        .is_err());
+    assert_eq!(running.user_collections, before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn file_collections_restart_conflict_validation_and_rollback() {
     let dir = test_dir();
     let path = dir.join("settings.json");
@@ -469,6 +596,65 @@ fn favorites_never_evict_a_pin_at_capacity() {
     assert_eq!(restored.favorites.len(), 100);
     assert_eq!(restored.favorites[0], "/new");
     assert_eq!(restored.favorites[99], "/virtual/99");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn recent_batch_cleanup_restores_pins_and_rejects_changed_snapshots() {
+    let dir = test_dir();
+    let path = dir.join("settings.json");
+    let row = |i: u32, time, pin: Option<u32>| RecentFile {
+        path: format!("/virtual/{i}.pdf"),
+        open_count: i + 1,
+        last_opened: time,
+        pinned: pin.is_some(),
+        pin_order: pin,
+    };
+    let original = vec![row(0, 20, Some(1)), row(1, 20, None), row(2, 10, Some(0))];
+    let mut config = sample(1);
+    config.recent_files = original.clone();
+    let mut running = RunningConfig::new(config);
+    let kept = vec![row(0, 20, Some(0)), row(1, 20, None)];
+    for invalid in [
+        vec![row(0, 20, Some(1))],
+        vec![row(0, 20, None), row(0, 10, None)],
+        vec![row(0, 10, None), row(1, 20, None)],
+    ] {
+        assert_eq!(
+            running
+                .replace_recent_files_if_unchanged(&path, &original, invalid)
+                .unwrap_err(),
+            "invalid_recent_files"
+        );
+    }
+    assert!(running
+        .replace_recent_files_if_unchanged(&path, &original, kept.clone())
+        .unwrap());
+    assert_eq!(Config::load(&path).recent_files, kept);
+    assert!(running
+        .replace_recent_files_if_unchanged(&path.join("bad"), &kept, original.clone())
+        .is_err());
+    assert_eq!(running.recent_files, kept);
+    assert_eq!(Config::load(&path).recent_files, kept);
+    assert!(running
+        .replace_recent_files_if_unchanged(&path, &kept, original.clone())
+        .unwrap());
+    assert_eq!(Config::load(&path).recent_files, original);
+    let mut stale = original.clone();
+    stale[1].open_count += 1;
+    assert_eq!(
+        running
+            .replace_recent_files_if_unchanged(&path, &stale, vec![])
+            .unwrap_err(),
+        "recent_files_changed"
+    );
+    assert!(running
+        .replace_recent_files_if_unchanged(&path, &original, vec![])
+        .unwrap());
+    assert!(running
+        .replace_recent_files_if_unchanged(&path, &[], original.clone())
+        .unwrap());
+    assert_eq!(Config::load(&path).recent_files, original);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

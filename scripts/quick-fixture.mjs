@@ -128,6 +128,7 @@ async function invoke(cmd, args) {
     return true
   }
   calls.push([cmd, args?.path ?? args?.query])
+  if (mock.fileAction && ['open_path', 'reveal', 'copy'].includes(cmd)) return mock.fileAction(cmd, args.path)
   if (failure) throw failure
   if (cmd === 'move_recent_file_pin' || cmd === 'set_recent_file_pinned') {
     if (pause) await pause.promise

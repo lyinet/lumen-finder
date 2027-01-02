@@ -317,7 +317,7 @@ pub(crate) fn trim_preset_name(name: &str) -> &str {
     name.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
-fn saved_search_name_key(name: &str) -> Cow<'_, str> {
+fn preset_name_key(name: &str) -> Cow<'_, str> {
     lumen_core::nfc(trim_preset_name(name))
 }
 
@@ -347,7 +347,7 @@ fn saved_search_copy_name(
 ) -> Result<String, String> {
     let names: std::collections::HashSet<_> = searches
         .iter()
-        .map(|row| saved_search_name_key(&row.name))
+        .map(|row| preset_name_key(&row.name))
         .collect();
     let suffix = trim_preset_name(suffix);
     if suffix.is_empty() {
@@ -361,7 +361,7 @@ fn saved_search_copy_name(
             format!(" {suffix} {number}")
         };
         let candidate = suffixed_search_name(name, &tail)?;
-        if !names.contains(&saved_search_name_key(&candidate)) {
+        if !names.contains(&preset_name_key(&candidate)) {
             return Ok(candidate);
         }
         number += 1;
@@ -436,11 +436,11 @@ impl RunningConfig {
     ) -> Result<SavedSearchWrite, String> {
         // The config lock covers both the latest name check and persistence.
         // A conflict returns that same snapshot without writing or notifying.
-        let key = saved_search_name_key(&search.name);
+        let key = preset_name_key(&search.name);
         if self
             .saved_searches
             .iter()
-            .any(|old| old.id != search.id && saved_search_name_key(&old.name) == key)
+            .any(|old| old.id != search.id && preset_name_key(&old.name) == key)
         {
             return Ok(SavedSearchWrite::Duplicate(self.presets()));
         }
@@ -478,7 +478,7 @@ impl RunningConfig {
         let mut next = self.saved_searches.clone();
         let mut names = next
             .iter()
-            .map(|row| saved_search_name_key(&row.name).into_owned())
+            .map(|row| preset_name_key(&row.name).into_owned())
             .collect::<std::collections::HashSet<_>>();
         let mut invalid = 0;
         let mut over_limit = 0;
@@ -493,7 +493,7 @@ impl RunningConfig {
             }
             let base = row.name.clone();
             let mut number = 2;
-            while !names.insert(saved_search_name_key(&row.name).into_owned()) {
+            while !names.insert(preset_name_key(&row.name).into_owned()) {
                 row.name = suffixed_search_name(&base, &format!(" ({number})"))?;
                 number += 1;
             }
@@ -718,9 +718,58 @@ impl RunningConfig {
     pub(crate) fn save_user_collection(
         &mut self,
         path: &Path,
-        collection: UserCollection,
+        mut collection: UserCollection,
+        expected: Option<&[UserCollection]>,
+        insert_at: Option<usize>,
     ) -> Result<PresetList<UserCollection>, String> {
-        self.save_preset(path, collection)
+        let rows = &self.user_collections;
+        let matches = rows.iter().filter(|row| row.id == collection.id).count();
+        if expected.is_some_and(|old| rows != old) || matches > 1 {
+            return Err("user_collections_changed".into());
+        }
+        let name = preset_name_key(&collection.name);
+        if name.is_empty() || name.chars().count() > 120 || name.contains(['\r', '\n', '\0']) {
+            return Err("invalid_collection_name".into());
+        }
+        if rows
+            .iter()
+            .any(|row| row.id != collection.id && preset_name_key(&row.name) == name)
+        {
+            return Err("duplicate_collection".into());
+        }
+        collection.name = name.into_owned();
+        let Some(index) = insert_at else {
+            return self.save_preset(path, collection);
+        };
+        // Undo is one conditional insertion. Do not replace an id reused
+        // since deletion, or rebuild the list through a series of saves.
+        if expected.is_none() || matches != 0 || index > rows.len() {
+            return Err("user_collections_changed".into());
+        }
+        let rows = &mut Arc::make_mut(&mut self.config).user_collections;
+        rows.insert(index, collection);
+        if let Err(error) = self.persist(path, true) {
+            Arc::make_mut(&mut self.config)
+                .user_collections
+                .remove(index);
+            return Err(error);
+        }
+        Ok(self.presets())
+    }
+
+    pub(crate) fn delete_user_collection(
+        &mut self,
+        path: &Path,
+        id: &str,
+        expected: Option<&[UserCollection]>,
+    ) -> Result<PresetList<UserCollection>, String> {
+        let rows = &self.user_collections;
+        if expected
+            .is_some_and(|old| rows != old || rows.iter().filter(|row| row.id == id).count() != 1)
+        {
+            return Err("user_collections_changed".into());
+        }
+        self.delete_preset(path, id)
     }
 
     // Keep the raw upsert private so callers cannot bypass saved-search
@@ -807,6 +856,46 @@ impl RunningConfig {
         self.config.search_history.clone()
     }
 
+    pub(crate) fn remember_search_history(
+        &mut self,
+        path: &Path,
+        entry: SearchHistory,
+    ) -> Result<Vec<SearchHistory>, String> {
+        let mut next = self.search_history();
+        // Reopening a rule promotes the stored entry, including its latest
+        // name and pin, even if another window has just edited them.
+        let row = match next.iter().position(|old| old.same_rule(&entry)) {
+            Some(i) => next.remove(i),
+            None => entry,
+        };
+        next.insert(0, row);
+        SearchHistory::limit(&mut next);
+        self.replace_search_history(path, next)
+    }
+
+    pub(crate) fn update_search_history(
+        &mut self,
+        path: &Path,
+        expected: &SearchHistory,
+        pinned: Option<bool>,
+        name: Option<String>,
+    ) -> Result<Vec<SearchHistory>, String> {
+        let mut next = self.search_history();
+        let index = next
+            .iter()
+            .position(|row| row == expected)
+            .ok_or("search_history_changed")?;
+        match (pinned, name) {
+            (Some(pin), None) => next[index].pinned = pin,
+            (None, Some(label)) => {
+                next[index].name =
+                    SearchHistory::clean_name(&label).ok_or("invalid_history_name")?;
+            }
+            _ => return Err("invalid_search_history".into()),
+        }
+        self.replace_search_history(path, next)
+    }
+
     pub(crate) fn replace_search_history(
         &mut self,
         path: &Path,
@@ -887,6 +976,25 @@ impl RunningConfig {
             }
         })?;
         Ok(self.recent_files.clone())
+    }
+
+    pub(crate) fn replace_recent_files_if_unchanged(
+        &mut self,
+        path: &Path,
+        expected: &[RecentFile],
+        next: Vec<RecentFile>,
+    ) -> Result<bool, String> {
+        if self.recent_files != expected {
+            return Err("recent_files_changed".into());
+        }
+        if next == expected {
+            return Ok(false);
+        }
+        if !RecentFile::is_normalized(&next) {
+            return Err("invalid_recent_files".into());
+        }
+        self.edit_recent_files(path, |files| *files = next)?;
+        Ok(true)
     }
 
     // File opens, pin changes and removals share the config lock, but

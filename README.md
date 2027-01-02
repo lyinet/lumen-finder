@@ -49,6 +49,10 @@ Press `⌥ Space` to open the global Quick Search panel. With an empty field it 
 
 Select a file and open **Actions** with `⌘K`, right-click or the Actions button. The menu can **Open**, **Show in Finder**, **Copy Path** or **Quick Look**. A disconnected drive can still provide its stored path. Recent files can be pinned, moved up or down, unpinned and removed from recents. Select a saved search to run it or pin and unpin it.
 
+For several search results, click **Select** or press `Shift+↑/↓` to select a range. With a result focused, `Shift+Space` starts selection too. Use the arrows to move and `Space` or a click to toggle individual files. In the search field, `Shift+Space` still opens Quick Look.
+
+The footer shows the count. Use **Open** (`Return`), **Show in Finder** (`⌘Return`) or **Copy paths** (`⌘C`, one path per line in result order). Failed and offline files stay selected for retry or copying. **Clear selection** or `Esc` leaves selection mode and keeps your query. Changing the query or file type clears the selection.
+
 Quick Search keeps the selected type and result focus while filtering. `⌘1`–`⌘7` selects the visible type filters when saved-search shortcuts are not using those numbers. `Esc` closes the action menu, returns from a saved search or closes the empty panel.
 
 ### Search with filters
@@ -71,6 +75,12 @@ Free text can be combined with filters. The `?` button in the search bar lists t
 
 ## Keep useful searches and collections
 
+### Recent searches
+
+**Recent searches** keeps up to 20 searches on this Mac. Choose **Pin** to show an entry first in the panel and in suggestions for an empty search box. **Unpin** returns it to its place by last use. Running the same search again keeps its pin and name. New searches replace the oldest unpinned entry. If all 20 are pinned, unpin one to make room.
+
+Use **Name** or **Rename** to give an entry a nonblank name. **Filter by name or query** matches either text. Selecting a match reruns the original query with its file types, sort order and search mode. Deleting a pinned entry requires confirmation. **Clear all** includes entries hidden by the filter and asks for confirmation if any search is pinned.
+
 ### Saved searches for repeat work
 
 Save a query, file-type selection, sort order and optional **Search by Meaning** mode as a named search. Saved searches remain on this Mac across restarts and can be edited, duplicated or deleted.
@@ -86,13 +96,17 @@ Save a query, file-type selection, sort order and optional **Search by Meaning**
 
 A keyword or file-type rule can be saved as a named smart collection. Open it from **Collections** to see current matches, copy the visible file list as Markdown, edit or delete it, or use **Open in Search** to restore the rule in the search bar. Named smart collections can be exported to or imported from versioned JSON.
 
+Open a collection under **My collections** and choose **Duplicate** to create an independent rule. The copy opens with a unique name ending in “copy”, “copy 2” and so on. **Rename** changes only the name. Blank names and names already in use are rejected. To remove a collection, click **Delete collection** and confirm. Choose **Undo delete** in the collection list to restore the last deleted rule to its original position before making another change. Files stay untouched.
+
 **Rule preview** shows the total number of matches and the first three files in the selected order, with full paths. It updates after you pause typing or change a file type or sort option. In Search, choose **Smart Collections · My collections** under **Save to** to preview a rule. The editor points out invalid filters before saving. To search for literal text, use double quotes as in `"draft:2027"`. You can save a rule with no matches for future files. Previewing or cancelling leaves saved collections unchanged.
 
-**Favorites** and **Recent & Frequent** also support saved file collections. Combine a path or filename filter with file type, modification date, size and, for Favorites, a group. New matching files appear after the index refreshes. These rules are stored locally and can be renamed or deleted without touching files.
+**Favorites** and **Recent & Frequent** also support saved file collections. Combine a path or filename filter with file type, modification date, size and, for Favorites, a group. New matching files appear after the index refreshes. Open a saved rule from the sidebar to duplicate, rename or delete it. Undo a deletion in the same dialog to restore the rule in its original order while keeping your current filters.
 
 ### Reopen recent work
 
 **Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. In the full list, use **Pin** or **Unpin** beside a file to keep pinned files at the top across recent, frequent, name and size views. Pins are stored locally and also appear first in Quick Search. You can remove one record or clear the history.
+
+Under **Clean up history**, choose **Before the last 7 days**, **Before the last 30 days**, **All entries** or a folder. The time ranges keep today and the preceding 6 or 29 local calendar days. Folder cleanup includes subfolders. Review the total and pinned counts, then confirm removal. Cleanup covers the full history, including entries hidden by filters. Files stay on disk. Use **Undo cleanup** in the same dialog before history changes to restore the original order, open counts, dates and pins.
 
 In the full list, **Search in** defaults to **Filename or path**. It finds a literal substring anywhere in the path, ignoring case. Choose **Filename only** or **Folder path only** to narrow the search. For example, `report` matches `/Reports/April.pdf` in the folder search and `/April/Report.pdf` in the filename search. A count of `3 / 12` means that three of the twelve recent files match all active filters.
 

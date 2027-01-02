@@ -1,7 +1,7 @@
 // Search-backed user data. Keeping the shape in one place makes the native
 // bridge and browser preview agree on what survives a restart or window handoff.
 
-import { transferNameKey as presetNameKey } from './named-transfer.js'
+import { copyName } from './named-transfer.js'
 
 // Keep in sync with SAVED_SEARCH_LIMIT in the native settings writer.
 export const SAVED_SEARCH_LIMIT = 1000
@@ -43,28 +43,17 @@ export function presetInput({ id = '', name = '', query, kinds, sort, semantic }
 
 // Called under the preview's saved-search lock, after checking the original row.
 export function savedSearchCopy(stored, source, suffix) {
-  suffix = suffix.trim()
-  if (!suffix) throw new Error('invalid_preset')
-  const names = new Set()
-  for (const row of stored) {
-    if (typeof row?.name === 'string') names.add(presetNameKey(row.name))
-  }
-  const base = [...source.name.trim()]
-  let name
-  for (let number = 1; ; number++) {
-    const tail = number === 1 ? ` ${suffix}` : ` ${suffix} ${number}`
-    const limit = Math.max(0, 120 - [...tail].length)
-    const stem = base.slice(0, limit).join('').trimEnd()
-    if (!stem) throw new Error('invalid_preset')
-    name = stem + tail
-    if (!names.has(presetNameKey(name))) break
-  }
+  const name = copyName(stored, source.name, suffix)
   const { query, kinds, sort, semantic } = source
   return { id: freshSavedSearchId(stored), name, query, kinds: structuredClone(kinds), sort, semantic }
 }
 
 export function freshSavedSearchId(stored) {
-  const seed = newPresetId('search')
+  return freshPresetId(stored, 'search')
+}
+
+export function freshPresetId(stored, prefix) {
+  const seed = newPresetId(prefix)
   let id = seed
   for (let n = 2; stored.some(row => row?.id === id); n++) id = `${seed}-${n}`
   return id
@@ -284,7 +273,12 @@ export function presetLists(api, state, changed) {
     }
     return pending
   }
-  const collections = (pending, openId) => apply('userCollections', pending, openId)
+  const collectionWrites = new Set()
+  function collections(pending, openId) {
+    const write = apply('userCollections', pending, openId)
+    collectionWrites.add(write)
+    return write.finally(() => collectionWrites.delete(write))
+  }
   async function refresh(event) {
     if (event?.local) return
     if (event?.kind !== 'user_collections') {
@@ -295,7 +289,11 @@ export function presetLists(api, state, changed) {
       for (const write of savedWrites) await write.catch(() => {})
       await apply('savedSearches', api.savedSearches())
     }
-    if (event?.kind !== 'saved_searches') await collections(api.userCollections())
+    if (event?.kind !== 'saved_searches') {
+      // Do not give a pre-delete snapshot a newer revision than the write.
+      for (const write of collectionWrites) await write.catch(() => {})
+      await apply('userCollections', api.userCollections())
+    }
   }
   async function initialize(snapshot) {
     // The initial native snapshot already carries both lists. Ignore fields
@@ -306,7 +304,7 @@ export function presetLists(api, state, changed) {
       await apply('savedSearches', snap.config.saved_searches ?? api.savedSearches())
     }
     if (before.userCollections === revisions.userCollections) {
-      await collections(snap.config.user_collections ?? api.userCollections())
+      await apply('userCollections', snap.config.user_collections ?? api.userCollections())
     }
     return snap
   }

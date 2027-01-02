@@ -16,7 +16,7 @@ use tasks::{Job, Progress, Report, Tasks};
 use lumen_core::cleanup::{CleanupResult, DuplicateChoice, DuplicateReview};
 use lumen_core::config::{
     prepare_excluded_names, volume_offline, Config as CoreConfig, FavoriteGroup, FileCollection,
-    UiLanguage, SEARCH_HISTORY_LIMIT,
+    UiLanguage,
 };
 use lumen_core::content::set_ocr_queue_helper;
 use lumen_core::pace::{self, Hold};
@@ -700,6 +700,7 @@ fn changed_search_history(app: &AppHandle, window: &tauri::Window) {
 
 fn normalize_search_history(mut entry: SearchHistory) -> Res<SearchHistory> {
     entry.query = entry.query.trim().to_string();
+    entry.name = SearchHistory::clean_name(&entry.name).unwrap_or_default();
     if entry.query.chars().count() > 2000 {
         return Err("invalid_search_history".into());
     }
@@ -732,12 +733,31 @@ fn save_search_history(
     entry: SearchHistory,
 ) -> Res<Vec<SearchHistory>> {
     let entry = normalize_search_history(entry)?;
-    let mut config = state.config.lock().unwrap();
-    let mut next = config.search_history();
-    next.retain(|old| old != &entry);
-    next.insert(0, entry);
-    next.truncate(SEARCH_HISTORY_LIMIT);
-    let history = config.replace_search_history(&state.config_path, next)?;
+    let history = state
+        .config
+        .lock()
+        .unwrap()
+        .remember_search_history(&state.config_path, entry)?;
+    changed_search_history(&app, &window);
+    Ok(history)
+}
+
+#[tauri::command(async)]
+fn update_search_history(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    entry: SearchHistory,
+    pinned: Option<bool>,
+    name: Option<String>,
+) -> Res<Vec<SearchHistory>> {
+    let entry = normalize_search_history(entry)?;
+    let history = state.config.lock().unwrap().update_search_history(
+        &state.config_path,
+        &entry,
+        pinned,
+        name,
+    )?;
     changed_search_history(&app, &window);
     Ok(history)
 }
@@ -752,7 +772,11 @@ fn delete_search_history(
     let entry = normalize_search_history(entry)?;
     let mut config = state.config.lock().unwrap();
     let mut next = config.search_history();
-    next.retain(|old| old != &entry);
+    let index = next
+        .iter()
+        .position(|old| old == &entry)
+        .ok_or("search_history_changed")?;
+    next.remove(index);
     let history = config.replace_search_history(&state.config_path, next)?;
     changed_search_history(&app, &window);
     Ok(history)
@@ -763,8 +787,23 @@ fn clear_search_history(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
+    expected: Option<Vec<SearchHistory>>,
 ) -> Res<Vec<SearchHistory>> {
+    let expected = expected
+        .map(|rows| {
+            rows.into_iter()
+                .map(normalize_search_history)
+                .collect::<Res<Vec<_>>>()
+        })
+        .transpose()?;
     let mut config = state.config.lock().unwrap();
+    let current = config.search_history();
+    if expected.map_or_else(
+        || current.iter().any(|row| row.pinned),
+        |rows| rows != current,
+    ) {
+        return Err("search_history_changed".into());
+    }
     let history = config.replace_search_history(&state.config_path, Vec::new())?;
     changed_search_history(&app, &window);
     Ok(history)
@@ -960,6 +999,8 @@ fn save_user_collection(
     window: tauri::Window,
     state: State<AppState>,
     mut collection: UserCollection,
+    expected: Option<Vec<UserCollection>>,
+    insert_at: Option<usize>,
 ) -> Res<PresetList<UserCollection>> {
     let (id, name, query, kinds, sort) = normalize_preset(collection.id, collection.name, collection.query, collection.kinds, collection.sort, false)?;
     collection.id = if id.is_empty() { next_preset_id("collection") } else { id };
@@ -971,7 +1012,12 @@ fn save_user_collection(
     // presets remain supported as saved searches, while a collection must
     // stay countable and browsable across every index refresh.
     collection.semantic = false;
-    let collections = state.config.lock().unwrap().save_user_collection(&state.config_path, collection)?;
+    let collections = state.config.lock().unwrap().save_user_collection(
+        &state.config_path,
+        collection,
+        expected.as_deref(),
+        insert_at,
+    )?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }
@@ -982,8 +1028,13 @@ fn delete_user_collection(
     window: tauri::Window,
     state: State<AppState>,
     id: String,
+    expected: Option<Vec<UserCollection>>,
 ) -> Res<PresetList<UserCollection>> {
-    let collections = state.config.lock().unwrap().delete_preset(&state.config_path, id.trim())?;
+    let collections = state.config.lock().unwrap().delete_user_collection(
+        &state.config_path,
+        id.trim(),
+        expected.as_deref(),
+    )?;
     changed_presets(&app, &window, "user_collections");
     Ok(collections)
 }
@@ -1948,6 +1999,24 @@ fn remove_missing_recent_files(
 }
 
 #[tauri::command(async)]
+fn replace_recent_files_if_unchanged(
+    app: AppHandle,
+    state: State<AppState>,
+    expected: Vec<RecentFile>,
+    next: Vec<RecentFile>,
+) -> Res<()> {
+    let changed = state
+        .config
+        .lock()
+        .unwrap()
+        .replace_recent_files_if_unchanged(&state.config_path, &expected, next)?;
+    if changed {
+        let _ = app.emit("app://recent-files", ());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 fn clear_recent_files(app: AppHandle, state: State<AppState>) -> Res<()> {
     edit_recent_files(&app, &state, Vec::clear)
 }
@@ -2313,6 +2382,7 @@ fn main() {
             delete_saved_searches,
             search_history,
             save_search_history,
+            update_search_history,
             delete_search_history,
             clear_search_history,
             user_collections,
@@ -2347,6 +2417,7 @@ fn main() {
             delete_recent_file,
             check_recent_paths,
             remove_missing_recent_files,
+            replace_recent_files_if_unchanged,
             clear_recent_files,
             open_path,
             reveal,

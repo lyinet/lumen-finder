@@ -3,6 +3,7 @@
 // every screen can be previewed without a Mac build.
 
 import { normalizeFileCollections, sameFileCollections } from './file-collections.js'
+import { sameSmartCollections, smartCollectionName } from './smart-collections.js'
 import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from './preview-stats.js'
 import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
@@ -11,8 +12,8 @@ import { previewSearch } from './preview-search.js'
 import { languagePreference, T } from './i18n.js'
 import { textSnippet } from './common.js'
 import { mergeFavorites, normalizeFavoriteGroups, normalizeFavorites, sameFavoriteGroups, sameFavorites, setFavorite } from './favorites.js'
-import { normalizeRecentFiles, recordRecentFile, removeRecentFile } from './recent-files.js'
-import { normalizeSearchHistory, rememberSearchHistory, removeSearchHistory } from './search-history.js'
+import { normalizeRecentFiles, recordRecentFile, removeRecentFile, sameRecentFiles } from './recent-files.js'
+import { editSearchHistory, normalizeSearchHistory, rememberSearchHistory, removeSearchHistory } from './search-history.js'
 
 const tauri = window.__TAURI__
 
@@ -101,14 +102,17 @@ function realBridge() {
     deleteRecentFile: path => invoke('delete_recent_file', { path }),
     checkRecentPaths: expected => invoke('check_recent_paths', { expected }),
     removeMissingRecentFiles: (expected, missing) => invoke('remove_missing_recent_files', { expected, missing }),
-    clearRecentFiles: () => invoke('clear_recent_files'),
+    replaceRecentFilesIfUnchanged: (expected, next) => invoke('replace_recent_files_if_unchanged', { expected, next }),
+    clearRecentFiles: expected => expected
+      ? invoke('replace_recent_files_if_unchanged', { expected, next: [] }) : invoke('clear_recent_files'),
     searchHistory: () => invoke('search_history'),
     saveSearchHistory: entry => invoke('save_search_history', { entry }),
+    updateSearchHistory: (entry, change) => invoke('update_search_history', { entry, ...change }),
     deleteSearchHistory: entry => invoke('delete_search_history', { entry }),
-    clearSearchHistory: () => invoke('clear_search_history'),
+    clearSearchHistory: expected => invoke('clear_search_history', { expected }),
     userCollections: () => invoke('user_collections'),
-    saveUserCollection: collection => invoke('save_user_collection', { collection }),
-    deleteUserCollection: id => invoke('delete_user_collection', { id }),
+    saveUserCollection: (collection, expected, insertAt) => invoke('save_user_collection', { collection, expected, insertAt }),
+    deleteUserCollection: (id, expected) => invoke('delete_user_collection', { id, expected }),
     timeline: () => invoke('timeline'),
     month: (month, kind, limit, offset = 0) => invoke('month', { month, kind: kind || null, limit, offset }),
     saveShareCard: png => invoke('save_share_card', { png: Array.from(png) }),
@@ -355,17 +359,22 @@ function mockBridge() {
     localStorage.setItem(recentFilesKey, JSON.stringify(files))
     emit('app://recent-files')
   }
+  function replaceRecentFilesIfUnchanged(expected, next) {
+    const raw = localStorage.getItem(recentFilesKey)
+    const current = readRecentFiles()
+    if (!sameRecentFiles(current, expected)) throw new Error('recent_files_changed')
+    const clean = normalizeRecentFiles(next)
+    if (!sameRecentFiles(clean, next)) throw new Error('invalid_recent_files')
+    if (localStorage.getItem(recentFilesKey) !== raw) throw new Error('recent_files_changed')
+    if (!sameRecentFiles(current, clean)) writeRecentFiles(clean)
+  }
   // The preview simulates disconnected external drives. Even an unlisted
   // path on one of them might return when the drive is reconnected.
   const recentPathState = path => path.startsWith('/Volumes/') ? 'offline'
     : files.some(file => file.path === path) ? 'present' : 'missing'
   function checkRecentPaths(expected) {
     const saved = readRecentFiles()
-    if (saved.length !== expected.length || saved.some(({ path, openCount, lastOpened, pinned, pinOrder }, i) => {
-      const row = expected[i]
-      return path !== row.path || openCount !== row.openCount || lastOpened !== row.lastOpened ||
-        pinned !== row.pinned || pinOrder !== row.pinOrder
-    })) throw new Error('recent_files_changed')
+    if (!sameRecentFiles(saved, expected)) throw new Error('recent_files_changed')
     return saved.map(file => recentPathState(file.path))
   }
   const activityKey = storageKey('activity')
@@ -407,12 +416,10 @@ function mockBridge() {
     try { return visiblePresets(kind, JSON.parse(localStorage.getItem(presetKey(kind)) ?? '[]')) }
     catch { return [] }
   }
-  let userCollections = readPresets('user_collections')
   function readSearchHistory() {
     try { return normalizeSearchHistory(JSON.parse(localStorage.getItem(historyKey) || '[]')) }
     catch { return [] }
   }
-  let searchHistory = readSearchHistory()
   // Publish only after persistence succeeds, just like the native config write.
   const writePresets = (kind, values, expected) => {
     const key = presetKey(kind), json = JSON.stringify(values)
@@ -422,20 +429,55 @@ function mockBridge() {
     if (verify && localStorage.getItem(key) !== expected) return null
     localStorage.setItem(key, json)
     if (verify && localStorage.getItem(key) !== json) throw new Error('preset_write_conflict')
-    if (kind === 'user_collections') userCollections = values
     emit('app://presets', { kind, local: true })
     return structuredClone(values)
   }
-  const writeSearchHistory = values => {
-    const clean = normalizeSearchHistory(values)
-    localStorage.setItem(historyKey, JSON.stringify(clean))
-    searchHistory = clean
-    emit('app://search-history', { local: true })
-    return structuredClone(clean)
+  function writeSearchHistory(edit) {
+    const run = async () => {
+      const before = localStorage.getItem(historyKey)
+      const rows = normalizeSearchHistory(JSON.parse(before ?? '[]'))
+      const next = edit(rows)
+      if (before !== localStorage.getItem(historyKey)) throw new Error('search_history_changed')
+      localStorage.setItem(historyKey, JSON.stringify(next))
+      emit('app://search-history', { local: true })
+      return next
+    }
+    return globalThis.navigator?.locks?.request ? navigator.locks.request(historyKey, run) : run()
   }
   const upsertPreset = (values, next) => {
     const i = values.findIndex(item => item.id === next.id)
     return i < 0 ? [...values, next] : values.with(i, next)
+  }
+  // Re-read under the same lock for every edit, including undo. Storage
+  // notifications may arrive after another tab has already changed the list.
+  function editUserCollections(expected, edit) {
+    const kind = 'user_collections', key = presetKey(kind)
+    const before = structuredClone(expected)
+    const run = () => {
+      const raw = localStorage.getItem(key)
+      const stored = JSON.parse(raw ?? '[]')
+      const rows = visiblePresets(kind, stored)
+      if (before && !sameSmartCollections(rows, before)) throw new Error('user_collections_changed')
+      const next = edit(rows)
+      const written = writePresets(kind, next, raw)
+      if (!written) throw new Error('user_collections_changed')
+      return written
+    }
+    // Always return a promise to the lock manager, including on storage errors.
+    return globalThis.navigator?.locks?.request ? navigator.locks.request(key, async () => run()) : run()
+  }
+  function saveUserCollection(value, expected, insertAt) {
+    const next = presetInput({ ...value, semantic: false }, 'collection')
+    return editUserCollections(expected, rows => {
+      const matches = rows.filter(row => row.id === next.id).length
+      if (matches > 1) throw new Error('user_collections_changed')
+      next.name = smartCollectionName(rows, next.name, next.id)
+      if (insertAt == null) return upsertPreset(rows, next)
+      if (!expected || matches || !Number.isInteger(insertAt) || insertAt < 0 || insertAt > rows.length) {
+        throw new Error('user_collections_changed')
+      }
+      return rows.toSpliced(insertAt, 0, next)
+    })
   }
   function matchingSavedSearch(current, expected, same = sameSearch) {
     if (typeof expected?.id !== 'string' || !expected.id.trim()) return null
@@ -501,8 +543,8 @@ function mockBridge() {
     if (e.key === recentFilesKey) emit('app://recent-files')
     if (e.key === activityKey) emit('app://activity', readActivity().length ? 'changed' : 'cleared')
     if (e.key === presetKey('saved_searches')) emit('app://presets', { kind: 'saved_searches' })
-    if (e.key === presetKey('user_collections')) { userCollections = readPresets('user_collections'); emit('app://presets', { kind: 'user_collections' }) }
-    if (e.key === historyKey) { searchHistory = readSearchHistory(); emit('app://search-history', {}) }
+    if (e.key === presetKey('user_collections')) emit('app://presets', { kind: 'user_collections' })
+    if (e.key === historyKey) emit('app://search-history', {})
   })
   let paused = previewPaused || opts.background_paused
 
@@ -547,8 +589,8 @@ function mockBridge() {
     config.excluded_names = [...opts.excluded_names]
     if (view === 'settings' || knownScope !== undefined) return config
     return {
-      ...config, saved_searches: readPresets('saved_searches'), user_collections: structuredClone(userCollections),
-      search_history: structuredClone(searchHistory), recent_files: readRecentFiles(), ...bootFavorites(), ...bootFileCollections(),
+      ...config, saved_searches: readPresets('saved_searches'), user_collections: readPresets('user_collections'),
+      search_history: readSearchHistory(), recent_files: readRecentFiles(), ...bootFavorites(), ...bootFileCollections(),
     }
   }
 
@@ -998,14 +1040,25 @@ function mockBridge() {
       writeRecentFiles(kept)
       return expected.length - kept.length
     },
-    clearRecentFiles: async () => { readRecentFiles(); return writeRecentFiles([]) },
-    searchHistory: async () => structuredClone(searchHistory),
-    saveSearchHistory: async entry => writeSearchHistory(rememberSearchHistory(searchHistory, entry)),
-    deleteSearchHistory: async entry => writeSearchHistory(removeSearchHistory(searchHistory, entry)),
-    clearSearchHistory: async () => writeSearchHistory([]),
-    userCollections: async () => structuredClone(userCollections),
-    saveUserCollection: async value => writePresets('user_collections', upsertPreset(userCollections, presetInput({ ...value, semantic: false }, 'collection'))),
-    deleteUserCollection: async id => writePresets('user_collections', userCollections.filter(x => x.id !== id)),
+    replaceRecentFilesIfUnchanged: async (expected, next) => replaceRecentFilesIfUnchanged(expected, next),
+    clearRecentFiles: async expected => replaceRecentFilesIfUnchanged(expected ?? readRecentFiles(), []),
+    searchHistory: async () => readSearchHistory(),
+    saveSearchHistory: entry => writeSearchHistory(rows => rememberSearchHistory(rows, entry)),
+    updateSearchHistory: (entry, change) => writeSearchHistory(rows => editSearchHistory(rows, entry, change)),
+    deleteSearchHistory: entry => writeSearchHistory(rows => removeSearchHistory(rows, entry)),
+    clearSearchHistory: expected => writeSearchHistory(rows => {
+      if (expected ? JSON.stringify(normalizeSearchHistory(expected)) !== JSON.stringify(rows) : rows.some(row => row.pinned)) {
+        throw new Error('search_history_changed')
+      }
+      return []
+    }),
+    userCollections: async () => readPresets('user_collections'),
+    saveUserCollection: async (value, expected, insertAt) => saveUserCollection(value, expected, insertAt),
+    deleteUserCollection: async (id, expected) => editUserCollections(expected, rows => {
+      const kept = rows.filter(row => row.id !== id)
+      if (expected && rows.length - kept.length !== 1) throw new Error('user_collections_changed')
+      return kept
+    }),
     timeline: async () => previewTimeline(visible()),
     month: async (month, kind, limit, offset) => previewMonth(visible(), month, kind, limit, offset).map(metadata),
     saveShareCard: async () => '/Users/lin/Desktop/Lumen.png',
@@ -1068,3 +1121,26 @@ function mockBridge() {
 }
 
 export const api = isApp ? realBridge() : mockBridge()
+
+// Use the same per-path commands as a single open/reveal so activity,
+// recents and native path checks stay consistent. Never retry an open that
+// succeeded but failed to save its recent-file entry.
+export async function quickBatch(action, files) {
+  if (action === 'copy') {
+    await navigator.clipboard.writeText(files.map(file => file.path).join('\n'))
+    return
+  }
+  if (action !== 'open' && action !== 'reveal') throw new Error('invalid_action')
+  const failed = new Set()
+  let unsaved = 0
+  for (const { path, offline } of files) {
+    if (offline) { failed.add(path); continue }
+    try {
+      const saved = await api[action](path)
+      if (action === 'open' && saved === false) unsaved++
+    } catch {
+      failed.add(path)
+    }
+  }
+  return { failed, unsaved }
+}

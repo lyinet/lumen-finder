@@ -6,6 +6,7 @@ import { collectionCards, filterSavedSearches, hasPresetConditions, orderedSaved
 import { presetNameKey } from './preset-transfer.js'
 import { parseSavedSearchImport, savedSearchExport } from './saved-search-transfer.js'
 import { parseSmartCollectionImport, smartCollectionExport, smartCollectionInput } from './smart-collection-transfer.js'
+import { duplicateSmartCollection, sameSmartCollections, smartCollectionName } from './smart-collections.js'
 import { favoriteGroupExport, mergeFavoriteGroups, parseFavoriteGroupImport } from './favorite-group-transfer.js'
 import { monthPage, PAGE_SIZE, timelineScale } from './timeline.js'
 import { deriveEmptyState } from './empty-state.js'
@@ -22,16 +23,17 @@ import {
   parseFavoriteImport, sameFavoriteGroups, sameFavorites, saveFavoriteGroup, saveFavoriteOrder, sortFavorites,
 } from './favorites.js'
 import {
-  RECENT_FILES_LIMIT, normalizeRecentFiles, recentFileFolder, recentFileHeadings, recentFileSize,
+  RECENT_FILES_LIMIT, normalizeRecentFiles, recentCleanupFolders, recentCleanupPlan, sameRecentFiles,
+  recentFileFolder, recentFileHeadings, recentFileSize,
   recentOpenCountPeriods, recentOpenedPeriods, recentPinsFirst, repeatedRecentPaths, sortRecentMatches,
 } from './recent-files.js'
 import { recentFileCsv, recentFileJson, recentFileMarkdown, recentFileText, recentFileTsv } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
 import {
-  availabilityStates, collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection, sizeFacets,
+  availabilityStates, collectFiles, duplicateFileCollection, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection, sizeFacets,
 } from './file-collections.js'
 import { fileCollectionSidebar } from './file-collection-sidebar.js'
-import { normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey } from './search-history.js'
+import { SEARCH_HISTORY_LIMIT, normalizeSearchHistory, normalizeSearchHistoryEntry, searchHistoryKey, searchHistoryName, visibleSearchHistory } from './search-history.js'
 import { beginUpdateCheck, beginUpdateInstall, createUpdateState, dismissUpdate, failUpdateCheck, failUpdateInstall, finishUpdateCheck, finishUpdateInstall, UPDATE_PHASE } from './update-state.js'
 
 if (!isApp) document.body.classList.add('browser')
@@ -399,7 +401,11 @@ function renderSyntaxWarning() {
   help.onclick = () => { const syntax = $('#syntax'); if (syntax) syntaxMenu(syntax) }
   el.append(help)
 }
+let collectionUndo = null
 const presets = presetLists(api, state, (key, openId, previous) => {
+  if (key === 'userCollections' && collectionUndo && !sameSmartCollections(state.userCollections, collectionUndo.expected)) {
+    collectionUndo = null
+  }
   if (!state.ready) return
   if (key === 'savedSearches') {
     // Keep the current results, selection, scroll and semantic search intact.
@@ -433,13 +439,14 @@ async function runSavedSearch(preset) {
   try { await presets.saved(api.recordSavedSearchUse(preset)) }
   catch { toast(T.saved_search_usage_error) }
 }
-function presetDialog(type, existing = null) {
+function presetDialog(type, existing = null, renameOnly = false) {
   const collection = type === 'collection'
+  const expected = state.userCollections
   // A new keyword collection must not inherit a previous meaning query.
   const initial = existing ? presetFields(existing, type) : (collection && state.semantic ? {} : currentPreset())
   const meaning = !collection && initial.semantic
   const chooseDestination = !existing && !collection && !meaning
-  const title = collection ? (existing ? T.collection_edit_title : T.collection_new_title)
+  const title = renameOnly ? T.file_rule_rename : collection ? (existing ? T.collection_edit_title : T.collection_new_title)
     : (existing ? T.search_edit_title : T.search_save_title)
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="preset-title"><form class="modal-card preset-dialog">
     <h3 id="preset-title">${title}</h3>
@@ -447,7 +454,7 @@ function presetDialog(type, existing = null) {
     ${chooseDestination ? `<label class="field"><span>${T.preset_destination}</span><select id="preset-destination" class="tagin">
       <option value="search">${T.saved_searches_title}</option><option value="collection">${T.col_title} · ${T.collection_custom}</option>
     </select></label>` : ''}
-    <label class="field"><span>${meaning ? T.sem_btn : T.collection_rule}</span><input id="preset-query" class="tagin" ${meaning ? 'required' : ''} maxlength="2000" placeholder="${esc(meaning ? T.sem_ph : T.search_ph)}" value="${esc(initial.query || '')}" /></label>
+    ${renameOnly ? '' : `<label class="field"><span>${meaning ? T.sem_btn : T.collection_rule}</span><input id="preset-query" class="tagin" ${meaning ? 'required' : ''} maxlength="2000" placeholder="${esc(meaning ? T.sem_ph : T.search_ph)}" value="${esc(initial.query || '')}" /></label>
     <fieldset class="preset-kinds"><legend>${T.aria_filter}</legend><div>${KINDS.map(k =>
       `<label><input type="checkbox" name="kind" value="${k}" ${initial.kinds?.includes(k) ? 'checked' : ''}>${T.kind[k]}</label>`
     ).join('')}</div></fieldset>
@@ -459,13 +466,15 @@ function presetDialog(type, existing = null) {
       <span class="preview-status" id="preview-status" role="status" aria-live="polite" aria-atomic="true"></span>
       <ol class="preview-samples"></ol>
       <button type="button" class="btn small" hidden>${T.retry}</button>
-    </section>` : ''}
+    </section>` : ''}`}
     <div class="preset-error" role="alert"></div>
-    <div class="modal-acts"><button type="button" class="btn" data-a="cancel">${T.cancel}</button><span class="grow"></span>${existing ? `<button type="button" class="btn danger" data-a="delete">${collection ? T.collection_delete : T.saved_search_delete}</button>` : ''}<button type="submit" class="btn primary">${collection ? T.collection_save : T.search_save_confirm}</button></div>
+    <div class="modal-acts"><button type="button" class="btn" data-a="cancel">${T.cancel}</button><span class="grow"></span>${existing && !renameOnly ? `<button type="button" class="btn danger" data-a="delete">${collection ? T.collection_delete : T.saved_search_delete}</button>` : ''}<button type="submit" class="btn primary">${collection ? T.collection_save : T.search_save_confirm}</button></div>
   </form></div>`)
   const opener = document.activeElement
   document.body.append(modal)
   const form = $('form', modal)
+  // Let the localized alert explain empty names, including whitespace.
+  if (collection || chooseDestination) form.noValidate = true
   const error = $('.preset-error', modal)
   const queryInput = $('#preset-query', modal)
   const destination = $('#preset-destination', modal)
@@ -476,7 +485,7 @@ function presetDialog(type, existing = null) {
     sort: $('#preset-sort', modal)?.value || initial.sort,
     semantic: meaning,
   })
-  const preview = collection || chooseDestination
+  const preview = !renameOnly && (collection || chooseDestination)
     ? collectionPreview($('.collection-preview', modal), request => api.search(request)) : null
   function updatePreview(event) {
     error.textContent = ''
@@ -500,21 +509,32 @@ function presetDialog(type, existing = null) {
   const submit = $('[type="submit"]', modal)
   if (remove) armed(remove, T.preset_confirm_delete, async () => {
     let message = T.collection_deleted
-    if (collection) await presets.collections(api.deleteUserCollection(existing.id))
+    if (collection) {
+      try { await deleteSmartCollection(existing, expected) }
+      catch (reason) { error.textContent = await collectionError(reason); return }
+    }
     else message = await deleteSavedSearch(existing)
     close(); toast(message)
   })
   form.onsubmit = async e => {
     e.preventDefault()
     if (submit.disabled || remove?.disabled) return
-    const name = $('#preset-name', modal).value.trim()
-    const rule = readRule()
+    const nameInput = $('#preset-name', modal)
+    let name = nameInput.value.trim()
+    const rule = renameOnly ? existing : readRule()
     const asCollection = isCollection()
     if (!name) {
       error.textContent = T.preset_name_required
-      return $('#preset-name', modal).focus()
+      return nameInput.focus()
     }
-    const issue = asCollection ? collectionRuleError(rule, syntaxIssueText)
+    if (asCollection) {
+      try { name = smartCollectionName(state.userCollections, name, existing?.id) }
+      catch (reason) {
+        error.textContent = await collectionError(reason)
+        return nameInput.focus()
+      }
+    }
+    const issue = renameOnly ? '' : asCollection ? collectionRuleError(rule, syntaxIssueText)
       : hasPresetConditions(rule) ? '' : meaning ? T.search_save_empty : T.preset_conditions
     if (issue) {
       error.textContent = issue
@@ -523,17 +543,19 @@ function presetDialog(type, existing = null) {
     submit.disabled = true
     if (remove) remove.disabled = true
     try {
-      const next = presetInput({ id: existing?.id, name, ...rule }, asCollection ? 'collection' : 'search')
-      if (asCollection) await presets.collections(api.saveUserCollection(next), next.id)
+      const next = renameOnly ? { ...existing, name }
+        : presetInput({ id: existing?.id, name, ...rule }, asCollection ? 'collection' : 'search')
+      if (asCollection) await presets.collections(api.saveUserCollection(next, existing ? expected : state.userCollections), next.id)
       else if (await presets.saved(api.saveSavedSearch(next)) === 'duplicate') {
         error.textContent = T.saved_search_duplicate
         return
       }
       close()
-      toast(asCollection ? T.collection_saved : T.search_saved, asCollection && !collection
+      toast(renameOnly ? T.file_rule_renamed : asCollection ? T.collection_saved : T.search_saved, asCollection && !collection
         ? { label: T.collection_open, run: () => openUserCollection(next.id) } : undefined)
     } catch (reason) {
-      error.textContent = (reason?.message ?? reason) === 'saved_search_limit' ? T.saved_search_limit : T.action_error
+      error.textContent = asCollection ? await collectionError(reason)
+        : (reason?.message ?? reason) === 'saved_search_limit' ? T.saved_search_limit : T.action_error
     } finally {
       submit.disabled = false
       if (remove) remove.disabled = false
@@ -541,7 +563,7 @@ function presetDialog(type, existing = null) {
   }
   form.oninput = updatePreview
   form.onchange = updatePreview
-  queryInput.oncompositionend = updatePreview
+  if (queryInput) queryInput.oncompositionend = updatePreview
   updatePreview()
   trapFocus(modal, close, '#preset-name')
 }
@@ -944,20 +966,66 @@ function savedSearchesView() {
   return wrap
 }
 const searchHistoryByRow = new WeakMap()
+// Keep automatic recordings, edits and cross-window notifications in order.
+// A stale confirmation refreshes the list instead of deleting a newer pin.
+let historyPending = Promise.resolve(), historyApplied = false
+function applySearchHistory(operation, fallback) {
+  const pending = historyPending.then(async () => {
+    let rows, conflict
+    try { rows = await operation() }
+    catch (reason) {
+      if ((reason?.message ?? reason) !== 'search_history_changed') throw reason
+      conflict = reason
+      rows = await api.searchHistory()
+    }
+    historyApplied = true
+    state.searchHistory = normalizeSearchHistory(rows)
+    renderSearchHistory($('.search-history-list') || fallback)
+    if (conflict) throw conflict
+  })
+  historyPending = pending.catch(() => {})
+  return pending
+}
+function historyError(reason) {
+  const code = reason?.message ?? reason
+  if (code === 'search_history_changed') return T.search_history_changed
+  if (code === 'invalid_history_name') return T.search_history_invalid_name
+  return T.search_history_error
+}
+function focusHistory(list, entry, action) {
+  const key = searchHistoryKey(entry)
+  const item = [...list.querySelectorAll('.search-history-item')].find(node =>
+    searchHistoryKey(searchHistoryByRow.get(node)) === key)
+  const filter = $('.search-history-filter', list.parentElement)
+  const button = item && $(`[data-a="${action}"]`, item)
+  ;(button || (!filter.disabled && filter) || $('#q'))?.focus()
+}
 function renderSearchHistory(list) {
   if (!list) return
-  const items = state.searchHistory
+  const filter = $('.search-history-filter', list.parentElement)
+  const empty = !state.searchHistory.length
+  if (empty) filter.value = ''
+  filter.disabled = empty
+  const full = $('.search-history-full', list.parentElement)
+  full.hidden = !(state.searchHistory.length === SEARCH_HISTORY_LIMIT && state.searchHistory.every(row => row.pinned))
+  full.textContent = full.hidden ? '' : T.search_history_full(SEARCH_HISTORY_LIMIT)
+  const items = visibleSearchHistory(state.searchHistory, filter.value)
   list.innerHTML = items.length ? items.map((entry, i) => {
     const summary = presetSummary(entry)
-    const query = entry.query || T.search_history_type_only
+    const label = entry.name || entry.query || T.search_history_type_only
+    const description = entry.name ? label + ' · ' + summary : summary
+    const pin = entry.pinned ? T.search_history_unpin : T.search_history_pin
+    const name = entry.name ? T.search_history_rename : T.search_history_name
     return `<div class="search-history-item" data-i="${i}">
-      <button class="history-main" data-a="run" title="${esc(T.search_history_run)}"><b>${esc(query)}</b><code title="${esc(summary)}">${esc(summary)}</code></button>
-      <button class="saved-act danger" data-a="delete" aria-label="${esc(T.search_history_delete)} · ${esc(query)}">${T.search_history_delete}</button>
+      <button class="history-main" data-a="run" title="${esc(T.search_history_run)}"><b>${esc(label)}</b><code title="${esc(summary)}">${esc(summary)}</code></button>
+      <button class="saved-act" data-a="pin" aria-pressed="${!!entry.pinned}" aria-label="${esc(pin + ' · ' + description)}">${pin}</button>
+      <button class="saved-act" data-a="name" aria-haspopup="dialog" aria-label="${esc(name + ' · ' + description)}">${name}</button>
+      <button class="saved-act danger" data-a="delete" ${entry.pinned ? 'aria-haspopup="dialog"' : ''} aria-label="${esc(T.search_history_delete + ' · ' + description)}">${T.search_history_delete}</button>
     </div>`
-  }).join('') : `<div class="saved-empty">${T.search_history_empty}</div>`
+  }).join('') : `<div class="saved-empty" role="status">${empty ? T.search_history_empty : T.search_history_no_matches}</div>`
   list.querySelectorAll('.search-history-item').forEach(item => searchHistoryByRow.set(item, items[Number(item.dataset.i)]))
   const clear = $('.search-history-clear', list.parentElement)
-  if (clear) clear.disabled = !items.length
+  if (clear) clear.disabled = empty
   renderSearchSuggestions()
 }
 function renderSearchSuggestions(onSelect = entry => usePreset(entry)) {
@@ -966,13 +1034,16 @@ function renderSearchSuggestions(onSelect = entry => usePreset(entry)) {
   const show = !!q && document.activeElement === q && !q.value.trim() && state.searchHistory.length > 0 && !state.searchHistorySuggestionsDismissed
   box.hidden = !show
   if (!show) { box.innerHTML = ''; return }
-  box.innerHTML = `<div class="search-history-suggestions-title">${esc(T.search_history_suggestions)}</div><div class="search-history-suggestion-list" role="listbox">${state.searchHistory.map((entry, i) => {
-    const query = entry.query || T.search_history_type_only
-    return `<button type="button" class="search-history-suggestion" role="option" data-history-index="${i}" aria-label="${esc(T.search_history_run + ' · ' + query)}"><b>${esc(query)}</b><code>${esc(presetSummary(entry))}</code></button>`
+  const items = visibleSearchHistory(state.searchHistory)
+  box.innerHTML = `<div class="search-history-suggestions-title">${esc(T.search_history_suggestions)}</div><div class="search-history-suggestion-list" role="listbox">${items.map((entry, i) => {
+    const label = entry.name || entry.query || T.search_history_type_only
+    const title = entry.pinned ? T.search_history_pinned + ' · ' + label : label
+    const summary = presetSummary(entry)
+    return `<button type="button" class="search-history-suggestion" role="option" data-history-index="${i}" aria-label="${esc(T.search_history_run + ' · ' + title + ' · ' + summary)}"><b>${esc(title)}</b><code>${esc(summary)}</code></button>`
   }).join('')}</div>`
   box.onclick = e => {
     const button = e.target.closest('[data-history-index]')
-    const entry = state.searchHistory[Number(button?.dataset.historyIndex)]
+    const entry = items[Number(button?.dataset.historyIndex)]
     if (entry) onSelect(entry)
   }
 }
@@ -984,39 +1055,114 @@ function dismissSearchHistorySuggestions(e, q = e.currentTarget) {
   renderSearchSuggestions()
   return true
 }
+function historyDialog(list, action, entry = null) {
+  const expected = state.searchHistory
+  const naming = action === 'name'
+  const title = naming ? (entry.name ? T.search_history_rename : T.search_history_name)
+    : entry ? T.search_history_confirm_delete : T.search_history_confirm_clear(expected.length, expected.filter(row => row.pinned).length)
+  const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="history-dialog-title">
+    <form class="modal-card preset-dialog history-dialog" novalidate>
+      <h3 id="history-dialog-title">${esc(title)}</h3>
+      ${entry ? `<p>${esc([entry.name, presetSummary(entry)].filter(Boolean).join(' · '))}</p>` : ''}
+      ${naming ? `<label class="field">${T.search_history_label}<input class="tagin" id="history-name" maxlength="120" required
+        autocomplete="off" value="${esc(entry.name || '')}" aria-describedby="history-error"></label>` : ''}
+      <div id="history-error" class="preset-error" role="alert"></div>
+      <div class="modal-acts"><button type="button" class="btn" id="history-cancel">${T.cancel}</button>
+        <button type="submit" class="btn ${naming ? 'primary' : 'danger'}" id="history-submit">${naming ? T.search_save_confirm : T.preset_confirm_delete}</button>
+      </div>
+    </form></div>`)
+  document.body.append(modal)
+  const input = naming ? $('#history-name', modal) : null
+  const submit = $('#history-submit', modal), cancel = $('#history-cancel', modal)
+  const error = $('#history-error', modal)
+  const close = () => {
+    if (submit.disabled) return
+    release()
+    modal.remove()
+    if (!entry && state.searchHistory.length) $('.search-history-clear', list.parentElement).focus()
+    else focusHistory(list, entry, action)
+  }
+  const release = trapFocus(modal, close, naming ? '#history-name' : '#history-cancel')
+  cancel.onclick = close
+  if (input) input.oninput = () => { error.textContent = '' }
+  $('form', modal).onsubmit = async event => {
+    event.preventDefault()
+    if (submit.disabled) return
+    const name = input?.value.trim()
+    if (naming && !name) {
+      error.textContent = T.preset_name_required
+      return input.focus()
+    }
+    submit.disabled = cancel.disabled = true
+    try {
+      const operation = naming ? () => api.updateSearchHistory(entry, { name: searchHistoryName(name) })
+        : entry ? () => api.deleteSearchHistory(entry) : () => api.clearSearchHistory(expected)
+      await applySearchHistory(operation, list)
+    } catch (reason) {
+      submit.disabled = cancel.disabled = false
+      if ((reason?.message ?? reason) === 'search_history_changed') {
+        close()
+        toast(T.search_history_changed)
+      } else {
+        error.textContent = historyError(reason)
+        input?.focus()
+      }
+      return
+    }
+    submit.disabled = false
+    close()
+    toast(naming ? T.search_history_named : entry ? T.search_history_deleted : T.search_history_cleared)
+  }
+}
 function searchHistoryView() {
   const wrap = h(`<section class="search-history" aria-label="${esc(T.search_history_title)}"><div class="section-title history-title"><span>${T.search_history_title}</span>
+    <input class="search-history-filter" type="search" autocomplete="off" aria-label="${esc(T.search_history_filter)}" placeholder="${esc(T.search_history_filter)}" aria-controls="history-results">
     <button class="btn small search-history-clear" type="button">${T.search_history_clear}</button>
     <button class="btn small recent-files-trigger" type="button" aria-haspopup="dialog">${T.recent_files_title}</button>
     <button class="btn small favorites-trigger" type="button" aria-haspopup="dialog">${T.favorites_title}</button>
-    </div><div class="search-history-list"></div></section>`)
+    </div><div class="saved-empty search-history-full" role="status" hidden></div>
+    <div class="search-history-list" id="history-results"></div></section>`)
   const opener = $('.recent-files-trigger', wrap)
   opener.onclick = () => showFileList(opener)
   const favorites = $('.favorites-trigger', wrap)
   favorites.onclick = () => showFileList(favorites, true)
   const list = $('.search-history-list', wrap)
+  const filter = $('.search-history-filter', wrap)
+  filter.onkeydown = e => e.stopPropagation()
+  filter.oninput = () => renderSearchHistory(list)
   renderSearchHistory(list)
   list.onclick = async e => {
     const item = e.target.closest('.search-history-item'); if (!item) return
     const entry = searchHistoryByRow.get(item)
-    const action = e.target.closest('[data-a]')?.dataset.a
-    if (!entry) return
+    const button = e.target.closest('[data-a]')
+    if (!entry || !button || button.disabled || item.isConnected === false) return
+    const action = button.dataset.a
     try {
       if (action === 'run') usePreset(entry)
+      else if (action === 'name' || (action === 'delete' && entry.pinned)) historyDialog(list, action, entry)
+      else if (action === 'pin') {
+        button.disabled = true
+        await applySearchHistory(() => api.updateSearchHistory(entry, { pinned: !entry.pinned }), list)
+        focusHistory(list, entry, action)
+        toast(entry.pinned ? T.search_history_unpinned : T.search_history_pinned)
+      }
       else if (action === 'delete') {
-        state.searchHistory = normalizeSearchHistory(await api.deleteSearchHistory(entry))
-        renderSearchHistory(list)
+        button.disabled = true
+        await applySearchHistory(() => api.deleteSearchHistory(entry), list)
+        focusHistory(list, entry, action)
         toast(T.search_history_deleted)
       }
-    } catch { toast(T.search_history_error) }
+    } catch (reason) { toast(historyError(reason)) }
+    finally { button.disabled = false }
   }
   $('.search-history-clear', wrap).onclick = async () => {
-    if (!state.searchHistory.length) return
+    const expected = state.searchHistory
+    if (!expected.length) return
+    if (expected.some(row => row.pinned)) return historyDialog(list, 'clear')
     try {
-      state.searchHistory = normalizeSearchHistory(await api.clearSearchHistory())
-      renderSearchHistory(list)
+      await applySearchHistory(() => api.clearSearchHistory(expected), list)
       toast(T.search_history_cleared)
-    } catch { toast(T.search_history_error) }
+    } catch (reason) { toast(historyError(reason)) }
   }
   return wrap
 }
@@ -1072,6 +1218,7 @@ function showFileList(opener, favorites = false, saved = null) {
       </div>
       <div class="favorites-tools" id="file-rule-actions" hidden>
         <strong id="file-rule-current"></strong>
+        <button class="btn small" id="file-rule-duplicate">${T.collection_duplicate}</button>
         <button class="btn small" id="file-rule-rename" aria-controls="file-rule-editor">${T.file_rule_rename}</button>
         <button class="btn small danger" id="file-rule-delete">${T.collection_delete}</button>
       </div>
@@ -1081,6 +1228,7 @@ function showFileList(opener, favorites = false, saved = null) {
         <button type="button" class="btn small" id="file-rule-cancel">${T.cancel}</button>
       </form>
       <span id="file-rule-feedback" aria-live="polite"></span>
+      <button class="btn small" id="file-rule-undo" hidden>${T.collection_undo}</button>
       ${favorites ? `<div class="favorites-tools">
         <select id="favorites-group" class="tagin" aria-label="${esc(T.favorites_group_filter)}" aria-controls="file-list-results"></select>
         <button class="btn small" id="favorites-group-new" aria-controls="favorites-group-editor">${T.favorites_group_new}</button>
@@ -1146,6 +1294,13 @@ function showFileList(opener, favorites = false, saved = null) {
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
+      ${favorites ? '' : `<div class="recent-prune" role="group" aria-label="${esc(T.recent_prune_title)}">
+        <label for="recent-prune-scope">${T.recent_prune_title}</label>
+        <select class="tagin" id="recent-prune-scope" aria-describedby="recent-prune-preview"></select>
+        <button class="btn small danger" id="recent-prune-apply" aria-describedby="recent-prune-preview" disabled></button>
+        <button class="btn small" id="recent-prune-undo" hidden>${T.recent_prune_undo}</button>
+        <span id="recent-prune-preview" aria-live="polite"></span>
+      </div>`}
       <div class="recent-files-footer"><span role="status" id="file-list-status"></span>
         ${favorites ? `<button class="btn small" id="favorites-undo" hidden>${T.favorites_undo}</button>`
           : `<button class="btn small danger" id="recent-files-cleanup" aria-describedby="recent-files-hint file-list-status" aria-live="polite" hidden disabled></button>`}
@@ -1171,7 +1326,10 @@ function showFileList(opener, favorites = false, saved = null) {
   const ruleEditor = $('#file-rule-editor', modal), ruleName = $('#file-rule-name', modal)
   const ruleFeedback = $('#file-rule-feedback', modal), saveRule = $('#file-rule-save', modal)
   const renameRule = $('#file-rule-rename', modal), deleteRule = $('#file-rule-delete', modal)
+  const duplicateRule = $('#file-rule-duplicate', modal), undoRule = $('#file-rule-undo', modal)
   const clear = $('#recent-files-clear', modal), orders = modal.querySelectorAll('[data-order]')
+  const pruneScope = $('#recent-prune-scope', modal), pruneApply = $('#recent-prune-apply', modal)
+  const pruneUndo = $('#recent-prune-undo', modal), prunePreview = $('#recent-prune-preview', modal)
   const groupDate = favorites ? null : $('#recent-files-group-date', modal)
   const undo = favorites ? $('#favorites-undo', modal) : null
   const cleanup = $(favorites ? '#favorites-cleanup' : '#recent-files-cleanup', modal)
@@ -1203,6 +1361,7 @@ function showFileList(opener, favorites = false, saved = null) {
   let availability = 'all', pathStates = null, recentCheck = 'unchecked'
   let nameFrequency = 'all', nameLength = 'all', nameInitial = 'all'
   let recentArmedAt, clearingRecent = false
+  let pruneChoice = 'before7', pruneTarget = null, recentUndo = null
   const checkLabels = {
     unchecked: T.recent_files_unchecked, checking: T.favorites_checking, failed: T.recent_files_check_failed, ready: '',
   }
@@ -1220,7 +1379,7 @@ function showFileList(opener, favorites = false, saved = null) {
   let extension = 'all', scope = 'all', recentPeriod = 'all', openCountPeriod = 'all', folder = 'all'
   let groupByDate = false
   let metadata = new Map(), metadataRequest = 0, loadingMetadata = false
-  let midnight, indexTimer, activeId = saved?.id, editingRule, deletingRule
+  let midnight, indexTimer, activeId = saved?.id, editingRule, deletingRule, ruleUndo
   const hasTemporaryFilters = () => extension !== 'all' || scope !== 'all' || recentPeriod !== 'all' ||
     openCountPeriod !== 'all' || folder !== 'all' || availability !== 'all' ||
     nameFrequency !== 'all' || nameLength !== 'all' || nameInitial !== 'all'
@@ -1291,6 +1450,7 @@ function showFileList(opener, favorites = false, saved = null) {
     const rule = activeRule()
     $('#file-rule-actions', modal).hidden = !rule
     $('#file-rule-current', modal).textContent = rule?.name ?? ''
+    undoRule.hidden = !ruleUndo
   }
   function closeRuleEditor(restore = true) {
     const target = editingRule?.rule.id && activeRule() ? renameRule : saveRule
@@ -1309,27 +1469,41 @@ function showFileList(opener, favorites = false, saved = null) {
     ruleEditor.hidden = false
     ruleName.focus()
   }
-  async function writeRule(target, remove = false) {
+  async function writeRule(target, action = 'save') {
     if (busy || !target) return
     const { expected, rule } = target
     busy = true
     try {
-      const next = remove ? expected.filter(item => item.id !== rule.id)
+      const next = action === 'undo' ? target.previous
+        : action === 'delete' ? expected.filter(item => item.id !== rule.id)
+        : action === 'duplicate' ? duplicateFileCollection(expected, rule, T.collection_copy_suffix)
         : saveFileCollection(expected, rule, ruleName.value)
       await savedFiles.replace(expected, next)
-      if (fileListDialog?.close !== close || (!remove && editingRule !== target)) return
-      activeId = remove ? null : rule.id ?? next.at(-1).id
-      if (!remove && favorites) savedGroup = rule.group
+      if (fileListDialog?.close !== close || (action === 'save' && editingRule !== target)) return
+      ruleUndo = action === 'delete' ? { expected: next, previous: expected, rule } : null
+      // A user may have changed the visible filters after deleting a rule.
+      // Restore its position without relabeling a different set of results.
+      const matches = !hasTemporaryFilters() && rule.query === filter.value &&
+        (!favorites || rule.group === selectedGroup) && Object.keys(emptyFacets).every(k => rule[k] === selection[k])
+      activeId = action === 'delete' || !matches ? null
+        : action === 'duplicate' ? next.at(-1).id : rule.id ?? next.at(-1).id
+      if (activeId && favorites) savedGroup = rule.group
       drawRule()
       draw()
       closeRuleEditor()
-      ruleFeedback.textContent = remove ? T.collection_deleted : rule.id ? T.file_rule_renamed : T.collection_saved
+      if (activeId && (action === 'duplicate' || action === 'undo')) renameRule.focus()
+      ruleFeedback.textContent = action === 'delete' ? T.collection_deleted
+        : action === 'undo' ? T.collection_restored
+        : action === 'duplicate' ? T.collection_duplicated(next.at(-1).name)
+        : rule.id ? T.file_rule_renamed : T.collection_saved
     } catch (error) {
       if (fileListDialog?.close !== close) return
       if (error?.message === 'invalid_collection_name' || error?.message === 'duplicate_collection') {
         ruleFeedback.textContent = error.message === 'duplicate_collection' ? T.file_rule_duplicate : T.file_rule_invalid
         ruleName.focus()
       } else if (String(error).includes('file_collections_changed')) {
+        ruleUndo = null
+        drawRule()
         closeRuleEditor()
         ruleFeedback.textContent = T.file_rule_changed
         await refreshFileCollections()
@@ -1337,10 +1511,23 @@ function showFileList(opener, favorites = false, saved = null) {
     } finally { busy = false }
   }
   saveRule.onclick = () => beginRuleEdit(null)
+  duplicateRule.onclick = () => {
+    const rule = activeRule()
+    if (busy || !rule) return
+    cancelClear()
+    closeRuleEditor(false)
+    return writeRule({ expected: savedFiles.rules, rule }, 'duplicate')
+  }
+  undoRule.onclick = () => {
+    if (busy || !ruleUndo) return
+    cancelClear()
+    closeRuleEditor(false)
+    return writeRule(ruleUndo, 'undo')
+  }
   renameRule.onclick = () => { if (activeRule()) beginRuleEdit(activeRule()) }
   $('#file-rule-cancel', modal).onclick = () => closeRuleEditor()
   ruleEditor.onsubmit = event => { event.preventDefault(); return writeRule(editingRule) }
-  const cancelRuleDelete = armed(deleteRule, T.file_rule_confirm, () => writeRule(deletingRule, true), '', () => {
+  const cancelRuleDelete = armed(deleteRule, T.file_rule_confirm, () => writeRule(deletingRule, 'delete'), '', () => {
     cancelClear()
     closeRuleEditor(false)
     deletingRule = { expected: savedFiles.rules, rule: activeRule() }
@@ -2107,6 +2294,7 @@ function showFileList(opener, favorites = false, saved = null) {
     count.textContent = historyState === 'error' ? ''
       : T.file_list_count(failed ? '—' : waiting ? '…' : fmt(files.length), historyState === 'loading' ? '…' : fmt(all.length))
     clear.hidden = !all.length || filtered()
+    if (!favorites) drawPrune()
     cleanup.hidden = clear.hidden || (favorites ? !missing.size : recentCheck !== 'ready')
     if (favorites) {
       showFavoritesCleanup()
@@ -2170,6 +2358,30 @@ function showFileList(opener, favorites = false, saved = null) {
     } else if ((active === clear && clear.hidden) || (active === undo && undo?.hidden) ||
       (active === cleanup && cleanup?.hidden)) filter.focus()
   }
+  function drawPrune() {
+    const folders = recentCleanupFolders(recentRows)
+    // Keep an emptied scope selected rather than silently switching targets.
+    if (pruneChoice.startsWith('/') && !folders.includes(pruneChoice)) folders.push(pruneChoice)
+    const options = Object.entries(T.recent_prune_ranges).map(([value, label]) =>
+      `<option value="${value}">${esc(label)}</option>`).join('') +
+      (folders.length ? `<optgroup label="${esc(T.recent_prune_folders)}">` +
+        folders.map(path => `<option value="${esc(path).replaceAll('\r', '&#13;').replaceAll('\n', '&#10;')}">${esc(path)}</option>`).join('') + '</optgroup>' : '')
+    if (pruneScope.innerHTML !== options) pruneScope.innerHTML = options
+    pruneScope.value = pruneChoice
+    const { count, pins } = recentCleanupPlan(recentRows, pruneChoice)
+    const ready = historyState === 'ready' && !refreshFailure
+    pruneScope.disabled = clearingRecent || !ready || !recentRows.length
+    if (!pruneApply.classList.contains('armed')) {
+      pruneApply.disabled = pruneScope.disabled || !count
+      pruneApply.textContent = T.recent_prune_remove(count)
+    }
+    pruneUndo.hidden = !recentUndo
+    pruneUndo.disabled = clearingRecent || !recentUndo
+    const scope = T.recent_prune_ranges[pruneChoice] ?? pruneChoice
+    prunePreview.textContent = historyState === 'loading' ? T.recent_files_loading
+      : !ready ? T.recent_files_error : !recentRows.length ? T.recent_files_empty
+      : count ? T.recent_prune_preview(scope, count, pins) : T.recent_prune_none(scope)
+  }
   function showRecentCleanup() {
     if (cleanup.classList.contains('armed')) return
     cleanup.textContent = checkLabels[recentCheck] || T.recent_files_cleanup(missing.size)
@@ -2205,6 +2417,10 @@ function showFileList(opener, favorites = false, saved = null) {
     // Use the same valid rows for empty-history recovery and rendering.
     source = values
     recentRows = normalizeRecentFiles(values)
+    if (recentUndo && !sameRecentFiles(recentRows, recentUndo.kept)) {
+      recentUndo = null
+      status.textContent = T.recent_prune_changed
+    }
     if (!recentRows.length) {
       availability = 'all'
       nameFrequency = 'all'
@@ -2219,6 +2435,7 @@ function showFileList(opener, favorites = false, saved = null) {
     if (!favorites) {
       cancelAll()
       cancelCleanup()
+      cancelPrune()
       missing = new Set()
       pathStates = null
       recentCheck = 'unchecked'
@@ -2329,7 +2546,8 @@ function showFileList(opener, favorites = false, saved = null) {
       const notice = T.recent_files_cleaned(removed)
       if (fileListDialog?.close !== close) return toast(notice)
       const kept = removed === targets.size ? expected.filter(file => !targets.has(file.path)) : null
-      await refreshAfterRemoval(expected, kept, notice)
+      if (kept) recentUndo = { previous: expected, kept: normalizeRecentFiles(kept) }
+      await refreshAfterRemoval(expected, kept && recentUndo.kept, notice)
     } catch (error) {
       if (fileListDialog?.close !== close) return
       if (String(error).includes('recent_files_changed')) {
@@ -2380,43 +2598,98 @@ function showFileList(opener, favorites = false, saved = null) {
     ? armed(cleanup, T.favorites_cleanup_confirm, cleanFavorites, '', () => { cancelAll(); cancelDelete?.() })
     : armed(cleanup, () => T.recent_files_cleanup_confirm(missing.size), cleanRecentFiles, '', () => {
       cancelAll()
+      cancelPrune()
       recentArmedAt = Date.now()
       status.textContent = ''
     }, showRecentCleanup)
-  const cancelAll = armed(clear, favorites ? T.favorites_clear_confirm : T.activity_confirm, async () => {
-    if (busy || clear.hidden) return
-    busy = true
+  async function commitRecentPlan(target, restoring = false) {
+    if (!target || busy || clearingRecent) return
+    const { previous, kept } = target
+    const expected = restoring ? kept : previous
+    const next = restoring ? previous : kept
+    const removed = previous.length - kept.length
+    clearingRecent = busy = true
+    clear.disabled = true
+    showRecentCleanup()
+    drawPrune()
     try {
-      if (favorites) {
-        const groups = state.favoriteGroups, next = normalizeFavoriteGroups(groups, [])
-        const previous = await api.clearFavorites(groups)
-        // The filter can redraw stale rows until the read completes.
-        await refreshFavorites([], next)
-        if (fileListDialog?.close !== close) return
-        const changed = state.favorites.size || !sameFavoriteGroups(next, state.favoriteGroups)
-        if (!changed) setUndo(previous, undefined, groups)
-        else setUndo([])
-        status.textContent = changed ? T.favorites_completed_changed : T.favorites_cleared
-      } else {
-        clearingRecent = true
-        showRecentCleanup()
-        const expected = source
-        await api.clearRecentFiles()
-        await refreshAfterRemoval(expected, [], T.recent_files_cleared)
-      }
-      if (fileListDialog?.close === close) filter.focus()
+      if (!next.length && !restoring) await api.clearRecentFiles(expected)
+      else await api.replaceRecentFilesIfUnchanged(expected, next)
+      const notice = restoring ? T.recent_prune_restored(removed)
+        : !next.length ? T.recent_files_cleared : T.recent_prune_done(removed)
+      if (fileListDialog?.close !== close) return toast(notice)
+      recentUndo = restoring ? null : { previous, kept }
+      await refreshAfterRemoval(expected, next, notice)
     } catch (error) {
-      if (favorites) await favoriteWriteError(error)
-      else status.textContent = errorMessage
+      if (fileListDialog?.close !== close) return
+      if (String(error).includes('recent_files_changed')) {
+        recentUndo = null
+        await refresh(T.recent_prune_changed)
+      } else status.textContent = errorMessage
     } finally {
-      busy = false
-      if (!favorites) {
-        clearingRecent = false
+      clearingRecent = busy = clear.disabled = false
+      if (fileListDialog?.close === close) {
         showRecentCleanup()
+        drawPrune()
+        if (recentUndo) pruneUndo.focus()
+        else filter.focus()
       }
     }
-  }, '', () => { cancelCleanup(); cancelDelete?.() })
+  }
+  const cancelPrune = favorites ? () => {} : armed(pruneApply,
+    () => T.recent_prune_confirm(pruneTarget.count, pruneTarget.pins), async () => {
+      if (!pruneTarget || busy) return
+      const fresh = recentCleanupPlan(recentRows, pruneChoice)
+      const elapsed = Date.now() - pruneTarget.at
+      if (elapsed < 0 || elapsed >= ARM_TIMEOUT_MS || pruneTarget.previous !== source ||
+          !sameRecentFiles(fresh.kept, pruneTarget.kept)) {
+        status.textContent = T.recent_prune_changed
+        return
+      }
+      await commitRecentPlan(pruneTarget)
+    }, '', () => {
+      cancelAll()
+      cancelCleanup()
+      cancelRuleDelete()
+      pruneTarget = { previous: source, at: Date.now(), ...recentCleanupPlan(recentRows, pruneChoice) }
+    }, () => { pruneTarget = null; drawPrune() })
+  if (!favorites) {
+    pruneScope.onchange = () => {
+      const choice = pruneScope.value
+      cancelClear()
+      pruneChoice = choice
+      drawPrune()
+    }
+    pruneUndo.onclick = () => {
+      if (!recentUndo || busy || pruneUndo.disabled) return
+      cancelClear()
+      return commitRecentPlan(recentUndo, true)
+    }
+    clear.onkeydown = pruneApply.onkeydown = e => {
+      if (e.key === 'Enter' && e.repeat) e.preventDefault()
+    }
+  }
+  const cancelAll = armed(clear, favorites ? T.favorites_clear_confirm
+    : () => T.recent_prune_confirm(recentRows.length, recentRows.filter(row => row.pinned).length), async () => {
+    if (busy || clear.hidden) return
+    if (!favorites) return commitRecentPlan({ previous: source, kept: [] })
+    busy = true
+    try {
+      const groups = state.favoriteGroups, next = normalizeFavoriteGroups(groups, [])
+      const previous = await api.clearFavorites(groups)
+      await refreshFavorites([], next)
+      if (fileListDialog?.close !== close) return
+      const changed = state.favorites.size || !sameFavoriteGroups(next, state.favoriteGroups)
+      if (!changed) setUndo(previous, undefined, groups)
+      else setUndo([])
+      status.textContent = changed ? T.favorites_completed_changed : T.favorites_cleared
+      if (fileListDialog?.close === close) filter.focus()
+    } catch (error) {
+      await favoriteWriteError(error)
+    } finally { busy = false }
+  }, '', () => { cancelPrune(); cancelCleanup(); cancelDelete?.() })
   function cancelClear() {
+    cancelPrune()
     cancelDelete?.()
     cancelRuleDelete()
     cancelAll()
@@ -2431,7 +2704,7 @@ function showFileList(opener, favorites = false, saved = null) {
         activeId = null
         cancelRuleDelete()
         if (editingRule?.rule.id) closeRuleEditor(ruleEditor.contains(document.activeElement))
-        if (document.activeElement === renameRule || document.activeElement === deleteRule) saveRule.focus()
+        if ([duplicateRule, renameRule, deleteRule].includes(document.activeElement)) saveRule.focus()
         // The local delete handler reports its own result after the write.
         if (!deleteRule.disabled) ruleFeedback.textContent = T.file_rule_changed
         draw()
@@ -2596,12 +2869,9 @@ async function runSearch(reset) {
 }
 async function rememberSuccessfulSearch(seq) {
   const entry = normalizeSearchHistoryEntry({ query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic })
-  if (!entry || searchHistoryKey(state.searchHistory[0]) === searchHistoryKey(entry)) return
+  if (!entry || seq !== state.seq || searchHistoryKey(state.searchHistory[0]) === searchHistoryKey(entry)) return
   try {
-    const values = await api.saveSearchHistory(entry)
-    if (seq !== state.seq || state.view !== 'search') return
-    state.searchHistory = normalizeSearchHistory(values)
-    renderSearchHistory($('.search-history-list'))
+    await applySearchHistory(() => api.saveSearchHistory(entry))
   } catch { toast(T.search_history_error) }
 }
 async function fetchResults(reset, seq) {
@@ -3147,6 +3417,47 @@ async function viewList(kind) {
 }
 
 // ---- smart collections
+async function collectionError(reason) {
+  const code = reason?.message ?? reason
+  if (code === 'duplicate_collection') return T.collection_name_taken
+  if (code === 'invalid_collection_name') return T.file_rule_invalid
+  if (code === 'user_collections_changed' || code === 'preset_write_conflict') {
+    try { await presets.refresh({ kind: 'user_collections' }) }
+    catch { return T.file_rule_error }
+    return T.file_rule_changed
+  }
+  return T.action_error
+}
+
+async function deleteSmartCollection(collection, expected) {
+  const index = expected.findIndex(row => row.id === collection.id)
+  if (index < 0 || !sameSmartCollections([expected[index]], [collection])) throw new Error('user_collections_changed')
+  await presets.collections(api.deleteUserCollection(collection.id, expected).then(rows => {
+    // Publish undo before the collection list is redrawn, only after commit.
+    collectionUndo = { collection: structuredClone(collection), index, expected: rows }
+    return rows
+  }))
+}
+
+function showCollectionUndo(sc, undo) {
+  const bar = h(`<div class="collection-undo"><span role="status">${esc(T.collection_removed(undo.collection.name))}</span>
+    <button class="btn small" id="collection-undo">${T.collection_undo}</button></div>`)
+  const button = $('#collection-undo', bar)
+  button.onclick = async () => {
+    if (button.disabled || collectionUndo !== undo || !bar.isConnected) return
+    button.disabled = true
+    try {
+      await presets.collections(api.saveUserCollection(undo.collection, undo.expected, undo.index))
+      toast(T.collection_restored)
+      if (state.view === 'collections') $('#new-collection')?.focus()
+    } catch (reason) {
+      toast(await collectionError(reason))
+      button.disabled = false
+    }
+  }
+  sc.append(bar)
+}
+
 function openUserCollection(id) {
   state.customCollection = id
   state.collection = null
@@ -3201,7 +3512,10 @@ async function viewCollections(v) {
           const next = smartCollectionInput(fields)
           await presets.collections(api.saveUserCollection(next), next.id)
           added++
-        } catch { invalid++ }
+        } catch (reason) {
+          if ((reason?.message ?? reason) === 'duplicate_collection') duplicate++
+          else invalid++
+        }
       }
       if (id === transferRequest) {
         const message = T.collection_import_result(added, duplicate, invalid)
@@ -3227,14 +3541,15 @@ async function viewCollections(v) {
   const pins = $('.favorites-trigger', lists), recent = $('.recent-files-trigger', lists)
   pins.onclick = () => showFileList(pins, true)
   recent.onclick = () => showFileList(recent)
+  if (collectionUndo) showCollectionUndo(sc, collectionUndo)
   const stats = await api.collections(), by = Object.fromEntries(stats.map(s => [s.id, s]))
   if (!sc.isConnected) return
   const custom = state.userCollections
   let mine
+  sc.append(h(`<div class="section-title">${T.collection_custom}</div>`))
   if (custom.length) {
-    sc.append(h(`<div class="section-title">${T.collection_custom}</div>`))
     mine = h('<div class="grid cols custom-cols"></div>'); sc.append(mine)
-  }
+  } else sc.append(h(`<p class="collection-transfer-note" role="status">${T.collection_custom_empty}</p>`))
   sc.append(h(`<div class="section-title">${T.col_title}</div>`))
   const grid = h('<div class="grid cols"></div>'); sc.append(grid)
   COLLECTIONS.forEach(([id, color], i) => {
@@ -3301,15 +3616,42 @@ function showCollectionFiles(head, sc, files, total, edit) {
 }
 
 async function viewUserCollection(v, id) {
-  const c = state.userCollections.find(item => item.id === id)
+  const expected = state.userCollections
+  const c = expected.find(item => item.id === id)
   if (!c) { state.customCollection = null; return viewCollections(v) }
   const head = collectionHead(c.name, 'var(--accent-2)', ICON.folder, `
     <button class="btn small" id="open-collection">${T.collection_open_search}</button>
-    <button class="btn small" id="edit-collection" aria-haspopup="dialog">${T.saved_search_edit}</button>`)
+    <button class="btn small" id="edit-collection" aria-haspopup="dialog">${T.collection_empty_edit}</button>
+    <button class="btn small" id="duplicate-collection">${T.collection_duplicate}</button>
+    <button class="btn small" id="rename-collection" aria-haspopup="dialog">${T.collection_rename}</button>
+    <button class="btn small danger" id="delete-collection">${T.collection_delete}</button>`)
   $('.back', head).onclick = () => { state.customCollection = null; render() }
   $('#open-collection', head).onclick = () => usePreset(c, 'collection')
   const edit = () => presetDialog('collection', c)
   $('#edit-collection', head).onclick = edit
+  $('#rename-collection', head).onclick = () => presetDialog('collection', c, true)
+  const duplicate = $('#duplicate-collection', head), remove = $('#delete-collection', head)
+  const disarm = armed(remove, T.file_rule_confirm, async () => {
+    duplicate.disabled = true
+    try {
+      await deleteSmartCollection(c, expected)
+      toast(T.collection_deleted)
+      $('#collection-undo')?.focus()
+    } catch (reason) { toast(await collectionError(reason)) }
+    finally { duplicate.disabled = false }
+  }, '')
+  duplicate.onclick = async () => {
+    if (duplicate.disabled || head.isConnected === false) return
+    disarm()
+    duplicate.disabled = remove.disabled = true
+    try {
+      const copy = duplicateSmartCollection(expected, c, T.collection_copy_suffix)
+      await presets.collections(api.saveUserCollection(copy, expected), copy.id)
+      toast(T.collection_duplicated(copy.name))
+      if (state.customCollection === copy.id) $('#rename-collection')?.focus()
+    } catch (reason) { toast(await collectionError(reason)) }
+    finally { duplicate.disabled = remove.disabled = false }
+  }
   v.append(head)
   const sc = h('<div class="scroll"><div class="list" id="list"></div></div>'); v.append(sc); bindRows(sc)
   const request = presetRequest(c, 300)
@@ -4257,7 +4599,7 @@ function detachConfigLists(snapshot) {
 function initializeFileLists() {
   const { search_history, favorites, favorite_groups, file_collections } = detachConfigLists(state.snapshot)
   savedFiles.initialize(file_collections)
-  state.searchHistory = normalizeSearchHistory(search_history)
+  if (!historyApplied) state.searchHistory = normalizeSearchHistory(search_history)
   if (!favoritesApplied) applyFavorites(favorites, favorite_groups)
 }
 
@@ -4642,10 +4984,7 @@ async function boot() {
   await bindFileListEvents()
   await api.on('app://search-history', event => {
     if (event?.local) return
-    api.searchHistory().then(values => {
-      state.searchHistory = normalizeSearchHistory(values)
-      renderSearchHistory($('.search-history-list'))
-    }).catch(() => toast(T.search_history_error))
+    return applySearchHistory(() => api.searchHistory()).catch(() => toast(T.search_history_error))
   })
   await api.on('app://activity', action => {
     if (action === 'cleared') historyResults.cancel()

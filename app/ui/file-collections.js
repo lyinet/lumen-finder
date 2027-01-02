@@ -1,4 +1,5 @@
 import { favoriteGroupFor } from './favorites.js'
+import { copyName } from './named-transfer.js'
 import { fileExtension, fileType, fileTypes } from './file-types.js'
 import {
   recentFileFolder, recentNameInitial, recentNameLengthBand,
@@ -66,8 +67,17 @@ export function saveFileCollection(rules, rule, input) {
     if (!rules.some(item => item.id === rule.id)) throw new Error('file_collections_changed')
     return rules.map(item => item.id === rule.id ? { ...item, name } : item)
   }
-  const id = globalThis.crypto?.randomUUID?.() ?? `files-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const seed = globalThis.crypto?.randomUUID?.() ?? `files-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  let id = seed
+  for (let n = 2; rules.some(item => item.id === id); n++) id = `${seed}-${n}`
   return [...rules, { ...rule, id, name }]
+}
+
+export function duplicateFileCollection(rules, rule, suffix) {
+  const source = rules.find(item => item.id === rule.id)
+  if (!source) throw new Error('file_collections_changed')
+  const name = copyName(rules, source.name, suffix, Infinity)
+  return saveFileCollection(rules, { ...structuredClone(source), id: undefined }, name)
 }
 
 // Saved rules always search the full path. The recent dialog can narrow the

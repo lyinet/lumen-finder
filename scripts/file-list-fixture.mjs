@@ -73,12 +73,13 @@ export function element(html = '') {
           if (html.includes('id="recent-files-open-count"')) controls.push(item.querySelector('#recent-files-open-count'))
           if (html.includes('id="recent-files-folder"')) controls.push(item.querySelector('#recent-files-folder'))
           if (!item.querySelector('#file-rule-actions').hidden) {
-            controls.push(item.querySelector('#file-rule-rename'), item.querySelector('#file-rule-delete'))
+            controls.push(item.querySelector('#file-rule-duplicate'), item.querySelector('#file-rule-rename'), item.querySelector('#file-rule-delete'))
           }
           if (!item.querySelector('#file-rule-editor').hidden) {
             controls.push(item.querySelector('#file-rule-name'), item.querySelector('#file-rule-editor [type="submit"]'),
               item.querySelector('#file-rule-cancel'))
           }
+          controls.push(item.querySelector('#file-rule-undo'))
         }
         if (html.includes('id="favorites-group"')) {
           controls.push(item.querySelector('#favorites-group'), item.querySelector('#favorites-group-new'),
@@ -107,6 +108,9 @@ export function element(html = '') {
           for (const [, action] of row.matchAll(/data-a="(\w+)"/g)) {
             controls.push(list.querySelector(`[data-i="${i}"] [data-a="${action}"]`))
           }
+        }
+        if (html.includes('id="recent-prune-scope"')) {
+          controls.push(item.querySelector('#recent-prune-scope'), item.querySelector('#recent-prune-apply'), item.querySelector('#recent-prune-undo'))
         }
         if (html.includes('id="favorites-undo"')) controls.push(item.querySelector('#favorites-undo'))
         if (html.includes('id="recent-files-cleanup"')) controls.push(item.querySelector('#recent-files-cleanup'))
