@@ -14,6 +14,29 @@ export function recentFileFolder(path) {
   return path.slice(0, path.lastIndexOf('/')) || '/'
 }
 
+function recentNameKey(path) {
+  // Lowercase first so ẞ and ß agree, then uppercase to unify ß/SS and ς/σ.
+  // Keep dotless ı distinct from i. Decompose before casing and recompose the key.
+  const name = path.slice(path.lastIndexOf('/') + 1).normalize('NFD').toLowerCase()
+  return name.replace(/[^\u0131]+/gu, part => part.toUpperCase()).normalize('NFC')
+}
+
+// Classify before search so a folder filter can reveal just one member of a
+// same-name pair. Fold only the filename, never the path used for actions.
+export function repeatedRecentPaths(history) {
+  const first = new Map(), repeated = new Set()
+  for (const { path } of history) {
+    const name = recentNameKey(path)
+    const original = first.get(name)
+    if (original === undefined) first.set(name, path)
+    else if (original !== path) {
+      repeated.add(original)
+      repeated.add(path)
+    }
+  }
+  return repeated
+}
+
 function valid({ path, openCount, lastOpened }) {
   return validFilePath(path)
     && Number.isInteger(openCount) && openCount > 0 && openCount <= MAX_COUNT

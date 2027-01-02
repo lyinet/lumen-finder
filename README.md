@@ -92,20 +92,28 @@ A keyword or file-type rule can be saved as a named smart collection. Open it fr
 
 **Recent & Frequent** records successful opens for up to 50 distinct files, including opens from Quick Search. You can pin a file for Quick Search, remove one record or clear the history.
 
-In the full list, **Filename or path** finds a literal substring anywhere in the path, ignoring case. Choose **Filename only** or **Folder path only** to narrow the search. For example, `report` matches `/Reports/April.pdf` in the folder search and `/April/Report.pdf` in the filename search. A count of `3 / 12` means that three of the twelve recent files match all active filters.
+In the full list, **Search in** defaults to **Filename or path**. It finds a literal substring anywhere in the path, ignoring case. Choose **Filename only** or **Folder path only** to narrow the search. For example, `report` matches `/Reports/April.pdf` in the folder search and `/April/Report.pdf` in the filename search. A count of `3 / 12` means that three of the twelve recent files match all active filters.
 
-When the search box contains text, **Clear search** (×) or Esc clears just the keyword. The scope, other filters, sort order and grouping stay in place. **Clear filters** also resets the scope and other filters. To save a collection, choose **Filename or path**, **All extensions**, **All statuses**, **All time**, **All open counts** and **All folders**. Searching leaves history untouched.
+When the search box contains text, **Clear search** (×) or Esc clears just the keyword. The scope, other filters, sort order and grouping stay in place. **Clear filters** also resets the scope and other filters. To save a collection, choose **Filename or path**, **All extensions**, **All statuses**, **All filenames**, **All time**, **All open counts** and **All folders**. Searching leaves history untouched.
 
 The full list opens in **Recently used** order, grouped by local date. **Most opened** sorts by open count. Changing the order leaves history untouched. Reopening the list restores the default.
 
 **Name A–Z** sorts by filename, so `file2.pdf` comes before `file10.pdf`. **Size (largest first)** puts files with unknown sizes after zero-byte files. Both options sort all visible files unless you turn on **Group by date** to sort within each date group. Ties keep the most recently opened file first.
 
-**Copy Markdown list**, **Copy JSON list** and **Copy TSV list** copy only visible files in display order. The list reflects the current search, file availability, containing folder, extension, size, modification date, recent open time, open-count range and other filters, including the sort order within each date group. An empty history and a filter with no matches show different messages. Both states disable copying and leave the clipboard untouched. A successful copy reports the file count and leaves files, favorites and history untouched.
+**Copy Markdown list**, **Copy JSON list** and **Copy TSV list** copy only visible files in display order. The list reflects the current search, filename frequency, file availability, containing folder, file type, extension, size, modification date, recent open time and open-count range, including the sort order within each date group. An empty history and a filter with no matches show different messages. Both states disable copying and leave the clipboard untouched. A successful copy reports the file count and leaves files, favorites and history untouched.
 
 - Use **Copy TSV list** to paste into a spreadsheet. The header is `name`, `path` (full path), `openCount` and `lastOpenedUtc` (ISO 8601 in UTC). Each file occupies one row. Tabs, carriage returns, line feeds, backslashes and double quotes appear as `\t`, `\r`, `\n`, `\\` and `\"`. Filenames that could be read as formulas get a leading apostrophe.
 - JSON includes `name`, `path`, `extension` and UTC ISO 8601 `lastUsed` fields.
 
 In the full list, open **All extensions** to see file counts by extension with the other filters applied. `.PDF` and `.pdf` share a count, `archive.tar.gz` appears under `.gz`, and names like `README` and `.profile` appear under **No extension**.
+
+**All types** shows counts for **Documents**, **Images**, **Audio**, **Video**, **Archives**, **Code**, **Design** and **Other** with the other filters applied. Unrecognized formats appear under **Other**.
+
+Under **Filename frequency**, choose **Repeated names** to find files that share a name across different paths in your full recent history. Choose **Unique names** to see names that occur once. For example, `/Work/Report.PDF` and `/Archive/report.pdf` share a name even when you filter down to `/Work`.
+
+The filter compares full filenames, including extensions, without reading file contents. It ignores case and treats equivalent Unicode spellings alike. For example, `Straße.txt` and `STRASSE.TXT` count as two files with the same name. The list and clipboard keep each path’s original spelling.
+
+Each option counts the files you would see with all other filters unchanged. Even with zero matches, you can choose **All filenames** to keep your other filters or **Clear filters** to show the full list. The choice resets when you close the list.
 
 The **Size** filter shows counts for `<1 MB`, `1–10 MB`, `10–100 MB` and `>100 MB` after the other filters are applied. The ranges use binary MiB boundaries, and the 10 and 100 MiB boundary values belong to the adjacent lower range. A zero-count range stays selectable so an empty result is clear. Choose **Any size** or **Clear filters** to restore all visible files. Size filtering is temporary and does not write recent history.
 

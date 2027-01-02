@@ -86,12 +86,14 @@ export function filterFileList(files, rule, groups, scope = 'all') {
 // belong to the open recent-files dialog, never to a saved collection rule.
 export function collectFiles(
   files, metadata, rule, now = new Date(), extension, recentPeriod = 'all', openCountPeriod = 'all', folder,
-  availability = 'all', pathStates,
+  availability = 'all', pathStates, nameFilter,
 ) {
   const counts = Object.fromEntries([...fileTypes, ...modifiedPeriods, ...sizeFacets, 'large'].map(key => [key, 0]))
   const recentCounts = Object.fromEntries(['all', ...recentOpenedPeriods].map(key => [key, 0]))
   const openCounts = Object.fromEntries(['all', ...recentOpenCountPeriods].map(key => [key, 0]))
   const availabilityCounts = Object.fromEntries(['all', ...availabilityStates].map(key => [key, 0]))
+  const nameCounts = { all: 0, repeated: 0, unique: 0 }
+  const nameCandidates = new Set()
   const extensions = new Map(), folderCounts = new Map()
   counts.kind = counts.modified = counts.size = 0
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -119,21 +121,37 @@ export function collectFiles(
     const typeMatch = rule.kind === 'all' || rule.kind === kind
     const dateMatch = rule.modified === 'all' || periods.includes(rule.modified)
     const sizeMatch = rule.size === 'all' || sizeMatchesForFile[rule.size] === true
-    const matchesRule = typeMatch && dateMatch && sizeMatch && recentMatch && openCountMatch && extensionMatch
+    const matchesWithoutMetadata = typeMatch && recentMatch && openCountMatch && extensionMatch
+    const matchesRule = matchesWithoutMetadata && dateMatch && sizeMatch
     const parent = folder === undefined ? null : recentFileFolder(path)
     const folderMatch = folder === undefined || folder === 'all' || folder === parent
     const state = pathStates?.get(path)
+    const availabilityMatch = availability === 'all' || availability === state
+    if (nameFilter) {
+      const frequency = nameFilter.repeated.has(path) ? 'repeated' : 'unique'
+      if (matchesWithoutMetadata && folderMatch && availabilityMatch) {
+        // Only these options can still gain rows when sizes and dates arrive.
+        nameCandidates.add('all')
+        nameCandidates.add(frequency)
+        if (dateMatch && sizeMatch) {
+          nameCounts.all++
+          nameCounts[frequency]++
+        }
+      }
+      // Every other count and the visible rows include the chosen name filter.
+      if (nameFilter.value !== 'all' && nameFilter.value !== frequency) return false
+    }
     // Count each state across the selected folder, then constrain every other
     // facet (including folder counts) to the selected state.
     if (matchesRule && folderMatch) {
       availabilityCounts.all++
       if (state) availabilityCounts[state]++
     }
-    if (availability !== 'all' && availability !== state) return false
+    if (!availabilityMatch) return false
     if (folder !== undefined) {
       // Count before restricting the other facets to the selected folder.
       // A key with zero matches can still be waiting for size or date metadata.
-      if (typeMatch && extensionMatch && recentMatch && openCountMatch) {
+      if (matchesWithoutMetadata) {
         const n = matchesRule ? 1 : 0
         folderCounts.set('all', (folderCounts.get('all') ?? 0) + n)
         folderCounts.set(parent, (folderCounts.get(parent) ?? 0) + n)
@@ -181,5 +199,5 @@ export function collectFiles(
     }
     return matchesRule
   })
-  return { counts, extensions, recentCounts, openCounts, folderCounts, availabilityCounts, matches, unavailable }
+  return { counts, extensions, recentCounts, openCounts, folderCounts, availabilityCounts, nameCounts, nameCandidates, matches, unavailable }
 }

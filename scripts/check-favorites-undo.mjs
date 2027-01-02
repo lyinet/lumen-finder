@@ -115,7 +115,7 @@ for (const locale of Object.keys(translations)) {
   assert.equal(events, writes)
   assert.deepEqual(saved(), full)
   assert.deepEqual([...ui.state.favorites], full)
-  assert.deepEqual([...list.innerHTML.matchAll(/<code>(.*?)<\/code>/gs)].map(m => m[1]), full)
+  assert.deepEqual(fixture.visibleFilePaths(list), full)
   assert.ok(undo.hidden && !clear.hidden)
   assert.equal(status.textContent, T.favorites_restored)
   assert.equal(document.activeElement, filter)

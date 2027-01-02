@@ -73,11 +73,8 @@ async function exercise(locale, [label, any, none, clear]) {
   function choose(field, value) { field.value = value; field.onchange() }
   function search(value) { input.value = value; input.oninput() }
   function count(name, n) { assert.ok(ext.innerHTML.includes(name + ' · ' + n + '</option>'), name + ' · ' + n) }
-  const decodeHtml = value => value.replaceAll(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({
-    amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'",
-  }[entity]))
   function expect(indices, total = rows.length) {
-    assert.deepEqual([...list.innerHTML.matchAll(/<code>([^<]*)<\/code>/g)].map(m => decodeHtml(m[1])), indices.map(i => paths[i]))
+    assert.deepEqual(fixture.visibleFilePaths(list), indices.map(i => paths[i]))
     assert.equal(get('file-list-count').textContent, T.file_list_count(String(indices.length), String(total)))
   }
   assert.ok(modal.html.includes('id="recent-files-extension"'), 'missing extension filter in Recent & Frequent')
@@ -94,6 +91,7 @@ async function exercise(locale, [label, any, none, clear]) {
   count(none, 3)
   count('.&lt;b&gt;&amp;&quot;', 1)
   assert.ok(ext.innerHTML.includes('value=".a&#13;b"'))
+  count('.a&#13;b', 1)
   assert.doesNotMatch(ext.innerHTML, /<b>|\.profile|\.dir|\.PDF/)
   assert.equal(ext.innerHTML.match(/<option /g).length, 10)
 

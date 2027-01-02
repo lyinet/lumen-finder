@@ -4,6 +4,16 @@ import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 
 export let modal
+
+// HTML input preprocessing runs before character references are decoded.
+// Keep that distinction when comparing rendered paths with clipboard data.
+export function visibleFilePaths(list) {
+  const entities = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#13': '\r' }
+  const markup = list.innerHTML.replace(/\r\n?/g, '\n')
+  return Array.from(markup.matchAll(/<code>([^<]*)<\/code>/g),
+    ([, path]) => path.replace(/&(amp|lt|gt|quot|#39|#13);/g, (_, key) => entities[key]))
+}
+
 export function element(html = '') {
   const nodes = new Map(), classes = new Set()
   const item = {
@@ -34,6 +44,7 @@ export function element(html = '') {
         if (html.includes('id="file-list-collection"')) {
           if (html.includes('id="recent-files-extension"')) controls.push(item.querySelector('#recent-files-extension'))
           if (html.includes('id="recent-files-availability"')) controls.push(item.querySelector('#recent-files-availability'))
+          if (html.includes('id="recent-files-name-frequency"')) controls.push(item.querySelector('#recent-files-name-frequency'))
           controls.push(item.querySelector('#file-rule-save'))
           if (html.includes('id="recent-files-reset"')) controls.push(item.querySelector('#recent-files-reset'))
           controls.push(item.querySelector('#file-list-collection'), item.querySelector('#file-list-modified'), item.querySelector('#file-list-size'))
