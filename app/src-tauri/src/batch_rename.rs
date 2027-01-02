@@ -2,7 +2,9 @@
 //! revision crosses the bridge on apply/undo. Never overwrite a destination.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+mod spelling;
 use crate::file_ops::{exclusive, identity, Identity};
+use spelling::Outcome;
 #[cfg(test)]
 use std::fs;
 use std::io;
@@ -40,6 +42,8 @@ pub struct Report {
     statuses: Vec<&'static str>,
     undoable: bool,
     pub delayed: bool,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    parked: HashMap<usize, PathBuf>,
     #[serde(rename = "listsFailed")]
     pub lists_failed: bool,
 }
@@ -61,6 +65,10 @@ impl Review {
     ) -> Report {
         self.revision += 1;
         let mut targets = HashMap::new();
+        let mut sources = HashMap::new();
+        for item in &items {
+            *sources.entry(item.path.clone()).or_insert(0) += 1;
+        }
         let mut rows = Vec::with_capacity(items.len());
         for Proposal { id, path, name } in items {
             let from = PathBuf::from(&path);
@@ -72,21 +80,26 @@ impl Review {
             };
             if valid(&name) && lumen_core::config::valid_file_path(&path) {
                 row.to = row.from.with_file_name(&name);
-                row.status = if row.from == row.to {
+                row.status = if sources[&path] > 1 {
+                    "conflict"
+                } else if row.from == row.to {
                     "same"
                 } else if !indexed(id, &path) {
                     "missing"
-                } else if conflicts(&row.from, &row.to)
-                    || !row
+                } else if let Some(key) = identity(&row.from) {
+                    let absent = row
                         .to
                         .symlink_metadata()
-                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-                {
-                    "conflict"
-                } else if let Some(key) = identity(&row.from) {
-                    row.identity = Some(key);
-                    *targets.entry(target_key(&row.to)).or_insert(0) += 1;
-                    "ready"
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+                    if conflicts(&row.from, &row.to)
+                        || (!absent && !spelling::alias(&row.from, &row.to, key))
+                    {
+                        "conflict"
+                    } else {
+                        row.identity = Some(key);
+                        *targets.entry(target_key(&row.to)).or_insert(0) += 1;
+                        "ready"
+                    }
                 } else {
                     "missing"
                 };
@@ -105,6 +118,7 @@ impl Review {
             revision,
             statuses,
             undoable: false,
+            parked: HashMap::new(),
             delayed: false,
             lists_failed: false,
         }
@@ -127,7 +141,11 @@ impl Review {
         let mut batch = slot.take().unwrap();
         let mut changed = Vec::new();
         let mut statuses = Vec::with_capacity(batch.rows.len());
-        for row in &mut batch.rows {
+        let mut parked = HashMap::new();
+        // Renaming one hard link changes ctime for the other names. Only
+        // carry forward a fingerprint observed after our own verified move.
+        let mut moved: HashMap<Identity, Identity> = HashMap::new();
+        for (i, row) in batch.rows.iter_mut().enumerate() {
             if row.status != (if undo { "done" } else { "ready" }) {
                 statuses.push(row.status);
                 continue;
@@ -137,26 +155,47 @@ impl Review {
             } else {
                 (&row.from, &row.to)
             };
-            let outcome = if row.identity.is_none() || identity(from) != row.identity {
-                "missing"
-            } else if conflicts(from, to) {
+            let reviewed = row.identity;
+            let expected = reviewed.map(|key| moved.get(&key).copied().unwrap_or(key));
+            let Some(expected) = expected.filter(|key| identity(from) == Some(*key)) else {
+                statuses.push("missing");
+                if !undo {
+                    row.status = "missing";
+                }
+                continue;
+            };
+            let mut record = |after: Option<Identity>| {
+                if let (Some(before), Some(after)) = (reviewed, after) {
+                    moved.insert(before, after);
+                }
+            };
+            let outcome = if conflicts(from, to) {
                 "conflict"
             } else {
-                match exclusive(from, to) {
-                    Ok(()) => {
+                match spelling::move_file(from, to, expected) {
+                    Outcome::Moved => {
                         changed.extend([from.clone(), to.clone()]);
+                        record(spelling::after_move(to, expected));
                         if undo {
                             "restored"
                         } else {
-                            let new = identity(to);
-                            row.identity = new.filter(|n| {
-                                row.identity.is_some_and(|old| (n.0, n.1) == (old.0, old.1))
-                            });
                             "done"
                         }
                     }
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => "conflict",
-                    Err(_) => "failed",
+                    Outcome::Blocked(code) => code,
+                    Outcome::RolledBack(code, key) => {
+                        record(key);
+                        code
+                    }
+                    Outcome::Parked(path) => {
+                        changed.extend([from.clone(), path.clone()]);
+                        record(spelling::after_move(&path, expected));
+                        row.to = path.clone();
+                        parked.insert(i, path);
+                        row.status = "done";
+                        statuses.push("temporary");
+                        continue;
+                    }
                 }
             };
             statuses.push(outcome);
@@ -167,6 +206,15 @@ impl Review {
         }
         let undoable = batch.rows.iter().any(|r| r.status == "done");
         if undoable {
+            // A previously blocked undo may share its inode with a row
+            // restored later in this pass. Keep the final verified ctime.
+            for row in &mut batch.rows {
+                if row.status == "done" {
+                    if let Some(next) = row.identity.and_then(|key| moved.get(&key)) {
+                        row.identity = Some(*next);
+                    }
+                }
+            }
             self.undo = Some(batch);
         }
         Ok((
@@ -174,6 +222,7 @@ impl Review {
                 revision,
                 statuses,
                 undoable,
+                parked,
                 delayed: false,
                 lists_failed: false,
             },

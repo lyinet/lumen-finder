@@ -69,6 +69,10 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
   - **Pass** when both groups appear, the estimate totals 3 MiB, review alone moves nothing, the first undo restores only the PDF and the retry restores the video without overwriting either file.
 - [ ] **Q1 · Search filters** After L1, open **Search → ?**. In both windows try `film type:video ext:.MP4 size:>1MB date:7d`, then change `>` to `>=`. Try `film date:0d` and **Select error at character 6**. Save the valid inclusive query as a search and a smart collection. Reopen both and a legacy `film kind:video >=1mb` rule.
   - **Pass** when the newly created 1 MiB sample matches only the inclusive bound, the error button selects exactly `date:0d`, and all three reopened rules find the sample.
+- [ ] **Q2 · Contents only** In an isolated folder index `note.txt` containing `CAT catfish cat_2 cat`, `cat.txt` containing `sky` and `binary.txt` containing `cat` followed by a NUL byte. Disconnect the network. Search `cat ext:txt` with both switches on.
+  - **Pass** Only `note.txt` appears. The excerpt equals the full line and highlights only the final word. **Names and folders** finds `cat.txt` without a snippet. Use a parent folder whose name does not contain `cat`.
+- [ ] **R1 · Batch rename** Select synthetic `Memo_A.txt` and `Memo_B.txt` in that order. Replace `Memo` with `draft`, uppercase, start at 7 with three digits and use prefix `run-`. Try an invalid slash, then remove it. Create a separate file named `run-DRAFT_A-007.txt` before preview.
+  - **Pass** The slash is flagged. The occupied file stays intact and the second row keeps `008`. Confirm the eligible row, close the dialog and undo from the toolbar. Compare both original names and bytes. On a case-insensitive volume also check a case-only change and undo for duplicate index rows.
 - [ ] **O1 · Vision OCR** Enable Full-text search and turn off Read text in images. Add a small local `sample.png` and an image-only `sample.pdf`, each showing `ORCHID` in large type. Once `name:sample` finds both, search `ORCHID`. Enable OCR, wait for reading to finish and repeat.
   - **Pass** when neither matches by text at first, both match after OCR and `name:ORCHID` still returns zero.
 - [ ] **E1 · Search by Meaning (Beta)** Create the four [E1](#e1) files. Enable meaning search, allow any macOS model download, check `embed-info` and wait for indexing. Try `housing lease` and `租房合同` separately.
@@ -154,6 +158,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
   - **通过条件**为出现两个类型分组，预估共 3 MiB，核对时文件未移动，首次撤销只恢复 PDF，重试后视频恢复且未覆盖任何文件。
 - [ ] **Q1 · 筛选写法** 完成 L1 后打开「搜索 → ?」。在两个窗口分别输入 `film type:video ext:.MP4 size:>1MB date:7d`，再把 `>` 改为 `>=`。输入 `film date:0d`，点击「选中第 6 个字符处的错误」。将包含等值的有效查询分别保存为搜索和智能合集。重新打开两者和旧规则 `film kind:video >=1mb`。
   - **通过条件**为新建的 1 MiB 样本仅在包含等值时命中，错误按钮准确选中 `date:0d`，重开的三条规则都能找到样本。
+- [ ] **Q2 · 仅正文** 在路径不含 `cat` 的隔离目录索引三个合成文件。`note.txt` 写入 `CAT catfish cat_2 cat`，`cat.txt` 写入 `sky`，`binary.txt` 写入 `cat` 后跟一个空字节。断网，开启两个开关，搜索 `cat ext:txt`。
+  - **通过条件** 仅返回 `note.txt`，片段等于整行且只高亮末词。切到「名称与文件夹」只返回 `cat.txt` 且无正文片段。
+- [ ] **R1 · 批量重命名** 预先创建占名文件 `run-DRAFT_A-007.txt`。依次勾选合成文件 `Memo_A.txt`、`Memo_B.txt`，将 `Memo` 替换为 `draft`，转大写，序号从 7 开始补足三位，前缀设为 `run-`。试加非法斜杠再删除。
+  - **通过条件** 斜杠有明确提示。占名文件未动，第二行保留 `008`。确认可执行项，关闭对话框，从工具栏撤销。比对原名和字节。在不区分大小写的卷上另测仅改大小写及撤销，索引不应重复。
 - [ ] **O1 · Vision OCR** 开启正文搜索，关闭“识别图片里的文字”。放入小型本地图片 `sample.png` 和无文字层的 `sample.pdf`，画面都用大字写 `ORCHID`。等 `name:sample` 搜到两者后，搜索 `ORCHID`。开启 OCR，等读取结束后复查。
   - **通过条件**为起初两者都不命中正文，识别后都命中，`name:ORCHID` 仍为零条。
 - [ ] **E1 · 按意思搜索（测试版）** 创建 [E1](#e1) 的四个样本。开启按意思搜索，允许 macOS 按需下载模型，查看 `embed-info`，等索引完成后分别搜索 `housing lease` 和 `租房合同`。
@@ -239,6 +247,10 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
   - **通過條件**為出現兩個類型群組，預估共 3 MiB，核對時檔案尚未移動，第一次只復原 PDF，重試後影片復原且未覆寫任何檔案。
 - [ ] **Q1 · 篩選寫法** 完成 L1 後開啟「搜尋 → ?」。在兩個視窗分別輸入 `film type:video ext:.MP4 size:>1MB date:7d`，再把 `>` 改成 `>=`。輸入 `film date:0d`，按一下「選取第 6 個字元的錯誤」。將包含等值的有效查詢分別儲存為搜尋和智慧合集。重新開啟兩者與舊規則 `film kind:video >=1mb`。
   - **通過條件**為新建的 1 MiB 樣本僅在包含等值時符合條件，錯誤按鈕準確選取 `date:0d`，重新開啟的三條規則都能找到樣本。
+- [ ] **Q2 · 僅內文** 在路徑不含 `cat` 的隔離資料夾索引三個合成檔案。`note.txt` 寫入 `CAT catfish cat_2 cat`，`cat.txt` 寫入 `sky`，`binary.txt` 寫入 `cat` 後接一個空位元組。中斷網路，開啟兩個選項，搜尋 `cat ext:txt`。
+  - **通過條件** 只列出 `note.txt`，片段等於整行且只有最後一個字醒目顯示。切到「名稱與資料夾」只列出 `cat.txt` 且無內文片段。
+- [ ] **R1 · 批次重新命名** 預先建立占用名稱的檔案 `run-DRAFT_A-007.txt`。依序勾選合成檔案 `Memo_A.txt`、`Memo_B.txt`，將 `Memo` 取代為 `draft`，轉大寫，序號從 7 開始補足三位，前綴設為 `run-`。試加無效斜線再刪除。
+  - **通過條件** 斜線有明確提示。占用名稱的檔案未變更，第二列保留 `008`。確認可執行項目，關閉對話框，從工具列復原。比對原名與位元組。在不區分大小寫的卷宗另測只改大小寫及復原，索引不應重複。
 - [ ] **O1 · Vision OCR** 開啟正文搜尋，關閉「識別圖片裡的文字」。放入小型本機圖片 `sample.png` 和沒有文字層的 `sample.pdf`，畫面都用大字寫 `ORCHID`。等 `name:sample` 搜到兩者後，搜尋 `ORCHID`。開啟 OCR，等讀取結束後複查。
   - **通過條件**為起初兩者都不符合正文搜尋，辨識後都符合，`name:ORCHID` 仍為零筆。
 - [ ] **E1 · 按意思搜尋（測試版）** 建立 [E1](#e1) 的四個樣本。開啟按意思搜尋，允許 macOS 視需要下載模型，查看 `embed-info`，等索引完成後分別搜尋 `housing lease` 和 `租房合同`。

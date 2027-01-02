@@ -976,7 +976,15 @@ body:has(.matches-card) .toasts { z-index: 61; }
 #xf-error { font-weight: 600; }
 .transfer-card .rename-row { line-height: 1.5; }
 .rename-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
-.rename-grid .tagin { width: 100%; }
+#rename-fields { margin: 0; padding: 0; min-width: 0; border: 0; }
+#rename-fields legend, #rename-record { padding: 0 0 8px; color: var(--text-2); line-height: 1.5; }
+#rename-fields label { display: grid; gap: 4px; min-width: 0; color: var(--text-2); }
+#rename-fields .tagin { min-width: 0; }
+#rename-fields .tagin:disabled { opacity: .45; }
+.rename-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; margin-top: 8px; }
+#rename-fields .rename-sequence { display: flex; align-items: center; gap: 7px; color: var(--text); }
+.rename-sequence input { accent-color: var(--accent); }
+@media (max-width: 560px) { .rename-options { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 #rename-list { min-height: 64px; overflow: auto; }
 .rename-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 25%); gap: 12px; padding: 9px 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
 .rename-issue { color: #ff9999; background: rgba(248, 75, 75, .1); }
@@ -1063,3 +1071,9 @@ body:has(.matches-card) .toasts { z-index: 61; }
 #zip-status { color: var(--ok); }
 #zip-error { color: var(--k-pdf); }
 .zip-card :is(#zip-status, #zip-error):empty { display: none; }
+
+.search-scope { display: flex; align-items: center; gap: 6px 14px; flex: none; flex-wrap: wrap; margin-top: 8px; color: var(--text-2); font-size: 12px; }
+.search-scope label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.search-scope select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line-2); border-radius: 7px; padding: 3px 6px; }
+.search-scope input { accent-color: var(--accent); }
+.search-scope span { color: var(--text-3); font-size: 11px; }

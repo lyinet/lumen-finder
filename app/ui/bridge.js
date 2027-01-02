@@ -1030,7 +1030,7 @@ function mockBridge() {
   function query(req, resultType, parent, summarize, tag, modified) {
     const paths = taggedPaths(tag)
     const t0 = performance.now()
-    const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
+    const { terms, excerpt, matchKind, matchFilters, matchText, compare } = previewSearch(req)
     const content = opts.content_search && !req.names_only
     const base = visible()
       .map(f => !opts.ocr && f.ocr ? { ...f, text: undefined } : f)
@@ -1056,7 +1056,11 @@ function mockBridge() {
       return textSnippet(f.text, terms)
     }
     // Like the core: `ocr` only rides along with a snippet it describes.
-    const page = hits.slice(off, off + (req.limit || 60)).map(f => { const snippet = snip(f); return { ...f, offline: !!f.offline, cloud: !!f.cloud, snippet, ocr: !!(snippet && f.ocr) || undefined, text: undefined } })
+    const page = hits.slice(off, off + (req.limit || 60)).map(f => {
+      const detail = excerpt && content ? excerpt(f) : { snippet: snip(f) }
+      return { ...f, offline: !!f.offline, cloud: !!f.cloud, ...detail,
+        ocr: !!(detail?.snippet && f.ocr) || undefined, text: undefined }
+    })
     return { hits: page, total: hits.length, kind_counts, ...(counts && { result_counts: counts }), took_us: Math.round((performance.now() - t0) * 1000) + 300 }
   }
 

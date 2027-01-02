@@ -25,6 +25,7 @@ fn file(id: i64) -> FileRecord {
             name: "Dropbox".into(),
         }),
         snippet: (id % 3 == 0).then(|| "预览\n\t🔎 \"budget\" · 預算".into()),
+        snippet_edges: (id % 6 == 0).then_some([Some(true), None]),
         ocr: id % 3 == 0,
     }
 }
@@ -45,6 +46,7 @@ fn meaning() -> SemanticResponse {
             .map(|id| SemanticHit {
                 file: FileRecord {
                     snippet: None,
+                    snippet_edges: None,
                     ocr: false,
                     ..file(id)
                 },

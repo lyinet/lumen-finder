@@ -61,6 +61,14 @@ Quick Search keeps the selected type and result focus while filtering. `⌘1`–
 
 Above the results in the main window, **Documents**, **Images**, **Audio**, **Video**, **Code** and **Other** show counts after your query and file filters. Counts include all keyword pages or up to 60 results from Search by Meaning. Choose a type to filter and choose it again to clear. Keyboard users can press Tab, then Enter or Space. If a type is empty, choose **Show all current results**. A dash means the count is unavailable. This temporary filter leaves saved criteria unchanged. Code includes indexed HTML, TS and CMakeLists.txt files. Archives and design files appear under Other.
 
+### Search inside documents
+
+Enable **Full-text search** in Settings and let Lumen read the documents. In the main window, switch off **By meaning** and use **Search in**. **Names and contents** is the default. **Names and folders** skips document text. **Contents only** requires every keyword in the indexed text, even if the name matches. These scope changes are temporary. Switch back to the default to save a search.
+
+Try `cat ext:txt` on a file containing `CAT catfish cat_2 cat`. **Match case** excludes `CAT`. **Whole words** excludes `catfish` and `cat_2`. Turn on both to highlight only the final `cat`. The excerpt surrounds the first qualifying match. To find adjacent words, use `"blue sky"`. To find part of a continuous Chinese phrase, leave **Whole words** off. You can combine a keyword with filters such as `name:notes` or `size:<1MB`.
+
+**Contents only** works offline using locally indexed text. It covers supported files up to 80 MiB, including plain text, Markdown, CSV, Office documents and PDFs with a text layer. Lumen keeps up to 120,000 normalized characters per file. It skips detected binary payloads in text files and excludes OCR results in this mode. If a document is missing, check its type, size and indexing progress. [繁體中文操作說明](README.zh-CN.md#content-search-tw)
+
 ### Search with filters
 
 Try `film type:video ext:.MP4 size:>100MB date:7d` in **Search** or Quick Search. It finds matching MP4 videos larger than 100 MiB modified in the last seven UTC calendar days. In the main window, open **?** (**Search filters**) to insert a filter or try a complete example.
@@ -106,9 +114,15 @@ Check each result. Before emptying the Trash, choose **Undo batch** and **Confir
 
 ### Batch rename search results
 
-Select files in the main search window and choose **Batch rename**. Enter a prefix, suffix or a case-sensitive **Find** and **Replace with** pair. An empty replacement removes the match. Replacement runs first and preserves the final extension. Review each path and proposed name. Red rows indicate invalid names, duplicate targets, occupied names or unavailable files. Choose **Apply rename** or **Skip conflicts and rename** with the eligible count. Unchanged files stay in place.
+Select results in the main window and choose **Batch rename**. The preview updates as you edit. Nothing moves until you confirm.
 
-**Undo rename** restores the successful moves in the latest batch during this session. It remains available in the search toolbar after you close the dialog. Neither action overwrites files. If an original name is taken, free it and retry undo. Recent files, favorites and group memberships follow successful renames and undo without changing pin order, open counts or timestamps. If both paths already appear in the same list, the move is flagged as a conflict.
+1. **Find** replaces every case-sensitive match in the name before the final extension. Leave **Replace with** empty to remove matches. **Letter case** can then uppercase, lowercase or capitalize words.
+2. **Append date** uses the local date when you opened the dialog or the file’s local modification date. Choose `YYYY-MM-DD` or `YYYYMMDD`. **Add sequence** numbers rows in preview order. Set **Start at** and a minimum width of 1–9 digits. Values can range from 0 to 999999999. Skipped rows keep their numbers.
+3. The prefix and suffix go around the result. For example, replace `Memo` with `draft` in `Memo_A.txt`, choose uppercase, use March 5, 2026 in compact format and start at 7 with three digits. With prefix `run-` and suffix `-final`, the preview shows `run-DRAFT_A-20260305-007-final.txt`.
+
+Check each path and proposed name. Red rows show forbidden characters, empty or reserved names, names over 255 UTF-8 bytes, unavailable files and duplicate or occupied targets. Fix the rules or choose **Skip conflicts and rename** to apply only the eligible rows. Otherwise choose **Apply rename**. Unchanged files stay in place.
+
+**Undo rename** restores the successful moves in the latest batch during this session. Reopen it from the main search toolbar after closing the dialog. In Quick Search, undo before closing the dialog. A new successful batch replaces the previous record. Quitting clears it. Neither action overwrites files. If an original name is taken, free it and retry undo. Recent files, favorites and group memberships follow successful renames and undo without changing pin order, open counts or timestamps. If both paths already appear in the same list, the move is flagged as a conflict. [繁體中文操作說明](README.zh-CN.md#rename-rules-tw)
 
 ## Keep useful searches and collections
 

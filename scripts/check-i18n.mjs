@@ -47,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -66,7 +66,10 @@ const health = readFileSync(new URL('../app/ui/index-health.js', import.meta.url
 const workspace = app.slice(app.indexOf('function workspaceField()'), app.indexOf('async function viewSettings('))
 const aliases = code => [...code.matchAll(/\bt\.(\w+)/g)].map(match => match[1])
 for (const [section, keys] of Object.entries({
-  rename: ['prefix', 'suffix', 'find', 'replacement', 'ready', 'same', 'invalid', 'missing', 'conflict', 'failed', 'done', 'restored'],
+  rename: [...aliases(readFileSync(new URL('../app/ui/rename-dialog.js', import.meta.url), 'utf8')),
+    'prefix', 'suffix', 'find', 'replacement', 'ready', 'same', 'invalid', 'missing', 'conflict', 'failed', 'done', 'restored',
+    'caseMode', 'keep', 'upper', 'lower', 'titleCase', 'dateMode', 'none', 'today', 'modified', 'dateFormat', 'iso', 'compact',
+    'start', 'width', 'needFind', 'badNumber', 'emptyName', 'characters', 'tooLong', 'temporary'],
   search_sets: [...aliases(readFileSync(new URL('../app/ui/search-set-dialog.js', import.meta.url), 'utf8')),
     'left', 'right', ...setModes],
   conditions: [...aliases(editor), ...conditionFields, 'and', 'or', 'min', 'max', 'badDate', 'badSize', 'badExtension', 'invalid', 'reversed'],
@@ -79,6 +82,7 @@ for (const [section, keys] of Object.entries({
   file_tags: aliases(readFileSync(new URL('../app/ui/file-tags-dialog.js', import.meta.url), 'utf8')),
   directory_snapshots: [...aliases(readFileSync(new URL('../app/ui/directory-snapshot-dialog.js', import.meta.url), 'utf8')),
     'all', 'added', 'deleted', 'modified', 'busy', 'unavailable', 'invalidName', 'storage', 'stale'],
+  search_scope: aliases(readFileSync(new URL('../app/ui/content-search.js', import.meta.url), 'utf8')),
   result_timeline: [...aliases(readFileSync(new URL('../app/ui/result-timeline.js', import.meta.url), 'utf8')),
     'today', 'week', 'month', 'earlier', 'future', 'noMatches'],
   folder_summary: [...aliases(readFileSync(new URL('../app/ui/folder-summary.js', import.meta.url), 'utf8')),

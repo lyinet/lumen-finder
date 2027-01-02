@@ -199,6 +199,7 @@ fn file_fields(out: &mut Vec<u8>, file: &FileRecord) -> serde_json::Result<()> {
         cloud,
         provider,
         snippet,
+        snippet_edges,
         ocr,
     } = file;
     field(out, br#""id":"#, id)?;
@@ -237,6 +238,9 @@ fn file_fields(out: &mut Vec<u8>, file: &FileRecord) -> serde_json::Result<()> {
         out.extend_from_slice(br#","snippet":""#);
         write_fragment(out, text)?;
         out.push(b'"');
+    }
+    if let Some(edges) = snippet_edges {
+        field(out, br#","snippet_edges":"#, edges)?;
     }
     if *ocr {
         out.extend_from_slice(br#","ocr":true"#);

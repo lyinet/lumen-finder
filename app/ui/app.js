@@ -1,4 +1,5 @@
 import { exportWorkspace, parseWorkspace, workspacePlan, workspaceSize } from './workspace.js'
+import { scopeMarkup, textHighlighter } from './content-search.js'
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
 import { clearSavedHealth, showSavedHealth } from './saved-health-view.js'
@@ -111,6 +112,7 @@ const state = {
   view: 'search', home: '', snapshot: null, scanning: false,
   query: '', kinds: new Set(), sort: 'relevance',
   hits: [], total: 0, counts: {}, took: 0, sel: 0, offset: 0, more: false, loading: false, seq: 0,
+  matchMode: 'all', matchCase: false, wholeWord: false,
   semantic: false, learning: null, retryJob: 'scan', collection: null, customCollection: null,
   month: null, monthKind: null, monthOffset: 0,
   savedSearches: [], savedSearchOrder: 'original', savedSearchNameFilter: '', savedSearchQueryFilter: '',
@@ -324,7 +326,7 @@ async function changeFavorite(path, pinned, notify = toast) {
   }
 }
 
-function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
+function rowHTML(f, i, { mark = esc, markSnippet = mark, age, extra = '', activity = '' }) {
   const vol = f.offline ? volName(f.path) : null
   const searchRow = state.view === 'search'
   const picked = searchRow && state.selectedPaths.has(f.path)
@@ -335,7 +337,7 @@ function rowHTML(f, i, { mark = esc, age, extra = '', activity = '' }) {
   const offlineLabel = vol ? ` · ${title}` : ''
   const id = searchRow ? `id="result-${i}"` : ''
   const sub = f.snippet
-    ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${mark(f.snippet)}</span></div>`
+    ? `<div class="snip"><b>${f.kind === 'image' || (f.kind === 'pdf' && f.ocr) ? T.in_image : T.in_text}</b><span>${markSnippet(f.snippet, f.snippet_edges)}</span></div>`
     : evidence
       ? `<div class="sem-explain"><b>${T.sem_why}</b><span>${esc(evidence)}</span></div>`
     : `<div class="path"><span>${esc(parent)}</span></div>`
@@ -423,7 +425,11 @@ function bindRows(container, getList) {
 
 // ---- search
 const SPARK = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>'
-const searchPh = () => state.semantic ? T.sem_ph : state.snapshot?.config?.content_search === false ? T.search_ph : T.search_ph2
+function searchPh() {
+  if (state.semantic) return T.sem_ph
+  if (state.snapshot?.config?.content_search === false || state.matchMode === 'names') return T.search_ph
+  return state.matchMode === 'text' ? T.search_ph_text : T.search_ph2
+}
 function renderSyntaxWarning() {
   showQueryWarning($('#syntax-warning'), $('#q'), state.query, () => {
     const button = $('#syntax')
@@ -449,6 +455,7 @@ const presets = presetLists(api, state, (key, openId, previous) => {
   }
 })
 function canSaveSearch() {
+  if (state.matchMode !== 'all') return false
   return !!state.group || !!state.query.trim() || (!state.semantic && state.kinds.size > 0)
 }
 function currentPreset() {
@@ -471,6 +478,7 @@ function usePreset(preset, type, redraw = render) {
   state.resultTime = null
   state.resultParent = null
   state.resultType = 'all'
+  state.matchMode = 'all'
   state.group = fields.group
   state.query = query; state.kinds = new Set(kinds); state.sort = sort; state.semantic = semantic
   state.collection = null; state.customCollection = null; state.view = 'search'; movePill(); redraw()
@@ -2775,6 +2783,7 @@ function showFileList(opener, favorites = false, saved = null) {
 
 function viewSearch(v) {
   if (!semReady()) state.semantic = false
+  if (state.semantic || state.snapshot?.config?.content_search === false) state.matchMode = 'all'
   v.classList.toggle('semantic', state.semantic)
   // Full Disk Access missing (or taken back later): say what it costs, offer the fix.
   const snap = state.snapshot
@@ -2794,6 +2803,19 @@ function viewSearch(v) {
       <button class="save-search btn small" id="save-search" aria-haspopup="dialog" ${canSaveSearch() ? '' : 'disabled'}>${ICON.plus}${state.group ? T.collection_save : T.search_save}</button>
       <button class="help" id="syntax" title="${esc(T.syntax_btn)}" aria-label="${esc(T.syntax_btn)}">?</button>
       ${semReady() ? `<button class="sem ${state.semantic ? 'on' : ''}" id="sem" title="⌘J" aria-label="${esc(T.sem_btn)}">${SPARK}<span>${T.sem_btn}</span></button>` : ''}</div>`))
+  if (!state.semantic && state.snapshot?.config?.content_search !== false) {
+    const scope = h(scopeMarkup(state))
+    scope.onchange = () => {
+      state.matchMode = $('select', scope).value
+      state.matchCase = $('#match-case', scope)?.checked ?? state.matchCase
+      state.wholeWord = $('#whole-word', scope)?.checked ?? state.wholeWord
+      historyResults.cancel()
+      forgetSavedSearch()
+      clearResultSelection()
+      render()
+    }
+    v.append(scope)
+  }
   if (state.group) {
     const label = isSetGroup(state.group) ? T.search_sets[state.group.mode]
       : T.conditions.active(T.conditions[state.group.mode], state.group.conditions.length)
@@ -3045,7 +3067,7 @@ async function runSearch(reset) {
   }
 }
 async function rememberSuccessfulSearch(seq) {
-  if (state.group) return
+  if (state.group || state.matchMode !== 'all') return
   const entry = normalizeSearchHistoryEntry({ query: state.query, kinds: [...state.kinds], sort: state.sort, semantic: state.semantic })
   if (!entry || seq !== state.seq || searchHistoryKey(state.searchHistory[0]) === searchHistoryKey(entry)) return
   try {
@@ -3202,7 +3224,9 @@ function renderRows(from, { preserve = false } = {}) {
     } else rows.innerHTML = emptyHTML()
     $('#sel').style.opacity = 0; renderSelectionToolbar(); return
   }
-  const format = { mark: state.semantic ? esc : highlighterForQuery(state.query), age: ageFormatter() }
+  const text = keywordRequest(state.query, 80, state).text_match
+  const format = { mark: state.semantic || text ? esc : highlighterForQuery(state.query),
+    markSnippet: text ? textHighlighter(state.query, text) : undefined, age: ageFormatter() }
   if (state.resultLayout === 'grouped') {
     // Appending can insert earlier groups, so every row and heading is
     // replaced. Restore DOM focus only if it was inside the old results.
@@ -5671,6 +5695,7 @@ async function boot() {
     state.resultParent = null
     state.resultTag = ''
     state.resultTime = null
+    state.matchMode = 'all'
     Object.assign(state, externalSearch(link))
     historyResults.begin()
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)

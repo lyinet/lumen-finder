@@ -30,6 +30,7 @@ fn copies(dir: &Path, n: usize, data: &[u8]) -> DuplicateGroup {
                 cloud: false,
                 provider: None,
                 snippet: None,
+                snippet_edges: None,
                 ocr: false,
             }
         })

@@ -113,6 +113,7 @@ impl Key {
             && p.result_type == q.result_type
             && p.exact_parent == q.exact_parent
             && p.exact_paths == q.exact_paths
+            && p.text_match == q.text_match
             && p.terms == q.terms
             && p.name_terms == q.name_terms
             && p.folders == q.folders

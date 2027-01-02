@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 
 mod ocr;
 mod package;
+#[cfg(test)]
+mod text_guards;
 
 /// Files larger than this are skipped: a 500 MB PDF is a scan, not prose.
 pub const MAX_FILE_BYTES: i64 = 80 * 1024 * 1024;
@@ -979,6 +981,10 @@ fn extract_marked_with_ocr(
     let Some(size) = crate::index::local_file_size(path) else {
         anyhow::bail!("not downloaded to this Mac");
     };
+    // Recheck the actual local size even if the queued metadata was smaller.
+    if size > MAX_FILE_BYTES as u64 {
+        return Ok(None);
+    }
     let ext = ext.to_ascii_lowercase();
     let raw = match ext.as_str() {
         "txt" | "md" | "markdown" | "org" | "rst" | "tex" | "csv" | "tsv" => read_text(path, size)?,
@@ -1016,7 +1022,28 @@ fn read_text(path: &Path, size: u64) -> Result<String> {
     std::fs::File::open(path)?
         .take(limit)
         .read_to_end(&mut buf)?;
-    Ok(decode(buf))
+    // Some binary files have a text suffix. Check the bounded payload, not
+    // just its first block. UTF-16 has legitimate zero bytes before decoding.
+    if [b"\x89PNG".as_slice(), b"\x7fELF", b"PK\x03\x04", b"%PDF-", b"GIF87a", b"GIF89a", b"\xff\xd8\xff"]
+        .iter()
+        .any(|signature| buf.starts_with(signature))
+    {
+        return Ok(String::new());
+    }
+    let text = decode(buf);
+    Ok(if binary_text(&text) { String::new() } else { text })
+}
+
+pub(crate) fn binary_text(text: &str) -> bool {
+    let mut suspicious = 0;
+    for byte in text.bytes() {
+        match byte {
+            0 => return true,
+            1..=8 | 14..=31 | 127 => suspicious += 1,
+            _ => {}
+        }
+    }
+    suspicious * 100 > text.len()
 }
 
 /// UTF-8 first, then UTF-16 with a BOM, then GB18030 (old Chinese Windows

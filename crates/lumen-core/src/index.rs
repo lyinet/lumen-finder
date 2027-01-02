@@ -251,6 +251,11 @@ pub struct FileRecord {
     /// rather than the name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    /// Left and right clip boundaries for literal snippets. Each side is
+    /// None at the document end, otherwise true if the omitted neighbor is
+    /// a word character. No additional document text crosses the bridge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet_edges: Option<[Option<bool>; 2]>,
     /// The snippet's text was read by OCR (a scanned PDF, an image).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ocr: bool,
@@ -274,6 +279,7 @@ impl FileRecord {
             offline: offline(&path),
             provider: crate::config::provider_of(&path, home()),
             snippet: None,
+            snippet_edges: None,
             ocr: false,
             path,
             name: r.get(2)?,
@@ -797,6 +803,7 @@ impl Index {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
         configure_conn(&conn)?;
+        crate::search::register_text_match(&conn)?;
         // Keep the long-lived reader useful for common hits while bounding
         // its page cache. SQLite grows the cache on demand up to 32 MiB.
         conn.pragma_update(None, "cache_size", -READER_CACHE_KIB)?;

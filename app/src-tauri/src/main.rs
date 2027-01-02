@@ -353,7 +353,7 @@ fn commit_rename(app: AppHandle, state: State<AppState>, revision: u64, undo: bo
         let (recent, favorites) = lists.unwrap_or_default();
         if recent { let _ = app.emit("app://recent-files", ()); }
         if favorites { let _ = app.emit("app://favorites", ()); }
-        let result = lumen_core::scanner::refresh_paths(&state.index, &cfg, &changed);
+        let result = lumen_core::scanner::refresh_renames(&state.index, &cfg, &changed);
         report.delayed = result.is_err();
         let (upserted, removed) = result.unwrap_or_default();
         let _ = app.emit("index://changed", serde_json::json!({ "upserted": upserted, "removed": removed }));

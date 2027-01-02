@@ -9,7 +9,7 @@ license = "MIT"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 ignore.workspace = true
 notify.workspace = true
 crossbeam-channel.workspace = true

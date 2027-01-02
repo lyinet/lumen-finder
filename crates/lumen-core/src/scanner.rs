@@ -1479,6 +1479,24 @@ pub fn refresh_paths(index: &Index, cfg: &Config, paths: &[PathBuf]) -> Result<(
     Ok(counts)
 }
 
+mod rename_aliases;
+
+/// Successful rename pairs, in source/destination order for both apply and undo.
+pub fn refresh_renames(index: &Index, cfg: &Config, paths: &[PathBuf]) -> Result<(usize, usize)> {
+    let (upserted, mut removed) = refresh_paths(index, cfg, paths)?;
+    let stale = rename_aliases::stale(paths);
+    if !stale.is_empty() {
+        let mut conn = index.writer()?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        for path in stale {
+            removed += tx.execute("DELETE FROM files WHERE path = ?1", [path])?;
+        }
+        tx.commit()?;
+        index.forget_memos();
+    }
+    Ok((upserted, removed))
+}
+
 /// Apply a set of changed paths reported by the file system.
 pub(crate) fn apply_paths(
     conn: &mut rusqlite::Connection,

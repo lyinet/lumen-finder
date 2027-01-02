@@ -1,4 +1,5 @@
 // Browser-only fixture search. Native windows always use lumen-core.
+import { documentExcerpt } from './content-search.js'
 import { fold } from './common.js'
 import { conditionFilter, groupIssue, isSetGroup, previewBuiltins } from './collection-conditions.js'
 import { readFilter, tokensFor } from './query-syntax.js'
@@ -57,7 +58,7 @@ export function previewSearch(req, nowMs = Date.now()) {
   for (const token of tokensFor(req.query)) {
     const filter = readFilter(token, nowMs)
     if (!filter || filter.error) {
-      if (token.value) terms.push(token.value.toLowerCase())
+      if (token.value) terms.push(req.text_match ? token.value : token.value.toLowerCase())
       continue
     }
     const { field, value: v, range } = filter
@@ -76,6 +77,7 @@ export function previewSearch(req, nowMs = Date.now()) {
       })
     }
   }
+  const excerpt = req.text_match && documentExcerpt(terms, req.text_match)
   const words = [...terms, ...names].map(plain), phrase = words.join(' ')
   if (words.some(w => !w || w.includes('\0'))) filters.push(() => false)
   function tier(f, word) {
@@ -106,11 +108,11 @@ export function previewSearch(req, nowMs = Date.now()) {
     return result
   }
   return {
-    terms,
+    terms, excerpt,
     matchKind: f => !kinds.size || kinds.has(f.kind),
     matchFilters: f => (!exts.size || exts.has(f.ext)) && filters.every(test => test(f)) && names.every(n => tier(f, plain(n)) <= 5),
     matchText: (f, content) => (!combined || combined(f, content)) &&
-      terms.every(t => tier(f, plain(t)) < 7 || (content && plain(f.text || '').includes(plain(t)))),
+      (excerpt ? content && !!excerpt(f) : terms.every(t => tier(f, plain(t)) < 7 || (content && plain(f.text || '').includes(plain(t))))),
     compare(a, b) {
       const x = rank(a), y = rank(b)
       return x.worst - y.worst || x.sum - y.sum || y.components - x.components || b.mtime - a.mtime || a.id - b.id

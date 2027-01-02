@@ -317,6 +317,32 @@ node --single-threaded scripts/check-result-interactions.mjs
 node --single-threaded scripts/check-i18n.mjs
 ```
 
+## Document keywords and batch rename · 正文关键词与批量重命名 · 內文關鍵字與批次重新命名
+
+### English
+
+- The main window sends `names_only` for names and folders or `SearchRequest.text_match` for document text. With neither override the existing mixed search applies. The temporary scopes are excluded from saved searches and search history. Disabling full-text search excludes stored text.
+- In `crates/lumen-core/src/search/text.rs`, the SQLite function `lumen_text` checks all free terms against the same normalized body before paging, facets, folder totals and timeline grouping. The query requires a free term and a supported document with matching size and modification time. It excludes OCR. Short terms and punctuation work because this path reads stored text directly. The cache distinguishes case and whole-word settings.
+- Whole words exclude adjacent letters, numbers, combining marks and underscores. The excerpt keeps up to 28 characters before and 56 after the earliest eligible occurrence. `app/ui/content-search.js` escapes the original text before adding highlights. At extraction, `content.rs` rechecks the 80 MiB limit, rejects common binary signatures and checks decoded text for NUL and excessive controls. This preserves BOM-marked UTF-16.
+- `app/ui/rename-rules.js` builds proposals once per preview. `batch_rename::Review` keeps the paths and file identities in memory. Confirmation supplies a revision and an undo flag. Each row is rechecked and moved exclusively. Partial success is possible. Undo retains unresolved moves for retry. A later successful batch replaces the undo record.
+- On case-insensitive volumes, `spelling.rs` can move through a temporary sibling. If the second move and rollback both fail, the report carries the recovery path. `scanner::refresh_renames` checks the directory listing and file identity before pruning stale aliases. Hard links keep distinct paths.
+
+### 简体中文
+
+- 主窗口用 `names_only` 限定名称与文件夹，用 `SearchRequest.text_match` 限定文档正文。两者都未指定时沿用混合搜索。临时范围不写入保存的搜索或搜索历史。关闭正文搜索后不再匹配已存正文。
+- `crates/lumen-core/src/search/text.rs` 中的 SQLite 函数 `lumen_text` 在分页、类型计数、文件夹汇总和时间线分组前，核对全部自由关键词是否命中同一份规范化正文。查询至少需要一个关键词，只接受类型受支持、大小及修改时间一致的非 OCR 文档。直接读取索引正文可匹配短词和标点。缓存区分大小写与整词选项。
+- 整词前后不能紧邻字母、数字、组合标记或下划线。首处有效命中前后分别保留最多 28 和 56 个字符。`app/ui/content-search.js` 转义原文后再添加高亮。提取时 `content.rs` 复查 80 MiB 上限，排除常见二进制文件头，解码后检测空字符和过多控制字符，保留带字节序标记的 UTF-16。
+- `app/ui/rename-rules.js` 每次预览生成一份提案。`batch_rename::Review` 在内存中保留路径和文件身份，确认时只提交版本号及撤销标记。逐项复核并独占移动，允许部分成功。撤销时保留失败项供重试，下一批成功操作会替换记录。
+- 在不区分大小写的卷上，`spelling.rs` 可通过同目录临时名中转。第二次移动和回滚都失败时，报告会提供恢复路径。`scanner::refresh_renames` 核对目录清单和文件身份后才清理旧拼写索引，保留各个硬链接路径。
+
+### 繁體中文
+
+- 主視窗用 `names_only` 限定名稱與資料夾，用 `SearchRequest.text_match` 限定文件內文。兩者皆未指定時沿用混合搜尋。暫時範圍不會寫入已儲存的搜尋或搜尋記錄。關閉正文搜尋後不再比對已儲存的內文。
+- `crates/lumen-core/src/search/text.rs` 中的 SQLite 函式 `lumen_text` 在分頁、類型計數、資料夾彙總與時間軸分組前，核對所有自由關鍵字是否符合同一份正規化內文。查詢至少需要一個關鍵字，只接受類型受支援、大小與修改時間一致的非 OCR 文件。直接讀取索引內文可比對短字詞與標點。快取會區分大小寫與全字比對選項。
+- 全字比對時前後不能緊鄰字母、數字、組合標記或底線。第一處相符文字前後分別保留最多 28 與 56 個字元。`app/ui/content-search.js` 先將原文轉義，再醒目顯示。擷取時 `content.rs` 會複查 80 MiB 上限，排除常見二進位檔頭，解碼後檢查空字元與過多控制字元，保留帶有位元組順序記號的 UTF-16。
+- `app/ui/rename-rules.js` 每次預覽產生一份提案。`batch_rename::Review` 在記憶體中保留路徑與檔案識別資訊，確認時只傳送版本號與復原標記。逐項複查並以獨占方式移動，允許部分成功。復原時保留失敗項目供重試，下一批成功操作會取代紀錄。
+- 在不區分大小寫的卷宗上，`spelling.rs` 可透過同一資料夾中的暫存名稱中轉。第二次移動與回復原狀都失敗時，報告會提供復原路徑。`scanner::refresh_renames` 核對資料夾清單與檔案識別資訊後才清除舊拼法的索引，保留各個硬連結路徑。
+
 ## Activity timeline and tag rules · 修改时间线与标签规则 · 修改時間軸與標籤規則
 
 ### English
@@ -426,7 +452,7 @@ watcher.
 ## Full-text search (v0.2)
 
 - `content(id, mtime, size, body)` holds up to 120k characters per readable
-  document, keyed by the file's id, for snippets. `content_fts` (v3) is a
+  document, keyed by the file's id, for literal matching and snippets. `content_fts` (v3) is a
   contentless FTS5 `unicode61` index over the same text rewritten by
   `cjk::index_text`: every CJK run becomes its overlapping two-character
   pieces, so 北海道雪景 is indexed as 北海 海道 道雪 雪景. Rows are written from
@@ -435,7 +461,7 @@ watcher.
   size/mtime differ from the stored text, extracts on up to 6 worker threads
   (PDF parsing is CPU-bound) and writes in batches of 64 on one connection. A
   panicking PDF parser is caught per file.
-- Query: each word is `(name/pinyin/folder match) OR (content match)`. The
+- Default mixed search evaluates `(name/pinyin/folder match) OR (content match)` for each word. The
   content side is `cjk::match_expr`: CJK becomes a phrase of adjacent pieces
   (违约金 → "违约 约金"), a trailing Latin word or lone CJK character is a
   prefix (report → reports). A single CJK character or 1–2 Latin letters stay

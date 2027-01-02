@@ -31,6 +31,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
 mod cache;
+mod text;
+pub use text::TextMatch;
+pub(crate) use text::register_text_match;
 mod folders;
 pub use folders::FolderSummary;
 mod timeline;
@@ -65,6 +68,9 @@ pub struct SearchRequest {
     pub offset: usize,
     /// Match file names and folders only, not the words inside documents.
     pub names_only: bool,
+    /// Require every free term in indexed document text. Explicit filters still apply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_match: Option<TextMatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<crate::config::ConditionGroup>,
 }
@@ -131,6 +137,7 @@ pub struct CollectionSummary {
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parsed {
+    text_match: Option<TextMatch>,
     result_type: Option<ResultType>,
     // A temporary drill-down is separate from the saved folder: substring syntax.
     exact_parent: Option<String>,
@@ -446,8 +453,17 @@ fn build_words(conn: &rusqlite::Connection, p: &Parsed, content: bool) -> Result
         word_clauses: p.terms.len() + p.name_terms.len() + p.folders.len(),
         ..Default::default()
     };
-    for t in &p.terms {
-        w.word(t, Field::Any, content, cjk_ready);
+    if let Some(options) = p.text_match {
+        w.word_clauses = 1 + p.name_terms.len() + p.folders.len();
+        if content && !p.terms.is_empty() {
+            text::require_body(&mut w, &p.terms, options)?;
+        } else {
+            w.sql.push("0".into());
+        }
+    } else {
+        for t in &p.terms {
+            w.word(t, Field::Any, content, cjk_ready);
+        }
     }
     for t in &p.name_terms {
         w.word(t, Field::Name, false, cjk_ready);
@@ -682,6 +698,7 @@ fn add_filters(
 
 fn request_filters(req: &SearchRequest) -> Parsed {
     let mut parsed = parse(&req.query);
+    parsed.text_match = req.text_match;
     parsed.group = req.group.clone();
     parsed.kinds.extend_from_slice(&req.kinds);
     parsed.kinds.sort_by_key(|k| k.as_i64());
@@ -722,6 +739,7 @@ fn can_group(a: &cache::Key, b: &cache::Key) -> bool {
         return a == b;
     }
     a.content == b.content
+        && p.text_match == q.text_match
         && p.terms == q.terms
         && p.name_terms == q.name_terms
         && p.folders == q.folders
@@ -970,7 +988,7 @@ impl Index {
         };
         let visible = hits.len().min(snippet_limit);
         let snippets_complete = if content && !p.terms.is_empty() && reused < visible {
-            add_snippets(&conn, &mut hits[reused..visible], &p.terms)?
+            add_snippets(&conn, &mut hits[reused..visible], &p.terms, p.text_match)?
         } else {
             true
         };
@@ -1774,7 +1792,7 @@ fn ranked(
     let sort = key.sort;
     // Chip counts ignore the kind filter, so the pass does too and the kind
     // filter is applied to its rows below.
-    let content = key.content && (!cacheable || needs_body_index(conn, p)?);
+    let content = key.content && (p.text_match.is_some() || !cacheable || needs_body_index(conn, p)?);
     let w = build_where(conn, p, &[], false, content)?;
     let words = std::cell::LazyCell::new(|| Relevance::new(p));
     // Read only the selected sort keys. SQLite lower() only handles ASCII,
@@ -2072,8 +2090,20 @@ fn add_snippets(
     conn: &rusqlite::Connection,
     hits: &mut [FileRecord],
     terms: &[String],
+    options: Option<TextMatch>,
 ) -> Result<bool> {
     let mut stmt = conn.prepare_cached("SELECT body, ocr FROM content WHERE id = ?1")?;
+    if let Some(options) = options {
+        let matcher = text::Matcher::new(terms, options);
+        for hit in hits {
+            let body: String = stmt.query_row([hit.id], |row| row.get(0))?;
+            if let Some(excerpt) = matcher.snippet(&body) {
+                hit.snippet = Some(excerpt.text);
+                hit.snippet_edges = (excerpt.edges != [None, None]).then_some(excerpt.edges);
+            }
+        }
+        return Ok(true);
+    }
     let folded: Vec<_> = terms.iter().map(|t| crate::fold(t)).collect();
     // A common single-term title prefix needs neither a folded name
     // allocation nor a substring search. ASCII folds byte for byte.
