@@ -95,10 +95,18 @@ for (const locale of locales) {
     quick_type_empty: ['TYPE_19'], files: ['12345'], matches: ['12345', '67.89'],
     sem_matches: ['12345', '67.89'], scan_counts: ['12345', '9876'],
     saved_search_usage: ['12345', 'DATE_90'],
+    matches_scope: ['LOADED_13', 'TOTAL_48'], matches_summary: ['GROUPS_31', 'FILES_74'],
+    matches_group: ['GROUP_17'], matches_waste: ['EXTRA_27', 'SIZE_54'],
+    matches_conflicts: ['PATHS_29'], dupes_copies: ['COPIES_23'], selection_count: ['SELECTED_15'],
+    command_skipped: ['SKIPPED_32'],
   })) {
     const value = t[name]?.(...args)
     if (typeof value !== 'string' || /undefined|NaN|\$\{/.test(value) ||
         args.some(arg => value.split(arg).length !== 2)) issues.push(`Bad placeholder in ${locale}.${name}`)
+  }
+  const empty = t.matches_empty(false), partial = t.matches_empty(true)
+  if (!empty.trim() || !partial.includes(empty) || partial === empty || /undefined|NaN|\$\{/.test(partial)) {
+    issues.push(`Missing additional-page hint in ${locale}.matches_empty`)
   }
   const shortcut = t.saved_search_shortcut('SLOT_91')
   if (!shortcut.includes('⌘SLOT_91') || !shortcut.includes('Ctrl+SLOT_91') || shortcut.split('SLOT_91').length !== 3) {
@@ -110,7 +118,19 @@ for (const locale of locales) {
 for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
   const doc = readFileSync(new URL('../' + file, import.meta.url), 'utf8')
   const t = translations[locale]
+  const label = text => locale === 'en' ? `**${text}**` : `「${text}」`
+  const paragraphs = doc.split('\n\n')
+  for (const [title, entries] of [
+    [t.matches_title, [label(t.nav_search), label(t.find_duplicates)]],
+    [t.command_title, [label(t.command_open), '⇧⌘P', 'Ctrl+Shift+P', 'Esc']],
+  ]) {
+    const heading = paragraphs.findIndex(p => p.replace(/^#+ /, '') === title)
+    if (heading < 0 || entries.some(entry => !paragraphs[heading + 1]?.includes(entry))) {
+      issues.push(`${file} lacks the entry instructions under “${title}”`)
+    }
+  }
   for (const [anchor, labels] of [
+    [label(t.matches_apply), [t.dupes_keep, t.matches_rule, t.matches_path, t.matches_newest, t.matches_oldest].map(label)],
     [t.quick_type_reset, resultTypes.map(type => t.result_groups[type])],
     [t.saved_health.remove, [t.saved_searches_title, t.saved_search_edit, t.saved_health.replace,
       t.saved_health.clearTypes, t.saved_health.closeQuote]],
@@ -118,7 +138,7 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
       t.index_health.hits, t.index_health.never, t.index_health.unknown]],
     [t.index_health.errors, [t.index_health.refresh, t.set_rescan]],
   ]) {
-    const paragraph = doc.split('\n\n').find(text => text.includes(anchor))
+    const paragraph = paragraphs.find(text => text.includes(anchor))
     if (!paragraph) issues.push(`${file} lacks the UI entry “${anchor}”`)
     else for (const label of labels) {
       if (!paragraph.includes(label)) issues.push(`${file} lacks “${label}” near “${anchor}”`)

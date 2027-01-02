@@ -52,6 +52,7 @@ class Element {
     if (this.id === 'saved-health') return this.buttons
     if (selector === '[data-match-file]') return this.fileBoxes
     if (selector === '[data-match-group]') return this.groupBoxes
+    if (selector === '[data-match-keep]') return this.keepers
     if (this.id === 'seg' && selector === 'button') return this.children
     return selector === '.chip' ? this.children : []
   }
@@ -92,6 +93,14 @@ class Element {
       this.markup = html
       this.groupBoxes = [...html.matchAll(/data-match-group/g)].map(() => new Element())
       this.fileBoxes = [...html.matchAll(/data-match-file/g)].map(() => new Element())
+      this.keepers = [...html.matchAll(/type="radio" name="([^"]+)" data-match-keep/g)].map(([, name]) => {
+        const radio = new Element()
+        radio.name = name
+        radio.click = () => {
+          for (const other of this.keepers) if (other.name === name) other.checked = other === radio
+        }
+        return radio
+      })
     }
     if (this.id === 'rows') {
       if (html.includes('reset-result-type')) template(html)
@@ -117,7 +126,7 @@ class Element {
 // Only the IDs, chip keys and root classes are needed from each template.
 function template(html) {
   let root
-  for (const [tag] of html.matchAll(/<(?:div|span|b|button|input|section)\b[^>]*>/g)) {
+  for (const [tag] of html.matchAll(/<(?:div|span|b|button|input|section|select)\b[^>]*>/g)) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
@@ -176,8 +185,8 @@ const hooks = registerHooks({
   },
 })
 const ui = await import(entry).finally(() => hooks.deregister())
-const files = ['alpha', 'beta', '資料', 'x|y', '<draft>&'].map(name => ({
-  name, path: '/Fixture/' + name, parent: '/Fixture', size: 17, mtime: 1735689600, kind: 'pdf',
+const files = ['alpha', 'beta', '資料', 'x|y', '<draft>&'].map((name, i) => ({
+  id: i + 1, name, path: '/Fixture/' + name, parent: '/Fixture', size: 17, mtime: 1735689600 + i, kind: 'pdf',
 }))
 const page = hits => ({ hits, total: files.length, took_us: 20, kind_counts: { pdf: files.length } })
 ui.api.search = async ({ offset }) => page(files.slice(offset, offset + 3))
@@ -230,6 +239,7 @@ ui.api.resultDuplicates = async paths => {
 }
 await el('find-duplicates').onclick()
 assert.equal(el('matches-status').textContent, T.matches_empty(true))
+assert.equal(el('matches-rules').hidden, true)
 el('matches-close').onclick()
 await ui.loadMore()
 assert.equal(rows.length, 5)
@@ -250,12 +260,21 @@ await wait(5)
 assert.equal(document.activeElement, el('matches-close'))
 assert.equal(el('matches-status').textContent, T.matches_summary(2, 4))
 const modal = document.body.children.at(-1)
-const { groupBoxes, fileBoxes, markup } = el('matches-list')
+const { groupBoxes, fileBoxes, keepers, markup } = el('matches-list')
 assert.equal(groupBoxes.length, 2)
 assert.equal(fileBoxes.length, 4)
 assert.match(markup, /&lt;draft&gt;&amp;/)
 assert.doesNotMatch(markup, /<draft>/)
 assert.doesNotMatch(markup, /data-trash|data-keep|data-path=/)
+assert.equal(el('matches-rules').hidden, false)
+assert.equal(el('matches-total').textContent, T.matches_waste(2, '34 B'))
+assert.ok(markup.includes(T.matches_waste(1, '17 B')))
+assert.deepEqual(keepers.map(r => r.name), ['match-keep-1', 'match-keep-1', 'match-keep-2', 'match-keep-2'])
+const kept = () => keepers.map(r => r.checked)
+assert.deepEqual(kept(), [true, false, false, true], 'path order, independent of search order')
+keepers[1].click()
+keepers[1].click()
+assert.deepEqual(kept(), [false, true, false, true], 'one radio per group even on repeat click')
 function marked(...indices) {
   assert.equal(el('matches-actions').hidden, false)
   assert.equal(el('matches-selected-count').textContent, indices.length ? T.selection_count(indices.length) : T.selection_none)
@@ -267,6 +286,14 @@ function marked(...indices) {
 }
 marked()
 fileBoxes[0].onclick({})
+marked(0)
+el('matches-rule').value = 'oldest'
+assert.deepEqual(kept(), [false, true, false, true], 'no implicit overwrite of manual marks')
+el('matches-apply').onclick()
+assert.deepEqual(kept(), [true, false, true, false])
+el('matches-rule').value = 'newest'
+el('matches-apply').onclick()
+assert.deepEqual(kept(), [false, true, false, true])
 marked(0)
 assert.ok(groupBoxes[0].indeterminate)
 fileBoxes[2].onclick({ shiftKey: true })
@@ -294,11 +321,30 @@ modal.handlers.keydown({ key: 'a', ctrlKey: true, stopPropagation() {}, preventD
 marked(0, 1, 2, 3)
 el('matches-clear-selection').onclick()
 marked()
+assert.deepEqual(kept(), [false, true, false, true])
+assert.equal(el('matches-total').textContent, T.matches_waste(2, '34 B'))
 assert.equal(document.activeElement, fileBoxes[0])
 modal.handlers.keydown({ key: 'Escape', stopPropagation() {}, preventDefault() {} })
 assert.equal(document.activeElement, find)
 assert.equal(document.body.children.length, 0)
 assert.equal(cancelled, 0)
+check(1)
+
+// A changed file collapses one group, leaving fresh defaults in the other.
+const staleGroup = { size: 17, files: [files[1], { ...files[4], mtime: 1 }] }
+ui.api.resultDuplicates = async () => [matches[0], staleGroup]
+await find.onclick()
+assert.equal(el('matches-conflicts').textContent, T.matches_conflicts(1))
+assert.equal(el('matches-total').textContent, T.matches_waste(1, '17 B'))
+assert.deepEqual(el('matches-list').keepers.map(r => r.checked), [true, false])
+el('matches-close').onclick()
+ui.api.resultDuplicates = async () => [staleGroup]
+await find.onclick()
+assert.equal(el('matches-conflicts').textContent, T.matches_conflicts(1))
+assert.equal(el('matches-status').textContent, T.matches_empty(false))
+assert.equal(el('matches-rules').hidden, true)
+assert.equal(el('matches-actions').hidden, true)
+el('matches-close').onclick()
 check(1)
 
 // Stop while pending, reopen, then let the old response arrive.

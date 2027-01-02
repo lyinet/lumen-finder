@@ -199,8 +199,14 @@ Star a search result or a recent file to add it to **Favorites**. Up to 100 path
 
 - Select results with checkboxes, `⌘`/`Ctrl`-click, `Shift`-click or `Space`. Copy selected paths or export Markdown and CSV with names, paths, byte sizes and UTC ISO 8601 modification times.
 - Group loaded results by their complete parent folder path while preserving the original search order inside each group. The folder header shows its path and count. Switch between grouped and flat results, and collapsing a group keeps its selected files in the batch. With no matches, Search keeps its clear empty-state message.
-- Choose **Find duplicates** to compare loaded results by size and full-content BLAKE3 hash. Review groups, copy paths or export Markdown and CSV. Lumen skips offline, online-only and unverifiable files.
-- Duplicate cleanup rechecks file identity, metadata and content before moving selected copies to the Trash. A duplicate scan can be stopped and resumed with completed hashes cached.
+
+### Duplicate workbench · Preview only
+
+In **Search**, load at least two results and choose **Find duplicates**. The workbench compares all loaded results by size and full-content BLAKE3 hash. The checkboxes select paths for copying or exporting to Markdown and CSV. Empty, offline, online-only and unverifiable files are skipped. If no groups appear, load more results and try again. If a path has conflicting versions or group assignments, Lumen skips it and prompts you to refresh the search.
+
+Each group starts with one **Keep** mark on the first full path in sort order. Use the radio buttons to change one group. To replace all marks, choose **First by path**, **Most recently modified** or **Least recently modified** from the **Keep** menu and click **Apply to all groups**. Ties use the first path. The workbench shows extra copies and their estimated size per group and overall. Three identical 4 MB files count as two extra copies totaling 8 MB. Actual disk usage can differ for linked or shared data.
+
+Closing the preview or refreshing the search clears the marks. **The workbench never moves or deletes files.** The separate **Duplicates** sidebar view has its own cleanup controls and rechecks identity, metadata and content before moving copies to the Trash. You can stop a comparison and reuse completed hashes later.
 
 ## Configure scope, privacy and integrations
 
@@ -251,6 +257,12 @@ The package is applied in one write. Invalid data, an exceeded limit (1,000 sear
 
 Screenshots and the animation use the `app/ui` browser-preview fixture with fictional sample files. No real file paths are included.
 
+## Command palette
+
+Click **Commands** in the main sidebar or press `⇧⌘P` or `Ctrl+Shift+P`. Type parts of an action, saved search name or query. For example, `stgs` finds **Settings**. You can combine a word from a saved name with one from its query. Use ↑ and ↓ to select, then Enter to run. Click a result to run it directly. Esc closes the palette and returns focus to where you started.
+
+With the field empty, recently used actions and saved searches appear first. When you type, closer matches take priority and recent use breaks ties. Actions keep only their IDs and timestamps on this device. Saved searches use their existing usage history and run with their saved filters. If the selected search changes or disappears, the palette clears the selection. If that leaves no matches, shorten or clear the text to see other choices. Enter runs nothing until an item is selected. Conflicting IDs and invalid searches are skipped.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
@@ -262,6 +274,7 @@ Screenshots and the animation use the `app/ui` browser-preview fixture with fict
 | `Space` | Select a main-window result or preview the focused Quick Search result. |
 | `⇧ Space` | Quick Look from the search field or a result. |
 | `⌘K` | Focus main search or open Quick Search Actions. |
+| `⇧⌘P` / `Ctrl+Shift+P` | Open the main window command palette. |
 | `⌘C` / `Ctrl+C` | Copy selected paths. With no selection, copy the focused path. |
 | `⌘1`–`⌘9` or `Ctrl+1`–`Ctrl+9` | Run a numbered pinned saved search in Search or Quick Search. |
 | `⌘O` | Open a typed Quick Search query in the main window. |

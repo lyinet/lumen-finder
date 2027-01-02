@@ -17,6 +17,11 @@ export function shortcutNumber(key, event) {
   return Number(key)
 }
 
+export function commandShortcut(event) {
+  return !event.isComposing && !event.defaultPrevented && !!event.shiftKey && !event.altKey &&
+    !!event.metaKey !== !!event.ctrlKey && event.key.toLowerCase() === 'p'
+}
+
 // Resolve repeated movement before assembling the text-editing options.
 function movementAction(key, event) {
   if (key === 'ArrowDown') return 'next'

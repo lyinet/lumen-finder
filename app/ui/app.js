@@ -18,14 +18,16 @@ import { active, canBrowse, ended, newer, scanLabel, taskView } from './tasks.js
 import { api, isApp } from './bridge.js'
 import { LANG, T, languagePreference, setLanguage, translations } from './i18n.js'
 import { ICON, esc, bytes, ago, ageFormatter, initOptionSelection, optionAt, selectOption, highlighterForQuery, kc, applyTheme, COLLECTIONS, provName, cloudPath, presetSummary, savedSearchKeycap } from './common.js'
-import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber } from './keyboard.js'
+import { searchHasFocus, searchKeyAction, moveSelection, shortcutNumber, commandShortcut } from './keyboard.js'
+import { actionHistory } from './commands.js'
+import { openCommandPalette } from './command-palette.js'
 import { h, trapFocus } from './dialog.js'
 import { showRenameDialog } from './rename-dialog.js'
 import { indexHealthPanel } from './index-health.js'
 import { exclusionField } from './index-exclusion-editor.js'
 import { MATCH_LIMIT } from './collection-history.js'
 import { addRange, csvManifest, exportRows, markdownFileList, markdownLinks, markdownListField, markdownManifest, selectedHits, selectionKey, textPaths, togglePath } from './result-selection.js'
-import { duplicateCandidates, duplicateGroups } from './result-duplicates.js'
+import { duplicateCandidates, duplicateGroups, duplicateSummary, keeperPath } from './result-duplicates.js'
 import { resultTypes, selectResultType } from './result-types.js'
 import { groupResults, resultGroupId } from './result-groups.js'
 import {
@@ -125,7 +127,38 @@ const NAV = [
 const NAV_SHORTCUTS = new Map(NAV.filter(item => item !== 'sep')
   .map(([id], i) => [String(i + 1), id]))
 
+let commandPanel = null, commandHistory
+function showCommands(opener) {
+  if (!state.ready || !stageOverlay.hidden || commandPanel || $('#menu, [aria-modal="true"], #hk.rec')) return
+  const button = $('#command-open')
+  const actions = NAV.filter(item => item !== 'sep').map(([id, , label]) => ({
+    id, title: label(),
+    run() {
+      if (id === 'search' && state.view === 'search') $('#q')?.select()
+      else go(id)
+      if (id !== 'search') $(`#nav [data-view="${id}"]`)?.focus()
+    },
+  }))
+  actions.push({ id: 'favorites', title: T.favorites_title, run: () => showFileList(button, true) })
+  if (state.view === 'search' && !state.group && canSaveSearch()) {
+    actions.push({ id: 'save-search', title: T.search_save, run: () => presetDialog('search') })
+  }
+  commandHistory ??= actionHistory([...NAV_SHORTCUTS.values(), 'favorites', 'save-search'])
+  commandPanel = openCommandPalette({
+    opener: opener && opener !== document.body ? opener : button,
+    actions, history: commandHistory, searches: () => state.savedSearches,
+    runSaved: runSavedSearch, onClose: () => { commandPanel = null },
+  })
+}
+
 function renderNav() {
+  const command = $('#command-open')
+  if (command) {
+    $('span', command).textContent = T.command_open
+    command.title = T.command_title + ' · ⇧⌘P / Ctrl+Shift+P'
+    command.disabled = false
+    command.onclick = () => showCommands(command)
+  }
   const nav = $('#nav'); nav.innerHTML = '<div class="nav-pill"></div>'
   nav.setAttribute('aria-label', T.aria_nav)
   let n = 0
@@ -171,6 +204,7 @@ let healthPanel = null
 const savedFiles = fileCollectionSidebar(api, showFileList, () => fileListDialog?.rulesChanged())
 const refreshFileCollections = () => savedFiles.refresh().catch(() => toast(T.file_rule_error))
 function render() {
+  commandPanel?.close(false)
   healthPanel = null
   clearTimeout(savedSearchMidnight)
   fileListDialog?.close(false)
@@ -396,6 +430,7 @@ const presets = presetLists(api, state, (key, openId, previous) => {
   }
   if (!state.ready) return
   if (key === 'savedSearches') {
+    commandPanel?.refresh()
     // Keep the current results, selection, scroll and semantic search intact.
     const wrap = state.view === 'search' && $('.saved-searches')
     if (wrap) renderSavedRows(wrap, previous)
@@ -3339,14 +3374,28 @@ function downloadSelected(format, selection = state) {
 async function showResultDuplicates() {
   const opener = $('#find-duplicates')
   if (!opener || opener.disabled || closeResultDuplicates || searchSelection?.key !== selectionKey(state)) return
-  const scope = duplicateCandidates(state.hits)
+  const conflicts = new Set()
+  const scope = duplicateCandidates(state.hits, conflicts)
   const more = state.more
   const modal = h(`<div class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="matches-title" aria-describedby="matches-scope">
     <div class="modal-card matches-card">
-      <div class="matches-head"><h3 id="matches-title">${T.find_duplicates}</h3>
+      <div class="matches-head"><h3 id="matches-title">${T.matches_title}</h3>
         <button class="btn small" id="matches-close">${T.dupes_stop}</button></div>
       <p id="matches-scope">${T.matches_scope(fmt(state.hits.length), fmt(state.total))}</p>
-      <div role="status" id="matches-status">${T.dupes_loading}</div>
+      <div role="status" aria-atomic="true">
+        <div class="matches-stats"><span id="matches-status">${T.dupes_loading}</span><b id="matches-total"></b></div>
+        <div id="matches-conflicts"></div>
+      </div>
+      <div id="matches-rules" hidden>
+        <label>${T.matches_rule}
+          <select id="matches-rule">
+            <option value="path">${T.matches_path}</option>
+            <option value="newest">${T.matches_newest}</option>
+            <option value="oldest">${T.matches_oldest}</option>
+          </select>
+        </label>
+        <button class="btn small" id="matches-apply">${T.matches_apply}</button>
+      </div>
       <div id="matches-list"></div>
       <div id="matches-actions" class="batch-actions" role="group" aria-label="${esc(T.selection_actions)}" hidden>
         <span class="selection-meta" id="matches-selected-count" aria-live="polite"></span>${selectionButtons('matches-')}
@@ -3366,9 +3415,12 @@ async function showResultDuplicates() {
   closeResultDuplicates = close
   const release = trapFocus(modal, close, '#matches-close')
   closeButton.onclick = () => close()
-  let matches
+  let groups
   try {
-    matches = pending ? await api.resultDuplicates([...scope.keys()]) : []
+    const matches = pending ? await api.resultDuplicates([...scope.keys()]) : []
+    // Closing, navigating or replacing the search invalidates this request.
+    if (closeResultDuplicates !== close) return
+    groups = duplicateGroups(scope, matches, conflicts)
   } catch (error) {
     if (closeResultDuplicates === close) status.textContent = String(error).includes('cancelled') ? T.dupes_stopped : T.matches_error
     return
@@ -3376,25 +3428,49 @@ async function showResultDuplicates() {
     pending = false
     closeButton.textContent = T.share_close
   }
-  // Closing, navigating or replacing the search invalidates this request.
-  if (closeResultDuplicates !== close) return
-  const groups = duplicateGroups(scope, matches)
+  if (conflicts.size) $('#matches-conflicts').textContent = T.matches_conflicts(fmt(conflicts.size))
   if (!groups.length) { status.textContent = T.matches_empty(more); return }
   bindDuplicateGroups(modal, groups)
 }
 
 function bindDuplicateGroups(modal, groups) {
   const selection = { hits: groups.flatMap(group => group.files), selectedPaths: new Set() }
+  const { extra, wasted } = duplicateSummary(groups)
   $('#matches-status').textContent = T.matches_summary(groups.length, selection.hits.length)
+  $('#matches-total').textContent = T.matches_waste(fmt(extra), bytes(wasted))
   const list = $('#matches-list')
+  const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'medium' })
+  const modified = seconds => {
+    const date = new Date(seconds * 1000)
+    return Number.isNaN(date.getTime()) ? '—' : dates.format(date)
+  }
   let anchor = null
-  list.innerHTML = groups.map(({ number, size, files }) => `<section class="list match-group" aria-labelledby="match-group-${number}">
+  list.innerHTML = groups.map(({ number, size, files, wasted }) => `<section class="list match-group" aria-labelledby="match-group-${number}">
     <label class="match-header"><input type="checkbox" data-match-group>
       <b id="match-group-${number}">${T.matches_group(number)}</b>
-      <span>${T.dupes_copies(files.length)} · ${bytes(size)}</span></label>
-    ${files.map(file => `<label class="match-file"><input type="checkbox" data-match-file>
-      <span><b>${esc(file.name)}</b><small>${esc(file.path)}</small></span></label>`).join('')}
+      <span>${T.dupes_copies(files.length)} × ${bytes(size)} · ${T.matches_waste(fmt(files.length - 1), bytes(wasted))}</span></label>
+    ${files.map(file => `<div class="match-file">
+      <label class="match-select"><input type="checkbox" data-match-file>
+        <span><b>${esc(file.name)}</b><small>${esc(file.path)}</small><small>${modified(file.mtime)}</small></span>
+      </label>
+      <label class="match-keep"><input type="radio" name="match-keep-${number}" data-match-keep
+        aria-label="${esc(T.dupes_keep)} · ${esc(file.path)}"><span>${T.dupes_keep}</span></label>
+    </div>`).join('')}
   </section>`).join('')
+  // Each named radio group owns one temporary keeper. Applying a rule is
+  // explicit and never changes the selection used for copying or export.
+  const radios = list.querySelectorAll('[data-match-keep]')
+  function applyRule() {
+    const rule = $('#matches-rule').value
+    let i = 0
+    for (const { files } of groups) {
+      const keep = keeperPath(files, rule)
+      for (const file of files) radios[i++].checked = file.path === keep
+    }
+  }
+  $('#matches-rules').hidden = false
+  $('#matches-apply').onclick = applyRule
+  applyRule()
   const headers = [...list.querySelectorAll('[data-match-group]')]
   const boxes = [...list.querySelectorAll('[data-match-file]')]
   function update() {
@@ -4751,6 +4827,12 @@ addEventListener('keydown', e => {
   const key = e.key
   if (key === 'Escape' && $('#menu')) return closeMenu()
   if (!stageOverlay.hidden) return
+  if (commandShortcut(e)) {
+    if (e.target?.isContentEditable || e.target?.closest?.('input:not(#q), textarea, select')) return
+    if (!e.repeat) showCommands(document.activeElement)
+    if (commandPanel) e.preventDefault()
+    return
+  }
   const metaKey = e.metaKey
   const number = shortcutNumber(key, e)
   if (number) {
