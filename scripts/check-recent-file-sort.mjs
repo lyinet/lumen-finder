@@ -92,7 +92,8 @@ async function exercise(locale, terms) {
   async function noCopy(message) {
     assert.ok(list.innerHTML.includes(message))
     assert.ok(json.disabled && markdown.disabled)
-    assert.equal(status.textContent, message === T.file_collections_loading ? '' : T.recent_files_copy_empty)
+    assert.equal(status.textContent, message === T.file_collections_loading ? ''
+      : message === T.recent_files_empty ? T.recent_files_copy_empty : T.recent_files_copy_no_matches)
     const n = copies.length
     await click(json)
     await click(markdown)

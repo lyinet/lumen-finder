@@ -147,7 +147,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   filter('no such file')
   delayed.resolve()
   await copying
-  await disabled(empty)
+  await disabled(T.recent_files_copy_no_matches)
   assert.ok(list.innerHTML.includes(T.file_collections_empty([T.file_collections.document,
     T.file_collections.today, T.file_collections.over_100mb].join(' · '))))
   filter('CAFÉ')

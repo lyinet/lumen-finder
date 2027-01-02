@@ -205,7 +205,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   query('absent')
   oldQuery.reject(new Error('old filter'))
   await oldQuery.done
-  await noCopy(T.recent_files_time_empty(T.recent_files_time.last_7_days))
+  await noCopy(T.recent_files_time_empty(T.recent_files_time.last_7_days), T.recent_files_copy_no_matches)
   query('report2')
   await check([1])
   if (locale === 'en') assert.equal(status.textContent, 'TSV list copied (1 file).')

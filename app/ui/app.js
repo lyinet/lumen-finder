@@ -24,7 +24,7 @@ import {
   RECENT_FILES_LIMIT, normalizeRecentFiles, recentFileFolder, recentFileHeadings, recentFileSize,
   recentOpenCountPeriods, recentOpenedPeriods, repeatedRecentPaths, sortRecentMatches,
 } from './recent-files.js'
-import { recentFileJson, recentFileTsv } from './recent-file-transfer.js'
+import { recentFileCsv, recentFileJson, recentFileTsv } from './recent-file-transfer.js'
 import { fileExtension } from './file-types.js'
 import {
   availabilityStates, collectFiles, emptyFacets, facets, filterFileList, needsMetadata, saveFileCollection, sizeFacets,
@@ -1094,6 +1094,7 @@ function showFileList(opener, favorites = false, saved = null) {
         <button class="btn small" id="recent-files-copy-markdown" aria-describedby="recent-files-copy-status" disabled>${T.file_list_copy_markdown}</button>
         <button class="btn small" id="recent-files-copy-json" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_json}</button>
         <button class="btn small" id="recent-files-copy-tsv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_tsv}</button>
+        <button class="btn small" id="recent-files-copy-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_csv}</button>
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
@@ -1130,8 +1131,9 @@ function showFileList(opener, favorites = false, saved = null) {
   const copyMarkdown = $(favorites ? '#favorites-copy-markdown' : '#recent-files-copy-markdown', modal)
   const copyJson = favorites ? null : $('#recent-files-copy-json', modal)
   const copyTsv = favorites ? null : $('#recent-files-copy-tsv', modal)
+  const copyCsv = favorites ? null : $('#recent-files-copy-csv', modal)
   const exportText = favorites ? $('#favorites-export-text', modal) : null
-  const exportButtons = favorites ? [copyMarkdown, exportText] : [copyMarkdown, copyJson, copyTsv]
+  const exportButtons = favorites ? [copyMarkdown, exportText] : [copyMarkdown, copyJson, copyTsv, copyCsv]
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], recentRows = [], files = []
@@ -1684,6 +1686,10 @@ function showFileList(opener, favorites = false, saved = null) {
         exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileTsv(visible))
         message = T.recent_files_tsv_copied(visible.length)
+      } else if (format === 'csv' && !favorites) {
+        exportStatus.textContent = ''
+        await navigator.clipboard.writeText(recentFileCsv(visible))
+        message = T.recent_files_csv_copied(visible.length)
       } else {
         downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
         message = T.selection_exported('TXT')
@@ -1692,6 +1698,7 @@ function showFileList(opener, favorites = false, saved = null) {
       if (format === 'text') message = T.favorites_export_failed
       else if (format === 'json') message = T.recent_files_json_copy_failed
       else if (format === 'tsv') message = T.recent_files_tsv_copy_failed
+      else if (format === 'csv') message = T.recent_files_csv_copy_failed
       else message = favorites ? T.favorites_copy_failed : T.file_list_copy_failed
     }
     if (id === exportRequest) exportStatus.textContent = message
@@ -1699,6 +1706,7 @@ function showFileList(opener, favorites = false, saved = null) {
   copyMarkdown.onclick = () => exportVisible('markdown')
   if (copyJson) copyJson.onclick = () => exportVisible('json')
   if (copyTsv) copyTsv.onclick = () => exportVisible('tsv')
+  if (copyCsv) copyCsv.onclick = () => exportVisible('csv')
   if (favorites) {
     exportText.onclick = () => exportVisible('text')
     undo.onclick = async () => {
@@ -1996,7 +2004,7 @@ function showFileList(opener, favorites = false, saved = null) {
     if (!checkOnly || (!favorites && (!files.length || !sameRows))) {
       exportRequest++
       exportStatus.textContent = historyState === 'error' || waiting || failed || files.length ? ''
-        : favorites ? T.favorites_export_empty : T.recent_files_copy_empty
+        : favorites ? T.favorites_export_empty : all.length ? T.recent_files_copy_no_matches : T.recent_files_copy_empty
     }
     for (const button of exportButtons) button.disabled = !files.length
     if (!files.length && exportButtons.includes(active)) filter.focus()

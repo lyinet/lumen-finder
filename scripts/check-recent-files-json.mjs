@@ -102,7 +102,7 @@ async function exercise(locale, [label, empty, copied, failure]) {
   const count = copies.length
   await click(json)
   assert.equal(copies.length, count)
-  assert.equal(status.textContent, empty)
+  assert.equal(status.textContent, T.recent_files_copy_no_matches)
   assert.ok(list.innerHTML.includes(T.file_list_no_matches))
 
   // A delayed success after a filter change must not restore old feedback.
@@ -113,10 +113,10 @@ async function exercise(locale, [label, empty, copied, failure]) {
   const pending = click(json)
   input.value = 'does-not-exist'
   input.oninput()
-  assert.equal(status.textContent, empty)
+  assert.equal(status.textContent, T.recent_files_copy_no_matches)
   delayed.resolve()
   await pending
-  assert.equal(status.textContent, empty)
+  assert.equal(status.textContent, T.recent_files_copy_no_matches)
 
   input.value = 'report'
   input.oninput()

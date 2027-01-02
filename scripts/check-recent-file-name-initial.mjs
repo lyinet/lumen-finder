@@ -100,7 +100,7 @@ async function exercise(locale, label, all, digit, other) {
       assert.equal(get('file-list-count').textContent, T.file_list_count(String(totals[key]), String(rows.length)))
       for (const button of copies) assert.equal(button.disabled, totals[key] === 0)
       if (!totals[key]) {
-        assert.equal(copyStatus.textContent, T.recent_files_copy_empty)
+        assert.equal(copyStatus.textContent, T.recent_files_copy_no_matches)
         const label = T.recent_files_name_initial_options[key]
         if (key !== 'all') assert.ok(list.innerHTML.includes(T.recent_files_name_initial_empty(label)))
       }

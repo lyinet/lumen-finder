@@ -1,5 +1,5 @@
 import { fileExtension } from './file-types.js'
-import { tsvCell } from './result-selection.js'
+import { csvCell, tsvCell } from './result-selection.js'
 
 // Keep the clipboard format independent from the stored history shape. The
 // display order is supplied by the caller, so filtered and sorted views export
@@ -22,4 +22,14 @@ export function recentFileTsv(files) {
     lines.push([tsvCell(name), tsvCell(path), openCount, new Date(lastOpened).toISOString()].join('\t'))
   }
   return lines.join('\n') + '\n'
+}
+
+export function recentFileCsv(files) {
+  if (!files.length) return ''
+  const lines = [['name', 'path', 'openCount', 'lastOpenedUtc'].map(csvCell).join(',')]
+  for (const { path, openCount, lastOpened } of files) {
+    const name = path.slice(path.lastIndexOf('/') + 1)
+    lines.push([name, path, openCount, new Date(lastOpened).toISOString()].map(csvCell).join(','))
+  }
+  return lines.join('\r\n') + '\r\n'
 }
