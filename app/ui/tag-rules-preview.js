@@ -70,7 +70,7 @@ export async function mockTagRules(request, visible) {
     for (const [path, tag] of batch.changes) {
       const item = files.get(path)
       item.tags = item.tags.filter(t => t !== tag)
-      if (!item.tags.length && !item.note) files.delete(path)
+      if (!item.tags.length && !item.note && !item.color) files.delete(path)
     }
     batch.undone = true
     batch.changes = []

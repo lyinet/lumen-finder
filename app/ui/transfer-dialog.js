@@ -13,6 +13,7 @@ const canUndo = batch => !batch.historical && batch.rows.some(row => row.undoabl
 
 function operationName(key) {
   if (key === 'rename') return T.rename.title
+  if (key === 'metadata') return T.metadata.title
   for (const group of [T.file_transfer, T.integrity, T.archives, T.folder_sync, T.cold_archive, T.organize_rules]) {
     if (Object.hasOwn(group, key) && typeof group[key] === 'string') return group[key]
   }
@@ -134,7 +135,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
     const cold = ['coldArchive', 'coldRestore'].includes(batch.operation)
     el('manifest').hidden = !cold
     el('target-label').textContent = cold ? T.cold_archive.manifest : batch.operation === 'organize' ? t.sourceFolder : t.target
-    el('folder').hidden = repair || batch.operation === 'rename'
+    el('folder').hidden = repair || batch.operation === 'rename' || batch.operation === 'metadata'
     el('target').textContent = trash ? t.trash : batch.target
     el('source').hidden = !batch.collection && !batch.recovery
     el('source').textContent = batch.recovery ? T.folder_sync.recovery + ' ' + batch.recovery : batch.collection ? [source(batch), t[batch.operation]].join(' · ') : ''
@@ -153,6 +154,7 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
         : batch.operation === 'organize' && row.status === 'unmatched' ? T.organize_rules.unmatched
         : batch.operation === 'sync' && Object.hasOwn(T.folder_sync, row.status) ? T.folder_sync[row.status]
         : isArchive(batch) && Object.hasOwn(T.archives, row.status) ? T.archives[row.status]
+        : batch.operation === 'metadata' && row.status === 'done' ? T.metadata.updated
         : repair && row.status === 'restored' ? t.repairRestored
         : row.status === 'done' ? (repair ? t.repaired : trash ? t.trashed : moving ? t.moved : t.copied)
         : Object.hasOwn(t, row.status) ? t[row.status] : t.failed
@@ -246,11 +248,15 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
 
   async function commit(restoring) {
     if (closed || busy || !current || (restoring ? undo.hidden : apply.disabled || apply.hidden)) return
+    const actionName = current.operation
     if (restoring && !confirming) {
       confirming = true
       el('cancel').hidden = false
       undo.textContent = t.confirm
-      status.textContent = current.operation === 'rename' ? t.undoRename : current.operation === 'sync' ? T.folder_sync.undoHint : isArchive(current) ? T.archives.undoHint : current.operation === 'repair' ? t.undoRepair : isTrash(current) ? t.undoTrash : ['move', 'organize'].includes(current.operation) ? t.undoMove : t.undoCopy
+      status.textContent = actionName === 'metadata' ? T.metadata.undoHint
+        : actionName === 'rename' ? t.undoRename : actionName === 'sync' ? T.folder_sync.undoHint
+        : isArchive(current) ? T.archives.undoHint : actionName === 'repair' ? t.undoRepair
+        : isTrash(current) ? t.undoTrash : ['move', 'organize'].includes(actionName) ? t.undoMove : t.undoCopy
       return
     }
     busy = true
@@ -266,22 +272,24 @@ export function showTransferDialog(files, logOnly, onClose, onCommit, initialBat
         const data = await api.transferLog()
         showEntries(data, data.find(batch => batch.renameRevision === revision))
       } else {
-        const batch = await api.commitTransfer(current.revision, restoring)
+        const batch = actionName === 'metadata' ? await api.undoMetadata(current.revision)
+          : await api.commitTransfer(current.revision, restoring)
         if (logOnly && !el('log').hidden) {
           all[all.indexOf(current)] = batch
           filterLog(batch)
         } else paint(batch)
       }
-      onCommit()
+      onCommit(actionName)
     } catch (e) {
       // A lost reply can follow a completed operation. Never submit it twice.
       reset()
       if (logOnly) {
         all = entries = []
-        history.hidden = true
+        el('folder').hidden = history.hidden = true
         history.innerHTML = ''
       }
-      error.textContent = e === 'staleTransfer' || e === 'stale_rename' || e === 'actionChanged' || e === 'user_collections_changed' ? t.stale : t.commitError
+      error.textContent = actionName === 'metadata' ? (e === 'stale' ? T.metadata.undoConflict : T.metadata.unconfirmed)
+        : e === 'staleTransfer' || e === 'stale_rename' || e === 'actionChanged' || e === 'user_collections_changed' ? t.stale : t.commitError
       refresh.hidden = !!onArm || (!logOnly && restoring)
       apply.hidden = !!onArm || restoring || logOnly
     } finally {

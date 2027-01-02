@@ -1,6 +1,7 @@
 // Run from the repository root with Node.js 22.7+ (no dependencies).
 import { readFileSync } from 'node:fs'
 import { conditionFields, setModes } from '../app/ui/collection-conditions.js'
+import { metadataColors } from '../app/ui/metadata.js'
 import { resultTypes } from '../app/ui/result-types.js'
 import { LANG, T, languagePreference, resolveLanguage, translations } from '../app/ui/i18n.js'
 
@@ -36,7 +37,12 @@ function visit(locale, value, path = '') {
   }
 }
 
-for (const locale of locales) visit(locale, translations[locale])
+for (const locale of locales) {
+  visit(locale, translations[locale])
+  for (const key of metadataColors) {
+    if (!translations[locale].metadata?.colors?.[key]) issues.push(`Missing ${locale}.metadata.colors.${key}`)
+  }
+}
 for (const [path, types] of paths) {
   for (const locale of locales) {
     if (!types.has(locale)) issues.push(`Missing ${locale}.${path}`)
@@ -47,7 +53,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'storage-analysis.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
+for (const file of ['app.js', 'organize-dialog.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'search-set-dialog.js', 'scope-preset-field.js', 'saved-health-view.js', 'index-health.js', 'index-queue.js', 'transfer-dialog.js', 'metadata-dialog.js', 'metadata-board.js', 'collection-action.js', 'duplicate-cleanup.js', 'large-cleanup.js', 'storage-analysis.js', 'index-repair.js', 'folder-summary.js', 'query-warning.js', 'rename-dialog.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -74,6 +80,7 @@ for (const [section, keys] of Object.entries({
     'left', 'right', ...setModes],
   conditions: [...aliases(editor), ...conditionFields, 'and', 'or', 'min', 'max', 'badDate', 'badSize', 'badExtension', 'invalid', 'reversed'],
   workspace: [...aliases(workspace), 'collection', 'search', 'searches', 'history', 'favorites'],
+  sessions: aliases(readFileSync(new URL('../app/ui/session-dialog.js', import.meta.url), 'utf8')),
   result_groups: resultTypes,
   organize_rules: [...aliases(readFileSync(new URL('../app/ui/organize-dialog.js', import.meta.url), 'utf8')),
     'organize', 'ruleInvalid', 'patternInvalid', 'storage', 'unmatched'],
@@ -88,6 +95,8 @@ for (const [section, keys] of Object.entries({
     'unavailable', 'changed', 'invalid', 'unsupported', 'unsafe', 'folder', 'limit', 'exists', 'write', 'busy'],
   tag_rules: [...aliases(readFileSync(new URL('../app/ui/tag-rules-dialog.js', import.meta.url), 'utf8')),
     'title', 'tags', 'extensions', 'name', 'path', 'min', 'max'],
+  board: aliases(readFileSync(new URL('../app/ui/metadata-board.js', import.meta.url), 'utf8')),
+  metadata: aliases(readFileSync(new URL('../app/ui/metadata-dialog.js', import.meta.url), 'utf8')),
   file_tags: aliases(readFileSync(new URL('../app/ui/file-tags-dialog.js', import.meta.url), 'utf8')),
   subscriptions: [...aliases(readFileSync(new URL('../app/ui/subscriptions-dialog.js', import.meta.url), 'utf8')),
     'duplicate', 'busy', 'stale', 'storage'],
@@ -197,6 +206,8 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
     }
   }
   for (const [anchor, labels] of [
+    [label(t.sessions.title), [t.sessions.save, t.sessions.restore, t.sessions.rename,
+      t.sessions.remove, t.sessions.confirm].map(label)],
     [label(t.nav_collections + ' → ' + t.search_sets.title), [
       ...setModes.map(key => label(t.search_sets[key].split(' · ')[0])), label(t.search_sets.swap)]],
     [label(t.search_sets.save), [label(t.sem_btn), '3']],
@@ -242,6 +253,31 @@ for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
 const guide = readFileSync(new URL('../docs/ARCHITECTURE.md', import.meta.url), 'utf8')
 const traditional = guide.split('<a id="cleanup-actions-tw"></a>')[1]?.split('### Targeted checks')[0]
 const tw = translations['zh-TW']
+const qaGuide = readFileSync(new URL('../docs/qa-checklist.md', import.meta.url), 'utf8')
+const zhGuide = readFileSync(new URL('../README.zh-CN.md', import.meta.url), 'utf8')
+for (const [locale, doc, wrap] of [
+  ['en', readFileSync(new URL('../README.md', import.meta.url), 'utf8'), text => `**${text}**`],
+  ['zh', zhGuide, text => `「${text}」`], ['zh-TW', zhGuide, text => `「${text}」`],
+]) {
+  const t = translations[locale]
+  for (const name of [t.sessions.title, t.sessions.save, t.sessions.restore, t.sessions.rename,
+    t.sessions.remove, t.sessions.confirm, t.sessions.resume, t.file_tags.title,
+    t.metadata.title, t.metadata.preview, t.metadata.back, t.metadata.apply,
+    t.file_transfer.log, t.file_transfer.undo, t.file_transfer.confirm,
+    t.board.title, t.board.groupBy, t.board.selectPage, t.board.reset, t.board.all, t.board.refresh]) {
+    if (!doc.includes(wrap(name))) issues.push(`Missing ${locale} guide label ${name}`)
+  }
+  for (const [section, name, labels] of [
+    ['F8', t.metadata.title, [t.nav_search, t.metadata.preview, t.metadata.apply, t.file_transfer.log, t.file_transfer.undo, t.file_transfer.confirm]],
+    ['F9', t.board.title, [t.nav_search, t.nav_collections, t.board.groupBy, t.board.all, t.board.reset, t.metadata.title]],
+  ]) {
+    const row = qaGuide.split('\n').find(line => line.includes(`**${section} · ${name}**`))
+    for (const label of labels) {
+      if (!row?.includes(wrap(label))) issues.push(`Missing ${locale} QA ${section} label ${label}`)
+    }
+    if (!guide.includes(wrap(name))) issues.push(`Missing ${locale} architecture label ${name}`)
+  }
+}
 for (const name of [tw.duplicate_cleanup.group, tw.duplicate_cleanup.folder, tw.duplicate_cleanup.review,
   tw.duplicate_cleanup.back, tw.collection_action.configure, tw.collection_action.save, tw.collection_action.preview,
   tw.collection_action.enable, tw.collection_action.stop, tw.collection_action.remove, tw.file_transfer.skip,

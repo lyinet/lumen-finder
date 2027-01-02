@@ -1,4 +1,5 @@
 import { resultGroupId } from '../app/ui/result-groups.js'
+import { previewBoard } from '../app/ui/metadata-board-preview.js'
 // Node 24. Exercise the main window's actual handlers with virtual rows, a
 // synthetic bridge, and in-memory clipboard and download targets only.
 import assert from 'node:assert/strict'
@@ -44,7 +45,7 @@ class Element {
   }
   removeEventListener(type) { delete this.handlers[type] }
   querySelector(selector) {
-    if (selector.startsWith('#xf-') || selector.startsWith('#sa-')) return el(selector.slice(1))
+    if (/^#(xf|sa|ws|md|mb)-/.test(selector)) return el(selector.slice(1))
     if (this.id === 'saved-health') return el(selector.slice(1))
     if (selector === '#matches-close') return this.closeButton
     return Object.assign(new Element(), { parentElement: this })
@@ -81,7 +82,7 @@ class Element {
   }
   scrollIntoView() {}
   set innerHTML(html) {
-    if (this.id === 'folders-list') this.markup = html
+    if (this.id.startsWith('mb-') || ['folders-list', 'md-review', 'xf-history', 'xf-list', 'tag-filter'].includes(this.id)) this.markup = html
     if (this.id === 'saved-health') {
       this.markup = html
       for (const id of ['apply', 'edit', 'replace', 'retry', 'error']) ids.delete('health-' + id)
@@ -128,7 +129,7 @@ class Element {
 // Only the IDs, chip keys and root classes are needed from each template.
 function template(html) {
   let root
-  for (const [tag] of html.matchAll(/<(?:div|span|p|strong|h3|b|bdi|button|input|section|select)\b[^>]*>/g)) {
+  for (const [tag] of html.matchAll(/<(?:div|span|p|strong|h3|b|bdi|button|input|textarea|section|select|label)\b[^>]*>/g)) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
@@ -137,13 +138,14 @@ function template(html) {
       el('seg').append(item)
     }
     item.dataset.i = attr('data-i')
-    item.dataset.group = attr('data-group')
+    const decode = value => value.replaceAll('&gt;', '>').replaceAll('&lt;', '<')
+      .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&')
+    if (attr('data-group')) item.dataset.group = decode(attr('data-group'))
     item.tabIndex = Number(attr('tabindex'))
     for (const key of ['aria-selected', 'aria-controls', 'aria-expanded']) {
       if (attr(key) !== undefined) item.setAttribute(key, attr(key))
     }
-    item.value = (attr('value') || '').replaceAll('&gt;', '>').replaceAll('&lt;', '<')
-      .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&')
+    item.value = decode(attr('value') || '')
     item.hidden = / hidden[ >]/.test(tag)
     if (item.id === 'matches-close') root.closeButton = item
     root ??= item
@@ -182,6 +184,7 @@ const hooks = registerHooks({
     assert.ok(end > 0)
     return module(code.slice(0, end) + `
       export { api, state, render, loadMore, runSearch, usePreset, runSavedSearch }
+      export { sessions, flushSession, startSearch }
       export const notices = []
       toast = text => notices.push(text)
     `)
@@ -217,7 +220,7 @@ function key(key, options = {}) {
 function check(...indices) {
   assert.equal(el('selected-count').textContent, indices.length ? T.selection_count(indices.length) : T.selection_none)
   assert.ok(!el('transfer-log').disabled, 'log remains available without a selection')
-  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection', 'batch-rename', 'batch-transfer']) {
+  for (const id of ['copy-selected', 'export-csv', 'export-markdown', 'clear-selection', 'batch-rename', 'batch-transfer', 'batch-metadata']) {
     assert.equal(el(id).disabled, !indices.length, id)
   }
   assert.deepEqual(rows.map(r => r.getAttribute('aria-selected')), rows.map(r => String(indices.includes(Number(r.dataset.i)))))
@@ -830,4 +833,287 @@ completeAnalysis({ roots: [], files: 0 })
 await settle()
 assert.equal(ui.state.view, 'search')
 assert.equal(analysisStatus.textContent, T.storage_analysis.loading)
-console.log('Main result handlers OK — folder drill-down, selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')
+
+// Workspace sessions use the real search UI, with a two-row bridge page to
+// make selection on a later page observable even with five synthetic files.
+const storage = new Map()
+globalThis.localStorage = {
+  getItem: key => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+}
+ui.state.ready = true
+ui.api.fileTags = async () => ({ tags: ['review'] })
+ui.api.searchTimeline = async () => [{ first: 1735689600, last: 1735689600, bytes: 85, count: 5 }]
+assert.equal(T.sessions.title, 'Workspace sessions')
+assert.ok(!el('workspace-sessions').disabled && !el('workspace-sessions').hidden)
+async function openSessions() {
+  el('workspace-sessions').onclick()
+  await wait(5)
+  assert.equal(document.activeElement, el('ws-name'))
+}
+await openSessions()
+assert.equal(el('ws-restore').disabled, true)
+assert.equal(el('ws-resume').checked, true)
+el('ws-close').onclick()
+assert.equal(document.activeElement, el('workspace-sessions'))
+ui.usePreset({ ...savedFolders, sort: 'largest' })
+await settle()
+el('tag-filter').onchange({ target: { value: 'review' } })
+await settle()
+el('result-type-documents').onclick()
+await settle()
+await ui.loadMore()
+await ui.loadMore()
+click(0, { check: true })
+click(4, { check: true })
+check(0, 4)
+el('result-layout').onclick()
+const groupButton = el('result-group-heading-' + resultGroupId('/Fixture'))
+el('results').handlers.click({ target: groupButton })
+await el('timeline-toggle').onclick()
+el('timeline-mode').onclick()
+await el('folders-toggle').onclick()
+el('folders-sort').value = 'bytes'
+el('folders-sort').onchange()
+await openSessions()
+el('ws-name').value = '  A & <B>  '
+el('ws-save').onclick()
+assert.equal(el('ws-status').textContent, T.sessions.created)
+el('ws-name').value = 'A & <B>'
+el('ws-save').onclick()
+assert.equal(el('ws-status').textContent, T.sessions.duplicate)
+el('ws-rename').onclick()
+assert.equal(el('ws-name').value, 'A & <B>')
+el('ws-name').value = 'Research'
+el('ws-save').onclick()
+assert.equal(el('ws-status').textContent, T.sessions.renamed)
+const [named] = ui.sessions.list()
+assert.equal(named.name, 'Research')
+assert.deepEqual(named.session.selected, [byFolder[0].path, byFolder[4].path])
+assert.deepEqual(named.session.collapsed, ['/Fixture'])
+assert.deepEqual(named.session.timeline, { expanded: true, daily: true })
+assert.deepEqual(named.session.folders, { expanded: true, sort: 'bytes' })
+el('ws-close').onclick()
+el('result-layout').onclick()
+ui.usePreset({ ...pin, query: 'unrelated' })
+await settle()
+check()
+await openSessions()
+el('ws-restore').onclick()
+await settle()
+assert.equal(el('q').value, savedFolders.query)
+assert.deepEqual([...ui.state.kinds], ['pdf'])
+assert.equal(ui.state.sort, 'largest')
+assert.equal(ui.state.resultType, 'documents')
+assert.equal(el('tag-filter').value, 'review')
+assert.equal(ui.state.resultLayout, 'grouped')
+assert.equal(el('result-group-body-' + resultGroupId('/Fixture')).hidden, true)
+assert.equal(el('folders-panel').hidden, false)
+assert.equal(el('folders-sort').value, 'bytes')
+assert.equal(el('timeline-panel').hidden, false)
+check(0, 4)
+checkFocus(4)
+ui.flushSession()
+assert.deepEqual(ui.sessions.last(), named.session)
+
+// A new automatic snapshot must leave the named version untouched.
+el('clear-selection').onclick()
+click(3, { check: true })
+ui.flushSession()
+assert.deepEqual(ui.sessions.last().selected, [byFolder[3].path])
+assert.deepEqual(ui.sessions.list(), [named])
+ui.api.takeLink = async () => null
+ui.state.query = ''
+ui.state.selectedPaths.clear()
+await ui.startSearch(() => assert.fail('no link'))
+await settle()
+assert.equal(el('q').value, savedFolders.query)
+check(3)
+checkFocus(3)
+ui.api.takeLink = async () => ({ query: 'handoff' })
+let opened
+await ui.startSearch(link => { opened = link; return true })
+assert.deepEqual(opened, { query: 'handoff' })
+
+// An index notification can refresh the same query between restore pages.
+// An inserted file also moves the last selected path past its saved offset.
+const shifted = [{ ...byFolder[0], path: '/Fixture/inserted.pdf' }, ...byFolder]
+let releasePage, delayed = false
+ui.api.search = async ({ offset, limit }) => {
+  if (offset && !delayed) {
+    delayed = true
+    await new Promise(resolve => { releasePage = resolve })
+  }
+  return { ...page(shifted.slice(offset, offset + Math.min(2, limit))), total: shifted.length,
+    result_counts: [shifted.length, 0, 0, 0, 0, 0] }
+}
+await openSessions()
+el('ws-restore').onclick()
+await settle()
+assert.equal(typeof releasePage, 'function')
+assert.equal(ui.state.selectedPaths.size, 0, 'no partial selection while restoring')
+await ui.runSearch(true)
+releasePage()
+await settle()
+assert.deepEqual([...ui.state.selectedPaths], named.session.selected)
+checkFocus(5)
+
+// After restoration has finished, a later index notification must not
+// mistake a later-page selection for a deleted file and persist that loss.
+await ui.runSearch(true)
+ui.flushSession()
+assert.deepEqual(ui.sessions.last().selected, named.session.selected, 'refresh keeps both pages in the automatic snapshot')
+assert.deepEqual([...ui.state.selectedPaths], named.session.selected)
+assert.equal(ui.state.selectionAnchor, byFolder[4].path)
+check(1, 5)
+
+// Refresh only the first page once the later path has been deselected.
+click(5, { check: true })
+await ui.runSearch(true)
+assert.equal(ui.state.hits.length, 2)
+check(1)
+ui.flushSession()
+assert.deepEqual(ui.sessions.last().selected, [byFolder[0].path])
+assert.deepEqual(ui.sessions.list(), [named])
+
+// A missing path is never replaced with the file now occupying its row.
+ui.api.search = async () => ({ ...page(byFolder.slice(1).reverse()), total: 4 })
+await openSessions()
+el('ws-restore').onclick()
+await settle()
+check(0)
+assert.deepEqual([...ui.state.selectedPaths], [byFolder[4].path])
+assert.equal(ui.notices.at(-1), T.sessions.partial)
+await openSessions()
+el('ws-resume').checked = false
+el('ws-resume').onchange()
+ui.flushSession()
+assert.equal(ui.sessions.last(), false)
+assert.equal(ui.sessions.enabled(), false)
+el('ws-remove').onclick()
+assert.equal(ui.sessions.list().length, 1)
+el('ws-cancel').onclick()
+el('ws-remove').onclick()
+el('ws-remove').onclick()
+assert.equal(el('ws-status').textContent, T.sessions.removed)
+assert.equal(el('ws-restore').disabled, true)
+assert.deepEqual(ui.sessions.list(), [])
+el('ws-close').onclick()
+
+// Use the browser bridge's real annotation store and journal for this flow.
+globalThis.window = {}
+globalThis.location = { hash: '' }
+const { api: previewApi } = await import('../app/ui/bridge.js?metadata')
+for (const method of ['fileTags', 'previewMetadata', 'discardMetadata', 'commitMetadata', 'undoMetadata', 'transferLog']) {
+  ui.api[method] = previewApi[method]
+}
+ui.api.search = async () => page(files)
+Object.assign(ui.state, { query: 'metadata', resultTag: '', resultLayout: 'list', resultType: 'all', resultParent: null })
+await ui.runSearch(true)
+check()
+assert.equal(T.metadata.title, 'Batch metadata')
+const [a, b] = [files[0].path, files[4].path]
+const readTags = path => ui.api.fileTags({ kind: 'read', paths: [path] })
+await ui.api.fileTags({ kind: 'edit', paths: [a], add: ['old'], remove: [], note: 'first note' })
+await ui.api.fileTags({ kind: 'edit', paths: [b], add: ['keep'], remove: [], note: 'other note' })
+click(0, { check: true })
+click(4, { check: true })
+check(0, 4)
+el('batch-metadata').onclick()
+await wait(5)
+assert.equal(document.activeElement, el('md-add'))
+el('md-add').value = 'review，review'
+el('md-remove').value = 'old'
+el('md-mode').value = 'append'
+el('md-mode').onchange()
+el('md-note').value = 'second <line>'
+el('md-color').value = 'blue'
+await el('md-preview').onclick()
+assert.equal(el('md-status').textContent, T.metadata.summary(2, 0))
+assert.ok(el('md-fields').hidden && !el('md-apply').hidden && !el('md-apply').disabled)
+const reviewMarkup = el('md-review').markup
+for (const part of [a, '&lt;draft&gt;&amp;', 'first note', 'other note', 'second &lt;line&gt;', 'Before', 'After', 'Blue']) {
+  assert.ok(reviewMarkup.includes(part), part)
+}
+assert.ok(!reviewMarkup.includes('<line>'))
+assert.deepEqual(await ui.api.transferLog(), [])
+assert.equal((await readTags(a)).note, 'first note')
+await el('md-apply').onclick()
+await settle()
+assert.deepEqual(await readTags(a), { tags: ['review'], note: 'first note\nsecond <line>' })
+assert.deepEqual(await readTags(b), { tags: ['keep', 'review'], note: 'other note\nsecond <line>' })
+assert.equal(rows[0].getAttribute('data-marker'), 'blue')
+assert.equal(rows[4].getAttribute('data-marker'), 'blue')
+assert.ok(el('tag-filter').markup.includes('review'))
+el('clear-selection').onclick()
+check()
+el('transfer-log').onclick()
+await settle()
+assert.ok(el('xf-history').markup.includes('Batch metadata'))
+assert.ok(el('xf-list').markup.includes('Metadata updated'))
+assert.ok(!el('xf-undo').hidden && el('xf-folder').hidden)
+await el('xf-undo').onclick()
+assert.equal(el('xf-status').textContent, T.metadata.undoHint)
+assert.equal((await readTags(b)).note, 'other note\nsecond <line>')
+await el('xf-undo').onclick()
+await settle()
+assert.equal(el('xf-status').textContent, T.file_transfer.undone(2, 0))
+assert.ok(el('xf-undo').hidden)
+assert.deepEqual(await readTags(a), { tags: ['old'], note: 'first note' })
+assert.deepEqual(await readTags(b), { tags: ['keep'], note: 'other note' })
+assert.ok(!rows[4].getAttribute('data-marker'))
+assert.ok(!el('tag-filter').markup.includes('review'))
+el('xf-close').onclick()
+
+// Open the full index with no selection and a search that only shows one file.
+assert.equal(T.board.title, 'Tag & color board')
+ui.api.metadataBoard = async request => previewBoard(files, request)
+ui.api.search = async () => ({ ...page([files[0]]), total: 1 })
+await ui.runSearch(true)
+check()
+assert.ok(!el('metadata-board').disabled && !el('metadata-board').hidden)
+await el('metadata-board').onclick()
+await wait(5)
+assert.equal(document.activeElement, el('mb-axis'))
+assert.equal(el('mb-summary').textContent, T.board.summary(5, 5, 3, '85 B'))
+assert.ok(el('mb-groups').markup.includes('Untagged'))
+assert.ok(el('mb-files').markup.includes('&lt;draft&gt;&amp;'))
+assert.ok(!el('mb-files').markup.includes('first note'))
+el('mb-axis').value = 'note'
+await el('mb-axis').onchange()
+assert.ok(el('mb-groups').markup.includes('With notes'))
+el('mb-note').value = 'with'
+await el('mb-note').onchange()
+assert.equal(el('mb-summary').textContent, T.board.summary(2, 5, 1, '34 B'))
+el('mb-page-all').checked = true
+el('mb-page-all').onchange()
+assert.equal(el('mb-count').textContent, '2 selected')
+await el('mb-edit').onclick()
+assert.equal(document.body.children.length, 1)
+el('md-add').value = 'from board'
+el('md-color').value = 'purple'
+await el('md-preview').onclick()
+assert.equal(el('md-status').textContent, T.metadata.summary(2, 0))
+assert.ok(el('md-review').markup.includes('first note') && el('md-review').markup.includes('other note'))
+await el('md-apply').onclick()
+await settle()
+assert.equal(el('mb-note').value, 'with')
+assert.equal(el('mb-edit').disabled, true)
+assert.equal(el('mb-files').markup.match(/data-marker="purple"/g).length, 2)
+assert.ok(el('tag-filter').markup.includes('from board'))
+assert.equal(rows[0].getAttribute('data-marker'), 'purple')
+assert.deepEqual(ui.state.selectedPaths, new Set())
+el('mb-close').onclick()
+assert.equal(document.activeElement, el('metadata-board'))
+assert.equal(document.body.children.length, 0)
+el('transfer-log').onclick()
+await settle()
+await el('xf-undo').onclick()
+await el('xf-undo').onclick()
+await settle()
+el('xf-close').onclick()
+await el('metadata-board').onclick()
+assert.ok(!el('mb-files').markup.includes('purple') && !el('mb-tag').markup.includes('from board'))
+assert.deepEqual(await readTags(b), { tags: ['keep'], note: 'other note' })
+el('mb-close').onclick()
+console.log('Main result handlers OK — workspace sessions, tag and color board, reviewed batch metadata and undo, folder drill-down, selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

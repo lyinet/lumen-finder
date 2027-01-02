@@ -12,6 +12,7 @@ use std::time::UNIX_EPOCH;
 pub mod cold_archive;
 pub mod folder_sync;
 pub mod journal;
+mod metadata;
 pub mod organize;
 mod tree;
 
@@ -23,6 +24,7 @@ type Folder = (u64, u64);
 pub struct Transfers<R = ()> {
     revision: u64,
     pending: Option<Batch<R>>,
+    pending_metadata: Option<(u64, Vec<crate::file_tags::metadata::Change>)>,
     pub history: VecDeque<Batch<R>>,
 }
 
@@ -46,6 +48,7 @@ struct RenameResult {
 
 pub struct Batch<R = ()> {
     rename: Option<RenameResult>,
+    metadata: Vec<crate::file_tags::metadata::Change>,
     pub file_count: usize,
     pub collection: Option<CollectionOrigin>,
     pub repair: Option<R>,
@@ -407,6 +410,7 @@ impl<R> Transfers<R> {
         self.revision += 1;
         Ok(self.pending.insert(Batch {
             rename: None,
+            metadata: Vec::new(),
             file_count: rows.len(),
             collection,
             repair: None,
@@ -557,6 +561,7 @@ impl<R> Transfers<R> {
         self.revision += 1;
         self.history.push_front(Batch {
             rename: None,
+            metadata: Vec::new(),
             file_count: rows.len(),
             collection: None,
             repair: None,
@@ -581,6 +586,7 @@ impl<R> Transfers<R> {
         self.pending = None;
         self.history.push_front(Batch {
             rename: None,
+            metadata: Vec::new(),
             file_count: paths.len(),
             collection: None,
             repair: Some(snapshot),
@@ -635,7 +641,7 @@ impl<R> Transfers<R> {
         let mut earlier = self.history.iter_mut();
         let batch = earlier
             .find(|b| {
-                !matches!(b.operation, "repair" | "rename")
+                !matches!(b.operation, "repair" | "rename" | "metadata")
                     && b.revision == revision
                     && (!undo || b.rows.iter().any(|r| r.undoable))
             })

@@ -1,6 +1,7 @@
 // Browser preview only. The desktop owns paths, identities and undo records
 // in Rust. Never return mutable references to the virtual disk or its log.
 import { previewJournal } from './operation-log.js'
+import { applyAnnotations, previewAnnotations } from './file-tags-preview.js'
 
 const key = path => path.normalize('NFC').toLowerCase()
 const valid = path => typeof path === 'string' && path.startsWith('/') && !path.includes('\0') &&
@@ -275,9 +276,46 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
     return view(pending)
   }
 
+  let metadataReview
+  async function previewMetadata(edit) {
+    metadataReview = null
+    const rows = previewAnnotations(edit)
+    const ticket = ++revision
+    if (rows.some(row => row.changed)) metadataReview = { ticket, rows }
+    return { ticket, rows: structuredClone(rows) }
+  }
+
+  async function discardMetadata(ticket) {
+    if (metadataReview?.ticket === ticket) metadataReview = null
+  }
+
+  async function commitMetadata(ticket) {
+    if (!metadataReview || metadataReview.ticket !== ticket) throw 'stale'
+    const plan = metadataReview
+    metadataReview = null
+    applyAnnotations(plan.rows, false)
+    const changes = plan.rows.filter(row => row.changed)
+    const rows = changes.map(({ path }) => ({ from: path, to: '', status: 'done', undoable: true }))
+    return publish({ revision: ++revision, operation: 'metadata', at: Math.floor(Date.now() / 1000),
+      target: '', rows, changes, undoAttempted: false, listsFailed: false })
+  }
+
+  async function undoMetadata(id) {
+    const batch = history.find(item => item.revision === id && item.operation === 'metadata')
+    if (!batch?.changes) throw 'stale'
+    applyAnnotations(batch.changes, true)
+    delete batch.changes
+    batch.undoAttempted = true
+    for (const row of batch.rows) {
+      row.status = 'restored'
+      row.undoable = false
+    }
+    return publish(batch)
+  }
+
   async function commitTransfer(ticket, undo) {
     const batch = undo ? history.find(entry => entry.revision === ticket) : pending
-    if (!batch || batch.operation === 'rename' || batch.revision !== ticket ||
+    if (!batch || batch.operation === 'rename' || batch.operation === 'metadata' || batch.revision !== ticket ||
         !batch.rows.some(row => undo ? row.undoable : row.status === 'ready')) throw 'staleTransfer'
     if (!undo) batch.check?.()
     const moving = ['move', 'organize'].includes(batch.operation)
@@ -381,6 +419,7 @@ export function mockTransfers(files, bytes, fileLists, changed, indexed = () => 
   }
 
   return { previewTransfer, commitTransfer, transferLog, recordRename, recordIntegrity, recordArchive,
+    previewMetadata, discardMetadata, commitMetadata, undoMetadata,
     scanDuplicates, trashDuplicates, scanLargeFiles, previewLargeCleanup, trashLargeFiles, scanIndexRepair, cleanIndexEntries,
     previewIndexMaintenance, applyIndexMaintenance, exportIndexSummary }
 }

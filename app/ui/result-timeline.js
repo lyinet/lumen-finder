@@ -90,7 +90,7 @@ export function timelineMarkup() {
   </section>`
 }
 
-export function timelinePanel({ current, read, select, semantic }) {
+export function timelinePanel({ current, read, select, semantic, layout, onChange }) {
   const el = name => document.getElementById('timeline-' + name)
   const toggle = el('toggle'), status = el('status'), clear = el('clear'), mode = el('mode'), list = el('list')
   const t = T.result_timeline
@@ -100,7 +100,8 @@ export function timelinePanel({ current, read, select, semantic }) {
   const date = seconds => format.format(seconds * 1000)
   const label = group => group.key ? t[group.key] : date(group.range.after)
   const limit = 40
-  let expanded = !!current(), ready = false, ticket = 0, daily = false, page = 0, data = null
+  let expanded = !!current() || !!layout?.expanded, daily = !!layout?.daily
+  let ready = false, ticket = 0, page = 0, data = null
   function paint() {
     const rows = daily ? data.days : data.periods
     const pages = Math.ceil(rows.length / limit)
@@ -156,10 +157,11 @@ export function timelinePanel({ current, read, select, semantic }) {
   toggle.onclick = () => {
     expanded = !expanded
     redraw()
+    onChange?.()
     return load()
   }
   el('retry').onclick = load
-  mode.onclick = () => { daily = !daily; page = 0; paint() }
+  mode.onclick = () => { daily = !daily; page = 0; paint(); onChange?.() }
   for (const [key, step] of [['prev', -1], ['next', 1]]) el(key).onclick = () => {
     if (!data || el(key).disabled) return
     page += step
@@ -181,6 +183,7 @@ export function timelinePanel({ current, read, select, semantic }) {
     return result
   }
   return {
+    layout: () => ({ expanded, daily }),
     syncDay() {
       const now = new Date()
       if (midnight(now) === day) return

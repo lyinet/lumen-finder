@@ -1,4 +1,6 @@
 import { exportWorkspace, parseWorkspace, workspacePlan, workspaceSize } from './workspace.js'
+import { captureSession, sessionFields, sessionSelection, sessionStore } from './workspace-sessions.js'
+import { showSessions } from './session-dialog.js'
 import { scopeMarkup, textHighlighter } from './content-search.js'
 import { externalSearch, keywordRequest } from './search.js'
 import { resultHistory } from './activity.js'
@@ -33,6 +35,9 @@ import { showArchives } from './archive-dialog.js'
 import { showZip } from './zip-dialog.js'
 import { showTagRules } from './tag-rules-dialog.js'
 import { showFileTags } from './file-tags-dialog.js'
+import { showMetadataEditor } from './metadata-dialog.js'
+import { showMetadataBoard } from './metadata-board.js'
+import { metadataColors } from './metadata.js'
 import { showIntegrityDialog } from './integrity-dialog.js'
 import { showDuplicateCleanup } from './duplicate-cleanup.js'
 import { showLargeCleanup } from './large-cleanup.js'
@@ -209,7 +214,10 @@ function movePill() {
   if (on && pill) pill.style.transform = `translateY(${on.offsetTop}px)`
 }
 function go(view) {
-  if (state.view === 'search' && view !== 'search') { forgetSavedSearch(); historyResults.flush(); clearResultSelection() }
+  if (state.view === 'search' && view !== 'search') {
+    flushSession()
+    forgetSavedSearch(); historyResults.flush(); clearResultSelection()
+  }
   if (state.view === view && view !== 'search' && !(view === 'collections' && (state.collection || state.customCollection)) && !(view === 'timeline' && state.month)) return
   if (view === 'collections' && state.view === 'collections') { state.collection = null; state.customCollection = null }
   if (view === 'timeline' && state.view === 'timeline') state.month = null
@@ -228,7 +236,8 @@ let savedSearchMidnight
 let healthPanel = null
 const savedFiles = fileCollectionSidebar(api, showFileList, () => fileListDialog?.rulesChanged())
 const refreshFileCollections = () => savedFiles.refresh().catch(() => toast(T.file_rule_error))
-function render() {
+function render({ session } = {}) {
+  pendingSession = null
   commandPanel?.close(false)
   searchTimeline?.dispose()
   searchTimeline = null
@@ -242,7 +251,7 @@ function render() {
   searchSelection = null
   refreshActivity = null
   const v = $('#view'); v.dataset.r = Number(v.dataset.r || 0) + 1; v.innerHTML = ''; v.classList.remove('view-enter', 'semantic'); void v.offsetWidth; v.classList.add('view-enter')
-  const result = VIEWS[state.view](v)
+  const result = VIEWS[state.view](v, session)
   return result?.catch(() => {
     if (state.view === 'settings') toast(T.status_error, { label: T.retry, run: render })
     else toast(T.action_error, { label: T.retry, run: render })
@@ -2788,7 +2797,66 @@ function showFileList(opener, favorites = false, saved = null) {
   refresh()
 }
 
-function viewSearch(v) {
+const sessions = sessionStore()
+let resumeSessions = true, sessionTimer, sessionWriteFailed = false, pendingSession = null
+
+function currentSession() {
+  return captureSession(state, searchTimeline.layout(), searchFolders.layout(),
+    searchSelection?.key === selectionKey(state))
+}
+
+function flushSession() {
+  if (!sessionTimer) return
+  clearTimeout(sessionTimer)
+  sessionTimer = null
+  if (!resumeSessions || pendingSession || state.view !== 'search' || !searchTimeline || !searchFolders) return
+  try {
+    sessions.remember(currentSession())
+    sessionWriteFailed = false
+  } catch {
+    if (!sessionWriteFailed) toast(T.sessions.storage)
+    sessionWriteFailed = true
+  }
+}
+
+function queueSession() {
+  if (!resumeSessions || !state.ready || state.view !== 'search') return
+  clearTimeout(sessionTimer)
+  sessionTimer = setTimeout(flushSession, 200)
+}
+
+function restoreSession(session) {
+  if ((session.semantic && !semReady()) ||
+      (session.matchMode !== 'all' && state.snapshot?.config.content_search === false)) {
+    toast(T.sessions.unavailable)
+    return false
+  }
+  clearTimeout(sessionTimer)
+  sessionTimer = null
+  historyResults.cancel()
+  forgetSavedSearch()
+  Object.assign(state, sessionFields(session), {
+    view: 'search', hits: [], selectedPaths: new Set(), selectionAnchor: null, sel: 0,
+    collection: null, customCollection: null, searchHistorySuggestionsDismissed: true,
+  })
+  movePill()
+  render({ session })
+  return true
+}
+
+function sessionDialog() {
+  showSessions({
+    store: sessions, opener: $('#workspace-sessions'), capture: currentSession, restore: restoreSession,
+    resume: resumeSessions,
+    setResume(enabled) {
+      sessions.remember(enabled ? currentSession() : false)
+      resumeSessions = enabled
+      sessionWriteFailed = false
+    },
+  })
+}
+
+function viewSearch(v, session) {
   if (!semReady()) state.semantic = false
   if (state.semantic || state.snapshot?.config?.content_search === false) state.matchMode = 'all'
   v.classList.toggle('semantic', state.semantic)
@@ -2838,18 +2906,21 @@ function viewSearch(v) {
   v.append(h('<div class="saved-health" id="saved-health" role="status" hidden></div>'))
   const chips = h(`<div class="chips" id="chips" role="group" aria-label="${esc(T.aria_filter)}"></div>`); v.append(chips)
   v.append(h(`<div class="toolbar"><div class="result-meta"><span id="count" aria-live="polite"></span><span class="selection-meta" id="selected-count" aria-live="polite"></span></div><div class="batch-actions" id="batch-actions" role="group" aria-label="${esc(T.selection_actions)}">
+    <button class="btn small" id="workspace-sessions" aria-haspopup="dialog">${esc(T.sessions.title)}</button>
     <button class="btn small" id="transfer-log" aria-haspopup="dialog">${T.file_transfer.log}</button>
     <button class="btn small" id="storage-analysis">${esc(T.storage_analysis.title)}</button>
     <button class="btn small" id="find-duplicates" aria-haspopup="dialog" disabled>${T.find_duplicates}</button>
     <button class="btn small" id="batch-archive" aria-haspopup="dialog">${esc(T.archives.title)}</button>
     <button class="btn small" id="browse-zip" aria-haspopup="dialog" hidden>${esc(T.zip_browser.title)}</button>
     <button class="btn small" id="file-tags" aria-haspopup="dialog" disabled>${esc(T.file_tags.title)}</button>
+    <button class="btn small" id="batch-metadata" aria-haspopup="dialog" disabled>${esc(T.metadata.title)}</button>
     <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
     <button class="btn small" id="batch-transfer" aria-haspopup="dialog" disabled>${T.file_transfer.title}</button>
     <button class="btn small" id="file-integrity" aria-haspopup="dialog">${T.integrity.title}</button>
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions">
+    <button class="btn small" id="metadata-board" aria-haspopup="dialog">${esc(T.board.title)}</button>
     <button class="btn small" id="tag-rules" aria-haspopup="dialog">${esc(T.tag_rules.heading)}</button>
     <select class="tagin" id="tag-filter" aria-label="${esc(T.file_tags.filter)}" aria-controls="results"></select>
     <button type="button" class="btn small" id="timeline-toggle" aria-controls="timeline-panel" aria-expanded="false">${esc(T.result_timeline.title)}</button>
@@ -2873,6 +2944,7 @@ function viewSearch(v) {
   v.append(types)
   v.append(h(timelineMarkup()))
   searchTimeline = timelinePanel({
+    layout: session?.timeline, onChange: queueSession,
     current: () => state.resultTime,
     semantic: () => state.semantic,
     read: () => state.semantic ? summarizeDays(state.hits)
@@ -2884,6 +2956,7 @@ function viewSearch(v) {
   })
   v.append(h(folderMarkup()))
   searchFolders = folderPanel({
+    layout: session?.folders, onChange: queueSession,
     parent: () => state.resultParent,
     semantic: () => state.semantic,
     read: () => state.semantic ? summarizeFolders(state.hits)
@@ -2907,6 +2980,7 @@ function viewSearch(v) {
     $('#find-duplicates').disabled = true
     clearResultSelection()
     const edit = ++state.seq
+    pendingSession = null
     state.resultParent = null
     state.resultTime = null
     searchTimeline?.reset()
@@ -2918,6 +2992,7 @@ function viewSearch(v) {
     state.query = q.value; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.toggle('has-q', !!q.value); $('#clear').tabIndex = q.value ? 0 : -1; $('#save-search').disabled = !canSaveSearch()
     renderSyntaxWarning()
     renderSearchSuggestions()
+    queueSession()
     clearTimeout(deb)
     deb = setTimeout(() => {
       // A pinned shortcut can replace this input and start its own search.
@@ -2926,9 +3001,12 @@ function viewSearch(v) {
   })
   $('#clear').onclick = () => { historyResults.cancel(); forgetSavedSearch(); state.resultTime = null; state.resultParent = null; state.resultType = 'all'; q.value = ''; state.query = ''; state.searchHistorySuggestionsDismissed = false; $('.searchbar').classList.remove('has-q'); $('#clear').tabIndex = -1; $('#save-search').disabled = !canSaveSearch(); renderSyntaxWarning(); renderSearchSuggestions(); runSearch(true); q.focus() }
   $('#save-search').onclick = () => presetDialog('search')
+  $('#workspace-sessions').onclick = sessionDialog
   $('#find-duplicates').onclick = showResultDuplicates
   $('#browse-zip').onclick = () => zipDialog()
   $('#file-tags').onclick = () => fileTagsDialog()
+  $('#batch-metadata').onclick = () => metadataDialog()
+  $('#metadata-board').onclick = () => showMetadataBoard($('#metadata-board'), metadataSaved)
   $('#tag-rules').onclick = tagRulesDialog
   $('#tag-filter').onchange = event => {
     state.resultTag = event.target.value
@@ -2960,7 +3038,7 @@ function viewSearch(v) {
   res.addEventListener('scroll', () => { if (canLoadMore() && res.scrollTop + res.clientHeight > res.scrollHeight - 300) loadMore() })
   bindRows(res)
   bindResultGroups(res)
-  renderSyntaxWarning(); renderChips(); moveSeg(); renderSelectionToolbar(); renderSearchSuggestions(); runSearch(true)
+  renderSyntaxWarning(); renderChips(); moveSeg(); renderSelectionToolbar(); renderSearchSuggestions(); runSearch(true, session)
 }
 function toggleSemantic(on = !state.semantic) {
   if (on && !semReady()) { toast(T.sem_unavailable, { label: T.state_action_settings, run: () => go('settings') }); return }
@@ -3019,7 +3097,7 @@ function updateResultTypes(counts, status = 'pending') {
   })
 }
 
-async function runSearch(reset) {
+async function runSearch(reset, session) {
   // Never append a new day's page to the previous day's rows.
   const period = refreshPeriod(state.resultTime)
   if (period !== state.resultTime) {
@@ -3038,12 +3116,21 @@ async function runSearch(reset) {
     const find = $('#find-duplicates')
     if (find) find.disabled = true
   }
-  if (reset && searchSelection?.key !== selectionKey(state)) clearResultSelection()
+  if (reset) {
+    const key = selectionKey(state)
+    // A same-query index refresh supersedes the request, but still needs
+    // to finish the restore. An edit or a new view cancels it entirely.
+    if (session) pendingSession = { key, session }
+    else if (pendingSession?.key === key) session = pendingSession.session
+    else pendingSession = null
+    if (searchSelection?.key !== key) clearResultSelection()
+  }
   const seq = ++state.seq
-  try { await fetchResults(reset, seq) }
+  try { await fetchResults(reset, seq, session) }
   catch {
     if (seq !== state.seq || state.view !== 'search') return
     if (reset) {
+      pendingSession = null
       searchTimeline?.reset(true)
       searchFolders?.reset(true)
       clearResultSelection()
@@ -3057,12 +3144,22 @@ async function runSearch(reset) {
       $('#q')?.removeAttribute('aria-activedescendant')
       $('#sel').style.opacity = 0; $('#meta').textContent = ''; $('#count').textContent = ''
     }
-    toast(T.search_error, { label: T.retry, run: () => runSearch(reset) })
+    toast(T.search_error, { label: T.retry, run: () => {
+      if (state.view === 'search' && seq === state.seq) runSearch(reset, session)
+    } })
     return
   }
   if (reset && seq === state.seq && state.view === 'search') {
+    pendingSession = null
+    queueSession()
+    if (session) {
+      searchSelection?.row?.scrollIntoView({ block: 'nearest' })
+      if (session.selected.length > state.selectedPaths.size) toast(T.sessions.partial)
+    }
     searchTimeline?.ready()
     searchFolders?.ready()
+    // Opening a session is not a new history entry or saved-search use.
+    if (session) return
     // Result drill-down is temporary. It must not affect saved-rule health
     // or create an additional history entry for a partial result set.
     if (state.resultTime || state.resultParent != null || state.resultTag) return
@@ -3093,7 +3190,7 @@ async function rememberSuccessfulSearch(seq) {
     await applySearchHistory(() => api.saveSearchHistory(entry))
   } catch { toast(T.search_history_error) }
 }
-async function fetchResults(reset, seq) {
+async function fetchResults(reset, seq, session) {
   if (reset) { state.offset = 0; state.more = false }
   if (state.semantic) {
     if (!reset) return
@@ -3109,13 +3206,41 @@ async function fetchResults(reset, seq) {
     const { hits, counts } = selectResultType(scoped(res.hits), state.resultType)
     updateResultTypes(counts)
     state.hits = hits; state.total = hits.length; state.took = res.took_us; state.more = false
-    renderChips(); renderRows(0); return
+    renderChips(); renderRows(0, { session }); return
   }
-  const res = await api.search(keywordRequest(state.query, 80, state), state.resultType, state.resultParent, state.resultTag, state.resultTime?.range)
+  // Restore the loaded range before publishing rows. Native keyword search
+  // caps each response at 500. Never expose partially restored selections.
+  const depth = session?.depth ?? 0
+  const request = keywordRequest(state.query, Math.min(500, Math.max(80, depth)), state)
+  const read = req => api.search(req, state.resultType, state.resultParent, state.resultTag, state.resultTime?.range)
+  const res = await read(request)
   if (seq !== state.seq || state.view !== 'search') return
   // Older bridges return unfiltered pages. A complete reply can be
   // grouped locally, but a partial page cannot supply global counts.
   let { hits, total, result_counts: counts } = res
+  // An index refresh replaces the loaded rows too. A path absent from
+  // page one can still be selected on a later page. Keep the normal first
+  // request size and stop as soon as the live selection is accounted for.
+  const refreshDepth = !session && reset && state.selectedPaths.size &&
+    searchSelection?.key === selectionKey(state) ? state.hits.length : 0
+  if ((depth || refreshDepth) && hits.length && hits.length < total) {
+    const missing = new Set(session?.selected ?? state.selectedPaths)
+    if (session?.active) missing.add(session.active)
+    hits = hits.slice()
+    for (const hit of hits) missing.delete(hit.path)
+    // New results can displace saved paths. Look one page past the saved
+    // range without walking the entire index for a file that disappeared.
+    while (hits.length < total && (session || missing.size)) {
+      const limit = Math.min(500, (depth || refreshDepth) + (missing.size ? 80 : 0) - hits.length)
+      if (limit <= 0) break
+      const page = await read({ ...request, offset: hits.length, limit })
+      if (seq !== state.seq || state.view !== 'search') return
+      if (!page.hits.length) break
+      for (const hit of page.hits) missing.delete(hit.path)
+      hits.push(...page.hits)
+      total = page.total
+    }
+  }
   if (!counts && reset && hits.length === total) {
     const local = selectResultType(hits, state.resultType)
     hits = local.hits
@@ -3130,7 +3255,7 @@ async function fetchResults(reset, seq) {
   if (reset) state.hits = hits.slice()
   else state.hits.push(...hits)
   state.more = state.hits.length < total
-  renderChips(); renderRows(from)
+  renderChips(); renderRows(from, { session })
 }
 // Check before reading scroll geometry or starting another async call on repeat.
 function canLoadMore() { return state.more && !state.loading }
@@ -3147,6 +3272,7 @@ function toggleResultLayout() {
   const button = $('#result-layout')
   if (button) button.setAttribute('aria-pressed', String(state.resultLayout === 'grouped'))
   if ($('#rows')) renderRows(0, { preserve: true })
+  queueSession()
 }
 
 function bindResultGroups(container) {
@@ -3182,9 +3308,10 @@ function toggleResultGroup(button) {
   // Even toggling a different group can move the active row.
   updateGroupedMarker()
   renderSelectionToolbar()
+  queueSession()
 }
 
-function renderRows(from, { preserve = false } = {}) {
+function renderRows(from, { preserve = false, session } = {}) {
   const find = $('#find-duplicates')
   if (find) find.disabled = state.hits.length < 2
   const rows = $('#rows'), total = fmt(state.total)
@@ -3193,7 +3320,10 @@ function renderRows(from, { preserve = false } = {}) {
     : state.query || state.kinds.size ? T.matches(total, (state.took / 1000).toFixed(1)) : ''
   $('#count').textContent = T.files(total)
   // Keep the old selection valid while a replacement search is in flight.
-  if (from === 0 && !preserve) {
+  if (session) {
+    Object.assign(state, sessionSelection(session, state.hits))
+    searchSelection = null
+  } else if (from === 0 && !preserve) {
     // A same-query index refresh can remove hits. Keep the count and the
     // exported rows in sync, including during a delayed replacement search.
     const retained = searchSelection?.key === selectionKey(state)
@@ -3276,6 +3406,7 @@ function renderRows(from, { preserve = false } = {}) {
     updateGroupedMarker()
     if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true })
     renderSelectionToolbar()
+    showResultColors(0)
     return
   }
   const markup = []
@@ -3297,6 +3428,29 @@ function renderRows(from, { preserve = false } = {}) {
     marker.style.transform = markerTransform(state.sel)
   }
   renderSelectionToolbar()
+  showResultColors(from)
+}
+
+// List pagination retains older rows. Grouping recreates all of them.
+async function showResultColors(from) {
+  const first = document.getElementById('result-' + from)
+  if (!first) return
+  const paths = state.hits.slice(from).map(hit => hit.path)
+  let colors
+  try { ({ colors } = await api.fileTags({ kind: 'colors', paths })) }
+  catch { return } // A failed decoration must leave the search results usable.
+  if (!colors?.length || first !== document.getElementById('result-' + from)) return
+  const byPath = new Map(colors)
+  paths.forEach((path, i) => {
+    const color = byPath.get(path)
+    if (!metadataColors.includes(color)) return
+    const row = document.getElementById('result-' + (from + i))
+    if (!row) return
+    row.setAttribute('data-marker', color)
+    const label = T.metadata.color + ' · ' + T.metadata.colors[color]
+    row.setAttribute('aria-label', row.getAttribute('aria-label') + ' · ' + label)
+    row.title = [row.title, label].filter(Boolean).join(' · ')
+  })
 }
 const EMPTY_COPY = {
   'index-empty': ['index_empty_title', 'index_empty_sub'], scanning: ['scanning_empty_title', 'scanning_empty_sub'],
@@ -3381,6 +3535,7 @@ function moveSel(next, scroll = true, eventTarget = null) {
   selectOption(input, row, previous, { multi: true })
   searchSelection.row = row
   state.sel = next
+  queueSession()
   historyResults.select(state.query, selected())
   if (grouped) updateGroupedMarker()
   else marker.style.transform = markerTransform(next)
@@ -3419,6 +3574,8 @@ function renderSelectionToolbar() {
   if (zip) zip.hidden = !selectedZipPath()
   const tags = $('#file-tags')
   if (tags) tags.disabled = !state.selectedPaths.size
+  const metadata = $('#batch-metadata')
+  if (metadata) metadata.disabled = !state.selectedPaths.size
   const rename = $('#batch-rename')
   if (rename) rename.disabled = !state.selectedPaths.size
   const transfer = $('#batch-transfer')
@@ -3434,6 +3591,7 @@ function clearResultSelection() {
   state.selectedPaths.clear()
   state.selectionAnchor = null
   renderSelectionToolbar()
+  queueSession()
 }
 
 function selectResult(path, { range = false, all = false } = {}) {
@@ -3447,6 +3605,7 @@ function selectResult(path, { range = false, all = false } = {}) {
     state.selectedPaths = all ? new Set(state.hits.map(hit => hit.path)) : togglePath(state.selectedPaths, path)
   }
   renderSelectionToolbar()
+  queueSession()
 }
 
 function selectedZipPath() {
@@ -3505,6 +3664,27 @@ function fileTagsDialog(path) {
   })
 }
 
+function refreshAfterTransfer(operation) {
+  if (state.view !== 'search') return
+  if (operation === 'metadata') refreshTagFilter()
+  if (!isApp || operation === 'metadata') runSearch(true)
+}
+
+function metadataSaved(batch) {
+  toast(batch.storageFailed ? T.file_transfer.storageFailed : T.metadata.saved(batch.fileCount))
+  refreshAfterTransfer('metadata')
+}
+
+function metadataDialog() {
+  const paths = selectedHits(state.hits, state.selectedPaths).map(hit => hit.path)
+  if (!paths.length) return toast(T.selection_empty)
+  const opener = $('#batch-metadata')
+  return showMetadataEditor(paths, batch => {
+    opener?.focus()
+    if (batch) metadataSaved(batch)
+  })
+}
+
 function directorySnapshotDialog() {
   return showDirectorySnapshots(() => $('#directory-snapshots')?.focus())
 }
@@ -3515,24 +3695,20 @@ function integrityDialog() {
 }
 
 function organizeDialog() {
-  return showOrganize(() => $('#organize')?.focus(),
-    () => { if (state.view === 'search' && !isApp) runSearch(true) })
+  return showOrganize(() => $('#organize')?.focus(), refreshAfterTransfer)
 }
 
 function coldArchiveDialog() {
-  return showColdArchive(() => $('#cold-archive')?.focus(),
-    () => { if (state.view === 'search' && !isApp) runSearch(true) }, () => transferDialog(true))
+  return showColdArchive(() => $('#cold-archive')?.focus(), refreshAfterTransfer, () => transferDialog(true))
 }
 
 function folderSyncDialog() {
-  return showFolderSync(() => $('#folder-sync')?.focus(),
-    () => { if (state.view === 'search' && !isApp) runSearch(true) })
+  return showFolderSync(() => $('#folder-sync')?.focus(), refreshAfterTransfer)
 }
 
 function archiveDialog() {
   return showArchives(selectedHits(state.hits, state.selectedPaths),
-    () => $('#batch-archive')?.focus(),
-    () => { if (state.view === 'search' && !isApp) runSearch(true) })
+    () => $('#batch-archive')?.focus(), refreshAfterTransfer)
 }
 
 function transferDialog(logOnly = false) {
@@ -3542,9 +3718,7 @@ function transferDialog(logOnly = false) {
     const opener = $(logOnly ? '#transfer-log' : '#batch-transfer')
     if (opener && !opener.disabled) opener.focus()
     else $('#q')?.focus()
-  }, () => {
-    if (state.view === 'search' && !isApp) runSearch(true)
-  })
+  }, refreshAfterTransfer)
 }
 
 function renameDialog(previous = null) {
@@ -3975,11 +4149,14 @@ async function viewCollections(v) {
   const sc = h('<div class="scroll"></div>'); v.append(sc)
   const lists = h(`<div class="file-collections collection-links">
     <button class="btn small" id="combine-collections" type="button" aria-haspopup="dialog">${T.search_sets.title}</button>
+    <button class="btn small" id="collection-board" type="button" aria-haspopup="dialog">${esc(T.board.title)}</button>
     <span>${T.file_collections_browse}</span>
     <button type="button" class="btn small favorites-trigger" aria-haspopup="dialog">${T.favorites_title}</button>
     <button type="button" class="btn small recent-files-trigger" aria-haspopup="dialog">${T.recent_files_title}</button>
   </div>`)
   sc.append(lists)
+  const board = $('#collection-board', lists)
+  board.onclick = () => showMetadataBoard(board, metadataSaved)
   const combine = $('#combine-collections', lists)
   combine.onclick = () => {
     if (setDialog) return
@@ -5681,6 +5858,21 @@ async function bindFileListEvents() {
   await api.on('app://favorites', () => refreshFavorites().catch(() => toast(T.favorites_error)))
 }
 
+async function startSearch(openLink) {
+  // A link delivered while takeLink is pending already started its search.
+  const seq = state.seq
+  const link = await api.takeLink().catch(() => { toast(T.action_error); return null })
+  if (state.seq !== seq || state.view !== 'search') return
+  if (link && openLink(link)) return
+  if (resumeSessions) {
+    try {
+      const last = sessions.last()
+      if (last && restoreSession(last)) return
+    } catch { toast(T.sessions.storage) }
+  }
+  render()
+}
+
 async function boot() {
   $('#rescan').onclick = startScan
   $('#task-pause').onclick = pauseWork
@@ -5736,6 +5928,7 @@ async function boot() {
     Object.assign(state, externalSearch(link))
     historyResults.begin()
     state.view = 'search'; movePill(); render(); setTimeout(() => $('#q')?.focus(), 30)
+    return true
   }
   await api.on('app://query', query => openLink({ query }))
   await api.on('app://link', link => {
@@ -5751,6 +5944,9 @@ async function boot() {
   applyLanguage(snap)
   applyTheme(!isApp && /light|dark/.test(location.hash) ? location.hash.match(/light|dark/)[0] : snap.config.theme)
   state.ready = true
+  try { resumeSessions = sessions.enabled() } catch { resumeSessions = false; toast(T.sessions.storage) }
+  addEventListener('pagehide', flushSession)
+  addEventListener('blur', flushSession)
   // Reconcile notifications missed while the webview was suspended.
   addEventListener('focus', () => { syncStatus(); refreshActivity?.(); fileListDialog?.refresh(); refreshFileCollections() })
   if (snap.indexRebuilt) {
@@ -5765,7 +5961,7 @@ async function boot() {
   else if (snap.firstRun && (state.tasks?.stopped || state.tasks?.scan.status === 'failed'))
     interruptedStage(state.tasks.stopped ? T.bg_stopped : T.scan_err, snap.status.files)
   else if (snap.firstRun) onboarding()
-  else { render(); openLink(await api.takeLink().catch(() => { toast(T.action_error); return null })) }
+  else await startSearch(openLink)
   // demo hooks for previews: #scan, #done, #insights …
   const hash = location.hash.slice(1)
   if (!isApp && hash === 'scan') startFirstScan()

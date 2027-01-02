@@ -231,6 +231,42 @@ fn file_tags(state: State<AppState>, request: file_tags::Request) -> Result<file
 }
 
 #[tauri::command(async)]
+fn metadata_board(
+    state: State<AppState>,
+    request: file_tags::board::Request,
+) -> Result<file_tags::board::Reply, file_tags::Error> {
+    let data = state.config_path.parent().ok_or(file_tags::Error::Storage)?;
+    file_tags::board::query(data, state.index.path(), request)
+}
+
+#[tauri::command(async)]
+fn preview_metadata(state: State<AppState>, edit: file_tags::metadata::Edit) -> Result<serde_json::Value, file_tags::Error> {
+    let data = state.config_path.parent().ok_or(file_tags::Error::Storage)?;
+    state.transfers.lock().unwrap().preview_metadata(data, edit)
+}
+
+#[tauri::command(async)]
+fn discard_metadata(state: State<AppState>, ticket: u64) {
+    state.transfers.lock().unwrap().discard_metadata(ticket);
+}
+
+#[tauri::command(async)]
+fn commit_metadata(state: State<AppState>, ticket: u64) -> Result<serde_json::Value, file_tags::Error> {
+    let data = state.config_path.parent().ok_or(file_tags::Error::Storage)?;
+    let mut transfers = state.transfers.lock().unwrap();
+    let batch = transfers.commit_metadata(data, ticket)?;
+    Ok(publish_batch(&state, batch))
+}
+
+#[tauri::command(async)]
+fn undo_metadata(state: State<AppState>, revision: u64) -> Result<serde_json::Value, file_tags::Error> {
+    let data = state.config_path.parent().ok_or(file_tags::Error::Storage)?;
+    let mut transfers = state.transfers.lock().unwrap();
+    let batch = transfers.undo_metadata(data, revision)?;
+    Ok(publish_batch(&state, batch))
+}
+
+#[tauri::command(async)]
 fn tag_rules(
     state: State<AppState>,
     request: file_tags::rules::Request,
@@ -3141,6 +3177,11 @@ fn main() {
             transfer_log,
             file_integrity,
             file_tags,
+            metadata_board,
+            preview_metadata,
+            discard_metadata,
+            commit_metadata,
+            undo_metadata,
             tag_rules,
             directory_snapshot,
             index_subscriptions,

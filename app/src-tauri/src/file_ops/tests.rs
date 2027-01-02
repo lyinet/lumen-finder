@@ -577,6 +577,105 @@ fn collection_action_automatic_move_requires_the_same_destination_and_supports_u
 }
 
 #[test]
+fn metadata_tickets_and_log_keep_undo_private_and_atomic() {
+    use super::transfer::journal::Journal;
+    use crate::file_tags::{self, Error};
+    use serde_json::json;
+
+    let disk = Tree::new();
+    let root = &disk.0;
+    let mut log = Transfers::<()>::default();
+    let mut journal = Journal::new(root);
+    let edit = || {
+        serde_json::from_value(json!({
+            "paths": ["/virtual/a", "/virtual/b", "/virtual/a"],
+            "add": ["test-tag"], "remove": [], "note": "synthetic-note",
+            "append": true, "color": "purple"
+        }))
+        .unwrap()
+    };
+    let ticket = |log: &mut Transfers| {
+        let review = log.preview_metadata(root, edit()).unwrap();
+        assert_eq!(review["rows"].as_array().unwrap().len(), 2);
+        review["ticket"].as_u64().unwrap()
+    };
+    let change_b = |note: &str| {
+        let request =
+            json!({"kind":"edit","paths":["/virtual/b"],"add":[],"remove":[],"note":note});
+        file_tags::run(root, serde_json::from_value(request).unwrap()).unwrap();
+    };
+    let cancelled = ticket(&mut log);
+    log.discard_metadata(cancelled);
+    assert_eq!(
+        log.commit_metadata(root, cancelled).err(),
+        Some(Error::Stale)
+    );
+    let previous = ticket(&mut log);
+    let stale = ticket(&mut log);
+    log.discard_metadata(previous);
+    assert_eq!(
+        log.commit_metadata(root, previous).err(),
+        Some(Error::Stale)
+    );
+    change_b("original-note");
+    assert_eq!(log.commit_metadata(root, stale).err(), Some(Error::Stale));
+    assert!(journal.entries(&log).unwrap().is_empty());
+    assert!(file_tags::matching_paths(root, "test-tag")
+        .unwrap()
+        .is_empty());
+
+    let current = ticket(&mut log);
+    let view = journal.publish(log.commit_metadata(root, current).unwrap());
+    let revision = view["revision"].as_u64().unwrap();
+    assert_eq!(view["operation"], "metadata");
+    assert_eq!(view["fileCount"], 2);
+    assert!(!view.to_string().contains("synthetic-note"));
+    assert_eq!(log.commit_metadata(root, current).err(), Some(Error::Stale));
+    assert_eq!(
+        log.commit(revision, true, |_, _| true, |_, _| false, |_| panic!())
+            .err(),
+        Some("staleTransfer")
+    );
+    let db = rusqlite::Connection::open(root.join("operations.sqlite3")).unwrap();
+    let raw: String = db
+        .query_row("SELECT snapshot FROM operations", [], |r| r.get(0))
+        .unwrap();
+    for field in [
+        "synthetic-note",
+        "original-note",
+        "test-tag",
+        "purple",
+        "before",
+        "after",
+        "ticket",
+        "undoable",
+    ] {
+        assert!(!raw.contains(field));
+    }
+    let old = Journal::new(root)
+        .entries(&Transfers::<()>::default())
+        .unwrap();
+    assert_eq!(old[0]["historical"], true);
+    assert!(old[0].get("revision").is_none());
+    change_b("intervening");
+    assert_eq!(log.undo_metadata(root, revision).err(), Some(Error::Stale));
+    assert_eq!(
+        file_tags::matching_paths(root, "test-tag").unwrap().len(),
+        2
+    );
+    change_b("original-note\nsynthetic-note");
+    journal.publish(log.undo_metadata(root, revision).unwrap());
+    assert_eq!(log.undo_metadata(root, revision).err(), Some(Error::Stale));
+    let entries = journal.entries(&log).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["unrestored"], 0);
+    assert_eq!(entries[0]["rows"][1]["status"], "restored");
+    assert!(file_tags::matching_paths(root, "test-tag")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn operation_log_reopens_without_replaying_tickets_and_rolls_by_batch() {
     use super::transfer::journal::Journal;
     let disk = Tree::new();

@@ -8,6 +8,8 @@ use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+pub mod board;
+pub mod metadata;
 pub mod rules;
 #[cfg(test)]
 mod tests;
@@ -31,6 +33,9 @@ type Result<T> = std::result::Result<T, Error>;
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
     List,
+    Colors {
+        paths: Vec<String>,
+    },
     Read {
         paths: Vec<String>,
     },
@@ -47,10 +52,14 @@ pub enum Request {
 pub struct Reply {
     tags: Vec<String>,
     note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    colors: Vec<(String, String)>,
 }
 
+const DATABASE: &str = "file-tags.sqlite3";
+
 fn database(data: &Path) -> Result<Connection> {
-    let path = data.join("file-tags.sqlite3");
+    let path = data.join(DATABASE);
     match OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -74,7 +83,8 @@ fn database(data: &Path) -> Result<Connection> {
         "PRAGMA foreign_keys=ON;
          CREATE TABLE IF NOT EXISTS tags(path TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(path,tag));
          CREATE INDEX IF NOT EXISTS by_tag ON tags(tag,path);
-         CREATE TABLE IF NOT EXISTS notes(path TEXT PRIMARY KEY, note TEXT NOT NULL);"
+         CREATE TABLE IF NOT EXISTS notes(path TEXT PRIMARY KEY, note TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS colors(path TEXT PRIMARY KEY, color TEXT NOT NULL);"
     )?;
     Ok(db)
 }
@@ -113,6 +123,15 @@ pub fn run(data: &Path, request: Request) -> Result<Reply> {
     let mut db = database(data)?;
     let mut result = Reply::default();
     match request {
+        Request::Colors { paths } => {
+            let tx = db.transaction()?;
+            let mut query = tx.prepare("SELECT color FROM colors WHERE path=?")?;
+            for path in selection(&paths)? {
+                if let Some(color) = query.query_row([path], |r| r.get(0)).optional()? {
+                    result.colors.push((path.to_string(), color));
+                }
+            }
+        }
         Request::List => {
             let mut query = db.prepare("SELECT DISTINCT tag FROM tags ORDER BY tag")?;
             result.tags = query

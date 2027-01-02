@@ -22,7 +22,7 @@ export function summarizeFolders(hits) {
 }
 
 const pageSize = 50
-const metrics = ['count', 'bytes', 'latest', 'parent']
+export const folderMetrics = ['count', 'bytes', 'latest', 'parent']
 export function folderMarkup() {
   const t = T.folder_summary
   return `<section class="folder-summary" id="folders-panel" aria-label="${esc(t.title)}" hidden>
@@ -32,7 +32,7 @@ export function folderMarkup() {
       <span role="status" id="folders-status"></span>
       <button class="btn small" type="button" id="folders-retry" hidden>${esc(T.retry)}</button>
       <select id="folders-sort" aria-label="${esc(t.sort)}">
-        ${metrics.map(key => `<option value="${key}">${esc(t[key])}</option>`).join('')}
+        ${folderMetrics.map(key => `<option value="${key}">${esc(t[key])}</option>`).join('')}
       </select>
     </div>
     <div id="folders-list"></div>
@@ -51,7 +51,7 @@ function valid(groups) {
     new Set(groups.map(item => item.parent)).size === groups.length
 }
 
-export function folderPanel({ read, select, parent, semantic }) {
+export function folderPanel({ read, select, parent, semantic, layout, onChange }) {
   const t = T.folder_summary
   const el = id => document.getElementById('folders-' + id)
   const panel = el('panel'), toggle = el('toggle'), active = el('active'), clear = el('clear')
@@ -60,9 +60,9 @@ export function folderPanel({ read, select, parent, semantic }) {
   const percent = new Intl.NumberFormat(LANG, { style: 'percent', maximumFractionDigits: 1 }).format
   const date = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   const collator = new Intl.Collator(LANG, { numeric: true })
-  let expanded = parent() != null, phase = 'pending', ticket = 0
+  let expanded = parent() != null || !!layout?.expanded, phase = 'pending', ticket = 0
   let page = 0, total = 0, groups = []
-  sort.value = 'count'
+  sort.value = layout?.sort ?? 'count'
 
   function paint() {
     const start = page * pageSize
@@ -142,6 +142,7 @@ export function folderPanel({ read, select, parent, semantic }) {
     if (parent() != null) return
     expanded = !expanded
     redraw()
+    onChange?.()
     return load()
   }
   list.onclick = event => {
@@ -159,13 +160,14 @@ export function folderPanel({ read, select, parent, semantic }) {
     return result
   }
   retry.onclick = load
-  sort.onchange = order
+  sort.onchange = () => { order(); onChange?.() }
   for (const [name, step] of [['prev', -1], ['next', 1]]) el(name).onclick = () => {
     if (el(name).disabled || !groups.length) return
     page += step
     paint()
   }
   return {
+    layout: () => ({ expanded, sort: sort.value }),
     reset,
     ready() { phase = 'ready'; return load() },
     dispose() { ticket++; phase = 'closed' },

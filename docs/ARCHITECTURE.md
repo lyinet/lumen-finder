@@ -175,21 +175,55 @@ adjacent pairs for names and folders. Chip counts and totals stay exact. The
 existing trigram, pinyin and document indexes continue to serve longer terms,
 Latin text and document text.
 
+## Workspace sessions, batch metadata and the tag board · 工作区会话、批量元数据与看板 · 工作區工作階段、批次中繼資料與看板
+
+### English
+
+- **Workspace sessions** uses `app/ui/workspace-sessions.js` and `session-dialog.js`. The main window keeps named snapshots and the automatic resume point in separate localStorage keys. It saves search and layout fields and full paths, excluding result contents. Changes are coalesced for 200 ms and flushed on blur, page hide or departure from Search. A startup link takes precedence. A same-query refresh can finish a pending restore. Changing the query cancels it.
+- **Batch metadata** uses `metadata-dialog.js` and `file_ops/transfer/metadata.rs`. The host keeps one pending review. Confirmation accepts only its ticket. The immediate SQLite transaction in `file_tags/metadata.rs` checks every previewed path before commit. The live batch retains only changed rows for atomic undo. A conflict rolls back the entire transaction. The operation journal stores paths and outcomes without annotation values or undo snapshots. **Tags & notes** still saves directly and preserves colors.
+- **Search → Batch metadata** and the board both call `showMetadataEditor`. The bridge uses `preview_metadata`, `discard_metadata` and `commit_metadata`. Only changed paths enter **Operation log**. The current session can restore those paths with `undo_metadata`. The persistent log excludes annotation values and undo snapshots.
+- **Tag & color board** opens from **Search** or **Collections**. The `metadata_board` command runs `file_tags/board.rs` against the full index and attached annotation database in one read transaction. Combined filters apply before the group totals. Each path contributes once to the overall count and size and once to each matching tag. The query returns the selected paths still in the filtered index as `retained` before restricting the 50-row page to its group. The board repeats this check before opening the editor. A smaller selection requires another click. Rows include note presence only. The browser preview uses the visible virtual index. `metadata-board.js` discards late responses, deduplicates selected paths and reloads after a confirmed edit.
+
+### 简体中文
+
+- 「工作区会话」由 `app/ui/workspace-sessions.js` 和 `session-dialog.js` 实现。主窗口在 localStorage 中分别保存命名快照与自动恢复点，只记录搜索条件、布局与完整路径，不保存结果内容。变更合并 200 毫秒，窗口失焦、页面隐藏或离开搜索页时写入。启动链接优先。同一查询刷新时继续恢复，改动查询时取消。
+- 「批量元数据」通过 `metadata-dialog.js` 和 `file_ops/transfer/metadata.rs` 接入。原生端保留一份待确认预览，执行只接收票据。`file_tags/metadata.rs` 在 SQLite 立即事务中核对全部预览路径。内存批次只保留实际变更行供整批撤销，冲突时整笔事务回滚。操作日志记录路径与结果，不保存标注值或撤销快照。「标签与备注」仍直接保存并保留颜色。
+- 「搜索 → 批量元数据」和看板共用 `showMetadataEditor`。桥接层通过 `preview_metadata`、`discard_metadata` 和 `commit_metadata` 预览、放弃和确认。只有实际变更的路径进入「操作日志」，本次会话通过 `undo_metadata` 整批撤销。持久日志不含标注值或撤销快照。
+- 从「搜索」或「合集」打开「标签颜色看板」。`metadata_board` 调用 `file_tags/board.rs`，在同一只读事务内关联完整索引与标注库。先应用组合筛选，再统计分组。总数与总大小按路径去重，每个标签组内分别计数。查询先用 `retained` 返回筛选后仍在索引中的已选路径，再按当前组分页。进入编辑器前再次核验，选择减少时需重新点击。每页最多 50 项，只返回有无备注。浏览器预览使用可见虚拟索引。`metadata-board.js` 丢弃过期响应，按路径去重多选，确认编辑后重新查询。
+
+### 繁體中文
+
+- 「工作區工作階段」由 `app/ui/workspace-sessions.js` 和 `session-dialog.js` 實作。主視窗以不同的 localStorage 鍵儲存已命名快照與自動還原點，只記錄搜尋條件、配置與完整路徑，不儲存結果內容。變更合併 200 毫秒，視窗失焦、頁面隱藏或離開搜尋頁時寫入。啟動連結優先。相同查詢重新整理時繼續還原，變更查詢時取消。
+- 「批次中繼資料」透過 `metadata-dialog.js` 與 `file_ops/transfer/metadata.rs` 串接。原生端保留一份待確認的預覽，執行時只接收票據。`file_tags/metadata.rs` 在 SQLite 立即交易中核對所有預覽路徑。記憶體內的批次只保留實際變更的項目供整批復原，衝突時回復整筆交易。操作記錄僅記載路徑與結果，不儲存標註值或復原快照。「標籤與備註」仍直接儲存並保留顏色。
+- 「搜尋 → 批次中繼資料」和看板共用 `showMetadataEditor`。橋接層透過 `preview_metadata`、`discard_metadata` 和 `commit_metadata` 預覽、放棄及確認。只有實際變更的路徑會進入「操作記錄」，本次工作階段透過 `undo_metadata` 復原整批。持久記錄不含標註值或復原快照。
+- 從「搜尋」或「合集」開啟「標籤顏色看板」。`metadata_board` 呼叫 `file_tags/board.rs`，在同一個唯讀交易內關聯完整索引與標註資料庫。先套用組合篩選，再統計群組。總數與總大小依路徑去除重複項目，每個標籤群組內分別計數。查詢先以 `retained` 回傳篩選後仍在索引中的已選路徑，再依目前群組分頁。開啟編輯器前再次核對，選取項目減少時須再按一次。每頁最多 50 項，只回傳有無備註。瀏覽器預覽使用可見的虛擬索引。`metadata-board.js` 捨棄過期回應，依路徑去除重複選取的項目，確認編輯後重新查詢。
+
+### Targeted checks
+
+```sh
+node --single-threaded scripts/check-workspace-sessions.mjs
+node --single-threaded scripts/check-metadata.mjs
+node --single-threaded scripts/check-metadata-board.mjs
+node --single-threaded scripts/check-result-interactions.mjs
+node --single-threaded scripts/check-i18n.mjs
+cargo test -j1 --manifest-path app/src-tauri/Cargo.toml -- file_tags::tests::metadata_ file_tags::board::tests:: metadata_tickets_and_log_ --test-threads=1
+```
+
 ## Operation log and storage analysis · 操作日志与存储空间分析 · 操作記錄與儲存空間分析
 
 ### English
 
-- **Operation log** uses `publish_batch` after execution. `file_ops/transfer/journal.rs` stores paths, times, counts and row outcomes in the app data file `operations.sqlite3`. A transaction updates the same session and revision on undo and retains the 20 newest batches by insertion order. Previews write nothing. `transfer_log` combines live entries with read-only snapshots from earlier launches. Only live native state can authorize undo. Renames use `commit_rename` and the latest successful rename slot. Other eligible operations use `commit_transfer`. A packed ZIP counts its source files and has one undoable output. The UI filters by action and inclusive local calendar dates.
+- **Operation log** uses `publish_batch` after execution. `file_ops/transfer/journal.rs` stores paths, times, counts and row outcomes in the app data file `operations.sqlite3`. A transaction updates the same session and revision on undo and retains the 20 newest batches by insertion order. Previews write nothing. `transfer_log` combines live entries with read-only snapshots from earlier launches. Only live native state can authorize undo. Renames use `commit_rename` and the latest successful rename slot. Metadata batches use `undo_metadata`. Other eligible operations use `commit_transfer`. A packed ZIP counts its source files and has one undoable output. The UI filters by action and inclusive local calendar dates.
 - **Storage analysis** runs `storage_analysis` on a blocking worker with a dedicated read-only SQLite connection. `crates/lumen-core/src/storage.rs` checks effective roots and exclusions, groups indexed local sizes by direct parent and kind, then releases the reader before checking access metadata. Each ranking returns at most 100 files. The oldest-access ranking includes all qualifying sizes, starting at 50 MiB by default. It uses the latest valid system access time or `opens.last`, excludes unknown dates and breaks ties by descending size then path. `app/ui/storage-analysis.js` discards late responses after navigation. Its candidate map is page-local and has no deletion action.
 
 ### 简体中文
 
-- 「操作日志」在执行后通过 `publish_batch` 记录。应用数据目录的 `operations.sqlite3` 保存路径、时间、数量和逐项结果。撤销按会话及批次编号更新原记录，同一事务按写入顺序只保留最近 20 批。预览不写入。再次启动后旧记录只读。重命名使用 `commit_rename`，只允许撤销最近一批成功操作。其他可撤销操作使用 `commit_transfer`，依据当前会话的原生状态核验。打包 ZIP 统计源文件数，撤销针对一个输出文件。界面按操作和当地日期筛选，包含首尾两天。
+- 「操作日志」在执行后通过 `publish_batch` 记录。应用数据目录的 `operations.sqlite3` 保存路径、时间、数量和逐项结果。撤销按会话及批次编号更新原记录，同一事务按写入顺序只保留最近 20 批。预览不写入。再次启动后旧记录只读。重命名使用 `commit_rename`，只允许撤销最近一批成功操作。元数据批次使用 `undo_metadata`。其他可撤销操作使用 `commit_transfer`，依据当前会话的原生状态核验。打包 ZIP 统计源文件数，撤销针对一个输出文件。界面按操作和当地日期筛选，包含首尾两天。
 - 「存储空间分析」由 `storage_analysis` 在后台使用独立只读 SQLite 连接。按有效索引根目录与排除规则筛选，将本地文件逻辑大小按直属目录和类型汇总，释放连接后再检查访问元数据。两榜各最多 100 个文件。未访问排行独立覆盖达到阈值的全部文件，默认至少 50 MiB。系统访问时间与 `opens.last` 取最新有效值，跳过未知日期。同一时间按大小降序、路径升序排列。离开页面后忽略迟到的响应，候选只在页面内预览，不提供删除操作。
 
 ### 繁體中文
 
-- 「操作記錄」在執行後透過 `publish_batch` 記錄。應用程式資料目錄的 `operations.sqlite3` 儲存路徑、時間、數量與逐項結果。復原依工作階段及批次編號更新原記錄，同一交易依寫入順序只保留最近 20 批。預覽不寫入。重新啟動後舊記錄唯讀。重新命名使用 `commit_rename`，僅可復原最近一批成功操作。其他可復原操作使用 `commit_transfer`，依目前工作階段的原生狀態核驗。建立 ZIP 時計算來源檔案數，復原針對一個輸出檔案。介面依操作和當地日期篩選，包含首尾兩天。
+- 「操作記錄」在執行後透過 `publish_batch` 記錄。應用程式資料目錄的 `operations.sqlite3` 儲存路徑、時間、數量與逐項結果。復原依工作階段及批次編號更新原記錄，同一交易依寫入順序只保留最近 20 批。預覽不寫入。重新啟動後舊記錄唯讀。重新命名使用 `commit_rename`，僅可復原最近一批成功操作。中繼資料批次使用 `undo_metadata`。其他可復原操作使用 `commit_transfer`，依目前工作階段的原生狀態核驗。建立 ZIP 時計算來源檔案數，復原針對一個輸出檔案。介面依操作和當地日期篩選，包含首尾兩天。
 - 「儲存空間分析」由 `storage_analysis` 在背景使用獨立唯讀 SQLite 連線。依有效索引根目錄與排除規則篩選，將本機檔案邏輯大小依直屬資料夾和類型彙總，釋放連線後再檢查存取中繼資料。兩份排行各最多 100 個檔案。未存取排行獨立涵蓋達到門檻的所有檔案，預設至少 50 MiB。系統存取時間與 `opens.last` 取最新有效值，略過未知日期。相同時間依大小遞減、路徑遞增排序。離開頁面後忽略延遲回應，候選僅在頁面內預覽，不提供刪除操作。
 
 ## Cleanup and search filters · 清理与搜索筛选 · 清理與搜尋篩選
@@ -206,7 +240,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 **Review selection** sends a revision and distinct row keys to `preview_large_cleanup`. An empty, repeated or unknown selection fails. **Confirm move to Trash** sends only the single-use ticket to `trash_large_files`. A new scan invalidates earlier confirmations. The shell checks each original again and records the destination returned by Foundation in `app/src-tauri/src/file_ops/trash.m`. If verification fails after a move, use Finder to restore it manually.
 
-**Operation log** in **Large Files**, **Search** or **Settings → Index health** reads `transfer_log`. Large file cleanup, index cleanup, copies and moves share the last 20 local log entries. **Undo batch → Confirm undo** calls `commit_transfer` with `undo=true`. For files in the Trash, restore checks file and directory identity, never overwrites an occupied path and can retry conflicts. `refresh_transfer` reconciles the original paths with the index.
+**Operation log** in **Large Files**, **Search** or **Settings → Index health** reads `transfer_log`. Large file cleanup, index cleanup, copies and moves share the last 20 local log entries. For these four actions, **Undo batch → Confirm undo** calls `commit_transfer` with `undo=true`. For files in the Trash, restore checks file and directory identity, never overwrites an occupied path and can retry conflicts. `refresh_transfer` reconciles the original paths with the index.
 
 **Search → ? → Search filters** inserts examples. Both search fields accept `film type:video ext:.MP4 size:>100MB date:7d`. In `crates/lumen-core/src/search/query.rs`, `parse` accumulates inclusive byte bounds and an exclusive upper timestamp. `size:100MB` matches exactly 100 MiB. `date:2024-02..2024-03` includes all of February and March. `date:7d` includes today and the previous six UTC dates. **Save search** and **Collections → New collection** preserve the query string, so the dates are resolved on each run. The existing `kind:pdf >10mb after:2024` form still works.
 
@@ -224,7 +258,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 「核对所选文件」将扫描版本和所选行的键传给 `preview_large_cleanup`，拒绝空集、重复键和未知键。「确认移入废纸篓」只向 `trash_large_files` 发送一次性票据。重新扫描会使旧票据失效。命令层逐项复核原文件，通过 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 返回的实际路径。移入后若无法验证目标，请在访达中手动恢复。
 
-「大文件」「搜索」和「设置 → 索引健康」的「操作日志」调用 `transfer_log`，大文件清理、索引清理、复制和移动共用最近 20 批记录。「撤销本批 → 确认撤销」调用 `commit_transfer`，传入 `undo=true`。从废纸篓恢复时核对文件和目录身份，避免覆盖被占用的路径，解决冲突后可重试。`refresh_transfer` 将原路径的变更同步到索引。
+「大文件」「搜索」和「设置 → 索引健康」的「操作日志」调用 `transfer_log`，大文件清理、索引清理、复制和移动共用最近 20 批记录。这四类操作的「撤销本批 → 确认撤销」调用 `commit_transfer`，传入 `undo=true`。从废纸篓恢复时核对文件和目录身份，避免覆盖被占用的路径，解决冲突后可重试。`refresh_transfer` 将原路径的变更同步到索引。
 
 「搜索 → ? → 筛选写法」可以插入示例。两个搜索框都支持 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合并大小上下限，按字节包含边界，修改日期的上限时间戳不包含在内。`size:100MB` 精确匹配 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 个 UTC 日历日。「保存搜索」与「合集 → 新建合集」保留查询原文，每次执行时重新计算日期。旧写法 `kind:pdf >10mb after:2024` 仍然有效。
 
@@ -252,7 +286,7 @@ After explicit opt-in, `bindCollectionAction` remembers the current paths for th
 
 「核對所選檔案」將掃描版本與所選項目的鍵傳給 `preview_large_cleanup`，拒絕空集合、重複鍵和未知鍵。「確認移至垃圾桶」只向 `trash_large_files` 傳送一次性票據。重新掃描會使舊票據失效。命令層逐項核對原始檔案，透過 `app/src-tauri/src/file_ops/trash.m` 取得 Foundation 傳回的實際路徑。移動後若無法驗證目的地，請在 Finder 中手動復原。
 
-「大檔案」「搜尋」和「設定 → 索引健康」的「操作記錄」呼叫 `transfer_log`，大檔案清理、索引清理、複製和移動共用最近 20 批記錄。「復原本批 → 確認復原」呼叫 `commit_transfer`，傳入 `undo=true`。從垃圾桶復原時核對檔案和資料夾身分，避免覆寫已佔用的路徑，解決衝突後可重試。`refresh_transfer` 將原始路徑的變更同步到索引。
+「大檔案」「搜尋」和「設定 → 索引健康」的「操作記錄」呼叫 `transfer_log`，大檔案清理、索引清理、複製和移動共用最近 20 批記錄。這四類操作的「復原本批 → 確認復原」呼叫 `commit_transfer`，傳入 `undo=true`。從垃圾桶復原時核對檔案和資料夾身分，避免覆寫已佔用的路徑，解決衝突後可重試。`refresh_transfer` 將原始路徑的變更同步到索引。
 
 「搜尋 → ? → 篩選寫法」可以插入範例。兩個搜尋欄都支援 `film type:video ext:.MP4 size:>100MB date:7d`。`crates/lumen-core/src/search/query.rs` 中的 `parse` 合併大小上下限，以位元組計算並包含邊界，修改日期的上限時間戳記不包含在內。`size:100MB` 精確比對 100 MiB。`date:2024-02..2024-03` 包含二月和三月整月。`date:7d` 包含今天和之前 6 個 UTC 日曆日。「儲存搜尋」與「合集 → 新增合集」保留查詢原文，每次執行時重新計算日期。舊寫法 `kind:pdf >10mb after:2024` 仍然有效。
 

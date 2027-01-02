@@ -48,6 +48,14 @@ Create `~/Lumen-QA/Files` as the sole scan root. Disable automatic external, iCl
 
 ### Search and accessibility
 
+- [ ] **F7 · Workspace sessions** Use a fresh English profile and synthetic files on two pages. Save a filtered, sorted, grouped search with both panels open and a selection on each page. Rename and restore it, verify the paths, then change the selection and restart. Check that the latest selection returns and the named snapshot stays intact. Disable startup restore, confirm deletion of the named session and restart again.
+
+Automated checks passed for the F8 and F9 edit flows, selection changes, Unicode ordering and focus at page boundaries. Both items still need verification on macOS.
+
+- [ ] **F8 · Batch metadata** In **Search**, select two synthetic files with different tags, notes and colors. Open **Batch metadata**, add and remove tags, append a note and set a color. Choose **Preview changes** and verify both paths and original values. Cancel and check that the annotations and log are unchanged. Repeat and choose **Confirm changes**. In **Operation log**, choose **Undo batch** then **Confirm undo**. Check that both original records return. A stale preview or a conflict on one changed file must block the entire operation. Later edits to skipped files must survive. Verify that **Tags & notes** preserves colors and that the persistent log excludes notes and undo snapshots. Past sessions must be read-only.
+
+- [ ] **F9 · Tag & color board** Open **Tag & color board** from **Search** and **Collections** with no selection. Use 51 or more synthetic files including one with two tags and one without annotations. Check the empty index, then compare file counts and sizes under each **Group by** option with the unique totals in **All matches**. Combine a tag, color and note status. Check no matches and **Reset filters**. Select across groups and pages, open **Batch metadata** and check each path appears once. Cancel to keep the selection, then confirm an edit that empties a group. Check the refreshed board, search markers and undo. Remove one selection from the synthetic index and change another file’s color so it no longer matches. Check that both are deselected and other pages retain valid selections. Compare Unicode path ordering with the native index and check keyboard focus at page boundaries.
+
 - [ ] **D1 · Duplicate cleanup** In an isolated index create three identical 2 MiB files in separate folders. Prefer one folder, check the keeper and two Trash paths, cancel, then confirm a new preview. In the Operation log undo with one original path occupied. Check that it survives, clear the conflict and retry.
 
 - [ ] **C1 · Collection action** Use a synthetic collection with 301 matches and a name conflict. Dry run both policies, verify no writes, execute copy and move separately, then undo each batch. Enable new paths, add one matching file, reopen, undo and reopen again. Verify no replay. Restart and check that the saved action remains manual.
@@ -155,6 +163,14 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
 
 ### 搜索与辅助功能
 
+- [ ] **F7 · 工作区会话** 用全新配置确认默认英文，切换简体中文。用两页合成文件，在两页各选一项，设置筛选、排序、分组并展开两个面板。保存、重命名、恢复并核对路径。修改选择后重启，确认恢复最新选择且命名快照不变。关闭启动恢复，确认删除命名会话后再次重启。
+
+F8 和 F9 的编辑流程、选择变化、Unicode 排序与翻页边界焦点已通过自动化验证。两项均待 macOS 真机验收。
+
+- [ ] **F8 · 批量元数据** 在「搜索」中选中两个标签、备注和颜色不同的合成文件。打开「批量元数据」，增删标签、追加备注并设置颜色。点击「预览变更」核对两个路径与原值，取消后确认标注和日志均未变化。重复操作并点击「确认执行」。在「操作日志」中依次点击「撤销本批」「确认撤销」，核对两个文件的原值。预览过期或任一变更行有冲突时必须整批停止。跳过行的后续修改应保留。「标签与备注」应保留颜色，持久日志不得含备注正文或撤销快照，重启后历史只读。
+
+- [ ] **F9 · 标签颜色看板** 无选择时分别从「搜索」「合集」打开「标签颜色看板」。准备至少 51 个合成文件，包含多标签文件及无标注文件。先验证空索引，再切换各项「分组方式」，核对每组数量、大小及「全部匹配文件」的去重总计。组合标签、颜色与备注状态，检查无匹配提示及「重置筛选」。跨组跨页多选，进入「批量元数据」确认每条路径只出现一次。取消应保留选择，再确认一次使当前组变空的编辑。核对看板刷新、搜索颜色标记及整批撤销。将一个已选项移出合成索引，再更改另一项的颜色使其不再匹配。确认两项取消选择，其他页有效选择保留。对比原生索引的 Unicode 路径顺序，检查翻页边界的键盘焦点。
+
 - [ ] **D1 · 重复文件清理** 在隔离索引的不同文件夹创建三份相同的 2 MiB 文件。指定优先文件夹，核对保留项和两条废纸篓路径，先取消，再重新预览并确认。占用一个原路径，从操作日志撤销，确认未覆盖，解决冲突后重试。
 
 - [ ] **C1 · 合集动作** 用 301 个合成命中和一个重名冲突，分别模拟两种策略，确认未写入文件。分别执行复制和移动并撤销。启用新路径自动执行后，新增一个匹配文件，重新打开合集，撤销后再打开，确认未重复处理。重启后确认动作保留且处于手动模式。
@@ -261,6 +277,14 @@ Use separate clean installations for the upgrade and Homebrew tests. Wait for a 
   - **通過條件**為原設定路徑保持離線，新路徑只在納入範圍後出現，開啟的是正確檔案。恢復卷宗名稱和設定。
 
 ### 搜尋與輔助使用
+
+- [ ] **F7 · 工作區工作階段** 用全新設定確認預設英文，切換繁體中文。使用兩頁合成檔案，每頁各選一項，設定篩選、排序、分組並展開兩個面板。儲存、重新命名、還原並核對路徑。變更選取項目後重啟，確認還原最新選取項目且已命名快照不變。關閉啟動還原，確認刪除已命名工作階段後再次重啟。
+
+F8 和 F9 的編輯流程、選取項目變更、Unicode 排序與換頁邊界焦點已通過自動化驗證。兩項均待 macOS 實機驗收。
+
+- [ ] **F8 · 批次中繼資料** 在「搜尋」中選取兩個標籤、備註與顏色不同的合成檔案。開啟「批次中繼資料」，增刪標籤、附加備註並設定顏色。按「預覽變更」核對兩個路徑與原值，取消後確認標註與記錄均未改變。重複操作並按「確認執行」。在「操作記錄」中依序按「復原本批」「確認復原」，核對兩個檔案的原值。預覽過期或任一變更項目有衝突時必須整批停止。略過項目的後續修改應保留。「標籤與備註」應保留顏色，持久記錄不得含備註內容或復原快照，重新啟動後歷史記錄唯讀。
+
+- [ ] **F9 · 標籤顏色看板** 未選取檔案時分別從「搜尋」「合集」開啟「標籤顏色看板」。準備至少 51 個合成檔案，包含多標籤檔案及無標註檔案。先驗證空索引，再切換各項「分組方式」，核對每組數量、大小及「所有符合的檔案」去除重複後的總計。搭配標籤、顏色與備註狀態，檢查無符合項目的提示及「重設篩選」。跨組跨頁多選，進入「批次中繼資料」確認每個路徑只出現一次。取消應保留選取項目，再確認一次使目前群組清空的編輯。核對看板重新整理、搜尋顏色標記及整批復原。將一個已選項目移出合成索引，再變更另一項的顏色使其不再符合條件。確認兩項均已取消選取，其他頁仍符合條件的選取項目保留。比對原生索引的 Unicode 路徑順序，檢查換頁邊界的鍵盤焦點。
 
 - [ ] **D1 · 重複檔案清理** 在隔離索引的不同資料夾建立三份相同的 2 MiB 檔案。指定優先資料夾，核對保留項目和兩條垃圾桶路徑，先取消，再重新預覽並確認。佔用一個原路徑，從操作記錄復原，確認未覆寫，排除衝突後重試。
 

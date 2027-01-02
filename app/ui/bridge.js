@@ -22,6 +22,7 @@ import { previewStorage } from './storage-preview.js'
 import { mockArchiveBatches } from './archive-preview.js'
 import { mockZip } from './zip-preview.js'
 import { mockTagRules } from './tag-rules-preview.js'
+import { previewBoard } from './metadata-board-preview.js'
 import { mockFileTags, taggedPaths } from './file-tags-preview.js'
 import { mockIntegrity } from './integrity-preview.js'
 import { previewSubscriptions } from './subscriptions-preview.js'
@@ -63,6 +64,11 @@ function realBridge() {
     archiveBatch: request => invoke('archive_batch', { request }),
     browseZip: request => invoke('browse_zip', { request }),
     fileTags: request => invoke('file_tags', { request }),
+    metadataBoard: request => invoke('metadata_board', { request }),
+    previewMetadata: edit => invoke('preview_metadata', { edit }),
+    discardMetadata: ticket => invoke('discard_metadata', { ticket }),
+    commitMetadata: ticket => invoke('commit_metadata', { ticket }),
+    undoMetadata: revision => invoke('undo_metadata', { revision }),
     tagRules: request => invoke('tag_rules', { request }),
     search: (req, resultType, parent, tag, modified) => invoke('search', {
       req, ...(resultType && { resultType }), ...(parent != null && { parent }), ...(tag && { tag }), ...(modified && { modified }),
@@ -1148,6 +1154,11 @@ function mockBridge() {
     archiveBatch: mockArchiveBatches(files, fixtureBytes, visible, () => { if (scanned) indexed = files.length }, transfers.recordArchive),
     browseZip: mockZip(files, fixtureBytes, pickerFolder, () => { if (scanned) indexed = files.length }),
     fileTags: mockFileTags,
+    metadataBoard: async request => previewBoard(visible(), request),
+    previewMetadata: transfers.previewMetadata,
+    discardMetadata: transfers.discardMetadata,
+    commitMetadata: transfers.commitMetadata,
+    undoMetadata: transfers.undoMetadata,
     tagRules: request => mockTagRules(request, visible),
     semantic: async (req, tag) => semantic(req, tag),
     snapshot: async (view, knownSettings) => ({

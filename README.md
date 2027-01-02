@@ -100,7 +100,7 @@ Select files in the main search window and choose **Copy or move**. Select **Cop
 
 Under **Name conflicts**, **Skip conflicts** leaves occupied names alone. If several files need the same free name, the first eligible file in result order gets it. **Keep both** adds a number before the final extension, for example `notes (2).txt`. Existing files are never overwritten. If a name becomes occupied after the preview, that item fails. Check the per-file results for skipped and failed items. Moves require the same volume. Choose Copy for another volume.
 
-Open **Operation log** in the search toolbar with or without a selection. Lumen keeps the last 20 batches locally, including full paths. Filter by **Action**, **From date** and **Through date**. Both dates include the entire local day. Choose a batch to see the file count, source and destination paths and individual results. For eligible actions in this session, choose **Undo batch** and **Confirm undo**. Undo sends unchanged copies to the Trash or returns moved files to their original paths. Only the most recent successful rename can be undone. Resolve occupied paths and retry any remaining items. After restarting, previous sessions are read only. Cold archives can still be restored through their manifests.
+Open **Operation log** in the search toolbar with or without a selection. Lumen keeps the last 20 batches locally, including full paths. Filter by **Action**, **From date** and **Through date**. Both dates include the entire local day. Choose a batch to see the file count, paths, any destinations and individual results. **Batch metadata** has no destination. Undo restores the changed annotations together. For eligible actions in this session, choose **Undo batch** and **Confirm undo**. Undo sends unchanged copies to the Trash or returns moved files to their original paths. Only the most recent successful rename can be undone. Resolve occupied paths and retry any remaining items. After restarting, previous sessions are read only. Cold archives can still be restored through their manifests.
 
 ### Storage analysis
 
@@ -261,6 +261,14 @@ Star a search result or a recent file to add it to **Favorites**. Up to 100 path
 - Select results with checkboxes, `⌘`/`Ctrl`-click, `Shift`-click or `Space`. Copy selected paths or export Markdown and CSV with names, paths, byte sizes and UTC ISO 8601 modification times.
 - Group loaded results by their complete parent folder path while preserving the original search order inside each group. The folder header shows its path and count. Switch between grouped and flat results, and collapsing a group keeps its selected files in the batch. With no matches, Search keeps its clear empty-state message.
 
+### Save a workspace session
+
+Open **Workspace sessions** in the Search toolbar, enter a name and choose **Save current session**. Select a saved session to **Restore**, **Rename** or **Delete** it. Choose **Confirm delete** to finish. No file selection is required.
+
+Restoring runs the query with its filters and sort order, reopens the timeline and folder panels, and restores the list or grouped layout. Lumen matches selected files by full path in the previously loaded range and checks up to 80 extra results for displaced files. It reports skipped selections.
+
+**Restore last session on startup** is on by default. Turn it off to clear the automatic snapshot and keep named sessions. Search terms, filters and paths stay on this device, separate from the workspace export. Opening a search link takes priority over automatic restore.
+
 ### Tag files and leave notes
 
 Right-click a search result and choose **Tags & notes**, or select several files and use the same button in the toolbar. Enter tags separated by commas. Click an existing tag to mark it for removal and click again to undo that choice. **Save** applies the changes to the selection. Other tags stay in place.
@@ -268,6 +276,20 @@ Right-click a search result and choose **Tags & notes**, or select several files
 For one file, edit or clear **Note** directly. For multiple files, each keeps its note unless you check **Replace notes on all selected files**. Leave the replacement blank to clear them all. Each tag can have up to 64 characters and each note up to 4,000.
 
 Choose a tag from **All tags** to narrow the current search across pages. Choose **All tags** again to clear the filter. Tag names are case-sensitive. Lumen stores tags and notes locally by full path. They survive a restart or a disconnected volume. Moving or renaming a file leaves its annotations at the old path.
+
+### Review and undo batch metadata changes
+
+In **Search**, select files and choose **Batch metadata**. Add or remove tags, append a line to each note, replace or clear notes, and set or clear a color marker. **Preview changes** shows each path and its original and proposed values. Choose **Back to editing** to revise the batch or **Confirm changes** to apply it. A stale preview requires a fresh review. **Tags & notes** still saves directly and preserves colors.
+
+In the same session, open **Operation log** from **Search**, select the batch, then choose **Undo batch** and **Confirm undo**. A conflict on any changed file blocks the entire undo. Files skipped as unchanged keep any later edits. The last 20 batches share a local log of paths, times, counts and outcomes. It excludes note text and undo snapshots. After restart, earlier entries are read-only.
+
+### Browse the tag and color board
+
+Open **Tag & color board** from **Search** or **Collections** without selecting files. The board covers the whole index, independent of the current search. Use **Group by** to browse tags, color markers or note status. Each group shows its file count and total size. A file with two tags appears in both groups and counts once in **All matches**.
+
+Combine all three filters to narrow the list. For example, select a tag, a blue marker and **Without notes**. Use **Reset filters** if nothing matches. Check individual files or use **Select page** for up to 50 files. Selections carry across groups and pages. Changing a filter or choosing **Refresh** clears the selection.
+
+The board rechecks selected paths when you change groups, turn a page or open **Batch metadata**. It deselects files that left the index or no longer match the filters. If the selection shrinks when you open the editor, review it and choose **Batch metadata** again. Each selected path appears once in the preview. Cancel to return to the selection. Confirm to refresh the board and clear the selection. If an edit removes the last member of a group, choose another group or **All matches**.
 
 ### Filter search results by modification date
 
