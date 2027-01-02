@@ -110,6 +110,18 @@ Open **Triage board**. **Load all results** brings in the remaining pages of the
 - **Archive** only marks a status. Files stay in place. Reopening restores decisions by full path on this device. A renamed file has a new path.
 - Enter comma-separated tags and choose **Add tags**. **Undo tag batch** restores previous tags. **Undo batch** restores previous columns. You can also press ⌘Z or Ctrl+Z with a card focused. Undo requires the affected cards to be loaded in the same app session.
 
+### Compare two versions of a text file
+
+Open **Compare text files** on the search toolbar. Use **Choose original** and **Choose revision** to select two UTF-8 files, each up to 2 MiB and 50,000 lines. The columns show each file’s line numbers. A replacement counts as one change. **Ignore whitespace** skips whitespace within a line. Blank lines and a missing final newline still count.
+
+**Changes only** filters the view. **Save comparison report** includes all pages and full lines, even where the preview shows an ellipsis. The plain-text report contains the file names and text of both versions. The desktop app saves `lumen-text-diff.txt` in Downloads and adds a number if needed. The browser starts a download.
+
+### Audit file permissions
+
+Open **Permission audit** to check selected hits or, with nothing checked, the loaded results. **Choose folder…** checks the folder and its descendants. Scans stop at 5,000 entries. Check for an incomplete scan warning. Read the owner and group IDs, octal mode and owner read, write and execute bits. ACLs and mount restrictions can affect actual access.
+
+Filter for **Read-only for owner**, **World-writable** or **No access bits**. Unknown permissions are separate from `0000`. Links are listed without following them. **Review repair plan** shows possible changes such as `0444 → 0644` on eligible files you own. **Preview batch fixes** simulates every page in memory. **Undo batch** restores the original view. Closing or rescanning clears the preview. Disk permissions stay unchanged.
+
 ### Copy or move selected files
 
 Select files in the main search window and choose **Copy or move**. Select **Copy** or **Move**, then **Choose destination**. The dry run shows each source, proposed destination and status. Changing the action or conflict policy refreshes the preview. Files stay unchanged until you choose **Copy files** or **Move files**.

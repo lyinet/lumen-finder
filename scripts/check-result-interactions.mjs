@@ -46,7 +46,7 @@ class Element {
   }
   removeEventListener(type) { delete this.handlers[type] }
   querySelector(selector) {
-    if (/^#(xf|sa|ws|md|mb|rename|fr|qb|tr)-/.test(selector)) return el(selector.slice(1))
+    if (/^#(xf|sa|ws|md|mb|rename|fr|qb|tr|tc)-/.test(selector)) return el(selector.slice(1))
     if (this.id === 'saved-health') return el(selector.slice(1))
     if (selector === '#matches-close') return this.closeButton
     return Object.assign(new Element(), { parentElement: this })
@@ -130,7 +130,7 @@ class Element {
 // Only the IDs, chip keys and root classes are needed from each template.
 function template(html) {
   let root
-  for (const [tag] of html.matchAll(/<(?:div|span|p|strong|h3|b|bdi|button|input|textarea|section|select|label|fieldset)\b[^>]*>/g)) {
+  for (const [tag] of html.matchAll(/<(?:div|span|p|strong|h3|b|bdi|button|input|textarea|section|select|label|fieldset|tbody)\b[^>]*>/g)) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
@@ -204,6 +204,32 @@ ui.state.snapshot = { config: {}, semanticReady: true, fullDiskAccess: true }
 ui.state.query = 'fixture'
 ui.render()
 await settle()
+
+// The toolbar opens the comparison without requiring checked search hits.
+// Exercise the real browser download helper against the in-memory Blob capture.
+assert.equal(T.text_compare.title, 'Compare text files')
+el('text-compare').onclick()
+await wait(1)
+assert.equal(document.activeElement, el('tc-pick-left'))
+for (const [side, content] of [['left', 'first\nold\n'], ['right', 'first\nnew\nextra']]) {
+  const picker = el('tc-file-' + side)
+  picker.files = [new File([content], side + '.txt')]
+  await picker.onchange()
+}
+assert.equal(el('tc-summary').textContent, '+ 1 added  ·  − 0 removed  ·  ~ 1 changed')
+rejectDownload = true
+await el('tc-save').onclick()
+rejectDownload = false
+assert.equal(el('tc-status').textContent, T.text_compare.saveError)
+await el('tc-save').onclick()
+assert.equal(el('tc-status').textContent, T.text_compare.started)
+const [diffName, diffBlob] = downloads.shift()
+assert.equal(diffName, 'lumen-text-diff.txt')
+assert.equal(diffBlob.type, 'text/plain;charset=utf-8')
+assert.ok((await diffBlob.text()).includes('~- 2 | old\n~+ 2 | new\n+ 3 | extra\n\\ No newline at end of file'))
+el('tc-close').onclick()
+assert.equal(document.activeElement, el('text-compare'))
+console.log('Compare text files OK — English toolbar, synthetic pickers, failed and successful browser report, focus return')
 
 function click(i, options = {}) {
   const row = rows[i]

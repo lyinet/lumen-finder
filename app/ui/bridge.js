@@ -28,6 +28,7 @@ import { mockFileTags, taggedPaths } from './file-tags-preview.js'
 import { mockIntegrity } from './integrity-preview.js'
 import { previewSubscriptions } from './subscriptions-preview.js'
 import { mockDirectorySnapshots } from './directory-snapshot-preview.js'
+import { previewPermissionAudit } from './permission-audit-preview.js'
 import { absoluteFolders } from './saved-search-health.js'
 import { inModifiedRange, summarizeDays } from './result-timeline.js'
 import { summarizeFolders } from './folder-summary.js'
@@ -99,6 +100,8 @@ function realBridge() {
     fileIntegrity: request => invoke('file_integrity', { request }),
     indexSubscriptions: request => invoke('index_subscriptions', { request }),
     directorySnapshot: request => invoke('directory_snapshot', { request }),
+    permissionAudit: ({ root = null, items = [] }) =>
+      invoke('permission_audit', { root, items: items.map(({ id, path }) => [id, path]) }),
     scanLargeFiles: minimumMib => invoke('scan_large_files', { minimumMib }),
     previewLargeCleanup: (revision, keys) => invoke('preview_large_cleanup', { revision, keys }),
     trashLargeFiles: ticket => invoke('trash_large_files', { ticket }),
@@ -182,6 +185,7 @@ function realBridge() {
     downloadRecentJson: json => invoke('download_recent_json', { json }),
     downloadRecentMarkdown: markdown => invoke('download_recent_markdown', { markdown }),
     downloadRecentText: text => invoke('download_recent_text', { text }),
+    downloadTextDiff: text => invoke('download_text_diff', { text }),
     downloadRecentTsv: tsv => invoke('download_recent_tsv', { tsv }),
     setRecentFilePinned: (path, pinned) => invoke('set_recent_file_pinned', { path, pinned }),
     moveRecentFilePin: (path, neighbor, expectedOrder, expectedNeighborOrder) =>
@@ -1204,6 +1208,7 @@ function mockBridge() {
       !opts.excluded_paths.some(dir => root === dir || root.startsWith(dir + '/')) &&
       !root.split('/').some(part => opts.excluded_names.includes(part))),
     directorySnapshot: mockDirectorySnapshots(files, pickerFolder),
+    permissionAudit: async request => previewPermissionAudit(visible(), request),
     scanIndexRepair: transfers.scanIndexRepair,
     previewIndexMaintenance: transfers.previewIndexMaintenance,
     applyIndexMaintenance: transfers.applyIndexMaintenance,
@@ -1592,7 +1597,8 @@ function mockBridge() {
     // #preview-fail lets the browser preview exercise the recoverable Quick
     // Look placeholder without depending on a real macOS generator failure.
     quickLook: async path => { const file = availableFile(path); if (location.hash.includes('preview-fail')) throw 'preview_unavailable'; return file },
-    pickFolder: async role => role === 'source' ? HOME + '/Documents/Lumen' : role === 'coldSource' ? HOME + '/Pictures/导出' : pickerFolder,
+    pickFolder: async role => role === 'source' ? HOME + '/Documents/Lumen' : role === 'coldSource' ? HOME + '/Pictures/导出'
+      : role === 'permissions' ? HOME + '/Documents' : pickerFolder,
     on: async (e, cb) => { (listeners[e] ||= []).push(cb) },
   }
 }

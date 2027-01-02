@@ -11,6 +11,7 @@ pub(crate) enum Format {
     Health,
     Markdown,
     Text,
+    TextDiff,
     Tsv,
 }
 
@@ -24,7 +25,7 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
         Format::Csv => "csv",
         Format::Json | Format::Workspace | Format::Integrity | Format::Health => "json",
         Format::Markdown => "md",
-        Format::Text => "txt",
+        Format::Text | Format::TextDiff => "txt",
         Format::Tsv => "tsv",
     };
     let mut options = OpenOptions::new();
@@ -38,6 +39,7 @@ pub(crate) fn save(downloads: &Path, content: &str, format: Format) -> io::Resul
         Format::Workspace => "lumen-workspace",
         Format::Integrity => "lumen-sha256",
         Format::Health => "lumen-index-health",
+        Format::TextDiff => "lumen-text-diff",
         _ => "lumen-recent-files",
     };
     let mut n = 0;
@@ -136,6 +138,11 @@ mod tests {
     }
 
     #[test]
+    fn text_diff_preserves_bytes_and_existing_downloads() -> io::Result<()> {
+        check_download(Format::TextDiff, "txt", "~- 1 | 報告\n~+ 1 | Report\n")
+    }
+
+    #[test]
     fn tsv_preserves_bytes_and_existing_downloads() -> io::Result<()> {
         let tsv = concat!(
             "name\tpath\topenCount\tlastOpenedUtc\n",
@@ -154,10 +161,10 @@ mod tests {
     }
 
     fn check_download(format: Format, ext: &str, content: &str) -> io::Result<()> {
-        let stem = if matches!(format, Format::Workspace) {
-            "lumen-workspace"
-        } else {
-            "lumen-recent-files"
+        let stem = match format {
+            Format::Workspace => "lumen-workspace",
+            Format::TextDiff => "lumen-text-diff",
+            _ => "lumen-recent-files",
         };
         let dir = std::env::temp_dir().join(format!("{stem}-{ext}-test-{}", std::process::id()));
         fs::create_dir(&dir)?;

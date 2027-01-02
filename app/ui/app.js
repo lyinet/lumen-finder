@@ -40,6 +40,7 @@ import { isExpression } from './query-expression.js'
 import { showFileRelations } from './file-relations.js'
 import { showMetadataEditor } from './metadata-dialog.js'
 import { showTriageBoard } from './triage-board.js'
+import { showTextCompare } from './text-compare-dialog.js'
 import { showMetadataBoard } from './metadata-board.js'
 import { metadataColors } from './metadata.js'
 import { showIntegrityDialog } from './integrity-dialog.js'
@@ -59,6 +60,7 @@ import { timelineMarkup, timelinePanel, summarizeDays, inModifiedRange, refreshP
 import { folderMarkup, folderPanel, summarizeFolders } from './folder-summary.js'
 import { showSubscriptions, subscriptionsChanged } from './subscriptions-dialog.js'
 import { showDirectorySnapshots } from './directory-snapshot-dialog.js'
+import { showPermissionAudit } from './permission-audit-dialog.js'
 import { groupResults, resultGroupId, resultGroupKey } from './result-groups.js'
 import {
   FAVORITES_LIMIT, favoriteGroupFor, favoriteOrder, moveFavorite, normalizeFavoriteGroups, normalizeFavorites,
@@ -2948,6 +2950,7 @@ function viewSearch(v, session) {
     <button class="btn small" id="batch-rename" aria-haspopup="dialog" disabled>${T.rename.title}</button>
     <button class="btn small" id="batch-transfer" aria-haspopup="dialog" disabled>${T.file_transfer.title}</button>
     <button class="btn small" id="file-integrity" aria-haspopup="dialog">${T.integrity.title}</button>
+    <button class="btn small" id="text-compare" aria-haspopup="dialog">${esc(T.text_compare.title)}</button>
     <button class="btn small" id="undo-rename" aria-haspopup="dialog" ${lastRename ? '' : 'hidden'}>${T.rename.undo}</button>
     ${selectionButtons()}
   </div><div class="result-view-actions">
@@ -2962,6 +2965,7 @@ function viewSearch(v, session) {
     <button type="button" class="btn small" id="folder-sync" aria-haspopup="dialog">${esc(T.folder_sync.title)}</button>
     <button type="button" class="btn small" id="index-subscriptions" aria-haspopup="dialog">${esc(T.subscriptions.title)}</button>
     <button type="button" class="btn small" id="directory-snapshots" aria-haspopup="dialog">${esc(T.directory_snapshots.title)}</button>
+    <button type="button" class="btn small" id="permission-audit" aria-haspopup="dialog">${esc(T.permission_audit.title)}</button>
     <button class="btn small" id="result-layout" aria-pressed="${state.resultLayout === 'grouped'}">${T.result_group_toggle}</button><div class="seg" id="seg" role="group" aria-label="${esc(T.aria_sort)}"><div class="seg-pill"></div>${
     Object.entries(T.sort).map(([k, l]) => `<button data-s="${k}" aria-pressed="${k === state.sort}">${l}</button>`).join('')}</div></div>`))
   const types = h(`<div class="result-types" id="result-types" role="group" aria-label="${esc(T.result_filter)}"></div>`)
@@ -3059,6 +3063,7 @@ function viewSearch(v, session) {
   $('#batch-archive').onclick = archiveDialog
   $('#batch-transfer').onclick = () => transferDialog()
   $('#file-integrity').onclick = integrityDialog
+  $('#text-compare').onclick = () => showTextCompare($('#text-compare'), downloadFile)
   $('#transfer-log').onclick = () => transferDialog(true)
   $('#storage-analysis').onclick = () => go('storage')
   $('#organize').onclick = organizeDialog
@@ -3066,6 +3071,7 @@ function viewSearch(v, session) {
   $('#folder-sync').onclick = folderSyncDialog
   $('#index-subscriptions').onclick = () => showSubscriptions(() => $('#index-subscriptions')?.focus())
   $('#directory-snapshots').onclick = directorySnapshotDialog
+  $('#permission-audit').onclick = () => showPermissionAudit($('#permission-audit'), state.hits, state.selectedPaths)
   $('#undo-rename').onclick = () => { if (lastRename) renameDialog(lastRename) }
   $('#result-layout').onclick = toggleResultLayout
   bindSelectionActions('', state, () => {

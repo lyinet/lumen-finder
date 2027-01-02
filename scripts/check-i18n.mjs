@@ -1,6 +1,7 @@
 // Run from the repository root with Node.js 22.7+ (no dependencies).
 import { readFileSync } from 'node:fs'
 import { lanes } from '../app/ui/result-triage.js'
+import { auditIssues } from '../app/ui/permission-audit.js'
 import { queryFields, operators } from '../app/ui/query-expression.js'
 import { conditionFields, setModes } from '../app/ui/collection-conditions.js'
 import { metadataColors } from '../app/ui/metadata.js'
@@ -99,6 +100,11 @@ for (const [section, keys] of Object.entries({
     'unavailable', 'changed', 'invalid', 'unsupported', 'unsafe', 'folder', 'limit', 'exists', 'write', 'busy'],
   tag_rules: [...aliases(readFileSync(new URL('../app/ui/tag-rules-dialog.js', import.meta.url), 'utf8')),
     'title', 'tags', 'extensions', 'name', 'path', 'min', 'max'],
+  permission_audit: [...auditIssues, 'file', 'directory', 'all', 'flagged', 'planned',
+    ...aliases(readFileSync(new URL('../app/ui/permission-audit-dialog.js', import.meta.url), 'utf8'))],
+  text_compare: [...aliases(readFileSync(new URL('../app/ui/text-compare-dialog.js', import.meta.url), 'utf8')),
+    ...aliases(readFileSync(new URL('../app/ui/text-diff.js', import.meta.url), 'utf8')),
+    'added', 'removed', 'changed', 'equal', 'tooLarge', 'invalidText', 'tooManyLines', 'tooComplex'],
   triage: [...lanes, ...aliases(readFileSync(new URL('../app/ui/triage-board.js', import.meta.url), 'utf8'))],
   builder: [...aliases(readFileSync(new URL('../app/ui/query-builder.js', import.meta.url), 'utf8')),
     ...operators, ...queryFields, 'limits', 'syntax', 'quotes', 'empty', 'missing', 'badTag', 'date_value', 'size_value', 'ext_value'],

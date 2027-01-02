@@ -175,6 +175,33 @@ adjacent pairs for names and folders. Chip counts and totals stay exact. The
 existing trigram, pinyin and document indexes continue to serve longer terms,
 Latin text and document text.
 
+## Text comparison and permission audit · 文本对比与权限审计 · 文字比較與權限稽核
+
+### English
+
+- **Compare text files** uses two user-selected File objects. `app/ui/text-diff.js` rejects NULs, invalid UTF-8 and inputs over 2 MiB or 50,000 lines each. It normalizes CRLF and CR to LF and tracks the final newline. Bounded Myers alignment pairs replacements within each edit run. Excessive complexity returns an error. `text-compare-dialog.js` pages 80 rows and clips long lines. `comparisonReport` uses the complete comparison, including unchanged rows. `download_text_diff` writes via `recent_download.rs` with exclusive creation. Browser downloads use a Blob.
+- **Permission audit** uses `auditScope` in `app/ui/permission-audit.js` for selected paths or loaded hits. `permission_audit` checks indexed IDs and paths or scans a chosen directory, including its root. `app/src-tauri/src/permission_audit.rs` uses link metadata and caps scans at 5,000 entries. `permission-audit-preview.js` supplies synthetic metadata. `permission-audit-dialog.js` displays 60 rows per page. Mode bits describe POSIX permissions without ACL evaluation. `auditSession` previews eligible single-link regular files owned by the current user with no special bits. Undo restores the entire snapshot. No chmod command is exposed.
+
+### 简体中文
+
+- 「文本文件对比」读取用户选择的两个 File 对象。`text-diff.js` 拒绝空字符、非法 UTF-8 和单个超过 2 MiB 或 50,000 行的文件。CRLF 与 CR 归一为 LF，保留末尾换行状态。设有上限的 Myers 算法在同一段编辑中配对修改，超出复杂度上限时报错。`text-compare-dialog.js` 每页显示 80 行，长行仅预览片段。`comparisonReport` 使用完整结果，含未修改行。`download_text_diff` 通过 `recent_download.rs` 独占新建文件，浏览器使用 Blob 下载。
+- 「文件权限审计」由 `permission-audit.js` 的 `auditScope` 选择勾选路径或已加载结果。`permission_audit` 校验索引 ID 与路径，或扫描所选目录及其子项。`permission_audit.rs` 读取链接本身的元数据，最多 5,000 项。`permission-audit-preview.js` 提供合成元数据。`permission-audit-dialog.js` 每页显示 60 行。POSIX 权限位不含 ACL 判断。`auditSession` 仅对本人拥有、单一硬链接且无特殊位的合条件普通文件预演，撤销恢复整批快照。没有修改磁盘权限的命令。
+
+### 繁體中文
+
+- 「比較文字檔」讀取使用者選取的兩個 File 物件。`text-diff.js` 拒絕空字元、無效 UTF-8 和單一超過 2 MiB 或 50,000 行的檔案。CRLF 與 CR 統一為 LF，保留結尾換行狀態。設有上限的 Myers 演算法在同一段編輯中配對修改，超出複雜度上限時回報錯誤。`text-compare-dialog.js` 每頁顯示 80 行，長行僅預覽片段。`comparisonReport` 使用完整結果，含未修改行。`download_text_diff` 透過 `recent_download.rs` 以獨佔方式建立新檔，瀏覽器使用 Blob 下載。
+- 「檔案權限稽核」由 `permission-audit.js` 的 `auditScope` 選取勾選路徑或已載入結果。`permission_audit` 核對索引 ID 與路徑，或掃描所選資料夾及其子項目。`permission_audit.rs` 讀取連結本身的中繼資料，最多 5,000 項。`permission-audit-preview.js` 提供合成中繼資料。`permission-audit-dialog.js` 每頁顯示 60 行。POSIX 權限位元不含 ACL 判斷。`auditSession` 僅對自己擁有、單一硬連結且無特殊位元的合格一般檔案預演，復原時還原整批快照。沒有修改磁碟權限的命令。
+
+### Targeted checks · 定向检查 · 定向檢查
+
+```sh
+node --single-threaded scripts/check-text-diff.mjs
+node --single-threaded scripts/check-text-compare.mjs
+node --single-threaded scripts/check-permission-audit.mjs
+node --single-threaded scripts/check-result-interactions.mjs
+node --single-threaded scripts/check-i18n.mjs
+```
+
 ## Query builder and triage · 查询构建与分诊 · 查詢建構與分診
 
 ### English

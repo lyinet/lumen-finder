@@ -101,6 +101,11 @@ Automated checks passed for the F8 and F9 edit flows, selection changes, Unicode
   - **Pass** The count drops from two to one. The same saved entry reopens with the edited group. An empty group blocks running.
 - [ ] **F10 · Triage board** Restore the two matches from Q3. In **Triage board**, check both, use `2` for **Keep** and move one to **Archive**. Reopen, filter each column, select both and use **Add tags** with `Demo`. Choose **Undo tag batch**, then **Undo batch**.
   - **Pass** Both decisions persist across reopening. Undo restores original tags and then both cards to Keep. File paths and contents stay unchanged.
+- [ ] **F11 · Compare text files** Compare synthetic `a b\nold\n` and `ab\nnew` with **Ignore whitespace** and **Changes only**. Use **Save comparison report**. Repeat with a long line ending in a changed word and 700 extra leading spaces on one side.
+  - **Pass** Only line 2 changes in the first pair. The final newline marker is visible. The report retains both first lines. The long previews show both changed words and the report retains the full lines.
+- [ ] **F12 · Permission audit** Select three owned single-link files with modes `0444`, `0666`, `0000`. Repeat via **Choose folder…** with a link to another synthetic directory. Use **Review repair plan**, **Preview batch fixes** and **Undo batch**.
+  - **Pass** The link is skipped. Proposed modes are `0644`, `0664`, `0600`. Undo restores the three original rows. Disk modes remain unchanged throughout.
+
 - [ ] **R1 · Batch rename** Select synthetic `Memo_A.txt` and `Memo_B.txt` in that order. Replace `Memo` with `draft`, uppercase, start at 7 with three digits and use prefix `run-`. Try an invalid slash, then remove it. Create a separate file named `run-DRAFT_A-007.txt` before preview.
   - **Pass** The slash is flagged. The occupied file stays intact and the second row keeps `008`. Confirm the eligible row, close the dialog and undo from the toolbar. Compare both original names and bytes. On a case-insensitive volume also check a case-only change and undo for duplicate index rows.
 - [ ] **R2 · Batch rename** Select `Art/Img_12-A.JPG` and `Art/Img_34-B.JPG` in order, both modified locally on February 29, 2024. Enable **Regular expression**, find `^Img_([0-9]+)-([A-Z])$`, replace with `$2_$1`, choose lowercase, `YYYYMMDD` and start at 9 with two digits. Set **Name template (optional)** to `{parent}_{modified}_{seq}_{name}`. Verify the preview, choose **Apply rename**, close and reopen **Undo rename** to restore both.
@@ -224,6 +229,11 @@ F8 和 F9 的编辑流程、选择变化、Unicode 排序与翻页边界焦点�
   - **通过** 命中数从两项变成一项。原保存条目重开后保留修改，空分组不能运行。
 - [ ] **F10 · 结果分诊看板** 恢复 Q3 的两条结果。在「结果分诊看板」勾选两项，按 `2` 标为「保留」，再将一项标为「归档」。重开后分别筛选两列，选中两项，用「添加标签」添加 `Demo`。依次点击「撤销整批标签」和「撤销整批」。
   - **通过** 重开保留两项状态。撤销先恢复原有标签，再让两张卡片回到保留列。文件路径及内容不变。
+- [ ] **F11 · 文本文件对比** 对比合成文本 `a b\nold\n` 与 `ab\nnew`，勾选「忽略空白」「只看差异」，点击「保存对比报告」。再用末词不同、单侧多 700 个前导空格的超长行复测。
+  - **通过** 第一组只有第 2 行计为修改，显示末尾无换行标记，报告保留双方首行。长行预览显示两侧不同的末词，报告保留全文。
+- [ ] **F12 · 文件权限审计** 勾选本人拥有、单一硬链接的三个合成文件，权限分别为 `0444`、`0666`、`0000`。再用「选择目录…」扫描包含这些文件和指向其他合成目录的符号链接的目录。依次点击「查看修复计划」「预演整批修复」「整批撤销」。
+  - **通过** 不跟随链接。建议权限依次为 `0644`、`0664`、`0600`，撤销后恢复三项原始显示。磁盘权限全程不变。
+
 - [ ] **R1 · 批量重命名** 预先创建占名文件 `run-DRAFT_A-007.txt`。依次勾选合成文件 `Memo_A.txt`、`Memo_B.txt`，将 `Memo` 替换为 `draft`，转大写，序号从 7 开始补足三位，前缀设为 `run-`。试加非法斜杠再删除。
   - **通过条件** 斜杠有明确提示。占名文件未动，第二行保留 `008`。确认可执行项，关闭对话框，从工具栏撤销。比对原名和字节。在不区分大小写的卷上另测仅改大小写及撤销，索引不应重复。
 - [ ] **R2 · 批量重命名** 依次勾选本地修改日期均为 2024 年 2 月 29 日的 `Art/Img_12-A.JPG` 和 `Art/Img_34-B.JPG`。开启「正则表达式」，查找 `^Img_([0-9]+)-([A-Z])$`，替换为 `$2_$1`，选择小写、`YYYYMMDD`，从 9 开始补足两位。「名称模板（可选）」填 `{parent}_{modified}_{seq}_{name}`。检查预览，点击「应用重命名」，关闭后重新打开「撤销重命名」恢复两项。
@@ -347,6 +357,11 @@ F8 和 F9 的編輯流程、選取項目變更、Unicode 排序與換頁邊界�
   - **通過** 符合筆數從兩筆變成一筆。重新開啟原儲存項目後保留變更，空群組無法執行。
 - [ ] **F10 · 結果分診看板** 還原 Q3 的兩筆結果。在「結果分診看板」勾選兩項，按 `2` 標為「保留」，再將一項標為「封存」。重新開啟後分別篩選兩欄，選取兩項，用「新增標籤」加入 `Demo`。依序按一下「復原整批標籤」和「復原整批」。
   - **通過** 重新開啟後保留兩項狀態。復原時先還原原有標籤，再讓兩張卡片回到保留欄。檔案路徑及內容不變。
+- [ ] **F11 · 比較文字檔** 比較合成文字 `a b\nold\n` 與 `ab\nnew`，勾選「忽略空白」「只顯示差異」，按「儲存比較報告」。再用末詞不同、單側多 700 個前置空格的超長行複測。
+  - **通過** 第一組只有第 2 行計為修改，顯示結尾沒有換行的標記，報告保留雙方首行。長行預覽顯示兩側不同的末詞，報告保留全文。
+- [ ] **F12 · 檔案權限稽核** 勾選自己擁有、單一硬連結的三個合成檔案，權限依序為 `0444`、`0666`、`0000`。再用「選擇資料夾…」掃描包含這些檔案及指向其他合成資料夾之符號連結的資料夾。依序按「檢視修復計畫」「預演整批修復」「整批復原」。
+  - **通過** 不跟隨連結。建議權限依序為 `0644`、`0664`、`0600`，復原後還原三項原始顯示。磁碟權限全程不變。
+
 - [ ] **R1 · 批次重新命名** 預先建立占用名稱的檔案 `run-DRAFT_A-007.txt`。依序勾選合成檔案 `Memo_A.txt`、`Memo_B.txt`，將 `Memo` 取代為 `draft`，轉大寫，序號從 7 開始補足三位，前綴設為 `run-`。試加無效斜線再刪除。
   - **通過條件** 斜線有明確提示。占用名稱的檔案未變更，第二列保留 `008`。確認可執行項目，關閉對話框，從工具列復原。比對原名與位元組。在不區分大小寫的卷宗另測只改大小寫及復原，索引不應重複。
 - [ ] **R2 · 批次重新命名** 依序勾選本機修改日期均為 2024 年 2 月 29 日的 `Art/Img_12-A.JPG` 和 `Art/Img_34-B.JPG`。開啟「正規表示式」，尋找 `^Img_([0-9]+)-([A-Z])$`，取代為 `$2_$1`，選擇小寫、`YYYYMMDD`，從 9 開始補足兩位。「名稱範本（選填）」填入 `{parent}_{modified}_{seq}_{name}`。檢查預覽，按一下「套用重新命名」，關閉後重新開啟「復原重新命名」還原兩項。

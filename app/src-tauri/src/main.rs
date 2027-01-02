@@ -14,6 +14,7 @@ mod file_ops;
 mod file_relations;
 mod file_tags;
 mod integrity;
+mod permission_audit;
 mod recent_download;
 mod settings;
 mod tasks;
@@ -73,6 +74,7 @@ struct AppState {
     organize: Mutex<file_ops::transfer::organize::Planner>,
     folder_sync: Mutex<file_ops::transfer::folder_sync::Planner>,
     integrity_store: Mutex<()>,
+    permission_scan: Mutex<()>,
     directory_snapshots: Mutex<()>,
     zip_browser: Mutex<()>,
     archives: Mutex<zip_browser::workbench::Workbench>,
@@ -784,6 +786,35 @@ async fn index_subscriptions(
         }
         subscriptions::run(state.index.path(), request)
     }).await.map_err(|_| Error::Storage)?
+}
+
+#[tauri::command]
+async fn permission_audit(
+    app: AppHandle, root: Option<String>, items: Vec<(i64, String)>,
+) -> Res<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || -> Res<serde_json::Value> {
+        let state = app.state::<AppState>();
+        let _guard = state.permission_scan.try_lock().map_err(|_| "busy")?;
+        let data = state.config_path.parent().ok_or("unavailable")?;
+        let report = match root {
+            Some(path) if items.is_empty() => permission_audit::folder(&path, data, volume_offline)?,
+            None if !items.is_empty() && items.len() <= permission_audit::LIMIT =>
+                permission_audit::results(items, data, |id, path| {
+                    state.index.get(id).ok().flatten().is_some_and(|file| file.path == path)
+                }, volume_offline),
+            _ => return Err("unavailable".into()),
+        };
+        let entries: Vec<_> = report.entries.into_iter().map(|row| serde_json::json!({
+            "path": row.path, "kind": row.kind, "mode": row.mode,
+            "uid": row.uid, "gid": row.gid, "links": row.links,
+        })).collect();
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        let viewer = unsafe { libc::geteuid() };
+        Ok(serde_json::json!({
+            "entries": entries, "viewerUid": viewer,
+            "truncated": report.truncated, "incomplete": report.incomplete,
+        }))
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -2687,6 +2718,12 @@ fn download_recent_text(app: AppHandle, text: String) -> Res<String> {
 }
 
 #[tauri::command(async)]
+fn download_text_diff(app: AppHandle, text: String) -> Res<String> {
+    let downloads = app.path().download_dir().map_err(err)?;
+    recent_download::save(&downloads, &text, RecentFormat::TextDiff).map_err(err)
+}
+
+#[tauri::command(async)]
 fn download_recent_tsv(app: AppHandle, tsv: String) -> Res<String> {
     let downloads = app.path().download_dir().map_err(err)?;
     recent_download::save(&downloads, &tsv, RecentFormat::Tsv).map_err(err)
@@ -3073,6 +3110,7 @@ fn main() {
                 folder_sync: Mutex::default(),
                 integrity_store: Mutex::new(()),
                 directory_snapshots: Mutex::new(()),
+                permission_scan: Mutex::new(()),
                 zip_browser: Mutex::new(()),
                 archives: Mutex::default(),
                 repair_review: Mutex::new(RepairReview::default()),
@@ -3200,6 +3238,7 @@ fn main() {
             undo_metadata,
             tag_rules,
             directory_snapshot,
+            permission_audit,
             index_subscriptions,
             browse_zip,
             archive_batch,
@@ -3290,6 +3329,7 @@ fn main() {
             download_recent_json,
             download_recent_markdown,
             download_recent_text,
+            download_text_diff,
             download_recent_tsv,
             recent_files,
             set_recent_file_pinned,
