@@ -6,6 +6,7 @@
 // menu bar icon and the configurable summon hotkey.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod recent_csv;
 mod settings;
 mod tasks;
 use settings::{PresetList, RunningConfig, SettingsEdit, SettingsPatch, SnapshotConfig, SnapshotView};
@@ -1797,6 +1798,12 @@ fn clear_favorites(
 }
 
 #[tauri::command(async)]
+fn download_recent_csv(app: AppHandle, csv: String) -> Res<String> {
+    let downloads = app.path().download_dir().map_err(err)?;
+    recent_csv::save(&downloads, &csv).map_err(err)
+}
+
+#[tauri::command(async)]
 fn recent_files(state: State<AppState>) -> Res<Vec<RecentFile>> {
     let saved = state.config.lock().unwrap().recent_files.clone();
     let missing: Vec<_> = saved
@@ -2304,6 +2311,7 @@ fn main() {
             set_favorite,
             import_favorites,
             clear_favorites,
+            download_recent_csv,
             recent_files,
             set_recent_file_pinned,
             move_recent_file_pin,

@@ -52,9 +52,9 @@ const b = '- Report\\.md — /virtual/Work/B/Report\\.md'
 const c = '- Cafe\u0301 &amp; A\\_1\\.md — /virtual/Work/資料 \\[x\\]/Cafe\u0301 &amp; A\\_1\\.md'
 const click = button => button.onclick({ stopPropagation() {} })
 const labels = {
-  en: ['Copy Markdown list', 'No files to copy.', 'Markdown list copied (3 files).', 'Could not copy the list. Check clipboard access.'],
-  zh: ['复制 Markdown 清单', '当前没有可复制的文件。', '已复制 Markdown 清单（3 个文件）。', '无法复制清单，请检查剪贴板权限。'],
-  'zh-TW': ['複製 Markdown 清單', '目前沒有可複製的檔案。', '已複製 Markdown 清單（3 個檔案）。', '無法複製清單，請檢查剪貼簿權限。'],
+  en: ['Copy Markdown list', 'No recent files to copy or download.', 'Markdown list copied (3 files).', 'Could not copy the list. Check clipboard access.'],
+  zh: ['复制 Markdown 清单', '暂无可复制或下载的最近文件。', '已复制 Markdown 清单（3 个文件）。', '无法复制清单，请检查剪贴板权限。'],
+  'zh-TW': ['複製 Markdown 清單', '目前沒有可複製或下載的最近檔案。', '已複製 Markdown 清單（3 個檔案）。', '無法複製清單，請檢查剪貼簿權限。'],
 }
 
 async function exercise(locale, [label, empty, copied, failure]) {

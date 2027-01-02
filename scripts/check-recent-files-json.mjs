@@ -39,9 +39,9 @@ api.fileListMetadata = async () => rows.map(({ path }) => ({ path, size: 1, mtim
 
 const click = button => button.onclick({ stopPropagation() {} })
 const labels = {
-  en: ['Copy JSON list', 'No files to copy.', 'JSON list copied (3 files).', 'Could not copy the JSON list. Check clipboard access.'],
-  zh: ['复制 JSON 清单', '当前没有可复制的文件。', '已复制 JSON 清单（3 个文件）。', '无法复制 JSON 清单，请检查剪贴板权限。'],
-  'zh-TW': ['複製 JSON 清單', '目前沒有可複製的檔案。', '已複製 JSON 清單（3 個檔案）。', '無法複製 JSON 清單，請檢查剪貼簿權限。'],
+  en: ['Copy JSON list', 'No recent files to copy or download.', 'JSON list copied (3 files).', 'Could not copy the JSON list. Check clipboard access.'],
+  zh: ['复制 JSON 清单', '暂无可复制或下载的最近文件。', '已复制 JSON 清单（3 个文件）。', '无法复制 JSON 清单，请检查剪贴板权限。'],
+  'zh-TW': ['複製 JSON 清單', '目前沒有可複製或下載的最近檔案。', '已複製 JSON 清單（3 個檔案）。', '無法複製 JSON 清單，請檢查剪貼簿權限。'],
 }
 
 async function exercise(locale, [label, empty, copied, failure]) {

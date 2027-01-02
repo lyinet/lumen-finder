@@ -90,6 +90,7 @@ function realBridge() {
     clearFavorites: expectedGroups => expectedGroups
       ? invoke('clear_favorites', { expectedGroups }) : invoke('clear_favorites'),
     recentFiles: () => invoke('recent_files'),
+    downloadRecentCsv: csv => invoke('download_recent_csv', { csv }),
     setRecentFilePinned: (path, pinned) => invoke('set_recent_file_pinned', { path, pinned }),
     moveRecentFilePin: (path, neighbor, expectedOrder, expectedNeighborOrder) =>
       invoke('move_recent_file_pin', { path, neighbor, expectedOrder, expectedNeighborOrder }),

@@ -1095,6 +1095,7 @@ function showFileList(opener, favorites = false, saved = null) {
         <button class="btn small" id="recent-files-copy-json" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_json}</button>
         <button class="btn small" id="recent-files-copy-tsv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_tsv}</button>
         <button class="btn small" id="recent-files-copy-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_copy_csv}</button>
+        <button class="btn small" id="recent-files-download-csv" aria-describedby="recent-files-copy-status" disabled>${T.recent_files_download_csv}</button>
         <span id="recent-files-copy-status" aria-live="polite" aria-atomic="true"></span>
       </div>`}
       <div class="recent-files-list" id="file-list-results"></div>
@@ -1132,8 +1133,9 @@ function showFileList(opener, favorites = false, saved = null) {
   const copyJson = favorites ? null : $('#recent-files-copy-json', modal)
   const copyTsv = favorites ? null : $('#recent-files-copy-tsv', modal)
   const copyCsv = favorites ? null : $('#recent-files-copy-csv', modal)
+  const downloadCsv = favorites ? null : $('#recent-files-download-csv', modal)
   const exportText = favorites ? $('#favorites-export-text', modal) : null
-  const exportButtons = favorites ? [copyMarkdown, exportText] : [copyMarkdown, copyJson, copyTsv, copyCsv]
+  const exportButtons = favorites ? [copyMarkdown, exportText] : [copyMarkdown, copyJson, copyTsv, copyCsv, downloadCsv]
   const exportStatus = $(favorites ? '#favorites-export-status' : '#recent-files-copy-status', modal)
   const dates = new Intl.DateTimeFormat(LANG, { dateStyle: 'medium', timeStyle: 'short' })
   let source = [], recentRows = [], files = []
@@ -1667,7 +1669,7 @@ function showFileList(opener, favorites = false, saved = null) {
     }
   }
 
-  // A pending clipboard write must not overwrite feedback for a newer action or filter.
+  // A pending copy or download must not overwrite feedback for a newer action or filter.
   let exportRequest = 0
   async function exportVisible(format) {
     if (!files.length || fileListDialog?.close !== close) return
@@ -1686,10 +1688,20 @@ function showFileList(opener, favorites = false, saved = null) {
         exportStatus.textContent = ''
         await navigator.clipboard.writeText(recentFileTsv(visible))
         message = T.recent_files_tsv_copied(visible.length)
-      } else if (format === 'csv' && !favorites) {
+      } else if ((format === 'csv' || format === 'download-csv') && !favorites) {
         exportStatus.textContent = ''
-        await navigator.clipboard.writeText(recentFileCsv(visible))
-        message = T.recent_files_csv_copied(visible.length)
+        const csv = recentFileCsv(visible)
+        if (format === 'csv') {
+          await navigator.clipboard.writeText(csv)
+          message = T.recent_files_csv_copied(visible.length)
+        } else if (isApp) {
+          const name = await api.downloadRecentCsv(csv)
+          message = T.recent_files_csv_downloaded(visible.length, name)
+        } else {
+          const name = `lumen-recent-files-${Date.now()}-${++recentCsvDownloadId}.csv`
+          downloadFile(csv, 'text/csv;charset=utf-8', name)
+          message = T.recent_files_csv_download_started(visible.length)
+        }
       } else {
         downloadFile(textPaths(visible), 'text/plain;charset=utf-8', 'lumen-favorites.txt')
         message = T.selection_exported('TXT')
@@ -1699,6 +1711,7 @@ function showFileList(opener, favorites = false, saved = null) {
       else if (format === 'json') message = T.recent_files_json_copy_failed
       else if (format === 'tsv') message = T.recent_files_tsv_copy_failed
       else if (format === 'csv') message = T.recent_files_csv_copy_failed
+      else if (format === 'download-csv') message = T.recent_files_csv_download_failed
       else message = favorites ? T.favorites_copy_failed : T.file_list_copy_failed
     }
     if (id === exportRequest) exportStatus.textContent = message
@@ -1707,6 +1720,7 @@ function showFileList(opener, favorites = false, saved = null) {
   if (copyJson) copyJson.onclick = () => exportVisible('json')
   if (copyTsv) copyTsv.onclick = () => exportVisible('tsv')
   if (copyCsv) copyCsv.onclick = () => exportVisible('csv')
+  if (downloadCsv) downloadCsv.onclick = () => exportVisible('download-csv')
   if (favorites) {
     exportText.onclick = () => exportVisible('text')
     undo.onclick = async () => {
@@ -1983,7 +1997,7 @@ function showFileList(opener, favorites = false, saved = null) {
     }
     const grouped = order === 'recent' || (canGroup && groupByDate)
     const headings = grouped && !waiting ? recentFileHeadings(matches, now) : null
-    // Rows, actions and all clipboard formats share this exact snapshot.
+    // Rows, actions, copies and downloads share this exact snapshot.
     files = waiting ? [] : favorites ? matches : sortRecentMatches(matches, order, { locale: LANG, metadata, headings })
     list.setAttribute('aria-busy', String(waiting))
     count.textContent = historyState === 'error' ? ''
@@ -2791,6 +2805,8 @@ async function copySelected(selection = state) {
   } catch { toast(T.action_error) }
 }
 
+// Browser previews can start several downloads in the same millisecond.
+let recentCsvDownloadId = 0
 function downloadFile(content, type, filename) {
   let url, link
   try {

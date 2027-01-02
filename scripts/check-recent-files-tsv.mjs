@@ -36,9 +36,9 @@ const metadata = paths.map((path, i) => ({
   path, size: [9, 1, 4, 3, 2, 12, 5, 3][i] * megabyte, mtime: at(i === 7 ? 1 : 0, 7) / 1000,
 })).reverse()
 const labels = {
-  en: ['Copy TSV list', 'No files to copy.', 'TSV list copied (3 files).', 'Could not copy the TSV list. Check clipboard access.'],
-  zh: ['复制 TSV 清单', '当前没有可复制的文件。', '已复制 TSV 清单（3 个文件）。', '无法复制 TSV 清单，请检查剪贴板权限。'],
-  'zh-TW': ['複製 TSV 清單', '目前沒有可複製的檔案。', '已複製 TSV 清單（3 個檔案）。', '無法複製 TSV 清單，請檢查剪貼簿權限。'],
+  en: ['Copy TSV list', 'No recent files to copy or download.', 'TSV list copied (3 files).', 'Could not copy the TSV list. Check clipboard access.'],
+  zh: ['复制 TSV 清单', '暂无可复制或下载的最近文件。', '已复制 TSV 清单（3 个文件）。', '无法复制 TSV 清单，请检查剪贴板权限。'],
+  'zh-TW': ['複製 TSV 清單', '目前沒有可複製或下載的最近檔案。', '已複製 TSV 清單（3 個檔案）。', '無法複製 TSV 清單，請檢查剪貼簿權限。'],
 }
 
 const storage = new Map(), writes = [], copies = []
