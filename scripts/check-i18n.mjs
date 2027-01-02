@@ -1,6 +1,7 @@
 // Run from the repository root with Node.js 22.7+ (no dependencies).
 import { readFileSync } from 'node:fs'
 import { conditionFields } from '../app/ui/collection-conditions.js'
+import { resultTypes } from '../app/ui/result-types.js'
 import { LANG, T, languagePreference, resolveLanguage, translations } from '../app/ui/i18n.js'
 
 const locales = ['zh', 'en', 'zh-TW']
@@ -46,7 +47,7 @@ for (const [path, types] of paths) {
 }
 
 // Also catch a typo shared by all three dictionaries or a new, untranslated use.
-for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js']) {
+for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collection-sidebar.js', 'condition-editor.js', 'collection-preview.js', 'saved-health-view.js', 'index-health.js']) {
   const source = readFileSync(new URL('../app/ui/' + file, import.meta.url), 'utf8')
   for (const [, path] of source.matchAll(/\bT\.(\w+(?:\.\w+)*)/g)) {
     let key = ''
@@ -61,15 +62,47 @@ for (const file of ['app.js', 'quick.js', 'common.js', 'tasks.js', 'file-collect
 // Local aliases and computed property names are invisible to the T.xxx scan.
 const app = readFileSync(new URL('../app/ui/app.js', import.meta.url), 'utf8')
 const editor = readFileSync(new URL('../app/ui/condition-editor.js', import.meta.url), 'utf8')
+const health = readFileSync(new URL('../app/ui/index-health.js', import.meta.url), 'utf8')
 const workspace = app.slice(app.indexOf('function workspaceField()'), app.indexOf('async function viewSettings('))
 const aliases = code => [...code.matchAll(/\bt\.(\w+)/g)].map(match => match[1])
 for (const [section, keys] of Object.entries({
   rename: ['prefix', 'suffix', 'find', 'replacement', 'ready', 'same', 'invalid', 'missing', 'conflict', 'failed', 'done', 'restored'],
   conditions: [...aliases(editor), ...conditionFields, 'and', 'or', 'min', 'max', 'badDate', 'badSize', 'badExtension', 'invalid', 'reversed'],
   workspace: [...aliases(workspace), 'collection', 'search', 'searches', 'history', 'favorites'],
+  result_groups: resultTypes,
+  saved_health: ['missing', 'offline', 'unknown', 'unmatched', 'syntax', 'types', 'restrictive', 'empty',
+    'semantic', 'failed', 'stale', 'invalid', 'writeFailed', 'saved', 'remove', 'closeQuote', 'clearTypes', 'replace'],
+  index_health: aliases(health),
 })) {
   for (const locale of locales) for (const key of keys) {
     if (!Object.hasOwn(translations[locale][section], key)) issues.push(`Missing ${locale}.${section}.${key}`)
+  }
+}
+
+// Dynamic issue titles and native error codes bypass direct T.key references.
+for (const locale of locales) {
+  const t = translations[locale]
+  for (const key of ['root', 'walk', 'metadata', 'disk_full', 'permission', 'busy', 'corrupt', 'failed']) {
+    if (!Object.hasOwn(t.index_health.issues, key)) issues.push(`Missing ${locale}.index_health.issues.${key}`)
+  }
+  for (const key of ['scope_empty_title', 'permission_empty_title', 'scanning_empty_title', 'scan_error_title',
+    'index_empty_title', 'semantic_error_title', 'semantic_pending_title', 'semantic_unavailable_title',
+    'content_error_title', 'content_pending_title']) {
+    if (!t[key]) issues.push(`Missing ${locale}.${key}`)
+  }
+  // Equal arity alone cannot catch dropped, duplicated or unevaluated arguments.
+  for (const [name, args] of Object.entries({
+    quick_type_empty: ['TYPE_19'], files: ['12345'], matches: ['12345', '67.89'],
+    sem_matches: ['12345', '67.89'], scan_counts: ['12345', '9876'],
+    saved_search_usage: ['12345', 'DATE_90'],
+  })) {
+    const value = t[name]?.(...args)
+    if (typeof value !== 'string' || /undefined|NaN|\$\{/.test(value) ||
+        args.some(arg => value.split(arg).length !== 2)) issues.push(`Bad placeholder in ${locale}.${name}`)
+  }
+  const shortcut = t.saved_search_shortcut('SLOT_91')
+  if (!shortcut.includes('⌘SLOT_91') || !shortcut.includes('Ctrl+SLOT_91') || shortcut.split('SLOT_91').length !== 3) {
+    issues.push(`Bad shortcut placeholders in ${locale}.saved_search_shortcut`)
   }
 }
 
@@ -77,6 +110,20 @@ for (const [section, keys] of Object.entries({
 for (const [locale, file] of [['en', 'README.md'], ['zh', 'README.zh-CN.md']]) {
   const doc = readFileSync(new URL('../' + file, import.meta.url), 'utf8')
   const t = translations[locale]
+  for (const [anchor, labels] of [
+    [t.quick_type_reset, resultTypes.map(type => t.result_groups[type])],
+    [t.saved_health.remove, [t.saved_searches_title, t.saved_search_edit, t.saved_health.replace,
+      t.saved_health.clearTypes, t.saved_health.closeQuote]],
+    [t.settings_title + ' → ' + t.index_health.title, [t.index_health.files, t.index_health.last,
+      t.index_health.hits, t.index_health.never, t.index_health.unknown]],
+    [t.index_health.errors, [t.index_health.refresh, t.set_rescan]],
+  ]) {
+    const paragraph = doc.split('\n\n').find(text => text.includes(anchor))
+    if (!paragraph) issues.push(`${file} lacks the UI entry “${anchor}”`)
+    else for (const label of labels) {
+      if (!paragraph.includes(label)) issues.push(`${file} lacks “${label}” near “${anchor}”`)
+    }
+  }
   for (const label of [t.rename.title, t.rename.apply, t.rename.undo, t.collection_new, t.collection_empty_edit,
     t.conditions.title, t.conditions.add, t.conditions.and, t.conditions.or, t.workspace.title, t.workspace.export,
     t.workspace.choose, t.workspace.skip, t.workspace.rename, t.workspace.apply]) {

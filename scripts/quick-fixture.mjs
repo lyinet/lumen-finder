@@ -136,6 +136,9 @@ async function invoke(cmd, args) {
     const resize = mock.resizeQueue?.length ? mock.resizeQueue.shift() : mock.pendingResize
     return resize?.promise ?? resize
   }
+  if (cmd === 'saved_search_folders') return mock.checkFolders(args.expected)
+  if (cmd === 'repair_saved_search') return mock.repairSearch(args)
+  if (cmd === 'collection_summaries') return mock.summaries?.(args.requests)
   if (cmd === 'record_saved_search_use') {
     mock.savedUses.push(structuredClone(args.expected))
     return mock.pendingUse?.promise ?? { status: 'saved', searches: structuredClone(mock.searches) }

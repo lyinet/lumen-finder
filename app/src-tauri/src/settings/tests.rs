@@ -1564,6 +1564,84 @@ fn saved_search_import_rolls_back_the_entire_batch_on_failure() {
 }
 
 #[test]
+fn saved_search_health_legacy_rule_without_language_or_sort_can_be_repaired() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let config = json!({
+        "roots": ["/virtual"],
+        "saved_searches": [
+            {"id": "old", "name": "Old", "query": "report in:/Missing"},
+            {"id": "retired", "name": "Retired", "query": "report in:/Missing", "sort": "legacy"}
+        ]
+    });
+    std::fs::write(&path, to_vec(&config).unwrap()).unwrap();
+    let mut running = RunningConfig::new(Config::load(&path));
+    assert_eq!(running.language, UiLanguage::English);
+    assert_eq!(running.saved_searches.len(), 2);
+    let mut expected = running.saved_searches.clone();
+    for row in &mut expected {
+        let reply = running.repair_saved_search(&path, row, "report".into(), vec![]).unwrap();
+        assert!(matches!(reply, SavedSearchWrite::Saved(_)));
+        row.query = "report".into();
+    }
+    let reopened = Config::load(&path);
+    assert_eq!(reopened.saved_searches, expected);
+    assert_eq!(reopened.language, UiLanguage::English);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_health_folders_only_check_absolute_directories() {
+    let dir = test_dir();
+    let present = dir.to_string_lossy().into_owned();
+    let file = format!("{present}/file.txt");
+    std::fs::write(&file, b"fixture").unwrap();
+    let missing = format!("{present}/no match");
+    let invalid = format!("{present}/../outside");
+    let states = folder_states(vec![
+        present.clone(), file.clone(), missing.clone(), invalid.clone(),
+        "relative".into(), present.clone(),
+    ]);
+    assert_eq!(states.len(), 4);
+    assert_eq!(states[&present], PathState::Present);
+    assert_eq!(states[&file], PathState::Missing);
+    assert_eq!(states[&missing], PathState::Missing);
+    assert_eq!(states[&invalid], PathState::Unknown);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_search_health_repair_is_conditional_and_preserves_usage() {
+    let dir = test_dir();
+    let path = dir.join("config.json");
+    let mut config = sample(2);
+    let row = &mut config.saved_searches[0];
+    row.query = "in:/missing report".into();
+    row.pinned = true;
+    row.pin_order = Some(0);
+    let original = row.clone();
+    let mut running = RunningConfig::new(config);
+    running.record_saved_search_use(&path, &original, 5000).unwrap();
+    let before = running.saved_searches.clone();
+    let fix = |cfg: &mut RunningConfig, path: &Path| {
+        cfg.repair_saved_search(path, &original, "report".into(), vec!["pdf".into()])
+    };
+    assert!(running.repair_saved_search(&path, &original, String::new(), vec![]).is_err());
+    assert!(fix(&mut running, &path.join("bad")).is_err());
+    assert_eq!(running.saved_searches, before);
+    assert!(matches!(fix(&mut running, &path), Ok(SavedSearchWrite::Saved(_))));
+    let mut expected = before;
+    expected[0].query = "report".into();
+    assert_eq!(running.saved_searches, expected);
+    assert_eq!(Config::load(&path).saved_searches, expected);
+    assert!(matches!(fix(&mut running, &path), Ok(SavedSearchWrite::Stale(_))));
+    running.delete_saved_search(&path, &original.id, Some(&expected[0])).unwrap();
+    assert!(matches!(fix(&mut running, &path), Ok(SavedSearchWrite::Stale(_))));
+    assert_eq!(Config::load(&path).saved_searches, expected[1..]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn saved_search_usage_loads_legacy_and_survives_restart() {
     let dir = test_dir();
     let path = dir.join("config.json");

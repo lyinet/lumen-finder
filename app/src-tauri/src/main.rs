@@ -200,8 +200,15 @@ fn lumen_home() -> String {
 }
 
 #[tauri::command(async)]
-fn search(state: State<AppState>, req: SearchRequest) -> Res<SearchResponse> {
-    state.index.search(&req).map_err(err)
+fn search(
+    state: State<AppState>,
+    req: SearchRequest,
+    result_type: Option<lumen_core::search::ResultType>,
+) -> Res<SearchResponse> {
+    match result_type {
+        Some(filter) => state.index.search_results(&req, filter),
+        None => state.index.search(&req),
+    }.map_err(err)
 }
 
 /// Find files by what they are about (v0.6 beta).
@@ -329,6 +336,14 @@ fn cancel_duplicates(state: State<AppState>) {
     if let Some(c) = state.dup_cancel.lock().unwrap().as_ref() {
         c.store(true, Ordering::Relaxed);
     }
+}
+
+#[tauri::command(async)]
+fn index_health(state: State<AppState>) -> Res<lumen_core::index_health::IndexHealth> {
+    let mut health = state.index.index_health().map_err(err)?;
+    let recent = state.recent_errors.lock().unwrap();
+    health.include_failures(recent.iter().rev().map(|e| (e.occurred_at, e.operation.as_str(), e.kind)));
+    Ok(health)
 }
 
 #[tauri::command]
@@ -960,6 +975,36 @@ fn import_saved_searches(
         searches,
     )?;
     if result.added > 0 {
+        changed_presets(&app, &window, "saved_searches");
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
+fn saved_search_folders(
+    state: State<AppState>,
+    expected: SavedSearch,
+) -> Res<std::collections::BTreeMap<String, settings::PathState>> {
+    if state.config.lock().unwrap().saved_search_index(&expected).is_none() {
+        return Err("saved_search_changed".into());
+    }
+    // Do not hold the settings lock while reading directory metadata.
+    Ok(settings::folder_states(lumen_core::search::folder_filters(&expected.query)))
+}
+
+#[tauri::command(async)]
+fn repair_saved_search(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    expected: SavedSearch,
+    query: String,
+    kinds: Vec<String>,
+) -> Res<settings::SavedSearchWrite> {
+    let result = state.config.lock().unwrap().repair_saved_search(
+        &state.config_path, &expected, query, kinds,
+    )?;
+    if matches!(result, settings::SavedSearchWrite::Saved(_)) {
         changed_presets(&app, &window, "saved_searches");
     }
     Ok(result)
@@ -2464,6 +2509,7 @@ fn main() {
             preview_rename,
             commit_rename,
             cancel_duplicates,
+            index_health,
             start_scan,
             retry_indexing,
             cancel_scan,
@@ -2497,6 +2543,8 @@ fn main() {
             saved_searches,
             save_saved_search,
             import_saved_searches,
+            saved_search_folders,
+            repair_saved_search,
             record_saved_search_use,
             duplicate_saved_search,
             set_saved_search_pinned,

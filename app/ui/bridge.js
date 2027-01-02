@@ -8,10 +8,12 @@ import { KINDS, forgotten, previewMonth, previewOverview, previewTimeline } from
 import { SAVED_SEARCH_LIMIT, normalizeSavedSearches, orderedSavedSearches, presetInput, sameSavedRow, sameSearch, savedSearchCopy, savedSearchUsage } from './presets.js'
 import { presetNameKey } from './preset-transfer.js'
 import { appendSavedSearches } from './saved-search-transfer.js'
-import { indexExcluded, previewExclusionStore } from './index-exclusions.js'
+import { indexExcluded, previewExclusionHits, previewExclusionStore } from './index-exclusions.js'
 import { workspaceStore } from './workspace-store.js'
 import { collectionStore, encodeCollections, observeMatches } from './collection-history.js'
 import { mockRename } from './batch-rename.js'
+import { absoluteFolders } from './saved-search-health.js'
+import { selectResultType } from './result-types.js'
 import { previewSearch } from './preview-search.js'
 import { languagePreference, T } from './i18n.js'
 import { textSnippet } from './common.js'
@@ -35,7 +37,7 @@ function realBridge() {
   return {
     snapshot: (view, knownSettings) => invoke('snapshot', { view, knownSettings }),
     scheduleIntegrityRecheck: () => invoke('schedule_integrity_recheck'),
-    search: req => invoke('search', { req }),
+    search: (req, resultType) => invoke('search', resultType ? { req, resultType } : { req }),
     semantic: req => invoke('semantic', { req }),
     overview: () => invoke('overview'),
     recent: limit => invoke('recent', { limit }),
@@ -46,6 +48,7 @@ function realBridge() {
     commitRename: (revision, undo) => invoke('commit_rename', { revision, undo }),
     resultDuplicates: paths => invoke('result_duplicates', { paths }),
     cancelDuplicates: () => invoke('cancel_duplicates'),
+    indexHealth: () => invoke('index_health'),
     startScan: () => invoke('start_scan'),
     retryIndexing: stage => invoke('retry_indexing', { stage }),
     cancelScan: () => invoke('cancel_scan'),
@@ -81,6 +84,8 @@ function realBridge() {
     savedSearches: () => invoke('saved_searches'),
     importSavedSearches: searches => invoke('import_saved_searches', { searches }),
     saveSavedSearch: search => invoke('save_saved_search', { search }),
+    savedSearchFolders: expected => invoke('saved_search_folders', { expected }),
+    repairSavedSearch: (expected, { query, kinds }) => invoke('repair_saved_search', { expected, query, kinds }),
     recordSavedSearchUse: expected => invoke('record_saved_search_use', { expected }),
     duplicateSavedSearch: expected => invoke('duplicate_saved_search', { expected, suffix: T.saved_search_copy_suffix }),
     setSavedSearchPinned: (expected, pinned) => invoke('set_saved_search_pinned', { expected, pinned }),
@@ -148,6 +153,8 @@ function realBridge() {
 // ---------------------------------------------------------------- mock ----
 function mockBridge() {
   const HOME = '/Users/lin'
+  // The preview picker offers an existing folder with no indexed children.
+  const pickerFolder = `${HOME}/Projects`
   const EXT = { document: ['docx', 'md', 'pages', 'txt'], spreadsheet: ['xlsx', 'numbers', 'csv'], presentation: ['key', 'pptx'],
     pdf: ['pdf'], ebook: ['epub', 'mobi'], audio: ['flac', 'mp3', 'm4a'], video: ['mp4', 'mov', 'mkv'],
     image: ['heic', 'jpg', 'png'], archive: ['zip', 'dmg', '7z'], design: ['psd', 'fig', 'sketch'] }
@@ -184,6 +191,7 @@ function mockBridge() {
     ['document', '租房合同扫描说明', 'md', 'Documents/个人', '房屋租赁合同，租期三年，自 2024 年 3 月 1 日起，月租金 6500 元，押一付三。'],
     ['pdf', '2023 年度审计报告', 'pdf', 'Documents/财务/2024', '本年度营业收入同比增长 42%，主要来自海外市场；合同期限内无重大违约事项。'],
     ['presentation', '季度复盘', 'pptx', 'Documents/工作', 'Q3 复盘：用户留存提升到 61%，下季度重点是会员体系和合同续签。'],
+    ['document', 'Sample layout', 'html', 'Documents/Examples', 'A sample page with a sidebar and a footer.'],
     ['document', '读书笔记 - 置身事内', 'docx', 'Documents/学习/研究生', '地方政府的土地财政与招商引资，决定了过去二十年的城市化速度。'],
     ['pdf', 'Quarterly report Q3', 'pdf', 'Downloads', 'Quarterly revenue grew 42% year over year, led by subscriptions in Japan and Korea.'],
     ['spreadsheet', '家庭预算2025', 'xlsx', 'Documents/个人', '房贷 8200 · 物业 460 · 孩子兴趣班 1800 · 旅行基金 3000 · 合同保险 920'],
@@ -228,6 +236,9 @@ function mockBridge() {
     fixtureBytes.set(path, content)
   }
   let scanned = !location.hash.includes('first') && location.hash !== '#scan', scanning = false
+  let lastScanAt = scanned ? now - 1800 : null
+  const scanIssues = scanned && location.hash.includes('scan-issues')
+    ? [{ at: lastScanAt, kind: 'walk', count: 2 }, { at: lastScanAt, kind: 'metadata', count: 1 }] : []
   const previewPaused = location.hash.includes('paused')
   let fdaChecks = 0
   let dupStop = false, dupRevision = 0, dupGroups = []
@@ -692,6 +703,7 @@ function mockBridge() {
   })
   try { scannedRules = exclusions.read() } catch { /* Keep the synthetic preview usable. */ }
   opts.index_exclusions = scannedRules
+  let exclusionHits = scanned ? previewExclusionHits(scannedRules, files) : null
   function snapshotConfig(view, knownSettings) {
     if (view === 'quick') {
       const { language, theme, scope_needs_review, content_search, semantic } = opts
@@ -773,6 +785,8 @@ function mockBridge() {
       scannedRules = opts.index_exclusions
       const count = visible().length
       scanned = true; scanning = false
+      lastScanAt = Math.floor(Date.now() / 1000)
+      exclusionHits = previewExclusionHits(scannedRules, files)
       finish('scan', { generation: 1, full, cancelled: false, files: count, added: full ? count : Math.max(0, count - previous), changed: 0, removed: Math.max(0, previous - count), dirs: p.dirs })
       emit('index://changed', { upserted: count, removed: Math.max(0, previous - count) })
       background('content')
@@ -814,7 +828,7 @@ function mockBridge() {
     })
   }
 
-  function query(req) {
+  function query(req, resultType) {
     const t0 = performance.now()
     const { terms, matchKind, matchFilters, matchText, compare } = previewSearch(req)
     const content = opts.content_search && !req.names_only
@@ -832,7 +846,9 @@ function mockBridge() {
       recent: (a, b) => b.mtime - a.mtime,
       oldest: (a, b) => a.mtime - b.mtime,
     }[req.sort] || compare
-    const hits = base.filter(matchKind).sort((a, b) => order(a, b) || a.id - b.id)
+    const matches = base.filter(matchKind)
+    const { hits, counts } = resultType ? selectResultType(matches, resultType) : { hits: matches }
+    hits.sort((a, b) => order(a, b) || a.id - b.id)
     const off = req.offset || 0
     const snip = f => {
       if (!content || !f.text || !terms.length || terms.every(t => textSnippet(f.name, [t]))) return undefined
@@ -840,7 +856,7 @@ function mockBridge() {
     }
     // Like the core: `ocr` only rides along with a snippet it describes.
     const page = hits.slice(off, off + (req.limit || 60)).map(f => { const snippet = snip(f); return { ...f, offline: !!f.offline, cloud: !!f.cloud, snippet, ocr: !!(snippet && f.ocr) || undefined, text: undefined } })
-    return { hits: page, total: hits.length, kind_counts, took_us: Math.round((performance.now() - t0) * 1000) + 300 }
+    return { hits: page, total: hits.length, kind_counts, ...(counts && { result_counts: counts }), took_us: Math.round((performance.now() - t0) * 1000) + 300 }
   }
 
   // Finder actions share the native shell's two failure classes. A path that
@@ -902,7 +918,7 @@ function mockBridge() {
       status: {
         files: visible().length, bytes: visible().reduce((a, f) => a + f.size, 0),
         content_files: opts.content_search ? tasks.content.status === 'done' ? indexed : tasks.content.progress?.done || 0 : 0,
-        last_scan_at: scanned ? now - 1800 : null, last_scan_ms: 41200, generation: scanned ? 3 : 0,
+        last_scan_at: lastScanAt, last_scan_ms: 41200, generation: scanned ? 3 : 0,
       },
       ...(view === 'quick' ? {} : { settingsRevision }),
       config: snapshotConfig(view, knownSettings),
@@ -916,7 +932,7 @@ function mockBridge() {
     }),
     previewRename: rename.previewRename,
     commitRename: (revision, undo) => workspace.edit(favoritesKey, () => rename.commitRename(revision, undo)),
-    search: async req => query(req),
+    search: async (req, resultType) => query(req, resultType),
     collectionSearch: req => api.search(req),
     collectionHistory,
     collectionSummaries: async requests => collectionSummaries(requests),
@@ -955,6 +971,10 @@ function mockBridge() {
       dupGroups = groups.sort((a, b) => b.wasted - a.wasted)
       return { revision: ++dupRevision, groups: dupGroups.slice() }
     },
+    indexHealth: async () => ({
+      files: visible().length, last_scan_at: lastScanAt, exclusion_hits: exclusionHits,
+      errors: structuredClone(scanIssues),
+    }),
     startScan: async () => startScan(),
     retryIndexing: async stage => retryIndexing(stage),
     cancelScan: async () => cancelScan(),
@@ -1021,6 +1041,28 @@ function mockBridge() {
         const next = { ...old, ...input }
         if (next.pinned !== true) delete next.pinned
         return normalizeSavedSearches(upsertPreset(current, next))
+      })
+    },
+    savedSearchFolders: async expected => {
+      if (!matchingSavedSearch(readPresets('saved_searches'), expected)) throw new Error('saved_search_changed')
+      return Object.fromEntries(absoluteFolders(expected.query).map(path => {
+        if (path.startsWith('//') || path.includes('\0') || path.split('/').includes('..')) return [path, 'unknown']
+        const prefix = path.replace(/\/+$/, '') + '/'
+        if (prefix === pickerFolder + '/') return [path, 'present']
+        const matches = files.filter(f => (f.parent + '/').startsWith(prefix))
+        if (matches.some(f => !f.offline) || opts.roots.includes(path)) return [path, 'present']
+        if (matches.length || path.startsWith('/Volumes/')) return [path, 'offline']
+        return [path, 'missing']
+      }))
+    },
+    repairSavedSearch: async (expected, { query, kinds }) => {
+      const original = structuredClone(expected)
+      const input = presetInput({ ...original, query, kinds })
+      return editSavedSearches((current, stored) => {
+        const row = matchingSavedSearch(current, original)
+        if (!row || stored.filter(item => item?.id === row.id).length !== 1) return current
+        const index = stored.findIndex(item => item?.id === row.id)
+        return stored.with(index, { ...stored[index], query: input.query, kinds: input.kinds })
       })
     },
     recordSavedSearchUse: async expected => {
@@ -1247,7 +1289,11 @@ function mockBridge() {
       if (file) recordActivity(file, false)
     },
     clearFileActivity: async () => writeActivity([]),
-    rebuildIndex: async () => { writeActivity([]); cancelScan(); scanned = false; indexed = 0; startScan() },
+    rebuildIndex: async () => {
+      writeActivity([]); cancelScan(); scanned = false; indexed = 0
+      lastScanAt = exclusionHits = null; scanIssues.length = 0
+      startScan()
+    },
     revealApp: async () => {},
     showLog: async () => {},
     exportDiagnostics: async () => '/Users/lin/Desktop/Lumen-Diagnostics.json',
@@ -1262,7 +1308,7 @@ function mockBridge() {
     // #preview-fail lets the browser preview exercise the recoverable Quick
     // Look placeholder without depending on a real macOS generator failure.
     quickLook: async path => { const file = availableFile(path); if (location.hash.includes('preview-fail')) throw 'preview_unavailable'; return file },
-    pickFolder: async () => `${HOME}/Projects`,
+    pickFolder: async () => pickerFolder,
     on: async (e, cb) => { (listeners[e] ||= []).push(cb) },
   }
 }

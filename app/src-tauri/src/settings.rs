@@ -133,6 +133,32 @@ fn path_state(path: &str) -> PathState {
     }
 }
 
+// Only absolute folder values from a persisted rule reach the filesystem.
+// A relative in: value is a substring. Never resolve it against the process cwd.
+pub(crate) fn folder_states(folders: Vec<String>) -> std::collections::BTreeMap<String, PathState> {
+    let mut states = std::collections::BTreeMap::new();
+    for folder in folders {
+        let path = Path::new(&folder);
+        if !path.is_absolute() || states.contains_key(&folder) {
+            continue;
+        }
+        let state = if !Config::valid_scope_path(path) || folder.starts_with("//") {
+            PathState::Unknown
+        } else if volume_offline(path) {
+            PathState::Offline
+        } else {
+            match std::fs::metadata(path) {
+                Ok(meta) if meta.is_dir() => PathState::Present,
+                Ok(_) => PathState::Missing,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => PathState::Missing,
+                Err(_) => PathState::Unknown,
+            }
+        };
+        states.insert(folder, state);
+    }
+    states
+}
+
 // Favorites still require a successful check for every pin.
 pub(crate) fn check_favorite_paths(paths: &[String]) -> Result<Vec<PathState>, String> {
     paths
@@ -548,7 +574,7 @@ impl RunningConfig {
 
     // Check the rule and pin state under the config lock. Usage can advance
     // independently in another window without invalidating the displayed rule.
-    fn saved_search_index(&self, expected: &SavedSearch) -> Option<usize> {
+    pub(crate) fn saved_search_index(&self, expected: &SavedSearch) -> Option<usize> {
         let mut matches = self
             .saved_searches
             .iter()
@@ -565,6 +591,30 @@ impl RunningConfig {
             && row.pinned == expected.pinned
             && row.pin_order == expected.pin_order)
             .then_some(index)
+    }
+
+    // A repair changes only conditions. Never upsert a deleted rule or copy an
+    // old usage counter over a newer launch in the other window.
+    pub(crate) fn repair_saved_search(
+        &mut self,
+        path: &Path,
+        expected: &SavedSearch,
+        query: String,
+        kinds: Vec<String>,
+    ) -> Result<SavedSearchWrite, String> {
+        let Some(index) = self.saved_search_index(expected) else {
+            return Ok(SavedSearchWrite::Stale(self.presets()));
+        };
+        // Repair owns the conditions only. Validate them with the UI's
+        // fallback order and keep the original legacy sort in storage.
+        let (_, _, query, kinds, _) = crate::normalize_preset(
+            expected.id.clone(), expected.name.clone(), query, kinds,
+            "relevance".into(), expected.semantic, false,
+        )?;
+        let mut next = self.saved_searches.clone();
+        next[index].query = query;
+        next[index].kinds = kinds;
+        self.save_saved_searches(path, next).map(SavedSearchWrite::Saved)
     }
 
     pub(crate) fn record_saved_search_use(

@@ -244,6 +244,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .seg .seg-pill { position: absolute; top: 2px; bottom: 2px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); transition: all .4s var(--spring); }
 
 /* results */
+.saved-health:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; flex: none; padding: 8px 10px; margin: 8px 0 0; background: color-mix(in srgb, var(--accent-2) 9%, var(--panel)); border: 1px solid var(--line-2); border-radius: 9px; font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.quick-body .saved-health:not([hidden]) { margin: 0 14px 10px; }
+.health-message { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; max-height: 6em; overflow-y: auto; }
+.health-message b { color: var(--text); }
+.health-message code { font-size: 11px; user-select: text; }
+#health-error:not(:empty) { display: block; color: var(--text); font-weight: 600; }
+.result-types { display: flex; flex: none; gap: 4px; overflow-x: auto; padding: 3px 3px 8px; }
+.result-types button { display: flex; flex: 1 0 auto; align-items: center; justify-content: center; gap: 6px; border-radius: 7px; background: var(--panel); color: var(--text-2); padding: 6px 8px; font-size: 12px; }
+.result-types b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.result-types button:hover { color: var(--text); }
+.result-types button[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 0 0 1px currentColor; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.result-types button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .results { --row-height: 56px; position: relative; flex: 1; min-height: 0; overflow-y: auto; margin: 0 -10px; padding: 0 10px 24px; scroll-behavior: smooth; }
 .results::-webkit-scrollbar { width: 8px; }
 .results::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
@@ -352,6 +364,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* settings */
 .form { max-width: 640px; }
+.index-health dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin: 12px 0 8px; }
+.index-health dl > div { padding: 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+.index-health dt { font-size: 11.5px; color: var(--text-2); }
+.index-health dd { margin: 5px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.index-health h4 { font-size: 12px; font-weight: 600; }
+.index-health ol { padding: 0; margin: 6px 0; list-style: none; max-height: 170px; overflow-y: auto; }
+.index-health li { display: flex; gap: 6px 12px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.index-health time, .index-health li b { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.index-health li span { flex: 1 1 140px; }
+.ih-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+#ih-status:not(:empty), #ih-error:not(:empty) { margin-top: 8px; font-size: 12px; color: var(--text-2); }
+#ih-error:not(:empty) { color: var(--text); font-weight: 600; }
 .field { padding: 16px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); margin-bottom: 12px; }
 .field h3 { font-size: 13.5px; font-weight: 600; }
 .field p { color: var(--text-3); font-size: 12px; margin: 4px 0 12px; line-height: 1.5; }

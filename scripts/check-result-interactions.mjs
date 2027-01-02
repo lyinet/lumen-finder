@@ -44,16 +44,20 @@ class Element {
   }
   removeEventListener(type) { delete this.handlers[type] }
   querySelector(selector) {
+    if (this.id === 'saved-health') return el(selector.slice(1))
     if (selector === '#matches-close') return this.closeButton
     return Object.assign(new Element(), { parentElement: this })
   }
   querySelectorAll(selector) {
+    if (this.id === 'saved-health') return this.buttons
     if (selector === '[data-match-file]') return this.fileBoxes
     if (selector === '[data-match-group]') return this.groupBoxes
     if (this.id === 'seg' && selector === 'button') return this.children
     return selector === '.chip' ? this.children : []
   }
-  closest(selector) { return this.classList.contains(selector.slice(1)) ? this : null }
+  closest(selector) {
+    if (this.id.startsWith('result-type-') && selector.startsWith('button,')) return this
+    return this.classList.contains(selector.slice(1)) ? this : null }
   contains(target) { return rows.includes(target) || target?.classList?.contains('result-group-toggle') }
   // Synthetic layout relative to #results, including heading space and gaps.
   get offsetTop() {
@@ -75,12 +79,22 @@ class Element {
   }
   scrollIntoView() {}
   set innerHTML(html) {
+    if (this.id === 'saved-health') {
+      this.markup = html
+      for (const id of ['apply', 'edit', 'replace', 'retry', 'error']) ids.delete('health-' + id)
+      this.buttons = []
+      for (const [tag] of html.matchAll(/<(?:span|button) [^>]*id="health-[^"]+"[^>]*>/g)) {
+        const item = template(tag)
+        if (tag.startsWith('<button')) this.buttons.push(item)
+      }
+    }
     if (this.id === 'matches-list') {
       this.markup = html
       this.groupBoxes = [...html.matchAll(/data-match-group/g)].map(() => new Element())
       this.fileBoxes = [...html.matchAll(/data-match-file/g)].map(() => new Element())
     }
     if (this.id === 'rows') {
+      if (html.includes('reset-result-type')) template(html)
       if (this.contains(document.activeElement)) document.activeElement = document.body
       for (const row of rows) ids.delete(row.id)
       rows = []
@@ -103,7 +117,7 @@ class Element {
 // Only the IDs, chip keys and root classes are needed from each template.
 function template(html) {
   let root
-  for (const [tag] of html.matchAll(/<(?:div|span|button|input|section)\b[^>]*>/g)) {
+  for (const [tag] of html.matchAll(/<(?:div|span|b|button|input|section)\b[^>]*>/g)) {
     const attr = key => tag.match(new RegExp(' ' + key + '="([^"]*)"'))?.[1]
     const item = new Element(attr('id'), attr('class'))
     item.dataset.k = attr('data-k')
@@ -155,7 +169,7 @@ const hooks = registerHooks({
     const end = code.indexOf('\nstartupFrame()')
     assert.ok(end > 0)
     return module(code.slice(0, end) + `
-      export { api, state, render, loadMore, runSearch, usePreset }
+      export { api, state, render, loadMore, runSearch, usePreset, runSavedSearch }
       export const notices = []
       toast = text => notices.push(text)
     `)
@@ -519,4 +533,136 @@ assert.deepEqual(uses, [pin])
 assert.deepEqual(launches, [{ query: pin.query, kinds: pin.kinds, sort: pin.sort, offset: 0, limit: 80 }])
 assert.equal(blobs.size, 0)
 assert.ok(!ui.notices.includes(T.action_error) && !ui.notices.includes(T.search_error))
+// A pre-counts reply may contain just the first page. Never advertise
+// that page as the whole set or pass through unfiltered rows on activation.
+ui.api.search = async () => page(files.slice(0, 2))
+await ui.runSearch(true)
+assert.equal(el('result-n-documents').textContent, '—')
+assert.equal(el('result-type-documents').disabled, true)
+assert.equal(el('result-type-documents').title, T.result_unavailable)
+ui.api.search = async () => page([...files.slice(0, 4), { ...files[4], name: 'code.rs' }])
+await ui.runSearch(true)
+assert.equal(el('result-n-code').textContent, '1')
+assert.equal(el('result-type-code').disabled, false)
+el('result-type-code').onclick()
+await settle()
+assert.deepEqual(ui.state.hits.map(f => f.name), ['code.rs'])
+el('result-type-code').onclick()
+await settle()
+assert.equal(ui.state.total, 5)
+ui.api.search = async () => ({ hits: [], total: 0, took_us: 2, kind_counts: {} })
+await ui.runSearch(true)
+for (const type of Object.keys(T.result_groups)) assert.equal(el('result-n-' + type).textContent, '0')
+// Type filtering stays in the request for every page and never leaks into a preset.
+const typeRequests = []
+const counts = [4, 0, 0, 0, 1, 0]
+ui.api.search = async ({ offset }, type) => {
+  typeRequests.push([offset, type])
+  const matches = type === 'documents' ? files.slice(0, 4) : type === 'all' ? files : []
+  return { ...page(matches.slice(offset, offset + 2)), total: matches.length, result_counts: counts }
+}
+await ui.runSearch(true)
+click(0, { check: true })
+const docs = el('result-type-documents')
+docs.focus()
+for (const k of ['Enter', ' ']) assert.equal(key(k), false, 'native button activation must stay available')
+docs.onclick()
+await settle()
+assert.equal(docs.getAttribute('aria-pressed'), 'true')
+assert.equal(document.activeElement, docs)
+check()
+assert.equal(el('result-n-documents').textContent, '4')
+assert.equal(el('result-n-code').textContent, '1')
+await ui.loadMore()
+assert.deepEqual(typeRequests.slice(-2), [[0, 'documents'], [2, 'documents']])
+assert.equal(rows.length, 4)
+docs.onclick()
+await settle()
+assert.equal(docs.getAttribute('aria-pressed'), 'false')
+assert.deepEqual(typeRequests.at(-1), [0, 'all'])
+el('result-type-audio').onclick()
+await settle()
+assert.equal(rows.length, 0)
+el('reset-result-type').onclick()
+await settle()
+assert.equal(ui.state.resultType, 'all')
+assert.equal(document.activeElement, el('result-type-audio'))
+// An older request finishing last may not replace the new active type.
+let slow
+ui.api.search = (_, type) => type === 'documents' ? new Promise(resolve => { slow = resolve })
+  : Promise.resolve({ ...page([files[4]]), total: 1, result_counts: counts })
+docs.onclick()
+el('result-type-code').onclick()
+await settle()
+slow({ ...page(files.slice(0, 4)), total: 4, result_counts: [4, 0, 0, 0, 0, 0] })
+await settle()
+assert.equal(el('result-type-code').getAttribute('aria-pressed'), 'true')
+assert.equal(el('result-n-code').textContent, '1')
+assert.deepEqual(ui.state.hits, [files[4]])
+ui.api.search = async () => { throw new Error('synthetic') }
+el('result-type-code').onclick()
+await settle()
+assert.equal(el('result-n-code').textContent, '—')
+assert.ok(ui.notices.includes(T.search_error))
+ui.api.semantic = async () => page([...files, { ...files[0], name: 'example.ts', kind: 'video' }])
+ui.usePreset({ query: 'fixture', kinds: [], sort: 'relevance', semantic: true })
+await settle()
+assert.equal(ui.state.resultType, 'all')
+assert.equal(el('result-n-documents').textContent, '5')
+el('result-type-code').onclick()
+await settle()
+assert.deepEqual(ui.state.hits.map(f => f.name), ['example.ts'])
+assert.equal(el('result-n-documents').textContent, '5')
+// Run the real saved-search entry point. The original usage write does not
+// recur when repair refreshes the results, including after a failed write.
+const broken = { ...pin, name: '<draft>', query: 'fixture in:"/Empty & <Gone>"' }
+ui.state.savedSearches = [broken]
+ui.api.recordSavedSearchUse = async row => { uses.push(row); return [broken] }
+ui.api.search = async ({ query }) => query === 'fixture' ? page(files)
+  : { hits: [], total: 0, kind_counts: {}, took_us: 3 }
+ui.api.savedSearchFolders = async () => ({ '/Empty & <Gone>': 'missing' })
+let repairs = 0
+ui.api.repairSavedSearch = async (row, change) => {
+  assert.deepEqual(row, broken)
+  assert.deepEqual(change, { query: 'fixture', kinds: broken.kinds })
+  if (++repairs === 1) throw new Error('fixture')
+  return { status: 'saved', searches: [{ ...row, ...change, useCount: 1 }] }
+}
+await ui.runSavedSearch(broken)
+await settle()
+assert.equal(el('saved-health').hidden, false)
+assert.ok(el('saved-health').markup.includes(T.saved_health.missing))
+assert.ok(el('saved-health').markup.includes('&lt;Gone&gt;'))
+assert.doesNotMatch(el('saved-health').markup, /<draft>|<Gone>/)
+ui.api.pickFolder = async () => null
+await el('health-replace').onclick()
+assert.equal(repairs, 0)
+assert.equal(el('health-replace').disabled, false)
+ui.api.pickFolder = async () => '/folder/invalid"quote'
+await el('health-replace').onclick()
+assert.equal(repairs, 0)
+assert.equal(el('health-error').textContent, T.saved_health.invalid)
+await el('health-apply').onclick()
+assert.equal(el('health-error').textContent, T.saved_health.writeFailed)
+assert.equal(el('health-apply').disabled, false)
+await el('health-apply').onclick()
+await settle()
+assert.equal(ui.state.query, 'fixture')
+assert.equal(ui.state.savedSearches[0].query, 'fixture')
+assert.equal(uses.filter(r => r === broken).length, 1)
+assert.equal(el('saved-health').hidden, true)
+assert.equal(rows.length, files.length)
+assert.ok(ui.notices.includes(T.saved_health.saved))
+
+let resolveFolders
+ui.api.savedSearchFolders = () => new Promise(resolve => { resolveFolders = resolve })
+await ui.runSavedSearch(broken)
+await settle()
+el('q').value = 'changed while checking'
+el('q').handlers.input()
+resolveFolders({ '/Empty & <Gone>': 'missing' })
+await settle()
+assert.ok(el('saved-health').hidden, 'typing discards late folder diagnostics')
+assert.equal(repairs, 2)
+await wait(80)
 console.log('Main result handlers OK — selection, paging, focus, copy, download, duplicate groups, cancellation, resets and quoted query with virtual UI')

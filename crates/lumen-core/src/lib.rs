@@ -13,6 +13,7 @@ pub mod collections;
 pub mod content;
 pub mod activity;
 pub mod index;
+pub mod index_health;
 pub mod insights;
 pub mod kind;
 pub mod pace;

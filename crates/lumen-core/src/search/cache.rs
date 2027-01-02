@@ -95,6 +95,7 @@ impl Key {
             && limit <= MAIN_PAGE
             && self.sort == Sort::Relevance
             && p.kinds.is_empty()
+            && p.result_type.is_none_or(|f| f == super::ResultType::All)
             && (p.min_size.is_some()
                 || p.max_size.is_some()
                 || p.after.is_some()
@@ -109,6 +110,7 @@ impl Key {
         self.content == next.content
             && self.sort == next.sort
             && p.kinds.is_empty()
+            && p.result_type == q.result_type
             && p.terms == q.terms
             && p.name_terms == q.name_terms
             && p.folders == q.folders
@@ -327,6 +329,7 @@ impl Ranking {
 
 // File contents, display fields and drive status are read on demand.
 pub(super) struct RankedRow {
+    pub category: usize,
     pub id: i64,
     pub kind: i64,
     pub size: i64,
@@ -339,6 +342,7 @@ pub(super) struct Selection {
     pub missing: Vec<i64>,
     pub total: i64,
     pub kind_counts: BTreeMap<String, i64>,
+    pub result_counts: Option<[i64; 6]>,
     pub window: OpenWindow,
 }
 
@@ -466,6 +470,7 @@ impl SearchCache {
             hits: page.copy_hits(start, count),
             total: page.response.total,
             kind_counts: page.response.kind_counts.clone(),
+            result_counts: page.response.result_counts,
             took_us: 0,
         };
         // The most recently used page is already in place.
@@ -587,6 +592,7 @@ impl SearchCache {
             missing: ids.skip(n).collect(),
             total: owner.response.total,
             kind_counts: owner.response.kind_counts.clone(),
+            result_counts: owner.response.result_counts,
             window: owner.window,
         }
     }
@@ -658,6 +664,7 @@ impl SearchCache {
                 hits: Vec::new(),
                 total: response.total,
                 kind_counts: response.kind_counts.clone(),
+                result_counts: response.result_counts,
                 took_us: 0,
             }
         } else {
@@ -710,6 +717,7 @@ impl Page {
         // Kind::from_i64 indexes ALL. Ignore unknown IDs for facets while
         // keeping their rows in the unfiltered total, just like kind_map.
         let mut counts = [0i64; crate::Kind::ALL.len()];
+        let mut result_counts = p.result_type.map(|_| [0; 6]);
         let mut total = 0usize;
         let mut prefix = Vec::new();
         let mut missing = Vec::new();
@@ -731,6 +739,9 @@ impl Page {
             }
             if !p.kinds.is_empty() && !p.kinds.iter().any(|k| k.as_i64() == row.kind) {
                 continue;
+            }
+            if let Some(counts) = &mut result_counts {
+                counts[row.category] += 1;
             }
             if total >= offset && total - offset < limit {
                 if let Some(hit) = loaded
@@ -759,6 +770,7 @@ impl Page {
             prefix,
             missing,
             total: total as i64,
+            result_counts,
             kind_counts: super::kind_map(
                 counts
                     .into_iter()
@@ -878,6 +890,7 @@ mod tests {
         let empty = SearchResponse {
             hits: vec![],
             kind_counts: Default::default(),
+            result_counts: None,
             total: 0,
             took_us: u64::MAX,
         };
@@ -1009,6 +1022,7 @@ mod tests {
                 .map(|id| RankedRow {
                     id,
                     kind: 0,
+                    category: 0,
                     size: 1,
                     mtime: 0,
                 })

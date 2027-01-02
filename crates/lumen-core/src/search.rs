@@ -64,7 +64,50 @@ pub struct SearchResponse {
     /// How many matches each kind has, ignoring the kind filter: drives the
     /// counts on the filter chips.
     pub kind_counts: BTreeMap<String, i64>,
+    /// Main window only. Counts respect all criteria except the result toggle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_counts: Option<[i64; 6]>,
     pub took_us: u64,
+}
+
+// The six positions are shared with resultTypes in app/ui/result-types.js.
+// This display classification never changes which files the scanner indexes.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ResultType {
+    Documents, Images, Audio, Video, Code, Other, All,
+}
+
+impl ResultType {
+    fn accepts(self, index: usize) -> bool {
+        self == Self::All || self as usize == index
+    }
+}
+
+// Only suffixes that can be indexed need disambiguating. HTML is stored as
+// document, TS as video and CMakeLists.txt as text. Use the same expression
+// for grouping, sorted candidates and the page predicate.
+fn result_type_sql() -> &'static str {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use ResultType::*;
+        let mut sql = format!(
+            "CASE WHEN f.ext IN ('htm','html','xhtml','ts') OR
+             (f.ext='txt' AND f.name='CMakeLists.txt' COLLATE NOCASE) THEN {}",
+            Code as usize
+        );
+        for kind in Kind::ALL {
+            let group = match kind {
+                Kind::Document | Kind::Spreadsheet | Kind::Presentation | Kind::Pdf | Kind::Ebook => Documents,
+                Kind::Image => Images,
+                Kind::Audio => Audio,
+                Kind::Video => Video,
+                Kind::Archive | Kind::Design => Other,
+            };
+            sql.push_str(&format!(" WHEN f.kind={} THEN {}", kind.as_i64(), group as usize));
+        }
+        sql + &format!(" ELSE {} END", Other as usize)
+    });
+    &SQL
 }
 
 /// A dynamic collection card needs neither a result page nor filter chips.
@@ -76,6 +119,7 @@ pub struct CollectionSummary {
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parsed {
+    result_type: Option<ResultType>,
     pub terms: Vec<String>,
     /// Terms that must match the name (name:…), never the content.
     pub name_terms: Vec<String>,
@@ -89,6 +133,11 @@ pub(crate) struct Parsed {
     pub after: Option<i64>,
     pub before: Option<i64>,
     pub group: Option<crate::config::ConditionGroup>,
+}
+
+/// Use the same quoting, aliases and normalization as the executed saved rule.
+pub fn folder_filters(query: &str) -> Vec<String> {
+    parse(query).folders
 }
 
 pub(crate) fn parse(q: &str) -> Parsed {
@@ -884,11 +933,16 @@ impl Index {
         Ok(self.search_measured(req, true)?.0)
     }
 
+    pub fn search_results(&self, req: &SearchRequest, result_type: ResultType) -> Result<SearchResponse> {
+        let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
+        Ok(self.search_window(req, true, limit, limit, Some(result_type))?.0)
+    }
+
     /// Use one read transaction for the displayed rows and the bounded
     /// history. A watcher update between pages must not invent removals.
     pub fn collection_search(&self, req: &SearchRequest) -> Result<SearchResponse> {
         let limit = crate::config::collection_history::MATCH_LIMIT;
-        Ok(self.search_window(req, false, limit, 300)?.0)
+        Ok(self.search_window(req, false, limit, 300, None)?.0)
     }
 
     /// For benchmarks and parity tests. The flag in the result reports a
@@ -901,7 +955,7 @@ impl Index {
         use_cache: bool,
     ) -> Result<(SearchResponse, bool)> {
         let limit = if req.limit == 0 { 60 } else { req.limit.min(500) };
-        self.search_window(req, use_cache, limit, limit)
+        self.search_window(req, use_cache, limit, limit, None)
     }
 
     fn search_window(
@@ -910,9 +964,11 @@ impl Index {
         use_cache: bool,
         limit: usize,
         snippet_limit: usize,
+        result_type: Option<ResultType>,
     ) -> Result<(SearchResponse, bool)> {
         let started = std::time::Instant::now();
-        let parsed = request_filters(req);
+        let mut parsed = request_filters(req);
+        parsed.result_type = result_type;
 
         // Ranking, row lookup and snippets must agree even if a watcher
         // commits a replacement between these queries.
@@ -946,7 +1002,7 @@ impl Index {
         // whether or not the query contains free text.
         let mut ordering = cache::Ranking::None;
         let mut reused = 0;
-        let (mut hits, total, kind_counts) = if let Some(page) = selection {
+        let (mut hits, total, kind_counts, result_counts) = if let Some(page) = selection {
             // Inherit the original deadline, including off-page opens.
             window = page.window;
             let mut hits = page.prefix;
@@ -956,7 +1012,7 @@ impl Index {
             append_records(&conn, &page.missing, &mut hits, |r| {
                 FileRecord::from_row_with_offline(r, &mut offline)
             })?;
-            (hits, page.total, page.kind_counts)
+            (hits, page.total, page.kind_counts, page.result_counts)
         } else if has_words || req.sort == Sort::Name {
             let (found, ranked_rows) =
                 ranked(&conn, &key, limit, req.offset, &mut window, cacheable)?;
@@ -975,6 +1031,7 @@ impl Index {
             hits,
             total,
             kind_counts,
+            result_counts,
             took_us: 0,
         };
         if cacheable && snippets_complete {
@@ -988,7 +1045,7 @@ impl Index {
     }
 }
 
-type Found = (Vec<FileRecord>, i64, BTreeMap<String, i64>);
+type Found = (Vec<FileRecord>, i64, BTreeMap<String, i64>, Option<[i64; 6]>);
 
 // Mount state may change without a commit to the index.
 fn refresh_offline(hits: &mut [FileRecord], mut offline: impl FnMut(&str) -> bool) {
@@ -1799,8 +1856,14 @@ fn ranked(
     let panel = cacheable && sort == Sort::Relevance && offset == 0 && limit <= 8;
     let span = ranking_span(cacheable, panel, sort, offset, limit);
     let size = if collect { ", f.size" } else { "" };
+    let mut result_counts = p.result_type.map(|_| [0; 6]);
+    let category = if p.result_type.is_some() {
+        format!(", {}", result_type_sql())
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "SELECT f.id, f.kind, {fields}{extra}{size} {}",
+        "SELECT f.id, f.kind, {fields}{extra}{size}{category} {}",
         w.ranked_sql(join)
     );
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
@@ -1814,12 +1877,21 @@ fn ranked(
     let mut candidates = Vec::new();
     {
         let mut stmt = conn.prepare_cached(&sql)?;
+        let category_column = stmt.column_count() - 1;
         let mut q = stmt.query(rusqlite::params_from_iter(w.args.iter()))?;
         while let Some(r) = q.next()? {
             let kind: i64 = r.get(1)?;
             *counts.entry(kind).or_default() += 1;
             if !p.kinds.is_empty() && !p.kinds.iter().any(|k| k.as_i64() == kind) {
                 continue;
+            }
+            let mut category = 0;
+            if let (Some(filter), Some(counts)) = (p.result_type, &mut result_counts) {
+                category = r.get::<_, usize>(category_column)?;
+                counts[category] += 1;
+                if !filter.accepts(category) {
+                    continue;
+                }
             }
             total += 1;
             let Some(top) = top.as_mut() else { continue };
@@ -1848,6 +1920,7 @@ fn ranked(
                         let row = cache::RankedRow {
                             id,
                             kind,
+                            category,
                             size,
                             mtime: *mtime,
                         };
@@ -1875,7 +1948,7 @@ fn ranked(
         append_records(conn, &ids, &mut hits, FileRecord::from_row)?;
         let ordered = candidates.into_iter().map(|(_, row)| row).collect();
         return Ok((
-            (hits, total, kind_map(counts)),
+            (hits, total, kind_map(counts), result_counts),
             cache::Ranking::Complete(ordered),
         ));
     }
@@ -1894,7 +1967,7 @@ fn ranked(
         } else {
             cache::Ranking::None
         };
-        Ok(((hits, total, kind_map(counts)), ordering))
+        Ok(((hits, total, kind_map(counts), result_counts), ordering))
     };
     if let Some(ids) = top.as_ref().and_then(|t| t.tied_batch(offset, limit)) {
         return load(ids, &mut []);
@@ -1954,7 +2027,11 @@ fn browse(
     limit: usize,
     offset: usize,
 ) -> Result<Found> {
-    let w = build_where(conn, p, &[], true, false)?;
+    let mut w = build_where(conn, p, &[], true, false)?;
+    if let Some(filter) = p.result_type.filter(|f| *f != ResultType::All) {
+        w.sql.push(format!("({}) = ?", result_type_sql()));
+        w.args.push(Value::Integer(filter as i64));
+    }
     let where_sql = if w.sql.is_empty() { "1".to_string() } else { w.sql.join(" AND ") };
     let order = match sort {
         Sort::Relevance | Sort::Recent => "f.mtime DESC",
@@ -1976,17 +2053,32 @@ fn browse(
 
     let wk = build_where(conn, p, &[], false, false)?;
     let wk_sql = if wk.sql.is_empty() { "1".to_string() } else { wk.sql.join(" AND ") };
-    let mut stmt = conn.prepare_cached(&format!("SELECT f.kind, count(*) FROM files f WHERE {wk_sql} GROUP BY f.kind"))?;
-    let counts: Vec<(i64, i64)> = stmt
-        .query_map(rusqlite::params_from_iter(wk.args.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    // The total is the chip counts summed over the chosen kinds.
-    let total = counts
-        .iter()
-        .filter(|(k, _)| p.kinds.is_empty() || p.kinds.iter().any(|x| x.as_i64() == *k))
-        .map(|(_, n)| n)
-        .sum();
-    Ok((hits, total, kind_map(counts)))
+    let mut result_counts = p.result_type.map(|_| [0; 6]);
+    let category = if p.result_type.is_some() { result_type_sql() } else { "NULL" };
+    let group = if p.result_type.is_some() { ", 3" } else { "" };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT f.kind, count(*), {category} FROM files f WHERE {wk_sql} GROUP BY f.kind{group}"
+    ))?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(wk.args.iter()))?;
+    let mut counts = BTreeMap::<i64, i64>::new();
+    let mut total = 0;
+    while let Some(row) = rows.next()? {
+        let kind = row.get(0)?;
+        let n: i64 = row.get(1)?;
+        *counts.entry(kind).or_default() += n;
+        if !p.kinds.is_empty() && !p.kinds.iter().any(|k| k.as_i64() == kind) {
+            continue;
+        }
+        if let (Some(filter), Some(counts)) = (p.result_type, &mut result_counts) {
+            let index: usize = row.get(2)?;
+            counts[index] += n;
+            if !filter.accepts(index) {
+                continue;
+            }
+        }
+        total += n;
+    }
+    Ok((hits, total, kind_map(counts), result_counts))
 }
 
 /// Append records after any cached prefix, in the requested order.
@@ -2591,6 +2683,64 @@ mod tests {
         let results = filtered_summaries(&conn, &group).unwrap();
         let pairs: Vec<_> = results.iter().map(|s| (s.total, s.latest)).collect();
         assert_eq!(pairs, [(1, -2), (2, 3), (0, 0)]);
+    }
+
+    #[test]
+    fn saved_search_folder_filters_preserve_quoted_values_and_ignore_literals() {
+        assert!(folder_filters(r#""in:/not-a-folder" in: name:Docs"#).is_empty());
+        let query = r#"“folder:/literal” in:"/virtual/Old Folder" 在：/甲 資料夾:“/乙 丙” folder:Part"#;
+        assert_eq!(folder_filters(query), ["/virtual/Old Folder", "/甲", "/乙 丙", "Part"]);
+    }
+
+    #[test]
+    fn result_types_count_before_paging_and_after_kind_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path().join("result-types.db")).unwrap();
+        index.conn().execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<85)
+             INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+             SELECT '/virtual/'||i||'.pdf',i||'.pdf','/virtual','pdf',3,i,i,1,1,1,1 FROM n",
+        ).unwrap();
+        for (name, ext, kind) in [
+            ("page.html", "html", Kind::Document), ("CMakeLists.txt", "txt", Kind::Document),
+            ("app.ts", "ts", Kind::Video), ("clip.mov", "mov", Kind::Video),
+            ("photo.jpg", "jpg", Kind::Image), ("record.mp3", "mp3", Kind::Audio),
+            ("pack.zip", "zip", Kind::Archive), ("design.ai", "ai", Kind::Design),
+        ] {
+            index.conn().execute(
+                "INSERT INTO files(path,name,parent,ext,kind,size,mtime,ctime,first_gen,seen_gen,changed_gen)
+                 VALUES('/virtual/'||?1,?1,'/virtual',?2,?3,1,1,1,1,1,1)",
+                rusqlite::params![name, ext, kind.as_i64()],
+            ).unwrap();
+        }
+        for sort in [Sort::Recent, Sort::Name] {
+            let mut req = SearchRequest { sort, limit: 2, ..Default::default() };
+            let counts = [85, 1, 1, 1, 3, 2];
+            let all = index.search_results(&req, ResultType::All).unwrap();
+            assert_eq!(all.hits.len(), 2);
+            assert_eq!(all.total, 93);
+            assert_eq!(all.result_counts, Some(counts));
+            for filter in [ResultType::Code, ResultType::Video, ResultType::Other, ResultType::Images,
+                           ResultType::Audio, ResultType::Documents, ResultType::Code] {
+                let page = index.search_results(&req, filter).unwrap();
+                assert_eq!(page.total, counts[filter as usize]);
+                assert_eq!(page.kind_counts, all.kind_counts);
+                assert_eq!(page.result_counts, Some(counts));
+                assert_eq!(page.hits.len(), page.total.min(2) as usize);
+            }
+            req.offset = 2;
+            let last = index.search_results(&req, ResultType::Code).unwrap();
+            assert_eq!(last.hits.len(), 1);
+            assert_eq!(last.result_counts, Some(counts));
+            req.offset = 0;
+            req.query = "kind:video".into();
+            req.kinds = vec![Kind::Image];
+            let code = index.search_results(&req, ResultType::Code).unwrap();
+            assert_eq!(code.hits[0].name, "app.ts");
+            assert_eq!(code.result_counts, Some([0, 1, 0, 1, 1, 0]));
+            assert_eq!(index.search_results(&req, ResultType::Audio).unwrap().total, 0);
+            assert_eq!(index.search(&req).unwrap().result_counts, None);
+        }
     }
 
     #[test]

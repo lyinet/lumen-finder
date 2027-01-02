@@ -29,26 +29,37 @@ const KIND_KEYS = new Set(['kind', 'type', 'is', '类型', '類型'])
 const EXT_KEYS = new Set(['ext', '后缀', '後綴', '副檔名'])
 const URL_KEYS = new Set(['http', 'https', 'file', 'mailto'])
 
-export function tokensFor(query) {
+// Keep each original spelling when editing a saved query. In particular a
+// quoted literal like "in:Drafts" must never become an executable filter.
+export function tokensFor(query, withSource = false) {
   const tokens = []
-  let value = '', literal = false, opened = false
+  let value = '', raw = '', literal = false, opened = false
   const push = () => {
-    if (value || opened) tokens.push({ value, literal, closed: !opened })
-    value = ''; literal = false
+    if (value || opened) {
+      const token = { value: value.normalize('NFC'), literal, closed: !opened }
+      if (withSource) token.raw = raw
+      tokens.push(token)
+    }
+    value = ''; raw = ''; literal = false
   }
-  for (const char of String(query || '').normalize('NFC')) {
+  for (const char of String(query || '')) {
     if (char === '"' || char === '“' || char === '”') {
       // Match lumen-core's tokenizer. Only a colon immediately BEFORE
       // the opening quote introduces a quoted filter value.
       if (opened) {
+        if (withSource) raw += char
         opened = false
         push()
       } else {
         if (!/[:：]$/u.test(value)) { push(); literal = true }
+        if (withSource) raw += char
         opened = true
       }
     } else if (/\s/u.test(char) && !opened) push()
-    else value += char
+    else {
+      if (withSource) raw += char
+      value += char
+    }
   }
   push()
   return tokens

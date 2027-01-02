@@ -25,17 +25,38 @@ export function prepareExclusions(rules) {
   })
 }
 
-export function indexExcluded(rules, raw) {
+export function indexExcluded(rules, raw, directory = false) {
   if (!rules.length) return false
   const path = raw.normalize('NFC')
   const parts = path.split('/')
-  const name = parts.pop().replace(/^\.([^.].*)\.icloud$/, '$1')
-  const logical = parts.join('/') + '/' + name
+  const name = directory ? '' : parts.pop().replace(/^\.([^.].*)\.icloud$/, '$1')
+  const logical = directory ? path : parts.join('/') + '/' + name
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? asciiLower(name.slice(dot + 1)) : ''
   return rules.some(({ kind, value }) => kind === 'path'
     ? value === '/' || path === value || logical === value || path.startsWith(value + '/')
     : kind === 'folder' ? parts.includes(value) : ext === value)
+}
+
+// Simulate pruning the first matching directory in each virtual branch.
+// Count its descendants only when the containing folder would be visited.
+export function previewExclusionHits(rules, files) {
+  if (!rules.length) return 0
+  const skipped = new Set()
+  let count = 0
+  for (const { path } of files) {
+    let dir = '/'
+    const parts = path.split('/').slice(1, -1)
+    for (const part of parts) {
+      dir = dir === '/' ? '/' + part : dir + '/' + part
+      if (indexExcluded(rules, dir, true)) {
+        skipped.add(dir)
+        break
+      }
+    }
+    if (!skipped.has(dir) && indexExcluded(rules, path)) count++
+  }
+  return count + skipped.size
 }
 
 export function previewExclusionStore(key, visible, publish) {

@@ -34,6 +34,7 @@ fn keyword() -> SearchResponse {
         hits: (0..30).map(file).collect(),
         total: 42,
         kind_counts: [("document".to_owned(), 42)].into(),
+        result_counts: None,
         took_us: 150,
     }
 }

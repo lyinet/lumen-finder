@@ -1252,9 +1252,10 @@ impl PathFilter {
 
     /// Should the walker descend into this directory?
     pub fn allow_dir(&self, path: &Path) -> bool {
-        if self.explicitly_excluded(path, true) {
-            return false;
-        }
+        !self.explicitly_excluded(path, true) && self.allow_unexcluded_dir(path)
+    }
+
+    pub(crate) fn allow_unexcluded_dir(&self, path: &Path) -> bool {
         let name = match path.file_name().and_then(|n| n.to_str()) {
             Some(n) => n,
             None => return true, // a root like "/"
@@ -1280,6 +1281,10 @@ impl PathFilter {
         if self.explicitly_excluded(path, false) {
             return None;
         }
+        self.classify_unexcluded_file(path)
+    }
+
+    pub(crate) fn classify_unexcluded_file(&self, path: &Path) -> Option<crate::Kind> {
         let name = path.file_name()?.to_str()?;
         // An iCloud Drive file that is not downloaded (".报告.pdf.icloud"):
         // kept under its real name, whatever the hidden-files setting.

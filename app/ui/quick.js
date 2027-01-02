@@ -1,5 +1,6 @@
 // The quick panel: a Spotlight-style search box the shortcut pops up in the
 // middle of the screen. ⌘K lists the actions for the current result.
+import { clearSavedHealth, localizeSavedHealth, showSavedHealth } from './saved-health-view.js'
 import { fileType } from './file-types.js'
 import { keywordRequest } from './search.js'
 import { hasPresetConditions, orderedSavedSearches, presetFields, presetRequest, sameSearchRule, savedSearchShortcuts } from './presets.js'
@@ -455,6 +456,7 @@ function fit() {
 
 // Keep the old rows visible during debounce/IPC, but never act on them.
 function invalidateResults() {
+  clearSavedHealth($('#saved-health'))
   clearTimeout(timer)
   recentChange = null
   recentRead = null
@@ -533,6 +535,26 @@ async function run({ keepRecentSelection = false, returnTo = null, savedSource =
     setQuickResults(r.hits, r.total ?? r.hits.length)
     $('#qtook').textContent = `${(r.took_us / 1000).toFixed(1)} ms`
     historyResults.results(query, hits[0])
+    if (preset) {
+      showSavedHealth($('#saved-health'), {
+        api, source: preset.source, result: r, snapshot, retry: refreshResults, resize: fit,
+        save: async (expected, change) => {
+          const write = api.repairSavedSearch(expected, change)
+          savedWrite = write
+          try { return await write }
+          finally { if (savedWrite === write) savedWrite = null }
+        },
+        reopen: updated => {
+          activePreset = { ...preset, ...presetFields(updated), source: updated }
+          setActiveType('all')
+          q.value = activePreset.query
+          q.focus()
+          historyResults.begin()
+          run()
+          status.textContent = T.saved_health.saved
+        },
+      })
+    }
   } catch {
     if (my !== seq) return
     pending = false
@@ -572,7 +594,7 @@ function runPreset({ preset, source }) {
     status.textContent = preset.semantic ? T.search_save_empty : T.preset_conditions
     return
   }
-  activePreset = { ...preset, previousType: activeType }
+  activePreset = { ...preset, source, previousType: activeType }
   setActiveType('all')
   q.value = preset.query
   q.focus()
@@ -1191,6 +1213,7 @@ function summon() {
     preference = value
     if (!snap) return
     localize()
+    localizeSavedHealth($('#saved-health'))
     if (shortcuts) drawRecentPanel(menuOrigin || document.activeElement)
     else {
       const onRow = checked && (menuOrigin || document.activeElement) === selection?.row

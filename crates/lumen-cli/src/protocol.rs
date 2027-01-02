@@ -275,6 +275,7 @@ fn search_line(response: &SearchResponse) -> serde_json::Result<Vec<u8>> {
         hits,
         total,
         kind_counts,
+        result_counts: _,
         took_us,
     } = response;
     let mut out = json_hits(hits, file_fields)?;

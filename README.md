@@ -59,6 +59,8 @@ The footer shows the count. Use **Open** (`Return`), **Show in Finder** (`⌘Ret
 
 Quick Search keeps the selected type and result focus while filtering. `⌘1`–`⌘7` selects the visible type filters when saved-search shortcuts are not using those numbers. `Esc` closes the action menu, returns from a saved search or closes the empty panel.
 
+Above the results in the main window, **Documents**, **Images**, **Audio**, **Video**, **Code** and **Other** show counts after your query and file filters. Counts include all keyword pages or up to 60 results from Search by Meaning. Choose a type to filter and choose it again to clear. Keyboard users can press Tab, then Enter or Space. If a type is empty, choose **Show all current results**. A dash means the count is unavailable. This temporary filter leaves saved criteria unchanged. Code includes indexed HTML, TS and CMakeLists.txt files. Archives and design files appear under Other.
+
 ### Search with filters
 
 Free text can be combined with filters. The `?` button in the search bar lists the forms available in the current UI language.
@@ -94,6 +96,10 @@ Use **Name** or **Rename** to give an entry a nonblank name. **Filter by name or
 ### Saved searches for repeat work
 
 Save a query, file-type selection, sort order and optional **Search by Meaning** mode as a named search. Saved searches remain on this Mac across restarts and can be edited, duplicated or deleted.
+
+Select a name under **Saved searches** in the main window or in Quick Search with an empty field. Lumen checks absolute folder conditions such as `in:"/Volumes/Media/Old Photos"`. For an offline or unreadable folder, reconnect the drive or check access, then select **Retry**. If a folder exists but has no indexed matches, it may be empty or outside the scan scope. An empty result can also point to a restrictive filter, a syntax issue or indexing in progress.
+
+Use **Remove saved condition** to drop the indicated filter or **Replace saved folder…** to choose a directory. Depending on the cause, you may also see **Close quote and save** or **Remove saved type filters**. Each repair saves the change and runs the search again, preserving pins and usage counts. You can also use **Edit** in the main window. The last condition cannot be removed. If another window changed or deleted the search, the repair stops. Check **Saved searches** and reopen the entry if it still exists.
 
 - Open a saved search from the main window or Quick Search. Running it records local usage, so the list can be sorted by original order, recently used or most used.
 - Pin searches and run the first nine pins with `⌘1`–`⌘9` or `Ctrl+1`–`Ctrl+9`. Reorder the pinned group with the arrows. Pins keep their assigned shortcut numbers when the list is sorted by usage.
@@ -199,6 +205,10 @@ Star a search result or a recent file to add it to **Favorites**. Up to 100 path
 ## Configure scope, privacy and integrations
 
 The default scan starts at your home folder and skips system locations, most of `~/Library`, applications, packages, common development caches and hidden files. Settings can add roots, choose a first-scan folder, exclude folders or exclude file patterns such as `*.log`. iCloud Drive, cloud-sync folders and external drives can be included. Online-only files remain listed with a cloud or offline marker and are not opened for text, OCR or duplicate hashing.
+
+Open **Settings → Index health** to see **Indexed files**, **Last completed scan** in local time and **Exclusion rule hits**. Each file or folder skipped by index exclusion rules counts once even when rules overlap. A skipped folder counts as one without reading its contents. Partial and canceled scans preserve the time and hit count of the last completed scan of all roots. **No completed scan** means the initial scan has yet to finish. Older indexes show **Not recorded** for hits until the next completed scan.
+
+**Recent scan errors** lists up to ten entries, newest first, with a time, category and count. The index retains grouped errors for unavailable roots, folder traversal and file metadata. Scan worker failures come from the current app session. The panel shows no file names or paths. Use **Refresh diagnostics** to read the latest figures or **Rescan Now** to scan the configured roots. Confirm the scan scope first if prompted.
 
 Open **Settings → Index exclusion rules** to add, edit or remove a **Path prefix**, **Folder name** or **Extension**. A path covers that exact file or folder and its descendants. Folder names match whole folders anywhere, including inside a nested scan root. Extensions accept `pdf`, `.pdf` or `*.pdf` regardless of case. These additional rules start empty and leave existing exclusions in place.
 

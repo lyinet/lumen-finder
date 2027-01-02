@@ -58,6 +58,7 @@ pub struct ScanReport {
 
 #[derive(Default)]
 struct Counters {
+    health: crate::index_health::ScanMetrics,
     dirs: AtomicU64,
     files: AtomicU64,
     indexed: AtomicU64,
@@ -202,6 +203,12 @@ fn scan_inner(
     tx.commit()?;
 
     let counters = Arc::new(Counters::default());
+    if !partial {
+        // effective_roots omits missing and inaccessible configured roots.
+        // Nested roots folded into an ancestor are still valid directories.
+        let unavailable = cfg.roots.iter().filter(|path| !path.is_dir()).count();
+        counters.health.roots.store(unavailable as u64, Ordering::Relaxed);
+    }
     on_progress(&snapshot(&counters, ScanPhase::Walking, started));
     let (tx, rx) = bounded::<NewFile>(BATCH * 4);
 
@@ -276,7 +283,9 @@ fn scan_inner(
             removed = sweep_stale(&tx, gen, partial, &offline, &roots, &filter, cfg.include_external)?;
             if !partial {
                 set_meta(&tx, "generation", gen)?;
-                set_meta(&tx, "last_scan_at", now())?;
+                let completed_at = now();
+                set_meta(&tx, "last_scan_at", completed_at)?;
+                counters.health.publish(&tx, gen, completed_at)?;
                 set_meta(&tx, "last_scan_ms", started.elapsed().as_millis())?;
             }
             tx.commit()?;
@@ -709,12 +718,16 @@ fn walk_parallel(
     cancel: &Arc<AtomicBool>,
     tx: crossbeam_channel::Sender<NewFile>,
 ) {
-    let Some(first) = roots.first() else { return };
+    // Apply root exclusions even when the walker omits its entry callback
+    // at depth zero. Keep the original scope for sweep_stale.
+    let mut roots = roots.iter().filter(|r| counters.health.allow_directory(filter, r, true));
+    let Some(first) = roots.next() else { return };
     let mut builder = ignore::WalkBuilder::new(first);
-    for r in &roots[1..] {
+    for r in roots {
         builder.add(r);
     }
     let dir_filter = filter.clone();
+    let directory_counts = counters.clone();
     builder
         .standard_filters(false) // Lumen's own rules, not .gitignore's
         .follow_links(false)
@@ -722,10 +735,10 @@ fn walk_parallel(
         .threads(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12))
         .filter_entry(move |e| {
             if e.depth() == 0 {
-                return !dir_filter.explicitly_excluded(e.path(), true);
+                return true;
             }
             match e.file_type() {
-                Some(t) if t.is_dir() => dir_filter.allow_dir(e.path()),
+                Some(t) if t.is_dir() => directory_counts.health.allow_directory(&dir_filter, e.path(), false),
                 _ => true,
             }
         });
@@ -744,6 +757,7 @@ fn walk_parallel(
             let entry = match res {
                 Ok(e) => e,
                 Err(e) => {
+                    counters.health.walk.fetch_add(1, Ordering::Relaxed);
                     if let Some(dir) = denied_dir(&e) {
                         if let Ok(mut d) = counters.denied.lock() {
                             d.push(dir);
@@ -767,10 +781,11 @@ fn walk_parallel(
                 return WalkState::Continue;
             }
             let path = entry.path();
-            let Some(kind) = filter.classify_file(path) else { return WalkState::Continue };
+            let Some(kind) = counters.health.classify(&filter, path) else { return WalkState::Continue };
             let meta = match entry.metadata() {
                 Ok(m) => m,
                 Err(e) => {
+                    counters.health.metadata.fetch_add(1, Ordering::Relaxed);
                     // Listed but not allowed to look at (a folder that can be
                     // read but not entered): unseen, not deleted.
                     if let Some(p) = denied_dir(&e).or_else(|| denied_io(&e).then(|| path.to_path_buf())) {
@@ -1619,6 +1634,40 @@ mod tests {
         drop(db);
         assert_eq!(index.file_count().unwrap(), 2);
         assert_eq!(index.exclusion_impact(&cfg.index_exclusions).unwrap(), 0);
+    }
+
+    #[test]
+    fn index_health_walk_counts_pruned_folders_once_and_ignores_partial_scans() {
+        use crate::config::IndexExclusion::{Extension, Folder};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        std::fs::create_dir_all(root.join("Build")).unwrap();
+        for name in ["Build/one.pdf", "Build/two.txt", "three.PDF", "keep.txt"] {
+            std::fs::write(root.join(name), b"sample").unwrap();
+        }
+        let index = Index::open(dir.path().join("health.db")).unwrap();
+        let cfg = Config {
+            roots: vec![root.clone(), dir.path().join("missing")],
+            include_external: false,
+            include_icloud: false,
+            include_cloud_storage: false,
+            index_exclusions: vec![Folder("Build".into()), Extension("pdf".into())],
+            ..Default::default()
+        };
+        let cancel = || Arc::new(AtomicBool::new(false));
+        scan(&index, &cfg, cancel(), |_| {}).unwrap();
+        let read = || serde_json::to_value(index.index_health().unwrap()).unwrap();
+        let before = read();
+        assert_eq!(before["files"], 1);
+        assert_eq!(before["exclusion_hits"], 2);
+        assert_eq!(before["errors"][0]["kind"], "root");
+        std::fs::write(root.join("four.pdf"), b"sample").unwrap();
+        scan_roots(&index, &cfg, &[root], cancel(), |_| {}).unwrap();
+        assert_eq!(read(), before);
+        scan(&index, &cfg, Arc::new(AtomicBool::new(true)), |_| {}).unwrap();
+        assert_eq!(read(), before);
+        scan(&index, &cfg, cancel(), |_| {}).unwrap();
+        assert_eq!(read()["exclusion_hits"], 3);
     }
 
     #[test]
